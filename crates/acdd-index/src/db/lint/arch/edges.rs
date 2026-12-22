@@ -512,7 +512,9 @@ pub(super) fn eval_dependency_rule(
             );
         }
     }
-    if !to.selector.external_symbols.is_empty() {
+    if !to.selector.external_symbols.is_empty()
+        || (allow_only && !spec.forbid_external_symbols.is_empty())
+    {
         eval_rule_externals(index, graph, loaded, &sels, (allow_only, false), violations);
     }
 }

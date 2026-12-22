@@ -31,12 +31,7 @@ impl RoutingFixture {
         workspace.write("requirements.txt", "django\n");
         workspace.write(path, source);
         workspace.write("urls.py", &format!("{imports}{routes}\n"));
-        pipeline::build_with_cache_dir(
-            workspace.root(),
-            &workspace.db(),
-            None,
-            &workspace.path(".acdd/extraction-cache"),
-        )?;
+        pipeline::build(workspace.root(), &workspace.db(), None)?;
         Ok(Self { workspace, imports })
     }
 
@@ -53,11 +48,10 @@ impl RoutingFixture {
     }
 
     pub fn build_cold(&self) -> anyhow::Result<Value> {
-        pipeline::build_with_cache_dir(
+        pipeline::build(
             self.workspace.root(),
             &self.workspace.path(".acdd/cold.sqlite"),
             None,
-            &self.workspace.path(".acdd/extraction-cache"),
         )
     }
 

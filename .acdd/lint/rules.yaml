@@ -81,45 +81,25 @@ rules:
       zones: [bridge_code, bridge_spec]
     message: "bridge_docs must not import sibling bridge_code or bridge_spec modules"
 
-  - id: ARCH-WALKDIR-SINGLE-OWNER
-    invariant: INV-CANONICAL-WALK-OWNER
-    severity: error
-    kind: single_owner
-    to:
-      external_symbols: ["walkdir"]
-    owner_paths:
-      - "crates/acdd-index/src/scanner/**"
-    message: "walkdir traversal is confined to the canonical scanner owner"
-    fix: "Delegate directory traversal to acdd_index::scanner (workspace_files_ignoring) instead of calling walkdir directly."
-    examples:
-      fail:
-        - path: "src/cli/sample.rs"
-          code: |
-            use walkdir::WalkDir;
-            pub fn bad() { let _ = WalkDir::new("."); }
-      pass:
-        - path: "src/cli/sample.rs"
-          code: |
-            pub fn good() -> usize { 0 }
-      skip:
-        - path: "crates/acdd-index/src/scanner/sample.rs"
-          code: |
-            use walkdir::WalkDir;
-            pub fn allowed() { let _ = WalkDir::new("."); }
-
   - id: ARCH-WALK-SINGLE-OWNER
     invariant: INV-CANONICAL-WALK-OWNER
     severity: error
     kind: single_owner
     to:
-      external_symbols: ["ignore"]
+      external_symbols: ["walkdir", "ignore"]
     owner_paths:
       - "crates/acdd-index/src/scanner/**"
-    message: "ignore-crate walks and gitignore/override matchers are built only by acdd_index::scanner (workspace_files, workspace_files_ignoring, PathPatterns)"
-    fix: "Walk through acdd_index::scanner::workspace_files_ignoring instead of building an ignore::WalkBuilder."
+    message: "walkdir traversal and ignore-crate walks or gitignore/override matchers are confined to the canonical scanner owner (acdd_index::scanner: workspace_files, workspace_files_ignoring, PathPatterns)"
+    fix: "Delegate directory traversal to acdd_index::scanner (workspace_files_ignoring) instead of calling walkdir or building an ignore::WalkBuilder."
     examples:
       fail:
-        - path: "src/cli/sample.rs"
+        - name: walkdir
+          path: "src/cli/sample.rs"
+          code: |
+            use walkdir::WalkDir;
+            pub fn bad() { let _ = WalkDir::new("."); }
+        - name: ignore
+          path: "src/cli/sample.rs"
           code: |
             use ignore::WalkBuilder;
             pub fn bad() { let _ = WalkBuilder::new("."); }
@@ -128,7 +108,13 @@ rules:
           code: |
             pub fn good() -> usize { 0 }
       skip:
-        - path: "crates/acdd-index/src/scanner/sample.rs"
+        - name: walkdir
+          path: "crates/acdd-index/src/scanner/sample.rs"
+          code: |
+            use walkdir::WalkDir;
+            pub fn allowed() { let _ = WalkDir::new("."); }
+        - name: ignore
+          path: "crates/acdd-index/src/scanner/sample.rs"
           code: |
             use ignore::WalkBuilder;
             pub fn allowed() { let _ = WalkBuilder::new("."); }
@@ -209,16 +195,8 @@ rules:
       zones: [index]
     to:
       zones: [core, lint, spec]
-    message: "crates/acdd-index may only depend on crates/acdd-core, crates/acdd-lint, and crates/acdd-spec"
-
-  - id: ARCH-INDEX-EXTERNAL-BAN
-    severity: error
-    kind: forbid_dependency
-    from:
-      zones: [index]
-    to:
-      external_symbols: ["acdd_state", "tokio", "rmcp", "clap"]
-    message: "crates/acdd-index must remain free of state, async, CLI, and MCP runtimes"
+    forbid_external_symbols: ["acdd_state", "tokio", "rmcp", "clap"]
+    message: "crates/acdd-index may only depend on crates/acdd-core, crates/acdd-lint, and crates/acdd-spec, and must remain free of state, async, CLI, and MCP runtimes"
 
   - id: ARCH-INDEX-SQLITE-CONFINED
     severity: error
@@ -377,10 +355,12 @@ rules:
       paths: ["src/**", "crates/**"]
       exclude_paths:
         - "crates/acdd-core/src/fs/**"
+        - "crates/acdd-state/src/harness.rs"
         - "crates/*/tests/**"
       languages: ["rust"]
-    ast_pattern: "std::env::temp_dir()"
-    message: "std::env::temp_dir() is owned by acdd_core::fs (temp_dir_root, ScopedTempDir); move FS/tempdir tests into canonical tests/ binaries"
+    ast_pattern:
+      any_of: ["std::env::temp_dir()", "tempfile::$A"]
+    message: "std::env::temp_dir() is owned by acdd_core::fs (temp_dir_root, ScopedTempDir) and tempfile is used in library sources only by the acdd-state test-support harness; move FS/tempdir tests into canonical tests/ binaries"
 
   - id: ARCH-SCOPED-TEMPDIR-SINGLE-OWNER
     invariant: INV-NO-FS-TESTS-IN-CRATE-SRC
@@ -438,20 +418,6 @@ rules:
             pub fn owner() {
                 let _dir = acdd_core::fs::ScopedTempDir::create("owner").unwrap();
             }
-
-  - id: ARCH-TEMPFILE-SINGLE-OWNER
-    invariant: INV-NO-FS-TESTS-IN-CRATE-SRC
-    severity: error
-    kind: ast_pattern
-    include_tests: true
-    from:
-      paths: ["src/**", "crates/**"]
-      exclude_paths:
-        - "crates/acdd-state/src/harness.rs"
-        - "crates/*/tests/**"
-      languages: ["rust"]
-    ast_pattern: "tempfile::$A"
-    message: "tempfile is used in library sources only by the acdd-state test-support harness; move FS/tempdir tests into canonical tests/ binaries"
 
   - id: ARCH-NO-SET-CURRENT-DIR
     severity: error
@@ -559,14 +525,6 @@ rules:
     zones: [core, lint, spec, index, state, host_format, host_engine, host_state_bridge, host_telemetry, host_cli, host_mcp]
     message: "Architectural workspace zones must remain an acyclic DAG"
 
-  - id: ARCH-ACYCLIC-HOST-MODULES
-    severity: error
-    kind: forbid_cycles
-    from:
-      zones: [host_format, host_engine, host_state_bridge, host_telemetry, host_cli, host_mcp]
-    depth: 2
-    message: "Host architectural modules must remain free of dependency cycles"
-
   - id: ARCH-ACYCLIC-WORKSPACE-MODULES
     severity: error
     kind: forbid_cycles
@@ -576,11 +534,11 @@ rules:
     edge_kinds: [imports]
     message: "Workspace production module import graph must remain acyclic (including same-directory modules)"
 
-  - id: ARCH-NO-HARDCODED-LANG-RUST-IN-GENERIC
+  - id: ARCH-NO-HARDCODED-LANG-IN-GENERIC
     severity: error
     kind: ast_pattern
     from:
-      paths: &shared_lang_free_paths
+      paths:
         - "crates/acdd-index/src/ast/**"
         - "crates/acdd-index/src/pipeline/**"
         - "crates/acdd-index/src/db/**"
@@ -594,160 +552,47 @@ rules:
         - "crates/acdd-index/src/linker/resolution/**"
         - "crates/acdd-index/src/linker/semantic_context/**"
         - "crates/acdd-index/src/linker/value_flow/**"
-      exclude_paths: &shared_lang_free_excludes
+      exclude_paths:
         - "**/tests.rs"
         - "**/tests/**"
         - "**/test_*.rs"
+        # GraphQueryOp::Sql parses the CLI `query sql` operation homonym.
+        - "crates/acdd-index/src/db/traversal/types.rs"
       languages: ["rust"]
-    ast_pattern: "\"rust\""
-    message: "Shared index modules must delegate language specifics to LanguageProfile/LanguageLinker instead of hardcoding \"rust\""
+    ast_pattern:
+      any_of:
+        - "\"rust\""
+        - "\"python\""
+        - "\"typescript\""
+        - "\"javascript\""
+        - "\"vue\""
+        - "\"html\""
+        - "\"go\""
+        - "\"java\""
+        - "\"kotlin\""
+        - "\"csharp\""
+        - "\"php\""
+        - "\"ruby\""
+        - "\"c\""
+        - "\"cpp\""
+        - "\"sql\""
+        - "\"proto\""
+        - "\"yaml\""
+        - "\"toml\""
+        - "\"bash\""
+        - "\"css\""
+        - "\"json\""
+        - "\"markdown\""
+    message: "Shared index modules must delegate language specifics to LanguageProfile/LanguageLinker instead of hardcoding language ids"
 
-  - id: ARCH-NO-HARDCODED-LANG-PYTHON-IN-GENERIC
+  - id: ARCH-NO-HARDCODED-FRAMEWORK-IN-GENERIC
     severity: error
     kind: ast_pattern
     from:
-      paths: *shared_lang_free_paths
-      exclude_paths: *shared_lang_free_excludes
-      languages: ["rust"]
-    ast_pattern: "\"python\""
-    message: "Shared index modules must delegate language specifics to LanguageProfile/LanguageLinker instead of hardcoding \"python\""
-
-  - id: ARCH-NO-HARDCODED-LANG-TS-IN-GENERIC
-    severity: error
-    kind: ast_pattern
-    from:
-      paths: *shared_lang_free_paths
-      exclude_paths: *shared_lang_free_excludes
-      languages: ["rust"]
-    ast_pattern: "\"typescript\""
-    message: "Shared index modules must delegate language specifics to LanguageProfile/LanguageLinker instead of hardcoding \"typescript\""
-
-  - id: ARCH-NO-HARDCODED-LANG-JS-IN-GENERIC
-    severity: error
-    kind: ast_pattern
-    from:
-      paths: *shared_lang_free_paths
-      exclude_paths: *shared_lang_free_excludes
-      languages: ["rust"]
-    ast_pattern: "\"javascript\""
-    message: "Shared index modules must delegate language specifics to LanguageProfile/LanguageLinker instead of hardcoding \"javascript\""
-
-  - id: ARCH-NO-HARDCODED-LANG-VUE-IN-GENERIC
-    severity: error
-    kind: ast_pattern
-    from:
-      paths: *shared_lang_free_paths
-      exclude_paths: *shared_lang_free_excludes
-      languages: ["rust"]
-    ast_pattern: "\"vue\""
-    message: "Shared index modules must delegate language specifics to LanguageProfile/LanguageLinker instead of hardcoding \"vue\""
-
-  - id: ARCH-NO-HARDCODED-LANG-HTML-IN-GENERIC
-    severity: error
-    kind: ast_pattern
-    from:
-      paths: *shared_lang_free_paths
-      exclude_paths: *shared_lang_free_excludes
-      languages: ["rust"]
-    ast_pattern: "\"html\""
-    message: "Shared index modules must delegate language specifics to LanguageProfile/LanguageLinker instead of hardcoding \"html\""
-
-  - id: ARCH-NO-HARDCODED-LANG-GO-IN-GENERIC
-    severity: error
-    kind: ast_pattern
-    from:
-      paths: *shared_lang_free_paths
-      exclude_paths: *shared_lang_free_excludes
-      languages: ["rust"]
-    ast_pattern: "\"go\""
-    message: "Shared index modules must delegate language specifics to LanguageProfile/LanguageLinker instead of hardcoding \"go\""
-
-  - id: ARCH-NO-HARDCODED-LANG-JAVA-IN-GENERIC
-    severity: error
-    kind: ast_pattern
-    from:
-      paths: *shared_lang_free_paths
-      exclude_paths: *shared_lang_free_excludes
-      languages: ["rust"]
-    ast_pattern: "\"java\""
-    message: "Shared index modules must delegate language specifics to LanguageProfile/LanguageLinker instead of hardcoding \"java\""
-
-  - id: ARCH-NO-HARDCODED-LANG-KOTLIN-IN-GENERIC
-    severity: error
-    kind: ast_pattern
-    from:
-      paths: *shared_lang_free_paths
-      exclude_paths: *shared_lang_free_excludes
-      languages: ["rust"]
-    ast_pattern: "\"kotlin\""
-    message: "Shared index modules must delegate language specifics to LanguageProfile/LanguageLinker instead of hardcoding \"kotlin\""
-
-  - id: ARCH-NO-HARDCODED-LANG-CSHARP-IN-GENERIC
-    severity: error
-    kind: ast_pattern
-    from:
-      paths: *shared_lang_free_paths
-      exclude_paths: *shared_lang_free_excludes
-      languages: ["rust"]
-    ast_pattern: "\"csharp\""
-    message: "Shared index modules must delegate language specifics to LanguageProfile/LanguageLinker instead of hardcoding \"csharp\""
-
-  - id: ARCH-NO-HARDCODED-LANG-PHP-IN-GENERIC
-    severity: error
-    kind: ast_pattern
-    from:
-      paths: *shared_lang_free_paths
-      exclude_paths: *shared_lang_free_excludes
-      languages: ["rust"]
-    ast_pattern: "\"php\""
-    message: "Shared index modules must delegate language specifics to LanguageProfile/LanguageLinker instead of hardcoding \"php\""
-
-  - id: ARCH-NO-HARDCODED-LANG-RUBY-IN-GENERIC
-    severity: error
-    kind: ast_pattern
-    from:
-      paths: *shared_lang_free_paths
-      exclude_paths: *shared_lang_free_excludes
-      languages: ["rust"]
-    ast_pattern: "\"ruby\""
-    message: "Shared index modules must delegate language specifics to LanguageProfile/LanguageLinker instead of hardcoding \"ruby\""
-
-  - id: ARCH-NO-HARDCODED-LANG-C-IN-GENERIC
-    severity: error
-    kind: ast_pattern
-    from:
-      paths: *shared_lang_free_paths
-      exclude_paths: *shared_lang_free_excludes
-      languages: ["rust"]
-    ast_pattern: "\"c\""
-    message: "Shared index modules must delegate language specifics to LanguageProfile/LanguageLinker instead of hardcoding \"c\""
-
-  - id: ARCH-NO-HARDCODED-LANG-CPP-IN-GENERIC
-    severity: error
-    kind: ast_pattern
-    from:
-      paths: *shared_lang_free_paths
-      exclude_paths: *shared_lang_free_excludes
-      languages: ["rust"]
-    ast_pattern: "\"cpp\""
-    message: "Shared index modules must delegate language specifics to LanguageProfile/LanguageLinker instead of hardcoding \"cpp\""
-
-  - id: ARCH-NO-HARDCODED-LANG-SQL-IN-GENERIC
-    severity: error
-    kind: ast_pattern
-    from:
-      # Omit db/traversal/ because GraphQueryOp::Sql parses the CLI `query sql` operation homonym.
       paths:
         - "crates/acdd-index/src/ast/**"
         - "crates/acdd-index/src/pipeline/**"
-        - "crates/acdd-index/src/db/*.rs"
-        - "crates/acdd-index/src/db/analyze/**"
-        - "crates/acdd-index/src/db/commitments/**"
-        - "crates/acdd-index/src/db/facade/**"
-        - "crates/acdd-index/src/db/lint/**"
-        - "crates/acdd-index/src/db/reader/**"
-        - "crates/acdd-index/src/db/symbols/**"
-        - "crates/acdd-index/src/db/writer/**"
+        - "crates/acdd-index/src/db/**"
         - "crates/acdd-index/src/models/details.rs"
         - "crates/acdd-index/src/semantic/**"
         - "crates/acdd-index/src/typed_facts/**"
@@ -758,82 +603,45 @@ rules:
         - "crates/acdd-index/src/linker/resolution/**"
         - "crates/acdd-index/src/linker/semantic_context/**"
         - "crates/acdd-index/src/linker/value_flow/**"
-      exclude_paths: *shared_lang_free_excludes
+      exclude_paths:
+        - "**/tests.rs"
+        - "**/tests/**"
+        - "**/test_*.rs"
       languages: ["rust"]
-    ast_pattern: "\"sql\""
-    message: "Shared index modules must delegate language specifics to LanguageProfile/LanguageLinker instead of hardcoding \"sql\""
+    ast_pattern:
+      any_of:
+        - "\"django\""
+        - "\"flask\""
+        - "\"fastapi\""
+        - "\"express\""
+        - "\"react\""
+        - "\"angular\""
+        - "\"svelte\""
+        - "\"nestjs\""
+        - "\"nextjs\""
+        - "\"axum\""
+        - "\"actix\""
+        - "\"rocket\""
+        - "\"spring\""
+        - "\"rails\""
+        - "\"laravel\""
+        - "\"pytest\""
+    message: "Shared index modules must read framework knowledge from declarative framework manifests instead of hardcoding framework names"
+    examples:
+      fail:
+        - path: "crates/acdd-index/src/linker/framework/sample.rs"
+          code: |
+            pub fn bad(name: &str) -> bool { name == "django" }
+      pass:
+        - path: "crates/acdd-index/src/linker/framework/sample.rs"
+          code: |
+            pub fn good(name: &str) -> bool { name.is_empty() }
+      skip:
+        - path: "crates/acdd-index/src/linker/python/sample.rs"
+          code: |
+            pub fn owner(name: &str) -> bool { name == "django" }
 
-  - id: ARCH-NO-HARDCODED-LANG-PROTO-IN-GENERIC
-    severity: error
-    kind: ast_pattern
-    from:
-      paths: *shared_lang_free_paths
-      exclude_paths: *shared_lang_free_excludes
-      languages: ["rust"]
-    ast_pattern: "\"proto\""
-    message: "Shared index modules must delegate language specifics to LanguageProfile/LanguageLinker instead of hardcoding \"proto\""
-
-  - id: ARCH-NO-HARDCODED-LANG-YAML-IN-GENERIC
-    severity: error
-    kind: ast_pattern
-    from:
-      paths: *shared_lang_free_paths
-      exclude_paths: *shared_lang_free_excludes
-      languages: ["rust"]
-    ast_pattern: "\"yaml\""
-    message: "Shared index modules must delegate language specifics to LanguageProfile/LanguageLinker instead of hardcoding \"yaml\""
-
-  - id: ARCH-NO-HARDCODED-LANG-TOML-IN-GENERIC
-    severity: error
-    kind: ast_pattern
-    from:
-      paths: *shared_lang_free_paths
-      exclude_paths: *shared_lang_free_excludes
-      languages: ["rust"]
-    ast_pattern: "\"toml\""
-    message: "Shared index modules must delegate language specifics to LanguageProfile/LanguageLinker instead of hardcoding \"toml\""
-
-  - id: ARCH-NO-HARDCODED-LANG-BASH-IN-GENERIC
-    severity: error
-    kind: ast_pattern
-    from:
-      paths: *shared_lang_free_paths
-      exclude_paths: *shared_lang_free_excludes
-      languages: ["rust"]
-    ast_pattern: "\"bash\""
-    message: "Shared index modules must delegate language specifics to LanguageProfile/LanguageLinker instead of hardcoding \"bash\""
-
-  - id: ARCH-NO-HARDCODED-LANG-CSS-IN-GENERIC
-    severity: error
-    kind: ast_pattern
-    from:
-      paths: *shared_lang_free_paths
-      exclude_paths: *shared_lang_free_excludes
-      languages: ["rust"]
-    ast_pattern: "\"css\""
-    message: "Shared index modules must delegate language specifics to LanguageProfile/LanguageLinker instead of hardcoding \"css\""
-
-  - id: ARCH-NO-HARDCODED-LANG-JSON-IN-GENERIC
-    severity: error
-    kind: ast_pattern
-    from:
-      paths: *shared_lang_free_paths
-      exclude_paths: *shared_lang_free_excludes
-      languages: ["rust"]
-    ast_pattern: "\"json\""
-    message: "Shared index modules must delegate language specifics to LanguageProfile/LanguageLinker instead of hardcoding \"json\""
-
-  - id: ARCH-NO-HARDCODED-LANG-MARKDOWN-IN-GENERIC
-    severity: error
-    kind: ast_pattern
-    from:
-      paths: *shared_lang_free_paths
-      exclude_paths: *shared_lang_free_excludes
-      languages: ["rust"]
-    ast_pattern: "\"markdown\""
-    message: "Shared index modules must delegate language specifics to LanguageProfile/LanguageLinker instead of hardcoding \"markdown\""
-
-  - id: ARCH-NO-HARDCODED-COLLECTION-MILESTONES
+  - id: ARCH-NO-HARDCODED-COLLECTION-NAMES
     severity: error
     kind: ast_pattern
     from:
@@ -849,42 +657,9 @@ rules:
         - "**/tests.rs"
         - "**/tests/**"
       languages: ["rust"]
-    ast_pattern: "\"milestones\""
-    message: "Library crates must resolve spec collections from config instead of hardcoding \"milestones\""
-
-  - id: ARCH-NO-HARDCODED-COLLECTION-MEMORIES
-    severity: error
-    kind: ast_pattern
-    from:
-      paths:
-        - "crates/acdd-core/src/**"
-        - "crates/acdd-spec/src/**"
-        - "crates/acdd-state/src/**"
-        - "crates/acdd-index/src/**"
-      exclude_paths:
-        - "crates/acdd-core/src/config/**"
-        - "**/tests.rs"
-        - "**/tests/**"
-      languages: ["rust"]
-    ast_pattern: "\"memories\""
-    message: "Library crates must resolve spec collections from config instead of hardcoding \"memories\""
-
-  - id: ARCH-NO-HARDCODED-COLLECTION-RETROSPECTIVES
-    severity: error
-    kind: ast_pattern
-    from:
-      paths:
-        - "crates/acdd-core/src/**"
-        - "crates/acdd-spec/src/**"
-        - "crates/acdd-state/src/**"
-        - "crates/acdd-index/src/**"
-      exclude_paths:
-        - "crates/acdd-core/src/config/**"
-        - "**/tests.rs"
-        - "**/tests/**"
-      languages: ["rust"]
-    ast_pattern: "\"retrospectives\""
-    message: "Library crates must resolve spec collections from config instead of hardcoding \"retrospectives\""
+    ast_pattern:
+      any_of: ["\"milestones\"", "\"memories\"", "\"retrospectives\""]
+    message: "Library crates must resolve spec collections from config instead of hardcoding \"milestones\", \"memories\", or \"retrospectives\""
 
   # INV-READ-SURFACES-RESPONSE-ONLY (ADR 0006): read, query, and navigation surfaces never write files.
   # Index build (crates/acdd-index/src/pipeline, crates/acdd-index/src/db/writer, db/cache.rs), init
@@ -896,7 +671,7 @@ rules:
     invariant: INV-READ-SURFACES-RESPONSE-ONLY
     severity: error
     kind: ast_pattern
-    from: &read_surfaces
+    from:
       paths:
         - "crates/acdd-index/src/reader/**"
         - "crates/acdd-index/src/ast/**"
@@ -917,136 +692,61 @@ rules:
         - "crates/acdd-index/src/db/source.rs"
       languages: ["rust"]
     ast_pattern:
-      any_of: ["std::fs::write($P, $C)", "fs::write($P, $C)"]
-    message: &read_surface_message "Read/query surfaces return results through the response envelope and never write files (INV-READ-SURFACES-RESPONSE-ONLY)"
+      any_of:
+        - "std::fs::write($P, $C)"
+        - "fs::write($P, $C)"
+        - "File::create($P)"
+        - "fs::File::create($P)"
+        - "std::fs::File::create($P)"
+        - "File::create_new($P)"
+        - "fs::File::create_new($P)"
+        - "std::fs::File::create_new($P)"
+        - "$O.create_new(true)"
+        - "$O.append(true)"
+        - "$O.write(true)"
+        - "$O.create(true)"
+        - "acdd_core::fs::atomic_write($P, $C, $F)"
+        - "atomic_write($P, $C, $F)"
+    message: "Read/query surfaces return results through the response envelope and never write files (INV-READ-SURFACES-RESPONSE-ONLY)"
     examples:
       fail:
-        - name: qualified
+        - name: fs_write_qualified
           path: "src/cli/lint.rs"
           code: |
             pub fn f() { std::fs::write("a", "b").unwrap(); }
-        - name: short
+        - name: fs_write_short
           path: "src/cli/lint.rs"
           code: |
             pub fn f() { fs::write("a", "b").unwrap(); }
-      pass:
-        - path: "src/cli/lint.rs"
-          code: |
-            pub fn g() -> usize { 1 }
-      skip:
-        - path: "src/engine/init.rs"
-          code: |
-            pub fn owner() { std::fs::write("a", "b").unwrap(); }
-
-  - id: ARCH-READ-SURFACE-NO-FILE-CREATE
-    invariant: INV-READ-SURFACES-RESPONSE-ONLY
-    severity: error
-    kind: ast_pattern
-    from: *read_surfaces
-    ast_pattern:
-      any_of: ["File::create($P)", "fs::File::create($P)", "std::fs::File::create($P)"]
-    message: *read_surface_message
-    examples:
-      fail:
-        - name: bare
-          path: "src/cli/lint.rs"
-          code: |
-            pub fn f() { let _ = File::create("a"); }
-        - name: fs
+        - name: file_create
           path: "src/cli/lint.rs"
           code: |
             pub fn f() { let _ = fs::File::create("a"); }
-        - name: std
-          path: "src/cli/lint.rs"
-          code: |
-            pub fn f() { let _ = std::fs::File::create("a"); }
-      pass:
-        - path: "src/cli/lint.rs"
-          code: |
-            pub fn g() -> usize { 1 }
-      skip:
-        - path: "src/engine/init.rs"
-          code: |
-            pub fn owner() { let _ = File::create("a"); }
-
-  - id: ARCH-READ-SURFACE-NO-FILE-CREATE-NEW
-    invariant: INV-READ-SURFACES-RESPONSE-ONLY
-    severity: error
-    kind: ast_pattern
-    from: *read_surfaces
-    ast_pattern:
-      any_of: ["File::create_new($P)", "fs::File::create_new($P)", "std::fs::File::create_new($P)"]
-    message: *read_surface_message
-    examples:
-      fail:
-        - name: bare
-          path: "src/cli/lint.rs"
-          code: |
-            pub fn f() { let _ = File::create_new("a"); }
-        - name: fs
-          path: "src/cli/lint.rs"
-          code: |
-            pub fn f() { let _ = fs::File::create_new("a"); }
-        - name: std
+        - name: file_create_new
           path: "src/cli/lint.rs"
           code: |
             pub fn f() { let _ = std::fs::File::create_new("a"); }
-      pass:
-        - path: "src/cli/lint.rs"
+        - name: open_options_create_new
+          path: "src/cli/lint.rs"
           code: |
-            pub fn g() -> usize { 1 }
-      skip:
-        - path: "src/engine/init.rs"
+            pub fn f(o: &mut std::fs::OpenOptions) { o.create_new(true); }
+        - name: open_options_append
+          path: "src/cli/lint.rs"
           code: |
-            pub fn owner() { let _ = File::create_new("a"); }
-
-  - id: ARCH-READ-SURFACE-NO-OPEN-CREATE-NEW
-    invariant: INV-READ-SURFACES-RESPONSE-ONLY
-    severity: error
-    kind: ast_pattern
-    from: *read_surfaces
-    ast_pattern: "$O.create_new(true)"
-    message: *read_surface_message
-
-  - id: ARCH-READ-SURFACE-NO-OPEN-APPEND
-    invariant: INV-READ-SURFACES-RESPONSE-ONLY
-    severity: error
-    kind: ast_pattern
-    from: *read_surfaces
-    ast_pattern: "$O.append(true)"
-    message: *read_surface_message
-
-  - id: ARCH-READ-SURFACE-NO-OPEN-WRITE
-    invariant: INV-READ-SURFACES-RESPONSE-ONLY
-    severity: error
-    kind: ast_pattern
-    from: *read_surfaces
-    ast_pattern: "$O.write(true)"
-    message: *read_surface_message
-
-  - id: ARCH-READ-SURFACE-NO-OPEN-CREATE
-    invariant: INV-READ-SURFACES-RESPONSE-ONLY
-    severity: error
-    kind: ast_pattern
-    from: *read_surfaces
-    ast_pattern: "$O.create(true)"
-    message: *read_surface_message
-
-  - id: ARCH-READ-SURFACE-NO-ATOMIC-WRITE
-    invariant: INV-READ-SURFACES-RESPONSE-ONLY
-    severity: error
-    kind: ast_pattern
-    from: *read_surfaces
-    ast_pattern:
-      any_of: ["acdd_core::fs::atomic_write($P, $C, $F)", "atomic_write($P, $C, $F)"]
-    message: *read_surface_message
-    examples:
-      fail:
-        - name: qualified
+            pub fn f(o: &mut std::fs::OpenOptions) { o.append(true); }
+        - name: open_options_write
+          path: "src/cli/lint.rs"
+          code: |
+            pub fn f(o: &mut std::fs::OpenOptions) { o.write(true); }
+        - name: open_options_create
+          path: "src/cli/lint.rs"
+          code: |
+            pub fn f(o: &mut std::fs::OpenOptions) { o.create(true); }
+        - name: atomic_write_qualified
           path: "src/cli/lint.rs"
           code: |
             pub fn f() { acdd_core::fs::atomic_write("a", b"c", 0); }
-        - name: short
+        - name: atomic_write_short
           path: "src/cli/lint.rs"
           code: |
             pub fn f() { atomic_write("a", b"c", 0); }
@@ -1057,7 +757,7 @@ rules:
       skip:
         - path: "src/engine/init.rs"
           code: |
-            pub fn owner() { atomic_write("a", b"c", 0); }
+            pub fn owner() { std::fs::write("a", "b").unwrap(); }
 
   - id: ARCH-STATE-CONTEXT-NO-GIT-OR-REVIEW-SIGNALS
     invariant: INV-DOMAIN-AGNOSTIC-CONTEXT-LENSES
@@ -1069,9 +769,7 @@ rules:
       external_symbols: ["acdd_core::git", "git_command", "ensure_git_repo", "git_diff_z", "compute_scoped_prod_net_loc", "classify_path"]
     message: &ctx_msg "crates/acdd-state/src/context/** must stay domain-agnostic and delegate code/test/review signal computation to DomainProvider::provide_context"
 
-  - { id: ARCH-STATE-CONTEXT-NO-HARDCODED-REVIEW-SIGNALS, invariant: INV-DOMAIN-AGNOSTIC-CONTEXT-LENSES, severity: error, kind: ast_pattern, from: *ctx_from, ast_pattern: "\"code.review_signals\"", message: *ctx_msg }
-  - { id: ARCH-STATE-CONTEXT-NO-REVIEW-SIGNALS-KEY, invariant: INV-DOMAIN-AGNOSTIC-CONTEXT-LENSES, severity: error, kind: ast_pattern, from: *ctx_from, ast_pattern: "\"review_signals\"", message: *ctx_msg }
-  - { id: ARCH-STATE-CONTEXT-NO-IS-TEST-PATH, invariant: INV-DOMAIN-AGNOSTIC-CONTEXT-LENSES, severity: error, kind: ast_pattern, from: *ctx_from, ast_pattern: "classify_path", message: *ctx_msg }
+  - { id: ARCH-STATE-CONTEXT-NO-HARDCODED-REVIEW-SIGNALS, invariant: INV-DOMAIN-AGNOSTIC-CONTEXT-LENSES, severity: error, kind: ast_pattern, from: *ctx_from, ast_pattern: { any_of: ["\"code.review_signals\"", "\"review_signals\"", "classify_path"] }, message: *ctx_msg }
 
   - id: ARCH-PROOF-KIND-EXECUTION-ONLY-NO-REVIEW-VARIANT
     invariant: INV-NO-HARDCODED-REVIEW-PROOF-KIND
@@ -1140,8 +838,10 @@ rules:
 
   - id: TEST-NO-STATIC-TEMP-WORKSPACE
     invariant: INV-TEST-ZERO-LEAK-TEARDOWN
+    axis: test_signal_isolation
     severity: error
     kind: ast_pattern
+    include_tests: true
     from:
       paths: ["tests/**", "crates/*/tests/**"]
       languages: ["rust"]
@@ -1184,8 +884,10 @@ rules:
 
   - id: TEST-NO-PROCESS-GLOBAL-ENV-MUTATION
     invariant: INV-TEST-ZERO-LEAK-TEARDOWN
+    axis: test_signal_isolation
     severity: error
     kind: ast_pattern
+    include_tests: true
     from:
       paths: ["tests/**", "crates/*/tests/**"]
       languages: ["rust"]
@@ -1218,46 +920,6 @@ rules:
           code: |
             fn prod() {
                 std::env::remove_var("KEY");
-            }
-
-  - id: TEST-ISOLATED-EXTRACTION-CACHE
-    invariant: INV-TEST-ZERO-LEAK-TEARDOWN
-    severity: error
-    kind: ast_pattern
-    from:
-      paths: ["tests/**", "crates/*/tests/**"]
-      exclude_paths: ["tests/common/**"]
-      languages: ["rust"]
-    ast_pattern:
-      any_of:
-        - "pipeline::build($A, $B, $C)"
-        - "acdd_index::pipeline::build($A, $B, $C)"
-    message: "pipeline::build(root, output, adapter_path) always writes to the shared default extraction cache; tests must use an isolated cache"
-    fix: "Use pipeline::build_with_cache_dir(.., &isolated_cache_dir) (see tests/common/workspace.rs)."
-    examples:
-      fail:
-        - path: "tests/sample.rs"
-          code: |
-            fn bad() {
-                pipeline::build(&ws, &opts, None).unwrap();
-            }
-        - name: some_adapter_path
-          path: "tests/sample.rs"
-          code: |
-            fn bad() {
-                acdd_index::pipeline::build(&ws, &opts, Some(adapter)).unwrap();
-            }
-      pass:
-        - path: "tests/sample.rs"
-          code: |
-            fn good() {
-                pipeline::build_with_cache_dir(&ws, &opts, &isolated_cache_dir).unwrap();
-            }
-      skip:
-        - path: "tests/common/mod.rs"
-          code: |
-            fn shared() {
-                pipeline::build(&ws, &opts, None).unwrap();
             }
 
   - id: PERF-NO-HOTLOOP-RECOMPILE

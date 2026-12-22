@@ -171,7 +171,7 @@ fn htmx_requests_remain_complete_after_delta_and_cold_build() {
     workspace.write("page.html", "<button hx-get='/before'>Before</button>");
     let cache_dir = workspace.path(".acdd/extraction-cache");
     crate::languages::support::with_build_permit(|| {
-        writer::build_with_cache_dir(workspace.root(), &workspace.db(), None, &cache_dir).unwrap();
+        writer::build(workspace.root(), &workspace.db(), None).unwrap();
     });
     let mut updated = String::new();
     for index in 0..70 {
@@ -195,7 +195,7 @@ fn htmx_requests_remain_complete_after_delta_and_cold_build() {
     let delta = reader::open(&workspace.db(), workspace.root()).unwrap();
     let cold = workspace.root().join("cold.sqlite");
     crate::languages::support::with_build_permit(|| {
-        writer::build_with_cache_dir(workspace.root(), &cold, None, &cache_dir).unwrap();
+        writer::build(workspace.root(), &cold, None).unwrap();
     });
     let rebuilt = reader::open(&cold, workspace.root()).unwrap();
     let rows = |conn: &rusqlite::Connection| {

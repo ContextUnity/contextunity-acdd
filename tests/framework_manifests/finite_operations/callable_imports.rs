@@ -616,12 +616,7 @@ impl CallableImports {
             );
             assert!(
                 crate::languages::support::with_build_permit(|| {
-                    acdd_index::pipeline::build_with_cache_dir(
-                        self.workspace.root(),
-                        &self.workspace.db(),
-                        None,
-                        &self.workspace.path(".acdd/extraction-cache"),
-                    )
+                    acdd_index::pipeline::build(self.workspace.root(), &self.workspace.db(), None)
                 })
                 .is_err(),
                 "renamed={}: strict descriptor boundary",

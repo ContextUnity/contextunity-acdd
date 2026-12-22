@@ -95,6 +95,15 @@ pub(in crate::db::lint) fn check_external_rule_violation(
     ext: &ExternalOccurrence,
 ) -> Option<(String, String)> {
     let to_sel = spec.to.as_ref()?;
+    if allow_only {
+        if let Some(prefix) =
+            (spec.forbid_external_symbols.iter()).find(|pre| ext.matches_prefix(pre))
+        {
+            let display = ext.display_symbol().to_owned();
+            let msg = format!("forbidden external dependency '{display}' matching '{prefix}'");
+            return Some((msg, display));
+        }
+    }
     if to_sel.external_symbols.is_empty() {
         return None;
     }

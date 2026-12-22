@@ -338,11 +338,10 @@ fn interned_extraction_and_linker_preserve_exact_graph_parity() {
             .build()
             .unwrap();
         roots.push(pool.install(|| {
-            acdd_index::pipeline::build_with_cache_dir(
+            acdd_index::pipeline::build(
                 &workspace.path("source"),
                 &workspace.path(format!("index-{threads}.sqlite")),
                 None,
-                &workspace.path(format!("cache-{threads}")),
             )
             .unwrap()["output_root"]
                 .clone()

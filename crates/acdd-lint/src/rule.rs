@@ -3,7 +3,9 @@
 use crate::ast_pattern::AstPatternSpec;
 use crate::closed_enums::LintSeverity;
 use crate::rule_examples::RuleExamples;
-use crate::selector::{validate_scope_globs, validate_zone_refs, ZoneSelector};
+use crate::selector::{
+    validate_non_empty_strings, validate_scope_globs, validate_zone_refs, ZoneSelector,
+};
 use crate::settings::{CommonSettings, RuleDecl};
 use acdd_core::contracts::facts::{EdgeConfidence, EdgeKind};
 use acdd_core::errors::{AcddError, ErrorCode};
@@ -64,6 +66,10 @@ pub struct ArchRuleSpec {
     /// Require nominal-type consistency across same-named parameters in matching callables (`type_contract`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub consistent_param_types: bool,
+    /// External symbol prefixes that remain forbidden for `from` even though `allow_only_dependencies`
+    /// admits the `to` zones (`allow_only_dependencies` only).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forbid_external_symbols: Vec<String>,
     #[serde(default)]
     pub include_tests: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -150,6 +156,18 @@ impl ArchRuleSpec {
     }
 
     fn validate_kind_fields(&self, rule_ctx: &str) -> Result<(), AcddError> {
+        if !self.forbid_external_symbols.is_empty() {
+            if self.kind != ArchRuleKind::AllowOnlyDependencies {
+                return Err(AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!("{rule_ctx}.forbid_external_symbols is only valid on allow_only_dependencies"),
+                ));
+            }
+            validate_non_empty_strings(
+                &self.forbid_external_symbols,
+                &format!("{rule_ctx}.forbid_external_symbols"),
+            )?;
+        }
         match self.kind {
             ArchRuleKind::ForbidDependency
             | ArchRuleKind::AllowOnlyDependencies

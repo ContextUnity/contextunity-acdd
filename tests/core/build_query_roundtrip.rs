@@ -28,8 +28,7 @@ See `ServiceClient`.
 
     let db_path = ws.root().join("code_map.sqlite");
     let build_wall_start = std::time::Instant::now();
-    let report = writer::build_with_cache_dir(ws.root(), &db_path, None, &ws.path(".acdd/cache"))
-        .expect("cold build failed");
+    let report = writer::build(ws.root(), &db_path, None).expect("cold build failed");
     let build_wall_ms = build_wall_start.elapsed().as_secs_f64() * 1000.0;
     assert!(report["nodes"].as_i64().unwrap_or(0) > 0);
     assert!(report["files"].as_i64().unwrap_or(0) >= 2);
@@ -174,9 +173,7 @@ See `ServiceClient`.
         .set_modified(modified)
         .unwrap();
     let refreshed_path = ws.path(".acdd/refreshed.sqlite");
-    let refreshed =
-        writer::build_with_cache_dir(ws.root(), &refreshed_path, None, &ws.path(".acdd/cache"))
-            .unwrap();
+    let refreshed = writer::build(ws.root(), &refreshed_path, None).unwrap();
     assert_eq!(
         refreshed["pipeline"].get("extraction_cache_hits"),
         None,
@@ -236,8 +233,7 @@ See `ServiceClient`.
     )
     .unwrap();
     let cold_path = ws.path(".acdd/delta-comparison.sqlite");
-    let cold =
-        writer::build_with_cache_dir(ws.root(), &cold_path, None, &ws.path(".acdd/cache")).unwrap();
+    let cold = writer::build(ws.root(), &cold_path, None).unwrap();
     assert_eq!(delta["output_root"], cold["output_root"]);
     let corrupt_path = ws.path(".acdd/corrupt.sqlite");
     std::fs::copy(&cold_path, &corrupt_path).unwrap();

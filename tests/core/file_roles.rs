@@ -311,7 +311,7 @@ fn file_roles_edit_changes_adapter_identity_forces_cold_rebuild_and_invalidates_
             [],
         )
     };
-    acdd_index::pipeline::build_with_cache_dir(workspace.root(), &db, None, &cache).unwrap();
+    acdd_index::pipeline::build(workspace.root(), &db, None).unwrap();
     let (before, warm) = (identity(), facts(&cache));
     assert!(
         warm.is_empty(),

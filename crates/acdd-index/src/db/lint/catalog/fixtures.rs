@@ -60,6 +60,7 @@ pub(in crate::db::lint) fn builtin_rule(
         confidences: Vec::new(),
         in_loop: None,
         consistent_param_types: false,
+        forbid_external_symbols: Vec::new(),
         include_tests: false,
         ast_pattern: None,
         message: Some(rule.decl.description.to_owned()),

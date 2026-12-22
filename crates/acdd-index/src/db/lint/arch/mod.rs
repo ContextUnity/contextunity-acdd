@@ -58,11 +58,8 @@ pub(super) fn evaluate_arch_rules(
     });
     let needs_in_loop = rules.iter().any(|r| r.spec.in_loop.is_some());
     let needs_external = rules.iter().any(|r| {
-        let to_ext = r
-            .spec
-            .to
-            .as_ref()
-            .is_some_and(|s| !s.external_symbols.is_empty());
+        let to_ext = !r.spec.forbid_external_symbols.is_empty()
+            || (r.spec.to.as_ref()).is_some_and(|s| !s.external_symbols.is_empty());
         to_ext
             && matches!(
                 r.spec.kind,

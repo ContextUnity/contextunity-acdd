@@ -138,15 +138,7 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
                 })
                 .unwrap_or_else(|| ctx.db.to_path_buf());
             writer::validate_code_map_target(ctx.root, &output_db)?;
-            match ctx.cache_dir {
-                Some(cache_dir) => acdd_index::pipeline::build_with_cache_dir(
-                    ctx.root,
-                    &output_db,
-                    adapter_path.as_deref(),
-                    cache_dir,
-                )?,
-                None => writer::build(ctx.root, &output_db, adapter_path.as_deref())?,
-            }
+            writer::build(ctx.root, &output_db, adapter_path.as_deref())?
         }
         Command::Scan {
             workspace_root: _,

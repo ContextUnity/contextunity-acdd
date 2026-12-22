@@ -637,13 +637,8 @@ fn retrospective_ignore_and_diff_aware_memory_ranking_matrix() {
 
     // (d) & (e) Hunk-exact `symbols:` ranking + `doc_section` code-map edge boosting.
     let code_db = root.join(".acdd/code-map.sqlite");
-    acdd_index::pipeline::build_with_cache_dir(
-        root,
-        &code_db,
-        Some(&root.join("acdd.yaml")),
-        &root.join(".acdd/extraction-cache"),
-    )
-    .expect("pipeline::build should index src and docs/memories");
+    acdd_index::pipeline::build(root, &code_db, Some(&root.join("acdd.yaml")))
+        .expect("pipeline::build should index src and docs/memories");
     {
         // Markdown extraction does not emit `doc_section -> fn` symbol edges from `### rule:` headings;
         // seed the `documents` edge directly to prove `diff_symbol_sections` boosts un-`symbols:` rules.

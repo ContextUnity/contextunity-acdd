@@ -95,10 +95,6 @@ impl HtmlWorkspaceHarness {
         self.workspace.db()
     }
 
-    pub(super) fn path(&self, path: impl AsRef<Path>) -> PathBuf {
-        self.workspace.path(path)
-    }
-
     pub(super) fn read(&self, path: impl AsRef<Path>) -> std::io::Result<String> {
         std::fs::read_to_string(self.workspace.path(path))
     }

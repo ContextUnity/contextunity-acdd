@@ -441,12 +441,7 @@ pub(super) fn rejected(
         fixture.install_manifest(&invalid);
         assert!(
             crate::languages::support::with_build_permit(|| {
-                acdd_index::pipeline::build_with_cache_dir(
-                    fixture.workspace.root(),
-                    &fixture.workspace.db(),
-                    None,
-                    &fixture.workspace.path(".acdd/extraction-cache"),
-                )
+                acdd_index::pipeline::build(fixture.workspace.root(), &fixture.workspace.db(), None)
             })
             .is_err(),
             "{phase}: unknown field or invalid boundary must fail closed"

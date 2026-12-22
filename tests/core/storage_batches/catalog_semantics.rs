@@ -100,12 +100,7 @@ fn lean_symbol_catalog_retains_no_full_facts_in_memory() -> anyhow::Result<()> {
     let actual = crate::common::link_catalog(&catalog);
 
     let database = workspace.root().join(".acdd/catalog.sqlite");
-    let report = pipeline::build_with_cache_dir(
-        workspace.root(),
-        &database,
-        None,
-        &workspace.path(".acdd/extraction-cache"),
-    )?;
+    let report = pipeline::build(workspace.root(), &database, None)?;
     let connection = Connection::open(database)?;
     let catalog_payload_tables: i64 = connection.query_row(
         "SELECT count(*) FROM sqlite_master WHERE name='catalog_payloads'",
@@ -143,12 +138,7 @@ fn lean_symbol_catalog_retains_no_full_facts_in_memory() -> anyhow::Result<()> {
     );
     routes.write("catalog/views.py", "def endpoint(): return 'handler'\n");
     let route_database = routes.root().join(".acdd/catalog.sqlite");
-    pipeline::build_with_cache_dir(
-        routes.root(),
-        &route_database,
-        None,
-        &routes.path(".acdd/extraction-cache"),
-    )?;
+    pipeline::build(routes.root(), &route_database, None)?;
     let route_connection = Connection::open(route_database)?;
     let route_handles: Vec<(String, String)> = route_connection
         .prepare(
@@ -301,12 +291,7 @@ fn node_semantic_meta_persists_roundtrip_and_matches_delta_equivalence() -> anyh
     workspace.write("src/util.py", "def helper() -> int:\n    return 42\n");
 
     let cold_db = workspace.root().join(".acdd/cold.sqlite");
-    pipeline::build_with_cache_dir(
-        workspace.root(),
-        &cold_db,
-        None,
-        &workspace.path(".acdd/extraction-cache"),
-    )?;
+    pipeline::build(workspace.root(), &cold_db, None)?;
     let cold_connection = Connection::open(&cold_db)?;
     let cold_details = node_details(&cold_connection, "execute")?;
     let local_node_bindings =
@@ -345,12 +330,7 @@ fn node_semantic_meta_persists_roundtrip_and_matches_delta_equivalence() -> anyh
     let delta_local = local_node_bindings(&cold_connection, "execute")?;
 
     let fresh_db = workspace.root().join(".acdd/fresh_cold.sqlite");
-    pipeline::build_with_cache_dir(
-        workspace.root(),
-        &fresh_db,
-        None,
-        &workspace.path(".acdd/extraction-cache"),
-    )?;
+    pipeline::build(workspace.root(), &fresh_db, None)?;
     let fresh_connection = Connection::open(&fresh_db)?;
     let fresh_details = node_details(&fresh_connection, "execute")?;
     let fresh_local = local_node_bindings(&fresh_connection, "execute")?;
@@ -427,12 +407,7 @@ fn storage_lock_and_confined_wal_seam_matrix() -> anyhow::Result<()> {
         "class Worker:\n    def work(self, x: int) -> int:\n        return x + 1\n",
     );
     let cold_db = ws.path(".acdd/cold.sqlite");
-    let cold_report = pipeline::build_with_cache_dir(
-        ws.root(),
-        &cold_db,
-        None,
-        &ws.path(".acdd/extraction-cache"),
-    )?;
+    let cold_report = pipeline::build(ws.root(), &cold_db, None)?;
     // Touch delta on the same file so writer runs `prepare_catalog_rows` (`storage_rows == None` path).
     let delta_db = ws.path(".acdd/delta.sqlite");
     std::fs::copy(&cold_db, &delta_db)?;

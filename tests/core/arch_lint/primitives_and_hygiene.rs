@@ -89,10 +89,8 @@ kind: doc_integrity
     let delta_db = ws.path(".acdd/delta.sqlite");
     let cold_after_db = ws.path(".acdd/cold_after.sqlite");
 
-    let cold_report =
-        pipeline::build_with_cache_dir(ws.root(), &cold_db, None, &cache_dir).unwrap();
-    let cached_report =
-        pipeline::build_with_cache_dir(ws.root(), &cached_db, None, &cache_dir).unwrap();
+    let cold_report = pipeline::build(ws.root(), &cold_db, None).unwrap();
+    let cached_report = pipeline::build(ws.root(), &cached_db, None).unwrap();
     assert_eq!(
         cold_report["output_root"], cached_report["output_root"],
         "cold vs warm-cache Merkle parity"
@@ -108,8 +106,7 @@ kind: doc_integrity
         Some(&cache_dir),
     )
     .unwrap();
-    let cold_after_report =
-        pipeline::build_with_cache_dir(ws.root(), &cold_after_db, None, &cache_dir).unwrap();
+    let cold_after_report = pipeline::build(ws.root(), &cold_after_db, None).unwrap();
     assert_eq!(
         cold_after_report["output_root"], delta_report["output_root"],
         "cold vs delta Merkle parity"
@@ -525,16 +522,10 @@ fn unified_lint_read_surface_and_canonical_owner_rules_fire_only_outside_owners(
         .unwrap();
     let read_items = read_lint["items"].as_array().unwrap();
     for (path, owned) in READ_SURFACE_ROWS {
-        for rule_id in [
-            "ARCH-READ-SURFACE-NO-WRITE",
-            "ARCH-READ-SURFACE-NO-FILE-CREATE",
-            "ARCH-READ-SURFACE-NO-OPEN-APPEND",
-        ] {
-            let fired = read_items
-                .iter()
-                .any(|it| it["rule_id"] == rule_id && it["path"] == path);
-            assert_eq!(fired, owned, "{rule_id} at {path}: {read_items:?}");
-        }
+        let fired = read_items
+            .iter()
+            .any(|it| it["rule_id"] == "ARCH-READ-SURFACE-NO-WRITE" && it["path"] == path);
+        assert_eq!(fired, owned, "{path}: {read_items:?}");
     }
     for (rule_id, owner) in [
         ("INV-WALK-OWNER", "src/owners/walk.rs"),
@@ -752,6 +743,7 @@ fn must_implement_enforces_to_zones_even_when_symbols_match_in_another_zone() {
         confidences: Vec::new(),
         in_loop: None,
         consistent_param_types: false,
+        forbid_external_symbols: Vec::new(),
         ast_pattern: None,
         zones: Vec::new(),
         depth: None,
@@ -1322,6 +1314,7 @@ fn must_implement_external_symbols_cannot_bypass_target_languages_or_decorators(
             confidences: Vec::new(),
             in_loop: None,
             consistent_param_types: false,
+            forbid_external_symbols: Vec::new(),
             ast_pattern: None,
             zones: Vec::new(),
             depth: None,

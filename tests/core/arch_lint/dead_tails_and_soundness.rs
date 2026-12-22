@@ -498,6 +498,12 @@ rules:
     kind: allow_only_dependencies
     from: { zones: ["domain"] }
     to: { zones: ["api"], external_symbols: ["serde"] }
+  - id: ALLOW-ONLY-FORBID-SERDE
+    severity: error
+    kind: allow_only_dependencies
+    from: { zones: ["domain"] }
+    to: { zones: ["api", "domain"] }
+    forbid_external_symbols: ["serde"]
   - id: POSSIBLE-EDGE-FORBID
     severity: error
     kind: forbid_dependency
@@ -734,6 +740,24 @@ pub fn maybe_call(flag: bool) {
             v["rule_id"] == "ALLOW-ONLY-SERDE" && v["path"] == "src/domain/allowed.rs"
         }),
         "allow_only_dependencies must permit serde and ignore #[cfg(test)] rusqlite: {items:?}"
+    );
+    let forbid_hits = |path: &str| {
+        items
+            .iter()
+            .filter(|v| v["rule_id"] == "ALLOW-ONLY-FORBID-SERDE" && v["path"] == path)
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        forbid_hits("src/domain/allowed.rs")
+            .iter()
+            .any(|v| v["message"].as_str().is_some_and(|m| m
+                .contains("forbidden external dependency")
+                && m.contains("serde"))),
+        "forbid_external_symbols must flag serde even though internal edges are allowed: {items:?}"
+    );
+    assert!(
+        forbid_hits("src/domain/disallowed.rs").is_empty(),
+        "forbid_external_symbols without a whitelist must not flag unlisted tokio: {items:?}"
     );
 
     assert!(

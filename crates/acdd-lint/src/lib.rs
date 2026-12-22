@@ -103,6 +103,7 @@ rules:
     kind: allow_only_dependencies
     from: { paths: ["src/{cli,mcp}/**"] }
     to: { zones: ["core"] }
+    forbid_external_symbols: ["rusqlite"]
   - id: INV-GIT-OWNER
     kind: single_owner
     owner_paths: ["crates/acdd-core/src/git.rs"]
@@ -153,6 +154,7 @@ rules:
             ("ast_pattern_modifier_only", "rules:\n  - id: r1\n    kind: ast_pattern\n    from: { paths: [\"src/**\"] }\n    ast_pattern: { not: foo }\n"),
             ("ast_pattern_null_not", "rules:\n  - id: r1\n    kind: ast_pattern\n    from: { paths: [\"src/**\"] }\n    ast_pattern: { pattern: foo, not: null }\n"),
             ("forbid_cycles_zero_depth", "rules:\n  - id: r1\n    kind: forbid_cycles\n    depth: 0\n"),
+            ("forbid_external_symbols_on_forbid_dependency", "rules:\n  - id: r1\n    kind: forbid_dependency\n    from: { paths: [\"src/**\"] }\n    to: { zones: [\"core\"] }\n    forbid_external_symbols: [\"rusqlite\"]\n"),
         ];
         for &(label, yaml) in bad_configs {
             if let Ok(cfg) = serde_yaml::from_str::<ArchitectureConfig>(yaml) {

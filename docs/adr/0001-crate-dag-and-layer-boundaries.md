@@ -83,18 +83,7 @@ from:
   zones: [spec]
 to:
   zones: [core]
-include_tests: true
-```
-
-```acdd-rule
-id: INV-SPEC-CRATE-EXTERNALS
-invariant: INV-SPEC-CRATE-BOUNDARY
-severity: error
-kind: forbid_dependency
-from:
-  zones: [spec]
-to:
-  external_symbols: ["acdd_index", "acdd_state", "rusqlite", "tree_sitter", "zstd", "rayon", "hashbrown", "petgraph", "pulldown_cmark", "walkdir", "ignore", "clap", "rmcp", "tokio", "libc", "regex"]
+forbid_external_symbols: ["acdd_index", "acdd_state", "rusqlite", "tree_sitter", "zstd", "rayon", "hashbrown", "petgraph", "pulldown_cmark", "walkdir", "ignore", "clap", "rmcp", "tokio", "libc", "regex"]
 include_tests: true
 ```
 
@@ -107,17 +96,7 @@ from:
   zones: [state]
 to:
   zones: [core, spec]
-```
-
-```acdd-rule
-id: INV-STATE-NO-INDEX-EXTERNALS
-invariant: INV-STATE-NO-INDEX
-severity: error
-kind: forbid_dependency
-from:
-  zones: [state]
-to:
-  external_symbols: ["acdd_index", "acdd_lint", "tree_sitter", "tokio", "rmcp", "clap", "rayon", "zstd", "hashbrown", "petgraph"]
+forbid_external_symbols: ["acdd_index", "acdd_lint", "tree_sitter", "tokio", "rmcp", "clap", "rayon", "zstd", "hashbrown", "petgraph"]
 ```
 
 ```acdd-rule
