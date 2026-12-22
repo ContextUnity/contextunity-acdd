@@ -150,7 +150,7 @@ fn diagnostics_classify_recorded_evidence_and_count_affected_files() {
         "missing_indexed_import",
         "alias_target_missing",
         "external_import_call",
-        "ambiguous_candidates",
+        "unclassified",
     ] {
         assert!(causes.iter().any(|cause| cause["cause"] == expected));
     }
@@ -228,38 +228,51 @@ fn diagnostics_classify_recorded_evidence_and_count_affected_files() {
         "expected coverage_reasons in SQL schema hint, got: {hint_err}"
     );
 
-    // Pre-v18 index without coverage_reasons must trigger automatic cold rebuild on delta
-    // rather than failing inside delta with `no such table: coverage_reasons`.
-    conn.execute_batch(
-        "DROP TABLE coverage_reasons; UPDATE metadata SET value='17' WHERE key='schema_version';",
-    )
-    .unwrap();
+    // Older indexes (v17 without `coverage_reasons`, intact v18 lacking the new reason entries)
+    // must trigger an automatic cold rebuild on delta to the current schema and full dictionary.
     drop(conn);
-    workspace.write("pkg/a.py", "def a():\n    return 1\n");
-    let delta_report = acdd_index::pipeline::delta_with_selection(
-        workspace.root(),
-        &workspace.db(),
-        &[std::path::PathBuf::from("pkg/a.py")],
-        None,
-        Some(&workspace.path(".acdd/extraction-cache")),
-    )
-    .expect(
-        "pre-v18 index delta must cleanly rebuild instead of crashing on missing coverage_reasons",
-    );
-    assert_eq!(
-        delta_report["schema_version"].as_str(),
-        Some(acdd_core::config::ENGINE_SCHEMA_VERSION)
-    );
-    let rebuilt_conn = Connection::open(workspace.db()).unwrap();
-    let rebuilt_count: i64 = rebuilt_conn
-        .query_row("SELECT COUNT(*) FROM coverage_reasons", [], |row| {
-            row.get(0)
-        })
-        .unwrap();
-    assert_eq!(
-        rebuilt_count,
-        i64::try_from(UnresolvedReason::ALL.len()).unwrap()
-    );
+    for (version, mutation) in [
+        ("17", "DROP TABLE coverage_reasons;"),
+        (
+            "18",
+            "DELETE FROM coverage_reasons WHERE name IN('unresolved_receiver_type','dynamic_callback');",
+        ),
+    ] {
+        Connection::open(workspace.db())
+            .unwrap()
+            .execute_batch(&format!(
+                "{mutation} UPDATE metadata SET value='{version}' WHERE key='schema_version';"
+            ))
+            .unwrap();
+        workspace.write("pkg/a.py", &format!("def a():\n    return {version}\n"));
+        let delta_report = acdd_index::pipeline::delta_with_selection(
+            workspace.root(),
+            &workspace.db(),
+            &[std::path::PathBuf::from("pkg/a.py")],
+            None,
+            Some(&workspace.path(".acdd/extraction-cache")),
+        )
+        .unwrap_or_else(|error| panic!("v{version} index delta must cleanly rebuild: {error:#}"));
+        assert_eq!(
+            delta_report["schema_version"].as_str(),
+            Some(acdd_core::config::ENGINE_SCHEMA_VERSION)
+        );
+        let rebuilt_names: Vec<String> = Connection::open(workspace.db())
+            .unwrap()
+            .prepare("SELECT name FROM coverage_reasons ORDER BY reason_id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(
+            rebuilt_names,
+            UnresolvedReason::ALL
+                .iter()
+                .map(|reason| reason.as_str())
+                .collect::<Vec<_>>()
+        );
+    }
 
     // Empty workspace with zero unresolved references still populates all UnresolvedReason::ALL rows.
     let empty_ws = Workspace::new();

@@ -7,16 +7,21 @@ depends_on: []
 guidance:
   hitl: pro
 owners:
+  - crates/acdd-core/src/config/
   - crates/acdd-core/src/contracts/
   - crates/acdd-index/src/ast/
   - crates/acdd-index/src/db/analyze/
   - crates/acdd-index/src/db/reader/
+  - crates/acdd-index/src/languages/import_context.rs
   - crates/acdd-index/src/languages/programming/rust/
   - crates/acdd-index/src/linker/
   - src/format/discovery/
+  - tests/commitment_integrity/
   - tests/core/
   - tests/languages/
   - tests/linker/
+  - tests/mcp/
+  - tests/query_context/
   - tests/receivers/
   - docs/architecture/
   - docs/reference/
@@ -57,7 +62,8 @@ tags:
   - default
 scope:
   - crates/acdd-index/src/languages/programming/rust/macros/
-  - crates/acdd-index/src/linker/
+  - crates/acdd-index/src/linker/rust/macro_lookup.rs
+  - crates/acdd-index/src/linker/rust/resolution.rs
   - tests/languages/
 invariants:
   - 'INV-SINGLE-OWNER: Extend the existing declarative macro projector in `languages/programming/rust/macros/` instead of adding a parallel macro synthesizer.'
@@ -81,10 +87,15 @@ depends_on: []
 tags:
   - default
 scope:
-  - crates/acdd-index/src/linker/
-  - crates/acdd-index/src/languages/programming/rust/
-  - tests/linker/
-  - tests/receivers/
+  - crates/acdd-index/src/linker/rust/forwarding/
+  - crates/acdd-index/src/linker/rust/linker_impl/
+  - crates/acdd-index/src/linker/rust/profile_linker/
+  - crates/acdd-index/src/linker/rust/trait_object_calls.rs
+  - crates/acdd-index/src/linker/rust/value_flow/
+  - crates/acdd-index/src/languages/import_context.rs
+  - crates/acdd-index/src/languages/programming/rust/items.rs
+  - tests/linker/method_semantics/
+  - tests/receivers/rust/
   - docs/architecture/indexing.md
 invariants:
   - 'INV-RUST-INTEGRATION-CRATE-ROOT: Every integration test binary, `#[path]` module, and `#[cfg(test)]` submodule resolves relative to its owning crate/module root without polluting `src/lib.rs`.'
@@ -113,6 +124,7 @@ scope:
   - crates/acdd-index/src/db/reader/diagnostics.rs
   - crates/acdd-index/src/db/reader/search.rs
   - src/format/discovery/overview.rs
+  - tests/commitment_integrity/disk_index.rs
   - tests/core/
   - docs/reference/acdd.md
 invariants:

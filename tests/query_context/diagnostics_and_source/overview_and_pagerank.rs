@@ -9,6 +9,34 @@ use acdd_index::models::stable_hash64;
 use std::collections::HashSet;
 use std::time::Duration;
 
+/// Asserts per-workspace overview reason buckets equal an independent SQL grouping over the
+/// `coverage_reasons` dictionary, with a nonzero linked-workspace partition.
+fn assert_reason_buckets_match_sql(conn: &Connection, scopes: &[serde_json::Value]) {
+    let sql_counts: std::collections::BTreeMap<(String, String, String), u64> = conn
+        .prepare("SELECT CASE WHEN p.path LIKE '[library]/%' THEN 'library' ELSE 'primary' END,r.name,c.status,count(*) FROM resolution_coverage c JOIN path_dictionary p ON p.path_id=c.path_id JOIN coverage_reasons r ON r.reason_id=c.reason_id WHERE c.reason_id<>0 OR c.status<>'resolved' GROUP BY 1,2,3")
+        .unwrap()
+        .query_map([], |row| Ok(((row.get(0)?, row.get(1)?, row.get(2)?), row.get(3)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let mut overview_counts = std::collections::BTreeMap::new();
+    for scope in scopes {
+        for (reason, statuses) in scope["diagnostic_reasons"]["counts"].as_object().unwrap() {
+            for (status, count) in statuses.as_object().unwrap() {
+                if count.as_u64().unwrap() > 0 {
+                    let name = scope["name"].as_str().unwrap().to_owned();
+                    overview_counts.insert(
+                        (name, reason.clone(), status.clone()),
+                        count.as_u64().unwrap(),
+                    );
+                }
+            }
+        }
+    }
+    assert!(overview_counts.keys().any(|(scope, ..)| scope == "library"));
+    assert_eq!(overview_counts, sql_counts);
+}
+
 #[test]
 fn overview_reports_language_breakdown_and_compiled_profiles() {
     let workspace = Workspace::new();
@@ -112,14 +140,14 @@ fn overview_reports_language_breakdown_and_compiled_profiles() {
                 "unresolved",
                 "callback",
                 "callback",
-                UnresolvedReason::ShadowedBinding,
+                UnresolvedReason::DynamicCallback,
             ),
             (
                 4,
                 "unresolved",
                 "receiver.call",
                 "receiver",
-                UnresolvedReason::ShadowedBinding,
+                UnresolvedReason::UnresolvedReceiverType,
             ),
             (
                 3,
@@ -191,12 +219,17 @@ fn overview_reports_language_breakdown_and_compiled_profiles() {
                 [],
             )
             .unwrap();
-        recorded
-            .execute(
-                "INSERT INTO resolution_coverage(path_id,line,expression_id,status,evidence_id,reason_id) VALUES((SELECT path_id FROM path_dictionary WHERE path='[library]/linked_scope.py'),1,(SELECT expression_id FROM coverage_expressions WHERE expression='linked target'),'resolved',(SELECT evidence_id FROM coverage_evidence WHERE evidence='exact indexed linked target'),0)",
-                [],
-            )
-            .unwrap();
+        for (line, status, reason) in [
+            (1, "resolved", UnresolvedReason::Unclassified),
+            (2, "unresolved", UnresolvedReason::FrameworkMagic),
+        ] {
+            recorded
+                .execute(
+                    "INSERT INTO resolution_coverage(path_id,line,expression_id,status,evidence_id,reason_id) VALUES((SELECT path_id FROM path_dictionary WHERE path='[library]/linked_scope.py'),?1,(SELECT expression_id FROM coverage_expressions WHERE expression='linked target'),?2,(SELECT evidence_id FROM coverage_evidence WHERE evidence='exact indexed linked target'),?3)",
+                    rusqlite::params![line, status, reason.id()],
+                )
+                .unwrap();
+        }
         // Keep the persisted language summary consistent with the recorded population.
         recorded.execute("INSERT INTO coverage_owner_language(path_id,line,expression_id,status,evidence_id,language) SELECT path_id,line,expression_id,status,evidence_id,'python' FROM resolution_coverage", []).unwrap();
         recorded.execute("INSERT INTO coverage_language_counts(path_id,language,status,records) SELECT path_id,'python',status,count(*) FROM resolution_coverage GROUP BY path_id,status", []).unwrap();
@@ -207,8 +240,8 @@ fn overview_reports_language_breakdown_and_compiled_profiles() {
             ("dynamic_callback", 6),
             ("unresolved_receiver_type", 4),
             ("framework_magic", 3),
-            ("external_unindexed", 2),
-            ("ambiguous_candidates", 5),
+            ("external_import_call", 2),
+            ("unclassified", unknown + 5),
         ] {
             assert_eq!(
                 diagnostic_rows
@@ -219,13 +252,10 @@ fn overview_reports_language_breakdown_and_compiled_profiles() {
                 "fixture must use the canonical exact-file reason classifier: {reason}"
             );
         }
-        assert_eq!(
-            diagnostic_rows
-                .iter()
-                .filter(|row| row["reason"].is_null())
-                .count(),
-            unknown
-        );
+        // SQL `cause` and the row reason name the same canonical `UnresolvedReason`.
+        for row in diagnostic_rows {
+            assert_eq!(row["cause"], row["reason"]);
+        }
         let full_page = reader::overview_with_options(
             &recorded,
             &reader::OverviewOptions {
@@ -250,8 +280,16 @@ fn overview_reports_language_breakdown_and_compiled_profiles() {
                 },
             )
             .unwrap();
-            assert_eq!(overview["counts"]["unresolved"], 20 + unknown);
-            assert_eq!(overview["counts"]["external_imports"], external);
+            let counts = &overview["counts"];
+            assert_eq!(counts["unresolved"], 21 + unknown);
+            assert_eq!(counts["external_imports"], external);
+            assert_eq!(counts["primary"]["unresolved"], 20 + unknown);
+            assert_eq!(counts["linked"]["unresolved"], 1);
+            assert_eq!(counts["linked"]["files"], 1);
+            assert_eq!(
+                counts["primary"]["files"].as_u64().unwrap() + 1,
+                counts["files"].as_u64().unwrap()
+            );
             let json = format::render_for_operation(
                 &overview,
                 OutputFormat::Json,
@@ -272,28 +310,28 @@ fn overview_reports_language_breakdown_and_compiled_profiles() {
                 "dynamic_callback): 6".to_owned(),
                 "unresolved_receiver_type): 4".to_owned(),
                 "framework_magic): 3".to_owned(),
-                "external_unindexed, status=unresolved): 2".to_owned(),
-                "ambiguous_candidates): 5".to_owned(),
-                "Reason (ambiguous_candidates, status=ambiguous): 5".to_owned(),
+                "Reason (external_import_call, status=unresolved): 2".to_owned(),
+                format!("Unclassified (unclassified): {}", 5 + unknown),
+                "Reason (unclassified, status=ambiguous): 5".to_owned(),
                 format!("External references: {external} (excluded from health)"),
                 "external crate count: unavailable".to_owned(),
+                "- Primary: files: ".to_owned(),
+                "- Linked workspaces: files: 1 |".to_owned(),
             ];
             if external > 0 {
                 expected_rows.push(format!(
-                    "reason=external_unindexed, status=external): {external}"
+                    "reason=external_import_call, status=external): {external}"
+                ));
+            }
+            if unknown > 0 {
+                expected_rows.push(format!(
+                    "Reason (unclassified, status=unresolved): {unknown}"
                 ));
             }
             for expected in expected_rows {
                 if !markdown.contains(&expected) {
                     missing.push(format!("unknown={unknown}, external={external}, limit={limit}: missing {expected:?}"));
                 }
-            }
-            if unknown > 0
-                && !(markdown.to_ascii_lowercase().contains("unknown") && markdown.contains('1'))
-            {
-                missing.push(
-                    "unclassified recorded evidence must remain visible as unknown".to_owned(),
-                );
             }
         }
         let scopes = full_page["coverage_by_workspace"]["items"]
@@ -316,7 +354,8 @@ fn overview_reports_language_breakdown_and_compiled_profiles() {
             health
         );
         assert_eq!(linked_scope["resolution_health"]["resolved"], 1);
-        assert_eq!(linked_scope["resolution_health"]["denominator"], 1);
+        assert_eq!(linked_scope["resolution_health"]["denominator"], 2);
+        assert_reason_buckets_match_sql(&recorded, scopes);
         let mut second_scope_page = options(1);
         second_scope_page.offset = 1;
         second_scope_page.generation = full_page["generation"].as_str().map(str::to_owned);

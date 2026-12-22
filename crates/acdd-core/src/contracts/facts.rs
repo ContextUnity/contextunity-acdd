@@ -394,6 +394,8 @@ closed_wire_enum! {
         AliasTargetMissing => "alias_target_missing",
         TypeOnlyImport => "type_only_import",
         RemoteEndpoint => "remote_endpoint",
+        UnresolvedReceiverType => "unresolved_receiver_type",
+        DynamicCallback => "dynamic_callback",
     }
 }
 
@@ -433,6 +435,8 @@ impl UnresolvedReason {
             Self::AliasTargetMissing => "Import alias target missing",
             Self::TypeOnlyImport => "Type-only import used at runtime",
             Self::RemoteEndpoint => "Remote HTTP endpoint",
+            Self::UnresolvedReceiverType => "Unresolved receiver type",
+            Self::DynamicCallback => "Dynamic callbacks",
         }
     }
 
