@@ -33,24 +33,22 @@ pub(crate) struct BatchNodeHit {
 }
 
 /// Read indexed SHA-256 digests for all requested `rel_paths` in a single `json_each` query.
-pub(crate) fn file_digests(conn: &Connection, rel_paths: &[&str]) -> HashMap<String, String> {
+pub(crate) fn file_digests(
+    conn: &Connection,
+    rel_paths: &[&str],
+) -> Result<HashMap<String, String>> {
     if rel_paths.is_empty() {
-        return HashMap::new();
+        return Ok(HashMap::new());
     }
     let mut unique: Vec<&str> = rel_paths.to_vec();
     unique.sort_unstable();
     unique.dedup();
-    let Ok(paths_json) = serde_json::to_string(&unique) else {
-        return HashMap::new();
-    };
-    let Ok(mut stmt) = conn.prepare_cached(
+    let paths_json = serde_json::to_string(&unique)?;
+    let mut stmt = conn.prepare_cached(
         "SELECT path, digest FROM files WHERE path IN (SELECT value FROM json_each(?1))",
-    ) else {
-        return HashMap::new();
-    };
-    stmt.query_map([&paths_json], |r| Ok((r.get(0)?, r.get(1)?)))
-        .map(|rows| rows.flatten().collect())
-        .unwrap_or_default()
+    )?;
+    let rows = stmt.query_map([&paths_json], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 /// Resolve `(path_filter, selector)` pairs via one `json_each` query, falling back only for
@@ -177,7 +175,7 @@ impl<'a> SnippetSourceBatch<'a> {
         hits: &[Result<BatchNodeHit, String>],
         node_rows: &HashMap<String, Value>,
         opts: &'a SnippetReadOptions<'a>,
-    ) -> Self {
+    ) -> Result<Self> {
         let (digests, prev_ends) = if opts.source.enabled {
             let mut unique_paths: Vec<&str> = hits
                 .iter()
@@ -192,20 +190,20 @@ impl<'a> SnippetSourceBatch<'a> {
             unique_starts.sort_unstable();
             unique_starts.dedup();
             (
-                file_digests(conn, &unique_paths),
-                preload_previous_end_lines(conn, &unique_starts),
+                file_digests(conn, &unique_paths)?,
+                preload_previous_end_lines(conn, &unique_starts)?,
             )
         } else {
             (HashMap::new(), HashMap::new())
         };
-        Self {
+        Ok(Self {
             digests,
             prev_ends,
             source_cache: VerifiedSourceCache::new(),
             text_cache: HashMap::new(),
             root,
             opts,
-        }
+        })
     }
 
     fn attach(&mut self, conn: &Connection, path: &str, value: &mut Value) -> Result<(), String> {
@@ -268,8 +266,14 @@ pub(crate) fn load_snippets_batch(
         .collect();
     unique_ids.sort_unstable();
     unique_ids.dedup();
-    let node_rows = match load_nodes_by_ids(conn, &unique_ids, opts.page.detail) {
-        Ok(rows) => rows,
+    let preloaded = (|| -> Result<_> {
+        let node_rows = load_nodes_by_ids(conn, &unique_ids, opts.page.detail)?;
+        let generation = paging::generation(conn, opts.page)?;
+        let source_batch = SnippetSourceBatch::preload(conn, root, &hits, &node_rows, opts)?;
+        Ok((node_rows, generation, source_batch))
+    })();
+    let (node_rows, generation, mut source_batch) = match preloaded {
+        Ok(parts) => parts,
         Err(e) => {
             let msg = e.to_string();
             return items
@@ -278,17 +282,6 @@ pub(crate) fn load_snippets_batch(
                 .collect();
         }
     };
-    let generation = match paging::generation(conn, opts.page) {
-        Ok(gen) => gen,
-        Err(e) => {
-            let msg = e.to_string();
-            return items
-                .iter()
-                .map(|(k, _, _)| (k.clone(), Err(msg.clone())))
-                .collect();
-        }
-    };
-    let mut source_batch = SnippetSourceBatch::preload(conn, root, &hits, &node_rows, opts);
     items
         .iter()
         .zip(hits)
@@ -326,9 +319,9 @@ pub(crate) fn load_snippets_batch(
 fn preload_previous_end_lines(
     conn: &Connection,
     targets: &[(&str, u64)],
-) -> HashMap<(String, u64), usize> {
+) -> Result<HashMap<(String, u64), usize>> {
     if targets.is_empty() {
-        return HashMap::new();
+        return Ok(HashMap::new());
     }
     let payload: Vec<Value> = targets
         .iter()
@@ -343,20 +336,15 @@ fn preload_previous_end_lines(
         NodeKind::Module.as_str(),
         NodeKind::Component.as_str(),
     );
-    let (Ok(payload_json), Ok(mut stmt)) = (
-        serde_json::to_string(&payload),
-        conn.prepare_cached(&sql_str),
-    ) else {
-        return HashMap::new();
-    };
-    stmt.query_map([&payload_json], |r| {
+    let payload_json = serde_json::to_string(&payload)?;
+    let mut stmt = conn.prepare_cached(&sql_str)?;
+    let rows = stmt.query_map([&payload_json], |r| {
         Ok((
             (r.get::<_, String>(0)?, r.get::<_, u64>(1)?),
             r.get::<_, usize>(2)?,
         ))
-    })
-    .map(|rows| rows.flatten().collect())
-    .unwrap_or_default()
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 fn load_nodes_by_ids(
@@ -386,14 +374,10 @@ fn expand_inbound_wave(
     depth: usize,
     visited: &mut HashSet<(i64, i64)>,
     found: &mut HashMap<i64, Vec<InboundTestHit>>,
-) -> Vec<(i64, i64)> {
-    let (Ok(payload_json), Ok(mut stmt)) = (
-        serde_json::to_string(frontier),
-        conn.prepare_cached(sql_str),
-    ) else {
-        return Vec::new();
-    };
-    let Ok(rows) = stmt.query_map([&payload_json], |r| {
+) -> Result<Vec<(i64, i64)>> {
+    let payload_json = serde_json::to_string(frontier)?;
+    let mut stmt = conn.prepare_cached(sql_str)?;
+    let rows = stmt.query_map([&payload_json], |r| {
         Ok((
             r.get::<_, i64>(0)?,
             r.get::<_, i64>(1)?,
@@ -405,11 +389,10 @@ fn expand_inbound_wave(
             r.get::<_, bool>(7)?,
             r.get::<_, Option<String>>(8)?,
         ))
-    }) else {
-        return Vec::new();
-    };
+    })?;
     let mut next_frontier = Vec::new();
-    for (root_hash, src_hash, id, name, qualname, path, line, is_test, role) in rows.flatten() {
+    for row in rows {
+        let (root_hash, src_hash, id, name, qualname, path, line, is_test, role) = row?;
         if !visited.insert((root_hash, src_hash)) {
             continue;
         }
@@ -425,7 +408,7 @@ fn expand_inbound_wave(
         }
         next_frontier.push((root_hash, src_hash));
     }
-    next_frontier
+    Ok(next_frontier)
 }
 
 /// Discover inbound covering test cases for all `selectors` in one wave-batched BFS (`O(depth)` SQL).
@@ -456,7 +439,16 @@ pub(crate) fn tests_inbound_batch(
         if frontier.is_empty() {
             break;
         }
-        frontier = expand_inbound_wave(conn, &sql_str, &frontier, depth, &mut visited, &mut found);
+        match expand_inbound_wave(conn, &sql_str, &frontier, depth, &mut visited, &mut found) {
+            Ok(next) => frontier = next,
+            Err(e) => {
+                let msg = e.to_string();
+                return selectors
+                    .iter()
+                    .map(|&sel| (sel.to_owned(), Err(msg.clone())))
+                    .collect();
+            }
+        }
     }
     selectors
         .iter()

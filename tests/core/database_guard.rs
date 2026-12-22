@@ -727,3 +727,81 @@ fn unreadable_existing_target_is_not_a_rebuildable_cache() {
         .contains("TASK_DATABASE_COLLISION"));
     assert_eq!(after, before);
 }
+
+#[test]
+fn explicit_database_workspace_identity_fails_closed_without_touching_the_file() {
+    let (home, foreign) = (Workspace::new(), Workspace::new());
+    home.write("src/a.rs", "fn a() {}\n");
+    foreign.write("src/b.rs", "fn b() {}\n");
+    let (home_db, foreign_db) = (home.path("index.sqlite"), foreign.path("index.sqlite"));
+    build_cached(&home, home.root(), &home_db).unwrap();
+    build_cached(&foreign, foreign.root(), &foreign_db).unwrap();
+    let before = std::fs::read(&foreign_db).unwrap();
+
+    let err = acdd_index::db::CodeMapReader::ensure_workspace_identity(&foreign_db, home.root())
+        .unwrap_err();
+    let code = acdd_core::errors::AcddError::from_anyhow(&anyhow::Error::new(err)).map(|e| e.code);
+    assert_eq!(code, Some(ErrorCode::DbWorkspaceRootMismatch));
+    assert_eq!(std::fs::read(&foreign_db).unwrap(), before);
+    for (db, root) in [
+        (&home_db, home.root()),
+        (&home.path("missing.sqlite"), home.root()),
+    ] {
+        acdd_index::db::CodeMapReader::ensure_workspace_identity(db, root).unwrap();
+    }
+}
+
+#[test]
+fn cli_read_surfaces_fail_closed_on_foreign_explicit_database() {
+    let (home, foreign) = (Workspace::new(), Workspace::new());
+    home.write("src/a.rs", "fn a() {}\n");
+    foreign.write("src/b.rs", "fn b() {}\n");
+    build_cached(&foreign, foreign.root(), &foreign.path("index.sqlite")).unwrap();
+    let foreign_db = foreign.path("index.sqlite");
+    let foreign_db = foreign_db.to_str().unwrap();
+    let before = std::fs::read(foreign_db).unwrap();
+    for args in [
+        &["query", "overview"][..],
+        &["read", "src/a.rs", "--mode", "delta"],
+        &[
+            "read",
+            "src/a.rs",
+            "--mode",
+            "lines",
+            "--start-line",
+            "1",
+            "--line-count",
+            "1",
+        ],
+        &["lint", "eval"],
+        &["lint", "--live-edit", "src/a.rs"],
+        &["guide", "lint"],
+        &["build"],
+        &["delta", "src/a.rs"],
+    ] {
+        let mut full = vec!["--db", foreign_db];
+        full.extend_from_slice(args);
+        let out = crate::common::cli::run_cli_subprocess(&home, &full);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("DB_WORKSPACE_ROOT_MISMATCH"),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(std::fs::read(foreign_db).unwrap(), before, "{args:?}");
+    }
+    // Relocated workspace: a default-path index recorded for another root keeps rebuild semantics.
+    std::fs::create_dir_all(home.path(".acdd")).unwrap();
+    std::fs::copy(foreign_db, home.db()).unwrap();
+    for args in [
+        &["query", "overview"][..],
+        &["read", "src/a.rs", "--mode", "lines"],
+    ] {
+        let out = crate::common::cli::run_cli_subprocess(&home, args);
+        assert!(
+            !String::from_utf8_lossy(&out.stderr).contains("DB_WORKSPACE_ROOT_MISMATCH"),
+            "default db {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}

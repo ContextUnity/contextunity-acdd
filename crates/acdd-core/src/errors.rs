@@ -33,6 +33,8 @@ pub enum ErrorCode {
     FeatureNotCompiled,
     /// A role-assigned gate requires a configured runner command during automated `acdd run`.
     WorkflowRunnerRequired,
+    /// An explicit `--db` index was built for a different workspace root and is never rebuilt or read.
+    DbWorkspaceRootMismatch,
 
     // --- Exit 3: State / Gate / Scope Violation ---
     /// The node already holds an active claim owned by another worker/session.
@@ -79,7 +81,7 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// Complete ordered list of all canonical error codes.
-    pub const ALL: [ErrorCode; 31] = [
+    pub const ALL: [ErrorCode; 32] = [
         Self::ConfigMigrationRequired,
         Self::WorkflowSchemaInvalid,
         Self::SpecSchemaInvalid,
@@ -92,6 +94,7 @@ impl ErrorCode {
         Self::FeatureDisabled,
         Self::FeatureNotCompiled,
         Self::WorkflowRunnerRequired,
+        Self::DbWorkspaceRootMismatch,
         Self::TaskAlreadyClaimed,
         Self::StaleClaimRevision,
         Self::TaskReviewNotIndependent,
@@ -130,6 +133,7 @@ impl ErrorCode {
             Self::FeatureDisabled => "FEATURE_DISABLED",
             Self::FeatureNotCompiled => "FEATURE_NOT_COMPILED",
             Self::WorkflowRunnerRequired => "WORKFLOW_RUNNER_REQUIRED",
+            Self::DbWorkspaceRootMismatch => "DB_WORKSPACE_ROOT_MISMATCH",
             Self::TaskAlreadyClaimed => "TASK_ALREADY_CLAIMED",
             Self::StaleClaimRevision => "STALE_CLAIM_REVISION",
             Self::TaskReviewNotIndependent => "TASK_REVIEW_NOT_INDEPENDENT",
@@ -166,6 +170,7 @@ impl ErrorCode {
             | Self::RunSelectorAmbiguous
             | Self::FeatureDisabled
             | Self::FeatureNotCompiled
+            | Self::DbWorkspaceRootMismatch
             | Self::WorkflowRunnerRequired => 2,
             Self::TaskAlreadyClaimed
             | Self::StaleClaimRevision
@@ -336,6 +341,11 @@ mod tests {
             (
                 ErrorCode::WorkflowRunnerRequired,
                 "WORKFLOW_RUNNER_REQUIRED",
+                2,
+            ),
+            (
+                ErrorCode::DbWorkspaceRootMismatch,
+                "DB_WORKSPACE_ROOT_MISMATCH",
                 2,
             ),
             (ErrorCode::TaskAlreadyClaimed, "TASK_ALREADY_CLAIMED", 3),

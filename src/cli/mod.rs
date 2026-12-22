@@ -9,6 +9,7 @@ mod paths;
 /// Sends a reload signal to running MCP servers.
 pub mod reload;
 mod score;
+mod span_policy;
 mod state_input;
 /// Fail-fast ACDD profile and spec validation.
 mod validate;
@@ -626,6 +627,7 @@ impl Cli {
                 Command::Guide { topic, force, mcp } => {
                     let snapshot = (topic.trim() == "lint")
                         .then(|| services.open_strict_readonly_codemap())
+                        .transpose()?
                         .flatten();
                     let reader = snapshot.as_ref().map(|session| session.reader());
                     Ok((
@@ -738,21 +740,15 @@ fn build_cli_span_guard(
         | Command::Tool { worktree, .. } => worktree.as_deref().unwrap_or(root),
         _ => root,
     };
-    let span_ctx = adapter
-        .modules
-        .is_subsystem_enabled(SubsystemId::State)
-        .then(|| {
-            // allow-discard: tracing span context is optional
-            crate::state_bridge::resolve_worktree_span_context(
-                root,
-                span_worktree,
-                state_db,
-                adapter,
-            )
+    let span_ctx = (command.persists_run_span()
+        && adapter.modules.is_subsystem_enabled(SubsystemId::State))
+    .then(|| {
+        // allow-discard: tracing span context is optional
+        crate::state_bridge::resolve_worktree_span_context(root, span_worktree, state_db, adapter)
             .ok()
             .flatten()
-        })
-        .flatten();
+    })
+    .flatten();
     let mut span = crate::telemetry::SpanGuard::from_worktree_context(
         root,
         span_ctx.as_ref(),

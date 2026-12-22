@@ -4,9 +4,7 @@ use super::super::worktree_db::{open_code_db_readonly_result, resolve_worktree_c
 use super::super::worktree_scope::index_generation;
 use super::common::CodeDomainProvider;
 use acdd_core::ports::{DomainCheckOutcome, DomainCheckReq};
-use acdd_core::response::{CoverageOptions, Detail, QueryOptions, ResponsePolicy, SourceOptions};
 use acdd_index::db::facade::SymbolDefiningPathMap;
-use acdd_index::db::symbols::InspectOptions;
 use acdd_index::db::LiveSourceOverlay;
 use anyhow::Result;
 use serde_json::Value;
@@ -110,27 +108,15 @@ impl CodeDomainProvider {
         let adapter =
             resolve_worktree_config(&self.root, &req.worktree, &self.config, &self.lint)?.adapter;
         let overlay = LiveSourceOverlay::new(&req.worktree, &adapter);
-        let page = QueryOptions {
-            detail: Detail::Compact,
-            ..QueryOptions::resolve(&ResponsePolicy::default(), Some(1), 0, None, None)?
-        };
         let mut explicit_paths: Vec<&str> = claims
             .iter()
             .filter_map(|(_, entry)| entry.as_ref().ok()?.0.as_deref())
             .collect();
         explicit_paths.sort_unstable();
         explicit_paths.dedup();
-        let mut indexed_digests = reader.file_digests(&explicit_paths);
+        let mut indexed_digests = reader.file_digests(&explicit_paths)?;
         let mut file_fresh: HashMap<String, bool> = HashMap::new();
         record_file_freshness(&mut file_fresh, &overlay, &indexed_digests, &explicit_paths);
-        let source =
-            SourceOptions::resolve(&ResponsePolicy::default(), Some(false), None, None, 0)?;
-        let opts = InspectOptions {
-            show_doc: false,
-            source: &source,
-            coverage: CoverageOptions::default(),
-            page: &page,
-        };
         let queries: Vec<(Option<&str>, &str)> = claims
             .iter()
             .filter_map(|(_, entry)| {
@@ -145,7 +131,7 @@ impl CodeDomainProvider {
             })
             .collect();
         let inspect_cache: SymbolDefiningPathMap<'_> =
-            reader.resolve_symbol_defining_paths_batch(&req.worktree, &queries, &opts);
+            reader.resolve_symbol_defining_paths_batch(&queries);
         let mut def_paths: Vec<&str> = inspect_cache
             .values()
             .filter_map(|res| res.as_ref().ok()?.as_deref())
@@ -154,7 +140,7 @@ impl CodeDomainProvider {
         def_paths.sort_unstable();
         def_paths.dedup();
         if !def_paths.is_empty() {
-            indexed_digests.extend(reader.file_digests(&def_paths));
+            indexed_digests.extend(reader.file_digests(&def_paths)?);
             record_file_freshness(&mut file_fresh, &overlay, &indexed_digests, &def_paths);
         }
         let mut diagnostics = Vec::new();

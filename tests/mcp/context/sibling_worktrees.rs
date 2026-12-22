@@ -139,6 +139,22 @@ fn mcp_server_keeps_its_linked_worktree_and_resolves_registered_sibling_names() 
         .expect("MCP claim should succeed");
     let traces = primary.path(format!(".acdd/run/{run_id}/traces.jsonl"));
     let before = fs::read(&traces).unwrap();
+    // Read-only CLI surfaces without --run/ACDD_RUN/TRACEPARENT never append to the active run trace.
+    for args in [
+        &["status"][..],
+        &["query", "overview"],
+        &["read", "src/lib.rs"],
+        &["blackboard", "--action", "read"],
+        &["snapshot", "list"],
+    ] {
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_acdd"));
+        crate::common::isolate_acdd_env(&mut cmd)
+            .current_dir(&sibling)
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(fs::read(&traces).unwrap(), before, "{args:?}");
+    }
     let sentinel = primary.path(".acdd/run/retention-sentinel");
     fs::create_dir_all(&sentinel).unwrap();
     fs::write(sentinel.join("traces.jsonl"), "sentinel\n").unwrap();

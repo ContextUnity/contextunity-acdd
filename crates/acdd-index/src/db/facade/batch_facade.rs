@@ -3,7 +3,6 @@
 use super::codemap::CodeMapReader;
 use super::codemap_handle::IndexError;
 use crate::db::reader::batch::{self, SnippetReadOptions};
-use crate::db::symbols::InspectOptions;
 use acdd_core::response::QueryOptions;
 use anyhow::Context;
 use serde_json::{json, Value};
@@ -16,8 +15,13 @@ pub type SymbolDefiningPathMap<'a> =
 
 impl CodeMapReader {
     /// Read indexed SHA-256 digests for all requested `rel_paths` in a single `json_each` query.
-    pub fn file_digests(&self, rel_paths: &[&str]) -> HashMap<String, String> {
-        batch::file_digests(self.conn(), rel_paths)
+    pub fn file_digests(&self, rel_paths: &[&str]) -> Result<HashMap<String, String>, IndexError> {
+        batch::file_digests(self.conn(), rel_paths).map_err(IndexError::from_anyhow)
+    }
+
+    /// Fail closed with `DB_WORKSPACE_ROOT_MISMATCH` when an existing explicit database belongs to another workspace.
+    pub fn ensure_workspace_identity(db_path: &Path, root: &Path) -> Result<(), IndexError> {
+        crate::db::reader::ensure_workspace_identity(db_path, root).map_err(IndexError::from_anyhow)
     }
 
     /// Resolve one symbol snippet entry and attach its `header`, validating the target path via `validate_path`.
@@ -72,11 +76,8 @@ impl CodeMapReader {
     /// Resolve defining file paths for distinct `(path_filter, symbol)` queries in one `json_each` batch.
     pub fn resolve_symbol_defining_paths_batch<'a>(
         &self,
-        root: &Path,
         queries: &[(Option<&'a str>, &'a str)],
-        _opts: &InspectOptions<'_>,
     ) -> SymbolDefiningPathMap<'a> {
-        let _ = root;
         batch::resolve_batch_nodes(self.conn(), queries)
             .into_iter()
             .zip(queries)
