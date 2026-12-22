@@ -573,6 +573,45 @@ pub(super) fn resolve_imported_member<'a>(
         .collect()
 }
 
+/// The path a uniform `use head::tail` names when `head` is bound in the file's lexical scope by
+/// another `use` or a local item (`use crate::a::Kind; use Kind::Variant;`). Expands one level and
+/// yields nothing when two `use` declarations bind `head` to different paths.
+fn expand_lexical_head(module: &str, facts: &Facts) -> Option<String> {
+    let (head, tail) = module.split_once("::").unwrap_or((module, ""));
+    if matches!(head, "" | "crate" | "self" | "super") {
+        return None;
+    }
+    let mut bound = facts.references.iter().filter_map(|reference| {
+        let path = reference.module.as_deref()?;
+        (reference.kind == EdgeKind::Imports.as_str()
+            && reference.alias.as_deref() == Some(head)
+            && path != head
+            && path.rsplit("::").next() == Some(head))
+        .then_some(path)
+    });
+    let base = if let Some(path) = bound.next() {
+        bound
+            .all(|other| other == path)
+            .then_some(path.to_owned())?
+    } else {
+        let file = facts.nodes.iter().find(|n| n.kind == NodeKind::Module)?;
+        let local = format!("{}.{head}", file.qualname);
+        facts
+            .nodes
+            .iter()
+            .any(|n| {
+                n.qualname == local
+                    && !matches!(n.kind, NodeKind::Module | NodeKind::ModuleDeclaration)
+            })
+            .then(|| format!("self::{head}"))?
+    };
+    Some(if tail.is_empty() {
+        base
+    } else {
+        format!("{base}::{tail}")
+    })
+}
+
 pub(super) fn normalize_file_imports<'a>(
     profile: &dyn LanguageProfile,
     path: &'a str,
@@ -598,6 +637,8 @@ pub(super) fn normalize_file_imports<'a>(
     {
         let module = reference.module.as_deref().unwrap_or(&reference.expression);
         out.entry((path, module)).or_insert_with(|| {
+            let expanded = expand_lexical_head(module, facts);
+            let module = expanded.as_deref().unwrap_or(module);
             normalize_single_rust_import(profile, path, module, facts, ctx, root_rust_crate)
         });
     }

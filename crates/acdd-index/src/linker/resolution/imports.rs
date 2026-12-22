@@ -322,15 +322,18 @@ fn import_coverage_evidence(
             )
             .into(),
         )
+    } else if let Some(origin) =
+        external_alias_origin.filter(|_| item.external.is_none() && !resolved)
+    {
+        // A workspace re-export of a dependency (`pub(super) use hashbrown::HashMap;`) is a known origin.
+        (
+            UnresolvedReason::ExternalImportCall,
+            origin.to_owned().into(),
+        )
     } else if item.external.is_some() || item.modules.is_empty() {
         (
             UnresolvedReason::MissingIndexedImport,
             item.symbol.to_owned().into(),
-        )
-    } else if let Some(origin) = external_alias_origin.filter(|_| !resolved) {
-        (
-            UnresolvedReason::ExternalImportCall,
-            origin.to_owned().into(),
         )
     } else if item.modules.len() == 1 && item.candidates.is_empty() {
         (

@@ -1,7 +1,9 @@
 //! Dead-tail reachability facts: unreachable and test-only production callables plus dangling internal calls.
 
 mod graph;
+mod nodes;
 mod reachability;
+mod roots;
 mod types;
 
 use super::types::{normalize_scope, page_bounds};
@@ -199,6 +201,22 @@ pub(crate) fn test_reachable_hashes(
         .collect())
 }
 
+/// Production callables that no production root reaches.
+pub(crate) fn unreachable_hashes(
+    conn: &Connection,
+    workspace_root: Option<&Path>,
+) -> Result<HashSet<i64>> {
+    Ok(unreachable_in(&load_dead_tails_graph(
+        conn,
+        workspace_root,
+    )?))
+}
+
+fn unreachable_in(graph: &types::DeadTailsGraph) -> HashSet<i64> {
+    let (prod_live, _) = compute_prod_live(graph, &graph.roots);
+    graph.candidates.difference(&prod_live).copied().collect()
+}
+
 pub(crate) fn collect_dead_tails_with_root(
     conn: &Connection,
     scope: &str,
@@ -206,14 +224,8 @@ pub(crate) fn collect_dead_tails_with_root(
 ) -> Result<DeadTailsReport> {
     let (lower, upper) = reader::path_bounds(scope);
     let graph = load_dead_tails_graph(conn, workspace_root)?;
-    let (prod_live, _) = compute_prod_live(&graph, &graph.roots);
     let (entry_live, entry_parents) = compute_prod_live(&graph, &graph.entry_roots);
-    let dead: HashSet<i64> = graph
-        .candidates
-        .iter()
-        .copied()
-        .filter(|nh| !prod_live.contains(nh))
-        .collect();
+    let dead = unreachable_in(&graph);
     let test_callers = collect_test_reachability(&graph, Some(&dead));
 
     let in_scope = |p: &str| -> bool {
@@ -227,7 +239,13 @@ pub(crate) fn collect_dead_tails_with_root(
         let Some(node) = graph.nodes.get(&nh) else {
             continue;
         };
-        if !in_scope(&node.path) {
+        // A callable nested in a dead one is part of that outer dead root, not another finding.
+        if !in_scope(&node.path)
+            || graph
+                .enclosing
+                .get(&nh)
+                .is_some_and(|outer| dead.contains(outer))
+        {
             continue;
         }
         let lines = (node.end_line - node.line + 1).max(1);

@@ -36,6 +36,8 @@ pub(super) struct EdgeEvidence {
     pub(super) consumer_imported_paths: HashMap<(String, String), HashSet<String>>,
     /// Source paths of every cross-file consumer (production and test) per consumed item.
     pub(super) consumers: HashMap<i64, HashSet<String>>,
+    /// Items another file uses, not merely imports.
+    pub(super) used_across_files: HashSet<i64>,
 }
 
 fn is_bin_or_build_path(path: &str, build_script_files: &HashSet<String>) -> bool {
@@ -97,22 +99,43 @@ pub(super) struct LocalFactsData {
     pub(super) mixed_prod_refs: HashMap<String, HashSet<String>>,
     /// Terminal referenced name to the paths of every file referencing it.
     pub(super) name_refs: HashMap<String, HashSet<String>>,
+    /// `name_refs` without import statements: the files that use a name.
+    pub(super) name_uses: HashMap<String, HashSet<String>>,
 }
 
 impl LocalFactsData {
+    fn record_names(&mut self, path: &str, r: &crate::models::Reference, is_use: bool) {
+        for name in [Some(r.expression.as_str()), r.module.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            let indexes = [
+                Some(&mut self.name_refs),
+                is_use.then_some(&mut self.name_uses),
+            ];
+            for index in indexes.into_iter().flatten() {
+                index
+                    .entry(last_any(name).to_owned())
+                    .or_default()
+                    .insert(path.to_owned());
+            }
+        }
+    }
+
     fn record_file_references(
         &mut self,
         path: &str,
         references: Vec<crate::models::Reference>,
         need_lines: bool,
         is_mixed: bool,
-        nodes_by_id: &HashMap<&str, &DeadTailsNode>,
+        (nodes_by_id, dead): (&HashMap<&str, &DeadTailsNode>, &HashSet<i64>),
         ref_lines: &mut HashMap<(String, String, Option<String>), usize>,
     ) {
         for r in references {
-            let is_prod_source = nodes_by_id
-                .get(r.source.as_str())
-                .is_none_or(|n| !n.is_test_ctx);
+            let source = nodes_by_id.get(r.source.as_str());
+            let is_prod_source = source.is_none_or(|n| !n.is_test_ctx);
+            let is_use = r.kind != EdgeKind::Imports.as_str()
+                && !source.is_some_and(|n| dead.contains(&n.hash));
             let import_module = r
                 .module
                 .as_ref()
@@ -134,15 +157,7 @@ impl LocalFactsData {
                         .or_insert(r.line);
                 }
             }
-            for name in [Some(r.expression.as_str()), r.module.as_deref()]
-                .into_iter()
-                .flatten()
-            {
-                self.name_refs
-                    .entry(last_any(name).to_owned())
-                    .or_default()
-                    .insert(path.to_owned());
-            }
+            self.record_names(path, &r, is_use);
             if is_mixed && is_prod_source {
                 let entry = self.mixed_prod_refs.entry(path.to_owned()).or_default();
                 entry.insert(r.expression);
@@ -156,7 +171,7 @@ impl LocalFactsData {
 
 pub(super) fn load_local_facts(
     conn: &Connection,
-    paths_needing_lines: &HashSet<String>,
+    (paths_needing_lines, dead): (&HashSet<String>, &HashSet<i64>),
     mixed_files: &HashSet<&str>,
     nodes_by_id: &HashMap<&str, &DeadTailsNode>,
     exports: &mut [ModuleExport],
@@ -165,6 +180,7 @@ pub(super) fn load_local_facts(
     let mut data = LocalFactsData {
         module_import_aliases: HashMap::new(),
         name_refs: HashMap::new(),
+        name_uses: HashMap::new(),
         mixed_prod_refs: mixed_files
             .iter()
             .map(|&p| (p.to_owned(), HashSet::new()))
@@ -184,7 +200,7 @@ pub(super) fn load_local_facts(
             references,
             need_lines,
             is_mixed,
-            nodes_by_id,
+            (nodes_by_id, dead),
             &mut ref_lines,
         );
     }
@@ -375,6 +391,7 @@ pub(super) fn collect_edge_evidence(
     qual_to_hashes: &HashMap<&str, Vec<i64>>,
     export_lookup: &HashMap<(i64, &str), Vec<usize>>,
     module_import_aliases: &HashMap<(String, String), Vec<String>>,
+    dead: &HashSet<i64>,
 ) -> Result<EdgeEvidence> {
     let lookup = EdgeEvidenceLookup {
         nodes,
@@ -406,6 +423,9 @@ pub(super) fn collect_edge_evidence(
                 .entry(dst_hash)
                 .or_default()
                 .insert(src.path.clone());
+            if kind_str != EdgeKind::Imports.as_str() && !dead.contains(&src_hash) {
+                ev.used_across_files.insert(dst_hash);
+            }
         }
         if src.is_test_ctx {
             continue;

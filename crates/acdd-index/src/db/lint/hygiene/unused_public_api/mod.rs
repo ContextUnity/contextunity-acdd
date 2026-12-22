@@ -6,7 +6,7 @@ mod signatures;
 
 use crate::db::commitments::{read_metadata_optional, MetadataKey};
 use crate::db::lint::types::{LintScope, LintViolation};
-use crate::db::traversal::dead_tails::DeadTailsNode;
+use crate::db::traversal::dead_tails::{unreachable_hashes, DeadTailsNode};
 use crate::languages::dependency_registry::DependencyRegistry;
 use crate::languages::types::{last_any, syntax_for_file, RelativeRoot, TypeSyntax};
 use crate::models::tags::{CoverageStatus, NodeKind};
@@ -640,9 +640,15 @@ pub(super) fn collect_public_surface_violations(
     let (mut exports, paths_needing_lines) = load_module_exports(conn, nodes, &build_script_files)?;
     let nodes_by_id: HashMap<&str, &DeadTailsNode> =
         nodes.values().map(|n| (n.id.as_str(), n)).collect();
+    // A use inside unreachable code does not justify public visibility.
+    let dead_consumers = if rules.over_wide_visibility {
+        unreachable_hashes(conn, workspace_root)?
+    } else {
+        HashSet::new()
+    };
     let local_facts_data = load_local_facts(
         conn,
-        &paths_needing_lines,
+        (&paths_needing_lines, &dead_consumers),
         &files_with_test_nodes,
         &nodes_by_id,
         &mut exports,
@@ -666,6 +672,7 @@ pub(super) fn collect_public_surface_violations(
         &qual_to_hashes,
         &export_lookup,
         &local_facts_data.module_import_aliases,
+        &dead_consumers,
     )?;
     expand_reexport_targets(
         &ev.reexport_edges,
@@ -716,6 +723,7 @@ pub(super) fn collect_public_surface_violations(
                 .flat_map(|e| e.target_hashes.iter().copied())
                 .collect(),
             name_refs: &local_facts_data.name_refs,
+            name_uses: &local_facts_data.name_uses,
             enum_qualnames: &enum_qualnames,
             build_script_files: &build_script_files,
             dep_registry: dep_registry.as_ref(),

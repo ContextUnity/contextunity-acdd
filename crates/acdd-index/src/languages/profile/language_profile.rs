@@ -6,6 +6,7 @@ use crate::ast::{
     scope_analysis::ScopeAnalysis,
     syntax::{field, text, ScopeBindings},
 };
+use crate::languages::profile::visibility::VisibilityModel;
 use crate::languages::{
     context::{
         publish_scope_projections, FileContext, LanguageContext, RuleExtraction, RuleIRHandle,
@@ -91,6 +92,18 @@ pub trait LanguageProfile: Send + Sync {
     /// Returns the namespace family used for cross-profile import matching.
     fn family(&self) -> LanguageFamily {
         LanguageFamily(self.id())
+    }
+    /// What a public declaration is visible to.
+    fn visibility_model(&self) -> VisibilityModel {
+        VisibilityModel::PackageScoped
+    }
+    /// Dotted callables that load a source file by path, so members of the result bind to no import.
+    fn dynamic_loader_callees(&self) -> &'static [&'static str] {
+        &[]
+    }
+    /// Whether an unindexed base class `base` may call `member` of a subclass as an override.
+    fn is_open_override(&self, _base: &str, _member: &str) -> bool {
+        true
     }
     /// Returns source file extensions accepted by this profile.
     fn extensions(&self) -> &'static [&'static str];

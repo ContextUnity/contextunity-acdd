@@ -637,13 +637,15 @@ fn over_wide_visibility() -> Fixtures {
                 "rust_pub_fn_used_only_in_package",
                 vec![manifest.clone(), lib.clone(), engine("pub"), runner.clone()],
             ),
-            multi_fixture(
-                "python_function_used_only_in_package",
-                vec![py_engine.clone(), py_runner.clone()],
+            single_fixture(
+                "python_function_used_only_in_own_file",
+                "app/src/engine.py",
+                "def helper():\n    return 1\n\n\ndef run():\n    return helper()\n",
             ),
-            multi_fixture(
-                "typescript_export_used_only_in_package",
-                vec![ts_manifest.clone(), ts_engine("export "), ts_runner.clone()],
+            single_fixture(
+                "typescript_export_used_only_in_own_file",
+                "src/engine.ts",
+                "export function helper(): number {\n  return 1;\n}\nhelper();\n",
             ),
         ],
         vec![
@@ -669,6 +671,10 @@ fn over_wide_visibility() -> Fixtures {
                         "pub fn run() -> u32 {\n    core_lib::helper()\n}\n",
                     ),
                 ],
+            ),
+            multi_fixture(
+                "typescript_export_used_by_sibling_file",
+                vec![ts_manifest.clone(), ts_engine("export "), ts_runner.clone()],
             ),
             multi_fixture(
                 "python_function_used_by_other_package",

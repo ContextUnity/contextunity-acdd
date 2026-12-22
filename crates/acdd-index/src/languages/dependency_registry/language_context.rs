@@ -60,14 +60,29 @@ impl DependencyRegistry {
             .filter(|manifest| manifest.enabled)
     }
 
-    /// Collects enabled `subclass_entrypoints` across bundled and local framework manifests.
-    pub(crate) fn dead_tails_manifest_rules(
-        &self,
-        workspace: &str,
-    ) -> std::collections::HashSet<String> {
-        self.enabled_framework_manifests(workspace)
+    /// What framework manifests say about subclasses in `workspace`: the base names whose subclasses
+    /// are entrypoints, and the simple names of the base classes they model member by member, whose
+    /// members are therefore not open overrides.
+    pub(crate) fn dead_tails_manifest_rules<'a>(
+        &'a self,
+        workspace: &'a str,
+    ) -> (
+        std::collections::HashSet<String>,
+        std::collections::HashSet<&'a str>,
+    ) {
+        let entrypoints = self
+            .enabled_framework_manifests(workspace)
             .flat_map(|manifest| manifest.subclass_entrypoints.iter().cloned())
-            .collect()
+            .collect();
+        // Bundled models apply even where no manifest enables their framework.
+        let modeled = self
+            .enabled_framework_manifests(workspace)
+            .chain(self.standard_framework_manifests.values())
+            .flat_map(|manifest| &manifest.class_hierarchy_receivers)
+            .flat_map(|rule| &rule.bases)
+            .filter_map(|base| base.rsplit('.').next())
+            .collect();
+        (entrypoints, modeled)
     }
 
     /// Collects enabled `test_context_paths` across bundled and local framework manifests of every discovered workspace.
