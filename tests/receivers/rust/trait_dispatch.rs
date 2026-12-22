@@ -6,10 +6,12 @@ fn visible_trait_dispatch_matrix() {
     enum Case {
         TraitMethodsRequireVisibleProvenTraits,
         TraitDefaultMethodsRequireAVisibleConcreteImpl,
+        ClosedTraitObjectDispatchEmitsBoundedPossibleCalls,
     }
     for case in [
         Case::TraitMethodsRequireVisibleProvenTraits,
         Case::TraitDefaultMethodsRequireAVisibleConcreteImpl,
+        Case::ClosedTraitObjectDispatchEmitsBoundedPossibleCalls,
     ] {
         match case {
             // rust_trait_methods_require_visible_proven_traits
@@ -126,6 +128,117 @@ fn visible_trait_dispatch_matrix() {
                     .any(|coverage| coverage.path == "src/no_impl.rs"
                         && coverage.expression == "other.work"
                         && coverage.status == "unresolved"));
+            }
+            // ADR 0010: a closed `dyn Trait` set (overrides, inherited defaults, primitive impls)
+            // yields id-ordered `possible_calls` beside the declaration `calls` edge. A blanket
+            // generic, opaque-receiver, or macro-generated impl, or more than
+            // MAX_CANDIDATE_BRANCH_JOINS impls (even sharing one default body), leaves the set
+            // open: unresolved, declaration edge only.
+            Case::ClosedTraitObjectDispatchEmitsBoundedPossibleCalls => {
+                let path = "src/codec.rs";
+                let shared = |name: &str, count: usize| -> String {
+                    (0..count)
+                        .map(|index| match index {
+                            0 => format!("struct {name}0; impl {name} for {name}0 {{ fn run(&self) {{}} }}\n"),
+                            _ => format!("struct {name}{index}; impl {name} for {name}{index} {{}}\n"),
+                        })
+                        .collect()
+                };
+                let source = format!(
+                    "trait Encode {{ fn encode(&self); fn twice(&self) {{ self.encode() }} }}\nstruct Unit;\nimpl Encode for Unit {{ fn encode(&self) {{}} }}\nimpl Encode for u64 {{ fn encode(&self) {{}} }}\nfn dispatch(item: &dyn Encode, unit: Unit) {{ item.encode(); item.twice(); unit.encode(); }}\ntrait Open {{ fn go(&self); }}\ntrait Marker {{}}\nimpl<T: Marker> Open for T {{ fn go(&self) {{}} }}\nimpl Open for Unit {{ fn go(&self) {{}} }}\nfn open(item: &dyn Open) {{ item.go(); }}\ntrait Opaque {{ fn hide(&self); }}\nimpl Opaque for &Unit {{ fn hide(&self) {{}} }}\nimpl Opaque for u64 {{ fn hide(&self) {{}} }}\nfn opaque(item: &dyn Opaque) {{ item.hide(); }}\ntrait Eight {{ fn run(&self) {{}} }}\n{}fn eight(item: &dyn Eight) {{ item.run(); }}\ntrait Nine {{ fn run(&self) {{}} }}\n{}fn nine(item: &dyn Nine) {{ item.run(); }}\ntrait Make {{ fn make(&self); }}\nmacro_rules! make_impl {{ ($ty:ty) => {{ impl Make for $ty {{ fn make(&self) {{}} }} }}; }}\nstruct Made;\nimpl Make for Unit {{ fn make(&self) {{}} }}\nmake_impl!(Made);\nfn made(item: &dyn Make) {{ item.make(); }}\n",
+                    shared("Eight", 8),
+                    shared("Nine", 9)
+                );
+                let facts = ast::extract(path, "rust", &source).unwrap();
+                assert!(facts.errors.is_empty(), "{facts:#?}");
+                let id = |line: usize, name: &str| {
+                    facts
+                        .nodes
+                        .iter()
+                        .find(|node| node.line == line && node.name == name)
+                        .unwrap()
+                        .id
+                        .clone()
+                };
+                let graph = linker::link(&BTreeMap::from([(path.to_owned(), facts.clone())]));
+                let targets = |kind: &str, line: usize, evidence: &str| -> Vec<String> {
+                    let edges = graph.edges.iter();
+                    edges
+                        .filter(|edge| {
+                            edge.kind == kind && edge.line == line && edge.evidence == evidence
+                        })
+                        .map(|edge| edge.dst.clone())
+                        .collect()
+                };
+                for (line, evidence, dispatch, possible, calls) in [
+                    (
+                        5,
+                        "item.encode",
+                        Some("resolved"),
+                        vec![id(3, "encode"), id(4, "encode")],
+                        vec![id(1, "encode")],
+                    ),
+                    (
+                        5,
+                        "item.twice",
+                        Some("resolved"),
+                        vec![],
+                        vec![id(1, "twice")],
+                    ),
+                    (5, "unit.encode", None, vec![], vec![id(3, "encode")]),
+                    (10, "item.go", Some("unresolved"), vec![], vec![id(6, "go")]),
+                    (
+                        14,
+                        "item.hide",
+                        Some("unresolved"),
+                        vec![],
+                        vec![id(11, "hide")],
+                    ),
+                    (
+                        24,
+                        "item.run",
+                        Some("resolved"),
+                        vec![id(16, "run")],
+                        vec![id(15, "run")],
+                    ),
+                    (
+                        35,
+                        "item.run",
+                        Some("unresolved"),
+                        vec![],
+                        vec![id(25, "run")],
+                    ),
+                    (
+                        41,
+                        "item.make",
+                        Some("unresolved"),
+                        vec![],
+                        vec![id(36, "make")],
+                    ),
+                ] {
+                    assert_eq!(
+                        targets("possible_calls", line, evidence),
+                        possible,
+                        "{evidence}@{line}: {graph:#?}"
+                    );
+                    assert_eq!(
+                        targets("calls", line, evidence),
+                        calls,
+                        "{evidence}@{line}: {graph:#?}"
+                    );
+                    let statuses: Vec<_> = graph
+                        .coverage
+                        .iter()
+                        .filter(|row| row.line == line && row.expression == "trait_object_dispatch")
+                        .map(|row| row.status.as_str())
+                        .collect();
+                    if let Some(status) = dispatch {
+                        assert!(
+                            !statuses.is_empty() && statuses.iter().all(|s| *s == status),
+                            "{evidence}@{line}: {graph:#?}"
+                        );
+                    }
+                }
             }
         }
     }

@@ -8,11 +8,13 @@ fn builtin_receiver_matrix() {
         BuiltinMembersAreFiniteAndDoNotReplaceLocalTypes,
         GenericAnnotationsPreserveArgumentsWithoutImplicitUnwrapping,
         StrReceiversResolveCoreInherentMembersWithoutPreludeImports,
+        PrimitiveAssociatedConstantsAndWorkspaceTraitImplsOnPrimitives,
     }
     for case in [
         Case::StandardConstructorsHaveFiniteExternalOrigins,
         Case::BuiltinMembersAreFiniteAndDoNotReplaceLocalTypes,
         Case::GenericAnnotationsPreserveArgumentsWithoutImplicitUnwrapping,
+        Case::PrimitiveAssociatedConstantsAndWorkspaceTraitImplsOnPrimitives,
         Case::StrReceiversResolveCoreInherentMembersWithoutPreludeImports,
     ] {
         match case {
@@ -192,6 +194,66 @@ fn builtin_receiver_matrix() {
                             && row.status == "unresolved"),
                     "{graph:#?}"
                 );
+            }
+            // `impl WorkspaceTrait for u64` is a workspace member of the primitive (defaults
+            // included); primitive associated constants name the standard library unless shadowed.
+            Case::PrimitiveAssociatedConstantsAndWorkspaceTraitImplsOnPrimitives => {
+                let path = "src/codec.rs";
+                let source = "pub trait Encode { fn encode(&self) -> u64; fn twice(&self) -> u64 { self.encode() } }\nimpl Encode for u64 { fn encode(&self) -> u64 { *self } }\nfn run(value: u64) { value.encode(); value.twice(); let _ = usize::MAX; let _ = i64::MIN; }\nmod shadow { struct u32; fn run() { let _ = u32::MAX; } }\nimpl Encode for str { fn encode(&self) -> u64 { 0 } }\nimpl Encode for [u8] { fn encode(&self) -> u64 { 0 } }\nfn more(text: &str, bytes: &[u8]) { text.encode(); bytes.encode(); let _ = u64::DOES_NOT_EXIST; let _ = String::MISSING; let _ = f64::EPSILON; let _ = Vec::from([1u8]); }\n";
+                let facts = ast::extract(path, "rust", source).unwrap();
+                assert!(facts.errors.is_empty(), "{facts:#?}");
+                let id = |line: usize, name: &str| {
+                    facts
+                        .nodes
+                        .iter()
+                        .find(|node| node.line == line && node.name == name)
+                        .unwrap()
+                        .id
+                        .clone()
+                };
+                let (implementation, trait_node) = (id(2, "u64"), id(1, "Encode"));
+                let graph = linker::link(&BTreeMap::from([(path.to_owned(), facts.clone())]));
+                assert!(
+                    graph.edges.iter().any(|edge| edge.kind == "implements"
+                        && edge.src == implementation
+                        && edge.dst == trait_node),
+                    "{graph:#?}"
+                );
+                for (expression, target) in [
+                    ("value.encode", id(2, "encode")),
+                    ("value.twice", id(1, "twice")),
+                    ("text.encode", id(5, "encode")),
+                    ("bytes.encode", id(6, "encode")),
+                ] {
+                    assert!(
+                        graph.edges.iter().any(|edge| edge.kind == "calls"
+                            && edge.evidence == expression
+                            && edge.dst == target),
+                        "{expression}: {graph:#?}"
+                    );
+                }
+                for (line, expression, status) in [
+                    (3, "usize::MAX", "external"),
+                    (3, "i64::MIN", "external"),
+                    (4, "u32::MAX", "unresolved"),
+                    (7, "u64::DOES_NOT_EXIST", "unresolved"),
+                    (7, "String::MISSING", "unresolved"),
+                    (7, "f64::EPSILON", "external"),
+                    (7, "Vec::from", "external"),
+                ] {
+                    // An accepted primitive constant is classified as a standard-library builtin.
+                    let builtin = status == "external"
+                        && (expression.ends_with("::MAX")
+                            || expression.ends_with("::MIN")
+                            || expression.ends_with("::EPSILON"));
+                    assert!(
+                        graph.coverage.iter().any(|row| row.line == line
+                            && row.expression == expression
+                            && row.status == status
+                            && (!builtin || row.evidence == "Rust standard library")),
+                        "{expression}: {graph:#?}"
+                    );
+                }
             }
         }
     }

@@ -120,7 +120,9 @@ impl<'a> Context<'a> {
     ) -> Option<Symbol<'a>> {
         if let Some((crate_name, tail)) = name.split_once('.') {
             if let Some(root_module) = self.import_state("rust").and_then(|state| {
-                state.workspace_crate_root(self.dependencies, &owner.path, crate_name)
+                state
+                    .workspace_crate_root(self.dependencies, &owner.path, crate_name)
+                    .unique()
             }) {
                 if tail.is_empty() {
                     return Some(Self::classify(std::iter::once(root_module), role));

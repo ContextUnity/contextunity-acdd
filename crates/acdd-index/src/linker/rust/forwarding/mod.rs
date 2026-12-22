@@ -2,6 +2,7 @@
 
 use crate::interner::LinkerInterner;
 use crate::languages::dependency_registry::DependencyRegistry;
+use crate::languages::import_context::CrateRoot;
 pub(in crate::linker) use crate::languages::programming::rust::visibility::{
     crate_namespace, module_namespace, within, RestrictedExport,
 };
@@ -11,9 +12,12 @@ use crate::models::{Facts, Node};
 use hashbrown::{HashMap, HashSet};
 
 mod alias_resolver;
+mod cfg;
 mod crate_paths;
+mod module_files;
 mod visibility;
 use alias_resolver::AliasResolver;
+pub(in crate::linker::rust) use cfg::disambiguate_rust_cfg_siblings;
 use crate_paths::normalize_module_import;
 pub(crate) use crate_paths::{
     modules_at_import, resolve_crate_namespace, resolve_workspace_crate_namespace,
@@ -21,6 +25,10 @@ pub(crate) use crate_paths::{
 };
 pub(in crate::linker::rust) use crate_paths::{
     resolve_qualified_path, resolve_relative_module_prefix,
+};
+use module_files::declaration_root;
+pub(in crate::linker::rust) use module_files::{
+    declared_module_file, declaring_modules, integration_tests_dir, is_test_binary_root,
 };
 pub(crate) use visibility::field_visible;
 pub(in crate::linker::rust) use visibility::{
@@ -36,6 +44,14 @@ fn has_any_public_glob(module: &Node) -> bool {
         .is_some_and(|exports| exports.iter().any(|export| export["star"] == true))
 }
 
+/// Whether Rust privacy admits `node` to `requester`: public, within its restriction, or
+/// declared in a module that encloses the requester.
+pub(in crate::linker::rust) fn item_visible(node: &Node, requester: &str) -> bool {
+    is_crate_visible(node, requester)
+        || (node.qualname.rsplit_once('.'))
+            .is_some_and(|(scope, _)| within(requester, module_namespace(scope)))
+}
+
 /// Canonical named-import targets prepared once from persisted Rust facts.
 /// Private aliases are admitted only to descendant modules; public aliases use
 /// only the finite export projection recorded by the Rust profile.
@@ -47,6 +63,10 @@ pub(crate) struct RustForwarding<'a> {
     exports: PackageExports<'a>,
     module_visibility: ModuleVisibility,
     lib_modules: Vec<&'a Node>,
+    /// File module per indexed Rust file.
+    file_modules: HashMap<&'a str, &'a Node>,
+    /// The module whose `mod` declaration includes each declared file; `None` when two do.
+    declared_by: HashMap<&'a str, Option<&'a Node>>,
 }
 
 impl crate::languages::import_context::LanguageImportState for RustForwarding<'_> {
@@ -92,7 +112,7 @@ impl crate::languages::import_context::LanguageImportState for RustForwarding<'_
         dependencies: &DependencyRegistry,
         path: &str,
         crate_name: &str,
-    ) -> Option<&Node> {
+    ) -> CrateRoot<'_> {
         RustForwarding::workspace_crate_root(self, dependencies, path, crate_name)
     }
 }
@@ -108,6 +128,23 @@ impl<'a> RustForwarding<'a> {
         interner.intern_symbol("self");
         interner.intern_symbol("super");
         let module_visibility = ModuleVisibility::build(all);
+        let modules: Vec<_> = all
+            .values_facts()
+            .flat_map(|facts| {
+                facts.nodes.iter().filter(|node| {
+                    node.language == crate::models::tags::LanguageId::Rust
+                        && (node.kind == crate::models::tags::NodeKind::Module
+                            || is_inline_module_declaration(node))
+                })
+            })
+            .collect();
+        // Declaring modules come first, so aliases and exports see ambiguous `mod` chains.
+        let file_modules: HashMap<&'a str, &'a Node> = modules
+            .iter()
+            .filter(|node| node.kind == crate::models::tags::NodeKind::Module)
+            .map(|node| (node.path.as_str(), *node))
+            .collect();
+        let declared_by = declaring_modules(all, &file_modules);
         let mut resolver = AliasResolver {
             all,
             modules_by_namespace,
@@ -115,22 +152,13 @@ impl<'a> RustForwarding<'a> {
             memo: HashMap::new(),
             visiting: HashSet::new(),
             module_visibility: &module_visibility,
+            declared_by: &declared_by,
         };
         let mut private: HashMap<&'a str, HashMap<&'a str, Vec<&'a Node>>> = HashMap::new();
         let mut public: HashMap<&'a str, HashMap<&'a str, Vec<&'a Node>>> = HashMap::new();
         let mut exports = PackageExports::new();
         let mut restricted_bindings: HashMap<&str, HashMap<&str, AliasTargets<'a>>> =
             HashMap::new();
-        let modules: Vec<_> = all
-            .values_facts()
-            .flat_map(|facts| {
-                facts.nodes.iter().filter(|node| {
-                    node.language == crate::models::tags::LanguageId::Rust
-                        && (node.kind == crate::models::tags::NodeKind::Module
-                            || (is_inline_module_declaration(node) && !node.is_test))
-                })
-            })
-            .collect();
         let names_by_module = visible_names_by_module(
             all,
             &modules,
@@ -197,6 +225,24 @@ impl<'a> RustForwarding<'a> {
             exports,
             module_visibility,
             lib_modules,
+            file_modules,
+            declared_by,
+        }
+    }
+
+    /// The root module of the integration-test binary whose `mod` declaration chain includes
+    /// `path`, wherever the file lies (`#[path = "../shared.rs"]`). `Ambiguous` when a module on
+    /// the chain is declared twice (two binaries, or a library and a binary, share it), the chain
+    /// is too deep, or it stays inside integration tests without reaching `tests/<bin>.rs` or
+    /// `tests/<bin>/main.rs`; `None` for a chain that leaves them unowned by any test binary.
+    fn test_crate_root(&self, dependencies: &DependencyRegistry, path: &str) -> CrateRoot<'a> {
+        match declaration_root(&self.declared_by, path) {
+            Some(root) if is_test_binary_root(dependencies, root) => {
+                let root = self.file_modules.get(root).copied();
+                root.map_or(CrateRoot::Ambiguous, CrateRoot::Unique)
+            }
+            Some(root) if integration_tests_dir(dependencies, root).is_none() => CrateRoot::None,
+            _ => CrateRoot::Ambiguous,
         }
     }
 
@@ -205,28 +251,27 @@ impl<'a> RustForwarding<'a> {
         dependencies: &DependencyRegistry,
         requester_path: &str,
         crate_name: &str,
-    ) -> Option<&'a Node> {
-        if crate_name == "crate" {
-            let ns = crate_namespace(requester_path);
-            let lib_qual = format!("{ns}.lib");
-            return self
-                .lib_modules
-                .iter()
-                .copied()
-                .find(|node| node.qualname == lib_qual);
-        }
-        let (ns, _) = resolve_workspace_crate_namespace(
-            self.lib_modules.iter().map(|node| node.path.as_str()),
-            dependencies,
-            requester_path,
-            crate_name,
-            "",
-        )?;
+    ) -> CrateRoot<'a> {
+        let ns = if crate_name == "crate" {
+            match self.test_crate_root(dependencies, requester_path) {
+                CrateRoot::None => crate_namespace(requester_path),
+                root => return root,
+            }
+        } else {
+            let Some((ns, _)) = resolve_workspace_crate_namespace(
+                self.lib_modules.iter().map(|node| node.path.as_str()),
+                dependencies,
+                requester_path,
+                crate_name,
+                "",
+            ) else {
+                return CrateRoot::None;
+            };
+            ns
+        };
         let lib_qual = format!("{ns}.lib");
-        self.lib_modules
-            .iter()
-            .copied()
-            .find(|node| node.qualname == lib_qual)
+        let lib = (self.lib_modules.iter().copied()).find(|node| node.qualname == lib_qual);
+        lib.map_or(CrateRoot::None, CrateRoot::Unique)
     }
 
     pub(crate) fn package_exports(&self) -> &PackageExports<'a> {
@@ -266,10 +311,13 @@ impl<'a> RustForwarding<'a> {
                 &[]
             };
         }
+        // An empty public view (a private `mod` declaration) still admits the private binding
+        // to the module's own descendants.
         if let Some(targets) = self
             .public
             .get(module.id.as_str())
             .and_then(|aliases| aliases.get(name))
+            .filter(|targets| !targets.is_empty())
         {
             return targets;
         }
@@ -284,19 +332,20 @@ impl<'a> RustForwarding<'a> {
         &[]
     }
 
+    /// The items `segment` names under each of `current`: module bindings, then (past the first
+    /// segment, or under a non-module item) the visible indexed members one segment deep. An
+    /// out-of-line `mod` is a binding to its file, which the module bindings resolve.
     fn advance_path_candidates<'q, 'n>(
         &self,
         current: &[&Node],
-        rest: &[&str],
+        segment: &str,
         requester: &str,
         via_reexport: bool,
         by_qual: Option<&HashMap<&'q str, Vec<&'n Node>>>,
-        resolved: &mut Vec<&'n Node>,
-    ) -> Vec<&'a Node>
+    ) -> Vec<&'n Node>
     where
         'a: 'n,
     {
-        let segment = rest[0];
         let mut next = Vec::new();
         for &candidate in current {
             if is_module_scope(candidate) {
@@ -308,16 +357,17 @@ impl<'a> RustForwarding<'a> {
                 next.extend_from_slice(hits);
             }
             if let Some(by_qual) = by_qual.filter(|_| via_reexport || !is_module_scope(candidate)) {
-                let qual = format!("{}.{}", candidate.qualname, rest.join("."));
-                if let Some(nodes) = by_qual.get(qual.as_str()) {
-                    resolved.extend(nodes.iter().copied().filter(|node| {
-                        is_crate_visible(node, requester)
-                            || node
-                                .qualname
-                                .rsplit_once('.')
-                                .is_some_and(|(s, _)| within(requester, module_namespace(s)))
-                    }));
-                }
+                // A module's direct members live in its own file: a file sharing its namespace
+                // (`tests/bin.rs` beside `tests/bin/mod.rs`) provides none of them.
+                let qual = format!("{}.{segment}", candidate.qualname);
+                next.extend(
+                    (by_qual.get(qual.as_str()).into_iter().flatten()).filter(|node| {
+                        (node.kind != crate::models::tags::NodeKind::ModuleDeclaration
+                            || is_module_scope(node))
+                            && (!is_module_scope(candidate) || node.path == candidate.path)
+                            && item_visible(node, requester)
+                    }),
+                );
             }
         }
         next
@@ -336,38 +386,39 @@ impl<'a> RustForwarding<'a> {
         if !self.module_visibility.visible(&module.qualname, requester) {
             return Vec::new();
         }
+        // `super` of a file module is the module whose `mod` declaration includes the file.
+        if let Some(rest) = tail
+            .strip_prefix("super")
+            .filter(|rest| rest.is_empty() || rest.starts_with('.'))
+        {
+            let declarer = (module.kind == crate::models::tags::NodeKind::Module)
+                .then(|| {
+                    self.declared_by
+                        .get(module.path.as_str())
+                        .copied()
+                        .flatten()
+                })
+                .flatten();
+            return match (declarer, rest.strip_prefix('.')) {
+                (Some(declarer), Some(rest)) => {
+                    self.resolve_path(declarer, rest, requester, by_qual)
+                }
+                (declarer, _) => declarer.into_iter().collect(),
+            };
+        }
         let segments: Vec<&str> = tail.split('.').collect();
         if segments.len() > RUST_ALIAS_DEPTH || segments.iter().any(|segment| segment.is_empty()) {
             return Vec::new();
         }
-        let mut current = vec![module];
-        let mut via_reexport = false;
-        let mut resolved = Vec::new();
-        for idx in 0..segments.len() {
-            let is_last = idx + 1 == segments.len();
-            let mut next = self.advance_path_candidates(
-                &current,
-                &segments[idx..],
-                requester,
-                via_reexport,
-                by_qual,
-                &mut resolved,
-            );
-            if is_last {
-                resolved.extend(next);
-                break;
-            }
-            next.sort_by(|left, right| left.id.cmp(&right.id));
-            next.dedup_by_key(|node| node.id.as_str());
-            if next.is_empty() {
-                break;
-            }
-            current = next;
-            via_reexport = true;
+        // One segment at a time, so every intermediate item must be visible to `requester`.
+        let mut current = Vec::new();
+        for (idx, segment) in segments.into_iter().enumerate() {
+            let scope: &[&Node] = if idx == 0 { &[module] } else { &current };
+            current = self.advance_path_candidates(scope, segment, requester, idx > 0, by_qual);
+            current.sort_by(|left, right| left.id.cmp(&right.id));
+            current.dedup_by_key(|node| node.id.as_str());
         }
-        resolved.sort_by(|left, right| left.id.cmp(&right.id));
-        resolved.dedup_by_key(|node| node.id.as_str());
-        resolved
+        current
     }
 
     pub(crate) fn external_binding_visible(
