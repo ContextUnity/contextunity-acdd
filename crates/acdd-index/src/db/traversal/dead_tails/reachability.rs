@@ -289,6 +289,7 @@ mod tests {
             entry_roots: HashSet::from([1]),
             node_names: HashSet::new(),
             module_names: HashSet::new(),
+            enclosing: HashMap::new(),
         };
         let (entry_live, entry_parents) = compute_prod_live(&graph, &graph.entry_roots);
         let report = DeadTailsReport {

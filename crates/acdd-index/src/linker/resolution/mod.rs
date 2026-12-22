@@ -2,7 +2,7 @@ use crate::languages::module_name;
 use crate::languages::profile::ProfileLinker;
 use crate::linker::model::compact::GraphPart;
 use crate::linker::semantic_context;
-use crate::models::tags::NodeKind;
+use crate::models::tags::{EdgeConfidence, EdgeKind, NodeKind, ReferenceKind};
 use rayon::prelude::*;
 use std::borrow::Cow;
 
@@ -94,6 +94,7 @@ pub(super) fn resolve<'a>(input: ResolutionInput<'a>) -> Vec<GraphPart> {
                 )
             });
             value_flow_phase::phase_value_flow(&mut file_resolver);
+            reference_imported_symbols(&mut file_resolver);
             documentation::phase_documentation(&input, path, facts, &mut file_resolver.graph);
             if let Some(profile) = profile {
                 profile.linker().compose_file_relations(
@@ -119,4 +120,45 @@ pub(super) fn resolve<'a>(input: ResolutionInput<'a>) -> Vec<GraphPart> {
         .map(|graph| GraphPart::new(graph, occurrences.is_some()))
         .collect();
     parts
+}
+
+/// References to imported symbols that call resolution does not report:
+/// - `Class.member()` on a workspace class that declares a base, whose member may be inherited from
+///   an external one;
+/// - a bare value handed to a consumer (`invoke(app)`), recorded as a `reads` fact.
+///
+/// Type-only imports bind no runtime value.
+fn reference_imported_symbols(resolver: &mut FileResolver<'_, '_>) {
+    for reference in resolver.references {
+        let (name, member) = match reference.expression.split_once('.') {
+            Some((receiver, member))
+                if reference.kind == EdgeKind::Calls.as_str() && !member.contains(['.', '(']) =>
+            {
+                (receiver, true)
+            }
+            None if reference.kind == ReferenceKind::Reads.as_str() => {
+                (reference.expression.as_str(), false)
+            }
+            _ => continue,
+        };
+        let scope = resolver.file_module;
+        let type_only = resolver
+            .type_only_aliases
+            .get(scope)
+            .is_some_and(|aliases| aliases.contains(name));
+        let targets = resolver.aliases.get(scope).and_then(|s| s.get(name));
+        if let Some([target]) = targets.map(Vec::as_slice).filter(|_| !type_only) {
+            if !member
+                || (target.kind == NodeKind::Class && target.detail_entry("bases").is_string())
+            {
+                resolver.graph.reference_edge(
+                    resolver.path,
+                    reference,
+                    target.id.clone(),
+                    EdgeKind::References,
+                    EdgeConfidence::Inferred,
+                );
+            }
+        }
+    }
 }

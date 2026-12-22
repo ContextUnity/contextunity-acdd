@@ -13,6 +13,8 @@ pub mod references;
 pub mod type_resolution;
 /// Value-flow hooks.
 pub mod value_flow;
+/// Visibility and dynamic-loading vocabulary.
+pub mod visibility;
 /// Generated language vocabulary SSOT lookups.
 pub(crate) mod vocabularies;
 

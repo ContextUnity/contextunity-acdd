@@ -160,7 +160,7 @@ pub(in crate::languages::programming) static PYTHON_SPEC: SyntaxGrammarSpec = Sy
         ("type_alias_statement", "type"),
         ("assignment", "variable"),
     ],
-    references: &["call", "string"],
+    references: &["call", "string", "list", "dictionary", "tuple"],
     scopes: &[
         "module",
         "function_definition",

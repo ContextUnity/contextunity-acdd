@@ -5,6 +5,7 @@ use crate::ast::{
 };
 use crate::languages::context::{FileContext, LanguageContext};
 use crate::languages::profile::language_profile::LanguageProfile;
+use crate::languages::profile::visibility::VisibilityModel;
 use crate::languages::routes;
 use crate::languages::sql;
 use crate::languages::types::{
@@ -49,14 +50,8 @@ pub(in crate::languages) mod mutations;
 mod projections;
 mod syntax_operations;
 mod template_loaders;
+mod value_references;
 
-pub(crate) fn collect_logging_factories(
-    root: Syntax<'_>,
-    source: &str,
-    offset: usize,
-) -> serde_json::Value {
-    logging_factories::collect(root, source, offset)
-}
 pub(crate) mod value_flow;
 
 use common::type_alias;
@@ -160,7 +155,7 @@ impl LanguageProfile for Python {
         _file: &FileContext,
         module: &mut Node,
     ) {
-        let factories = collect_logging_factories(node, source, offset);
+        let factories = logging_factories::collect(node, source, offset);
         if factories
             .as_array()
             .is_some_and(|entries| !entries.is_empty())
@@ -214,6 +209,15 @@ impl LanguageProfile for Python {
     }
     fn family(&self) -> LanguageFamily {
         LanguageFamily("python")
+    }
+    fn visibility_model(&self) -> VisibilityModel {
+        VisibilityModel::FileAndBarrel
+    }
+    fn dynamic_loader_callees(&self) -> &'static [&'static str] {
+        value_references::DYNAMIC_LOADER_CALLEES
+    }
+    fn is_open_override(&self, base: &str, member: &str) -> bool {
+        metadata::is_open_override(base, member)
     }
     fn symbol_kind(&self, k: &str) -> Option<&'static str> {
         match k {
@@ -383,6 +387,7 @@ impl LanguageProfile for Python {
     }
     fn extract_calls(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
         sql::extract_literal(ctx, facts);
+        value_references::extract(ctx, facts);
         if ctx.kind() == "call" {
             call(ctx, facts, false);
             template_loaders::extract(ctx, facts, |alias, visit| {

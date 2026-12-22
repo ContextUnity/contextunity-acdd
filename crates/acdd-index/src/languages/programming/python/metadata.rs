@@ -165,6 +165,30 @@ pub(super) fn metadata_from_ancestors(
     }
 }
 
+/// Whether an external `base` may call `member` of a subclass: built-in and typing bases declare
+/// nothing a subclass overrides, and no library overrides by a private name.
+pub(super) fn is_open_override(base: &str, member: &str) -> bool {
+    const CLOSED_BASES: &[&str] = &[
+        "object",
+        "Generic",
+        "ABC",
+        "Enum",
+        "IntEnum",
+        "StrEnum",
+        "Flag",
+        "IntFlag",
+        "NamedTuple",
+        "TypedDict",
+        "Exception",
+        "BaseException",
+        "RuntimeError",
+        "ValueError",
+        "TypeError",
+        "KeyError",
+    ];
+    !CLOSED_BASES.contains(&base) && (!member.starts_with('_') || member.ends_with("__"))
+}
+
 fn is_static_decorator(decorator: &str) -> bool {
     let decorator = decorator
         .trim()

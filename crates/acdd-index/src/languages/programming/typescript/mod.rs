@@ -327,6 +327,9 @@ impl LanguageProfile for TypeScript {
     fn family(&self) -> LanguageFamily {
         LanguageFamily("javascript")
     }
+    fn visibility_model(&self) -> crate::languages::profile::visibility::VisibilityModel {
+        crate::languages::profile::visibility::VisibilityModel::FileAndBarrel
+    }
     fn symbol_kind(&self, k: &str) -> Option<&'static str> {
         match k {
             "object" | "array" => Some("object"),

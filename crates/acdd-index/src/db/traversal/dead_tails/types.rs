@@ -67,6 +67,8 @@ pub(super) struct DeadTailsGraph {
     pub(super) entry_roots: HashSet<i64>,
     pub(super) node_names: HashSet<String>,
     pub(super) module_names: HashSet<String>,
+    /// Each callable declared inside another callable, mapped to that enclosing one.
+    pub(super) enclosing: HashMap<i64, i64>,
 }
 
 impl DeadTailsNode {

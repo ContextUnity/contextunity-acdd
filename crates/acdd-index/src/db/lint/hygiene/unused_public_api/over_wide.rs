@@ -3,7 +3,9 @@ use super::naming::pkg_scope_for_path;
 use super::signatures::{mark_signature_reachable_types, mark_signature_types_across_files};
 use crate::db::lint::types::{LintScope, LintViolation};
 use crate::db::traversal::dead_tails::DeadTailsNode;
+use crate::languages::by_id;
 use crate::languages::dependency_registry::DependencyRegistry;
+use crate::languages::profile::visibility::VisibilityModel;
 use acdd_lint::{BuiltinRuleId, LintCategory, LintSeverity};
 use std::collections::{HashMap, HashSet};
 
@@ -12,9 +14,19 @@ pub(super) struct OverWideInputs<'a> {
     pub(super) nodes: &'a HashMap<i64, DeadTailsNode>,
     pub(super) exported: HashSet<i64>,
     pub(super) name_refs: &'a HashMap<String, HashSet<String>>,
+    pub(super) name_uses: &'a HashMap<String, HashSet<String>>,
     pub(super) enum_qualnames: &'a HashSet<&'a str>,
     pub(super) build_script_files: &'a HashSet<String>,
     pub(super) dep_registry: Option<&'a DependencyRegistry>,
+}
+
+/// The model of the family that `language` belongs to (markup embeds use their script family's).
+fn visibility_model(language: &str) -> VisibilityModel {
+    by_id(language)
+        .map(|profile| by_id(profile.family().0).unwrap_or(profile))
+        .map_or(VisibilityModel::PackageScoped, |profile| {
+            profile.visibility_model()
+        })
 }
 
 /// Whether `consumer` is a library module of the package that owns `scope` (not a sibling Cargo target).
@@ -23,8 +35,9 @@ fn inside_package(consumer: &str, scope: &str, registry: Option<&DependencyRegis
         && !registry.is_some_and(|r| r.is_rust_sibling_target_path(consumer))
 }
 
-/// Flags tracked public items with consumers whose consumers all sit inside the declaring package's source root.
-/// Items re-exported, reachable from cross-package signatures, or consumed by sibling targets stay public.
+/// Flags tracked public items whose visibility exceeds their consumers: under `PackageScoped`, items consumed only
+/// inside the declaring package's source root (re-exported, cross-package-signature, and sibling-target items stay
+/// public); under `FileAndBarrel`, items no other file uses, so imports and barrel re-exports alone do not count.
 pub(super) fn emit_over_wide_violations(
     sigs: &HashMap<i64, String>,
     inputs: &OverWideInputs<'_>,
@@ -33,10 +46,26 @@ pub(super) fn emit_over_wide_violations(
 ) {
     let registry = inputs.dep_registry;
     let mut cross = inputs.exported.clone();
+    cross.retain(|hash| {
+        inputs
+            .nodes
+            .get(hash)
+            .is_some_and(|node| visibility_model(&node.language) == VisibilityModel::PackageScoped)
+    });
     for (hash, consumers) in &ev.consumers {
         let Some(node) = inputs.nodes.get(hash) else {
             continue;
         };
+        if visibility_model(&node.language) == VisibilityModel::FileAndBarrel {
+            let named_elsewhere = inputs
+                .name_uses
+                .get(&node.name)
+                .is_some_and(|paths| paths.iter().any(|path| *path != node.path));
+            if named_elsewhere || ev.used_across_files.contains(hash) {
+                cross.insert(*hash);
+            }
+            continue;
+        }
         let scope = pkg_scope_for_path(&node.path, registry);
         let named_outside = inputs
             .name_refs
@@ -52,9 +81,13 @@ pub(super) fn emit_over_wide_violations(
     }
     mark_signature_reachable_types(sigs, inputs.nodes, &ev.same_file_refs, &mut cross);
     mark_signature_types_across_files(sigs, inputs.nodes, &mut cross);
+    let used_in_own_file: HashSet<i64> = ev.same_file_refs.values().flatten().copied().collect();
     for node in inputs.nodes.values() {
-        if !ev.live_nodes.contains(&node.hash)
-            || !ev.consumers.contains_key(&node.hash)
+        let file_scoped = visibility_model(&node.language) == VisibilityModel::FileAndBarrel;
+        let consumed = ev.consumers.contains_key(&node.hash)
+            || file_scoped && used_in_own_file.contains(&node.hash);
+        if !(ev.live_nodes.contains(&node.hash) || file_scoped)
+            || !consumed
             || cross.contains(&node.hash)
             || !inputs.scope.in_scope(&node.path)
             || !should_track_public_item(node, inputs.enum_qualnames, inputs.build_script_files)
@@ -70,8 +103,10 @@ pub(super) fn emit_over_wide_violations(
             path: node.path.clone(),
             line: Some(crate::models::sql_usize(node.line, 1)),
             message: format!(
-                "public {} '{}' is consumed only inside its own package",
-                node.kind, node.qualname
+                "public {} '{}' is consumed only inside its own {}",
+                node.kind,
+                node.qualname,
+                if file_scoped { "file" } else { "package" }
             ),
             symbol: Some(node.qualname.clone()),
             suggestion: Some("Narrow to package-private (non-exported) visibility that matches the actual consumers.".to_owned()),
