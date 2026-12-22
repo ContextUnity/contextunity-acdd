@@ -33,9 +33,9 @@ fn binding_provenance_matrix() {
         // binding_facts_preserve_same_line_order_and_every_invalidation
         SourceCase { kind: Case::BindingFactsPreserveSameLineOrderAndEveryInvalidation, path: "flow.py", source: "class Client:\n    def execute(self): pass\ndef run(condition):\n    before.execute(); before = Client(); before.execute()\n    alias = before\n    declared: Client = unknown_factory()\n    annotation_only: Client\n    if condition:\n        before = unknown_factory()\n    alias += unknown\n    first, second = unknown\n    del declared\n" },
         // typed_local_bindings_aliases_and_sync_returns_resolve_with_inferred_evidence
-        SourceCase { kind: Case::TypedLocalBindingsAliasesAndSyncReturnsResolveWithInferredEvidence, path: "resolved_flow.py", source: "class Client:\n    def execute(self): pass\ndef make() -> Client: return Client()\ndef run():\n    local = Client(); local.execute()\n    alias = local\n    alias.execute()\n    declared: Client = unknown_factory()\n    declared.execute()\n    result = make()\n    result.execute()\n    return make().execute()\n" },
+        SourceCase { kind: Case::TypedLocalBindingsAliasesAndSyncReturnsResolveWithInferredEvidence, path: "resolved_flow.py", source: "class Client:\n    def execute(self): pass\ndef make() -> Client: return Client()\ndef run():\n    local = Client(); local.execute()\n    alias = local\n    alias.execute()\n    declared: Client = unknown_factory()\n    declared.execute()\n    result = make()\n    result.execute()\n    return make().execute()\nclass Ctx:\n    def __enter__(self) -> Client: return Client()\ndef scoped():\n    with Ctx() as handle:\n        handle.execute()\n" },
         // preceding_calls_conditional_rebindings_and_unknown_rhs_remain_unresolved
-        SourceCase { kind: Case::PrecedingCallsConditionalRebindingsAndUnknownRhsRemainUnresolved, path: "unknown_flow.py", source: "class Client:\n    def execute(self): pass\ndef run(condition):\n    local.execute(); local = Client()\n    local = unknown_factory()\n    local.execute()\n    branch = Client()\n    if condition: branch = Client()\n    branch.execute()\n    uninitialized: Client\n    uninitialized.execute()\n" },
+        SourceCase { kind: Case::PrecedingCallsConditionalRebindingsAndUnknownRhsRemainUnresolved, path: "unknown_flow.py", source: "class Client:\n    def execute(self): pass\ndef run(condition):\n    local.execute(); local = Client()\n    local = unknown_factory()\n    local.execute()\n    branch = Client()\n    if condition: branch = Client()\n    branch.execute()\n    uninitialized: Client\n    uninitialized.execute()\ndef ping(): return pong()\ndef pong(): return ping()\ndef cyclic():\n    ping().execute()\n" },
     ] {
         let source = row.source;
         let facts = ast::extract(row.path, "python", source).unwrap();
@@ -112,6 +112,7 @@ for expression in [
         "declared.execute",
         "result.execute",
         "make().execute",
+        "handle.execute",
     ] {
         assert_eq!(
             graph
@@ -135,7 +136,7 @@ for expression in [
 for coverage in graph.coverage.iter().filter(|coverage| {
         matches!(
             coverage.expression.as_str(),
-            "local.execute" | "branch.execute" | "uninitialized.execute"
+            "local.execute" | "branch.execute" | "uninitialized.execute" | "ping().execute"
         )
     }) {
         assert_eq!(
@@ -144,6 +145,17 @@ for coverage in graph.coverage.iter().filter(|coverage| {
             coverage.expression, coverage.line
         );
     }
+    // The cyclic mutual-return site must be observed exactly once and emit no edges.
+    let cyclic: Vec<_> = graph
+        .coverage
+        .iter()
+        .filter(|coverage| coverage.expression == "ping().execute")
+        .collect();
+    assert_eq!(cyclic.len(), 1, "{cyclic:?}");
+    assert!(
+        !graph.edges.iter().any(|edge| edge.evidence == "ping().execute"),
+        "cyclic call result must not emit edges"
+    );
             }
             _ => {}
         }

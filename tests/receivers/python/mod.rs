@@ -134,3 +134,16 @@ fn outcome(coverage: &acdd_index::models::types::Coverage) -> &str {
         &coverage.status
     }
 }
+
+fn persisted_reason(db: &rusqlite::Connection, path: &str, expression: &str) -> String {
+    db.query_row(
+        "SELECT reasons.name FROM resolution_coverage AS coverage \
+         JOIN path_dictionary AS paths ON paths.path_id = coverage.path_id \
+         JOIN coverage_reasons AS reasons ON reasons.reason_id = coverage.reason_id \
+         JOIN coverage_expressions AS expressions ON expressions.expression_id = coverage.expression_id \
+         WHERE paths.path = ?1 AND expressions.expression = ?2",
+        [path, expression],
+        |row| row.get(0),
+    )
+    .unwrap()
+}

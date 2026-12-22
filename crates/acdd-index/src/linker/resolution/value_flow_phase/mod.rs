@@ -5,9 +5,11 @@ mod candidates;
 mod context;
 mod dispatch;
 mod inferred;
+mod lexical_candidates;
 mod members;
 mod parameters;
 mod relation_edges;
+mod scope_state;
 
 pub(super) fn phase_value_flow<'a, 'file>(resolver: &mut FileResolver<'a, 'file>)
 where
