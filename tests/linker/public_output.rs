@@ -324,7 +324,7 @@ fn python_import_roots_and_external_reexport_matrix() {
     }
 
     // External, stdlib, and transitive workspace re-exports report ExternalImportCall
-    // (mapped to external_unindexed) rather than AliasTargetMissing.
+    // (`external_import_call`) rather than AliasTargetMissing.
     for (line, expr, evidence, label) in [
         (1, "StatusCode", "grpc", "direct external re-export"),
         (2, "Path", "pathlib", "stdlib re-export"),
