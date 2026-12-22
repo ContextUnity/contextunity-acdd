@@ -244,7 +244,7 @@ pub(super) fn resolve_local_macro_call<'a>(
         return true;
     }
     if let Some((provider, pack)) =
-        crate::languages::programming::rust::macros::declarative_macro_classification(
+        crate::languages::programming::rust::macros::library::declarative_macro_classification(
             &reference.expression,
         )
     {

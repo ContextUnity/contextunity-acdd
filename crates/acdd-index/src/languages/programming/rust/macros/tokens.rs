@@ -5,6 +5,8 @@ use crate::languages::programming::rust::callable_args::{
 };
 use crate::languages::programming::rust::grammar::RUST_SPEC;
 use crate::models::Facts;
+use serde::{Deserialize, Serialize};
+use tree_sitter::Node as TsNode;
 
 /// The decoded text of a Rust string literal through the canonical AST string-literal decoder.
 pub(in crate::languages::programming::rust) fn unquote_rust_string(
@@ -228,4 +230,160 @@ pub(in crate::languages::programming::rust) fn macro_transcription_references(
             }
         }
     }
+}
+
+/// Matcher-pattern fragment classes; non-atomic fragments span tokens up to a follow-set separator.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum Frag {
+    Ident,
+    Literal,
+    Lifetime,
+    Tt,
+    Vis,
+    /// `ty`/`path`: angle brackets nest.
+    Type,
+    /// `expr`, `pat`, `stmt`, `item`, `meta`.
+    Seq,
+}
+
+/// Token of an invocation, matcher pattern, or transcriber; delimited groups are atomic.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub(super) enum Tok {
+    Leaf(String),
+    Group(char, Vec<Tok>),
+    Var(String),
+    Bind(String, Frag),
+    Rep(Vec<Tok>, Option<String>, char),
+}
+
+/// Token-tree nesting past which a rule or invocation is not tokenized, so analysis fails closed.
+pub(super) const MAX_TOKEN_DEPTH: usize = 32;
+
+/// Tokens inside a delimited `token_tree` / `token_tree_pattern`, without comments; `None` past
+/// [`MAX_TOKEN_DEPTH`].
+pub(super) fn macro_tokens(tree: TsNode<'_>, source: &str) -> Option<Vec<Tok>> {
+    nested_tokens(tree, source, 0)
+}
+
+fn nested_tokens(tree: TsNode<'_>, source: &str, depth: usize) -> Option<Vec<Tok>> {
+    let mut cursor = tree.walk();
+    let children: Vec<_> = tree.children(&mut cursor).collect();
+    let inner = children
+        .get(1..children.len().saturating_sub(1))
+        .unwrap_or_default();
+    inner
+        .iter()
+        .filter(|child| !child.kind().contains("comment"))
+        .map(|&child| token(child, source, depth + 1))
+        .collect()
+}
+
+fn token(node: TsNode<'_>, source: &str, depth: usize) -> Option<Tok> {
+    if depth > MAX_TOKEN_DEPTH {
+        return None;
+    }
+    let raw = text(node, source).trim();
+    Some(match node.kind() {
+        "token_tree" | "token_tree_pattern" => Tok::Group(
+            raw.chars().next().unwrap_or('('),
+            nested_tokens(node, source, depth)?,
+        ),
+        "token_repetition" | "token_repetition_pattern" => {
+            let mut cursor = node.walk();
+            let children: Vec<_> = node.children(&mut cursor).collect();
+            let close = children.iter().rposition(|c| c.kind() == ")").unwrap_or(0);
+            let body = children.get(2..close).unwrap_or_default();
+            let body = body.iter().filter(|c| !c.kind().contains("comment"));
+            let body = body
+                .map(|&child| token(child, source, depth + 1))
+                .collect::<Option<_>>()?;
+            // The grammar keeps the separator token hidden: it is the source between `)` and the operator.
+            let separator = source
+                .get(children[close].end_byte()..node.end_byte().saturating_sub(1))
+                .map(str::trim)
+                .filter(|sep| !sep.is_empty());
+            Tok::Rep(
+                body,
+                separator.map(str::to_owned),
+                raw.chars().last().unwrap_or('*'),
+            )
+        }
+        "token_binding_pattern" => {
+            let name = node
+                .child_by_field_name("name")
+                .map_or("", |n| text(n, source));
+            let frag = match node.child_by_field_name("type").map(|n| text(n, source)) {
+                Some("ident") => Frag::Ident,
+                Some("literal") => Frag::Literal,
+                Some("lifetime") => Frag::Lifetime,
+                Some("tt" | "block") => Frag::Tt,
+                Some("vis") => Frag::Vis,
+                Some("ty" | "path") => Frag::Type,
+                _ => Frag::Seq,
+            };
+            Tok::Bind(name.trim_start_matches('$').to_owned(), frag)
+        }
+        "metavariable" if raw != "$crate" => Tok::Var(raw.trim_start_matches('$').to_owned()),
+        _ => Tok::Leaf(raw.to_owned()),
+    })
+}
+
+fn next_macro_token<'a>(
+    children: &[TsNode<'a>],
+    idx: &mut usize,
+    source: &'a str,
+) -> Option<&'a str> {
+    while *idx < children.len() {
+        let child = children[*idx];
+        let kind = child.kind();
+        if kind.contains("comment") || matches!(kind, "(" | ")" | "{" | "}" | "[" | "]") {
+            *idx += 1;
+            continue;
+        }
+        let tok = text(child, source).trim();
+        if skip_attr_token(children, tok, idx) {
+            continue;
+        }
+        return Some(tok);
+    }
+    None
+}
+
+fn skip_attr_token(children: &[TsNode<'_>], tok: &str, idx: &mut usize) -> bool {
+    if tok != "#" {
+        return false;
+    }
+    *idx += 1;
+    if *idx < children.len() && children[*idx].kind() == "token_tree" {
+        *idx += 1;
+    }
+    true
+}
+
+pub(super) fn extract_invocation_target_path(
+    args_tree: TsNode<'_>,
+    source: &str,
+) -> Option<String> {
+    let mut cursor = args_tree.walk();
+    let mut path = String::new();
+    let mut idx = 0usize;
+    let children: Vec<_> = args_tree.children(&mut cursor).collect();
+    while let Some(tok) = next_macro_token(&children, &mut idx, source) {
+        if tok == "," || tok == ";" {
+            break;
+        }
+        if matches!(tok, "::" | "crate" | "self" | "super")
+            || (tok.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                && tok.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+        {
+            path.push_str(tok);
+            idx += 1;
+            continue;
+        }
+        break;
+    }
+    let last_seg = path.rsplit("::").next()?;
+    last_seg
+        .starts_with(|ch: char| ch.is_ascii_uppercase())
+        .then_some(path)
 }

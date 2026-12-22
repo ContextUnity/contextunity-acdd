@@ -250,6 +250,9 @@ pub(in crate::linker) fn resolve_self_reference<'a>(
     false
 }
 
+/// Reports `macro_expansion_not_analyzed` for a Rust macro invocation that may name a workspace
+/// macro (a `macro_rules!` definition or a proc-macro function) unless the projector stamped this
+/// very invocation as a completed expansion (`EXPANDED_MACRO_MEMBER`).
 pub(in crate::linker) fn macro_analysis_gap(
     profile: Option<&dyn LanguageProfile>,
     reference: &Reference,
@@ -257,19 +260,20 @@ pub(in crate::linker) fn macro_analysis_gap(
     path: &str,
     graph: &mut CompactGraph,
 ) {
-    if reference.kind != "calls"
+    use crate::languages::programming::rust::macros::{
+        EXPANDED_MACRO_MEMBER, MACRO_INVOCATION_CALLEE,
+    };
+    let Some(crate::models::ReceiverHint::CallResult { callee, member }) = &reference.receiver_hint
+    else {
+        return;
+    };
+    if callee != MACRO_INVOCATION_CALLEE
+        || member == EXPANDED_MACRO_MEMBER
+        || reference.kind != "calls"
         || !profile.is_some_and(|profile| profile.id() == "rust")
-        || !candidates
-            .iter()
-            .any(|candidate| candidate.kind == crate::models::tags::NodeKind::Macro)
-        || candidates.iter().any(|candidate| {
-            candidate.kind == crate::models::tags::NodeKind::Macro
-                && (candidate
-                    .detail_get(crate::models::details::NodeDetailKey::RUST_MACRO_TEMPLATE)
-                    .is_some()
-                    || candidate
-                        .detail_entry(crate::models::details::NodeDetailKey::RUST_MACRO_PROJECTED)
-                        == true)
+        || !candidates.iter().any(|candidate| {
+            use crate::models::tags::NodeKind;
+            matches!(candidate.kind, NodeKind::Macro | NodeKind::Function)
         })
     {
         return;
