@@ -285,7 +285,10 @@ where
         base_status
     };
     let stub_target = match candidates {
-        [candidate] if ctx.language_linker.is_declaration_only(&candidate.path) => {
+        [candidate]
+            if crate::languages::by_id(candidate.language.as_str())
+                .is_some_and(|profile| profile.is_declaration_file(&candidate.path)) =>
+        {
             Some(candidate.path.as_str())
         }
         _ => None,

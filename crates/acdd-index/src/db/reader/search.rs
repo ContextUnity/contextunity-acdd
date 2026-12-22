@@ -2,7 +2,7 @@ use super::super::commitments::{read_metadata, read_metadata_optional, MetadataK
 use super::super::paging;
 use super::super::traversal::cycles;
 use super::diagnostics::is_query_budget_exhaustion;
-use super::sql::rows;
+use super::sql::{rows, NON_GENERATED_COVERAGE_OWNER_SQL};
 use super::types::{OverviewAspect, OverviewOptions};
 use crate::lint_config::LintConfig;
 use crate::models::details::NodeDetailKey;
@@ -100,7 +100,7 @@ pub fn overview_with_options(conn: &Connection, request: &OverviewOptions<'_>) -
             CoverageStatus::External.as_str(),
         );
         let lang_sql = format!(
-            "SELECT l.language,coalesce(fc.files,0) files,coalesce(r.resolved,0) resolved,coalesce(r.ambiguous,0) ambiguous,coalesce(r.unresolved,0) unresolved,coalesce(r.external_imports,0) external_imports,coalesce(e.parse_errors,0) parse_errors FROM (SELECT language FROM files UNION SELECT language FROM nodes WHERE kind='{island}' UNION SELECT language FROM coverage_owner_language) l LEFT JOIN (SELECT language,count(*) files FROM files GROUP BY language) fc ON fc.language=l.language LEFT JOIN (SELECT language,sum(CASE WHEN status='{resolved}' THEN records ELSE 0 END) resolved,sum(CASE WHEN status='{ambiguous}' THEN records ELSE 0 END) ambiguous,sum(CASE WHEN status='{unresolved}' THEN records ELSE 0 END) unresolved,sum(CASE WHEN status='{external}' THEN records ELSE 0 END) external_imports FROM coverage_language_counts GROUP BY language) r ON r.language=l.language LEFT JOIN (SELECT f.language,count(*) parse_errors FROM errors er JOIN files f ON f.path=er.path GROUP BY f.language) e ON e.language=l.language ORDER BY l.language"
+            "SELECT l.language,coalesce(fc.files,0) files,coalesce(r.resolved,0) resolved,coalesce(r.ambiguous,0) ambiguous,coalesce(r.unresolved,0) unresolved,coalesce(r.external_imports,0) external_imports,coalesce(e.parse_errors,0) parse_errors FROM (SELECT language FROM files UNION SELECT language FROM nodes WHERE kind='{island}' UNION SELECT language FROM coverage_owner_language) l LEFT JOIN (SELECT language,count(*) files FROM files GROUP BY language) fc ON fc.language=l.language LEFT JOIN (SELECT language,sum(CASE WHEN status='{resolved}' THEN records ELSE 0 END) resolved,sum(CASE WHEN status='{ambiguous}' THEN records ELSE 0 END) ambiguous,sum(CASE WHEN status='{unresolved}' THEN records ELSE 0 END) unresolved,sum(CASE WHEN status='{external}' THEN records ELSE 0 END) external_imports FROM coverage_language_counts c WHERE {NON_GENERATED_COVERAGE_OWNER_SQL} GROUP BY language) r ON r.language=l.language LEFT JOIN (SELECT f.language,count(*) parse_errors FROM errors er JOIN files f ON f.path=er.path GROUP BY f.language) e ON e.language=l.language ORDER BY l.language"
         );
         let language_total = paging::count(conn, &format!("SELECT count(*) FROM (SELECT language FROM files UNION SELECT language FROM nodes WHERE kind='{island}' UNION SELECT language FROM coverage_owner_language)"), &[])?;
         let (limit, offset) = (options.limit, options.offset);
@@ -544,7 +544,7 @@ fn workspace_coverage_totals(
     for_each_workspace_row(
         conn,
         "SELECT p.path,c.status,sum(c.records),COALESCE(f.is_test,0) FROM coverage_language_counts c JOIN path_dictionary p ON p.path_id=c.path_id LEFT JOIN files f ON f.path=p.path",
-        "GROUP BY p.path,c.status",
+        "AND COALESCE(f.generated,0)=0 GROUP BY p.path,c.status",
         prefix,
         linked_json,
         &mut |row| {

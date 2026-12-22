@@ -238,9 +238,21 @@ pub(crate) fn joined_scope(scope: &str, target: &str, floor: usize) -> Option<St
     Some(parts.join("/"))
 }
 
-pub(crate) fn javascript_namespace(path: &str) -> String {
-    let (_, local_path) = workspace_path(path);
-    module_stem(local_path)
+/// Path of a TypeScript declaration file without its compound extension: the runtime module it declares.
+pub(crate) fn declaration_stem(path: &str) -> Option<&str> {
+    [".d.ts", ".d.mts", ".d.cts"]
+        .iter()
+        .find_map(|suffix| path.strip_suffix(suffix))
+}
+
+/// Module path of a JavaScript-family file or specifier: a declaration file shares its runtime module's
+/// path, and `index` names its directory.
+pub(crate) fn javascript_stem(path: &str) -> &str {
+    declaration_stem(path)
+        .unwrap_or_else(|| module_stem(path))
         .trim_end_matches("/index")
-        .replace('/', ".")
+}
+
+pub(crate) fn javascript_namespace(path: &str) -> String {
+    javascript_stem(workspace_path(path).1).replace('/', ".")
 }

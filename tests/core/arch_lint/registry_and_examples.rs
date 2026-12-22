@@ -723,10 +723,10 @@ fn family_passes_with_every_member_disabled_do_not_run() {
             "{prefix} with one member reads {table}"
         );
         let disabled = lint(&off(members));
-        assert!(
-            disabled.is_ok(),
-            "{prefix} family disabled: {:?}",
-            disabled.err()
+        assert_eq!(
+            disabled.err().map(|error| error.to_string()),
+            None,
+            "{prefix} family disabled"
         );
     }
 }

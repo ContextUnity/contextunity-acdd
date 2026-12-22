@@ -8,12 +8,13 @@ use crate::languages::{
     dependency_registry, manifests,
     profile::language_profile::LanguageProfile,
     programming::typescript::dom::receivers::typed_dom_receiver,
-    types::{ImportPath, LanguageFamily},
+    registries::javascript_packages::{declaration_stem, javascript_stem},
+    types::ImportPath,
 };
 use crate::linker::model::types::NodeBindingIndex;
 use crate::linker::traits::{
-    resolve_default_import, BuiltinPropertyLookup, ImportContext, ImportNormalizationContext,
-    ImportResolution, LanguageLinker, ModulesByNamespace, PackageExports,
+    BuiltinPropertyLookup, ImportContext, ImportNormalizationContext, ImportResolution,
+    LanguageLinker, ModulesByNamespace, PackageExports,
 };
 use crate::linker::value_flow::types::TypeTarget;
 use crate::models::{tags::EdgeKind, Facts, Node};
@@ -22,95 +23,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) struct TypeScriptLinker;
 pub(crate) static TYPESCRIPT_LINKER: TypeScriptLinker = TypeScriptLinker;
-
-fn component_module_paths(name: &str, root: &str, extension: &str) -> Vec<String> {
-    if name.is_empty() || !name.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
-        return Vec::new();
-    }
-    let mut boundaries = vec![0];
-    boundaries.extend(name.char_indices().filter_map(|(index, character)| {
-        (index > 0 && character.is_ascii_uppercase()).then_some(index)
-    }));
-    boundaries.sort_unstable();
-    boundaries.dedup();
-    boundaries
-        .into_iter()
-        .map(|boundary| {
-            let mut path = String::with_capacity(root.len() + name.len() + 8);
-            path.push_str(root);
-            path.push('/');
-            for (index, character) in name[..boundary].char_indices() {
-                if index > 0 && character.is_ascii_uppercase() {
-                    path.push('/');
-                }
-                path.push(character.to_ascii_lowercase());
-            }
-            if boundary > 0 {
-                path.push('/');
-            }
-            path.push_str(&name[boundary..]);
-            path.push_str(extension);
-            path
-        })
-        .collect()
-}
-
-fn configured_component_modules<'a>(
-    context: &ImportContext<'_, 'a, '_>,
-    name: &str,
-) -> Vec<&'a Node> {
-    let rules = context.dependencies.language_context_for_path(context.path);
-    let Some(scope) = context
-        .dependencies
-        .nearest_manifest_scope_for_path(LanguageFamily("javascript"), context.path)
-    else {
-        return Vec::new();
-    };
-    let mut modules = Vec::new();
-    for rule in &rules.syntax_rules {
-        let manifests::syntax::SyntaxOperation::ComponentEnvironment {
-            package,
-            directory: root,
-            extension,
-            virtual_module,
-            ..
-        } = &rule.operation
-        else {
-            continue;
-        };
-        if context.reference.module.as_deref() != Some(virtual_module)
-            || !rule.activation_family().is_some_and(|family| {
-                context
-                    .dependencies
-                    .declares_for_path(family, context.path, package)
-            })
-        {
-            continue;
-        }
-        let root = if scope.is_empty() {
-            root.to_owned()
-        } else {
-            format!("{scope}/{root}")
-        };
-        for relative in component_module_paths(name, &root, extension) {
-            modules.extend(
-                context
-                    .by_module
-                    .get(relative.as_str())
-                    .into_iter()
-                    .flatten()
-                    .copied()
-                    .filter(|node| {
-                        node.kind == crate::models::tags::NodeKind::Module
-                            && node.language == crate::models::tags::LanguageId::Vue
-                    }),
-            );
-        }
-    }
-    modules.sort_unstable_by(|left, right| left.id.cmp(&right.id));
-    modules.dedup_by(|left, right| left.id == right.id);
-    modules
-}
 
 impl ImportLinker for TypeScriptLinker {
     fn uses_module_exports(&self) -> bool {
@@ -155,8 +67,8 @@ impl ImportLinker for TypeScriptLinker {
         crate::linker::vue::value_flow::owns_module_fields(node)
     }
 
-    fn needs_family_module_stems(&self) -> bool {
-        true
+    fn family_module_stem<'a>(&self, path: &'a str) -> Option<&'a str> {
+        Some(javascript_stem(path))
     }
 
     fn normalize_file_imports<'a>(
@@ -190,50 +102,7 @@ impl ImportLinker for TypeScriptLinker {
         &self,
         context: &mut ImportContext<'ctx, 'a, 'input>,
     ) -> ImportResolution<'a> {
-        let mut result = resolve_default_import(context);
-        {
-            let imported_name = context
-                .reference
-                .alias
-                .as_deref()
-                .unwrap_or(context.reference.expression.as_str());
-            let providers = configured_component_modules(context, imported_name);
-            if !providers.is_empty() {
-                context.select(providers);
-                return result;
-            }
-        }
-        let typescript_source = context.path.rsplit_once('.').is_some_and(|(_, extension)| {
-            matches!(extension, "ts" | "tsx" | "mts" | "cts" | "vue")
-        });
-        if !typescript_source {
-            context.retain_candidates(|node| !matches!(node.kind.as_str(), "type" | "interface"));
-        }
-        if let (Some(&[module]), Some(name)) = (
-            Some(context.modules.as_slice()),
-            context.tail().map(str::to_owned),
-        ) {
-            if !name.is_empty() {
-                let exported = target(context.package_exports, context.interner, module, &name);
-                let direct_type_export = typescript_source
-                    && exported.is_none()
-                    && matches!(context.candidates.as_slice(), [node] if matches!(node.kind.as_str(), "type" | "interface")
-                    && module.detail_entry(crate::models::details::NodeDetailKey::EXPORTS).as_array().is_some_and(|bindings| bindings.iter().any(|binding| {
-                        binding["type_only"] == true
-                            && binding["name"].as_str() == Some(name.as_str())
-                            && binding["local"].as_str() == Some(node.name.as_str())
-                            && binding["module"].is_null()
-                    })));
-                if (name != "default" || exported.is_some()) && !direct_type_export {
-                    context.clear_candidates();
-                }
-                if let Some(node) = exported {
-                    result.reexport_symbol = node.path != module.path || node.name != name;
-                    context.push_candidate(node);
-                }
-            }
-        }
-        result
+        super::imports::resolve_module_specifier(context)
     }
     fn resolve_imported_member<'a>(
         &self,
@@ -291,7 +160,13 @@ impl ImportLinker for TypeScriptLinker {
         use crate::models::tags::{LanguageId, NodeKind};
         declaration.language == LanguageId::Typescript
             && matches!(declaration.kind, NodeKind::Type | NodeKind::Interface)
-            && declaration.path == target_module.path
+            && (declaration.path == target_module.path
+                || declaration_stem(&declaration.path).is_some()
+                    && declaration
+                        .qualname
+                        .strip_suffix(declaration.name.as_str())
+                        .and_then(|owner| owner.strip_suffix('.'))
+                        == Some(target_module.qualname.as_str()))
     }
     fn required_configuration_facts(
         &self,

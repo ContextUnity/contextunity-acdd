@@ -34,8 +34,9 @@ use graph_persistence::CachedNodePath;
 use ingest::{persist_catalog_files, persist_files_with_ranks, LoadedCatalogFile};
 
 pub(crate) mod payload_store;
+pub(crate) use node_domain::local_facts_leaf;
 use payload_store::StagedPreparedStorage;
-use prepare::{local_facts_leaf, prepare_catalog_storage_with_facts};
+use prepare::prepare_catalog_storage_with_facts;
 
 /// Staged payloads for an indexed file entry.
 #[derive(Debug)]
@@ -177,7 +178,8 @@ fn load_staged_catalog_chunk(
                         .context("missing composed local_facts blob")?;
                     let full = restore_catalog_file(file, lean, encoded_facts, composed_sources)?;
                     let encoded = encode_facts(&full)?;
-                    let leaf = local_facts_leaf(file, &encoded);
+                    let generated = ingest::persisted_role(file, &full).is_generated();
+                    let leaf = local_facts_leaf(file, generated, &encoded);
                     let storage = prepare_catalog_storage_with_facts(file, &full)?;
                     (
                         storage,

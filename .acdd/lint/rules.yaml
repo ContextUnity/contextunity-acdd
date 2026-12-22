@@ -555,7 +555,6 @@ rules:
       exclude_paths:
         - "**/tests.rs"
         - "**/tests/**"
-        - "**/test_*.rs"
         # GraphQueryOp::Sql parses the CLI `query sql` operation homonym.
         - "crates/acdd-index/src/db/traversal/types.rs"
       languages: ["rust"]
@@ -606,7 +605,6 @@ rules:
       exclude_paths:
         - "**/tests.rs"
         - "**/tests/**"
-        - "**/test_*.rs"
       languages: ["rust"]
     ast_pattern:
       any_of:

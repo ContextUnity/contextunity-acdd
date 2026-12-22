@@ -3,7 +3,7 @@ use super::super::traversal::cycles;
 use super::super::{paging, source, symbols};
 use super::projection;
 use super::selectors::path_bounds;
-use super::sql::rows;
+use super::sql::{rows, NON_GENERATED_COVERAGE_OWNER_SQL};
 use crate::db::facade::codemap_handle::IndexError;
 use crate::models::tags::CoverageStatus;
 use acdd_core::contracts::facts::UnresolvedReason;
@@ -114,9 +114,9 @@ fn load_resolution_languages(
         "sum(CASE WHEN c.status='{resolved}' THEN c.records ELSE 0 END) resolved,sum(CASE WHEN c.status='{ambiguous}' THEN c.records ELSE 0 END) ambiguous,sum(CASE WHEN c.status='{unresolved}' THEN c.records ELSE 0 END) unresolved,sum(CASE WHEN c.status='{external}' THEN c.records ELSE 0 END) external_imports"
     );
     let (language_sql, language_params): (String, &[&dyn ToSql]) = if path.is_empty() {
-        (format!("SELECT c.language,{status_sums} FROM coverage_language_counts c GROUP BY c.language ORDER BY c.language LIMIT 100"), &[])
+        (format!("SELECT c.language,{status_sums} FROM coverage_language_counts c WHERE {NON_GENERATED_COVERAGE_OWNER_SQL} GROUP BY c.language ORDER BY c.language LIMIT 100"), &[])
     } else {
-        (format!("SELECT c.language,{status_sums} FROM (SELECT path_id FROM path_dictionary WHERE path=?1 OR (path>=?2 AND path<?3)) p JOIN coverage_language_counts c ON c.path_id=p.path_id GROUP BY c.language ORDER BY c.language LIMIT 100"), params)
+        (format!("SELECT c.language,{status_sums} FROM (SELECT path_id FROM path_dictionary WHERE path=?1 OR (path>=?2 AND path<?3)) p JOIN coverage_language_counts c ON c.path_id=p.path_id WHERE {NON_GENERATED_COVERAGE_OWNER_SQL} GROUP BY c.language ORDER BY c.language LIMIT 100"), params)
     };
     let mut resolution_languages = BTreeMap::new();
     for row in rows(conn, &language_sql, language_params, 100)? {
@@ -218,7 +218,7 @@ pub(crate) fn analyze_summary_paged(
     )?;
     let mut result = json!({"target":target,"total_errors":total_errors,"total_unresolved":total_unresolved,"total_external_imports":total_external_imports,"scope":if exact_file {"file"} else {"summary"}});
     let public_surface_sql = format!(
-        "{} SELECT {} FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE (?1='' OR p.path=?1 OR (p.path>=?2 AND p.path<?3)) AND n.is_test=0 AND {} AND json_extract(n.details,'$.is_public')=1 AND NOT EXISTS(SELECT 1 FROM covered c WHERE c.node_hash=n.node_hash) ORDER BY p.path,n.line,n.id",
+        "{} SELECT {} FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE (?1='' OR p.path=?1 OR (p.path>=?2 AND p.path<?3)) AND n.is_test=0 AND n.generated=0 AND {} AND json_extract(n.details,'$.is_public')=1 AND NOT EXISTS(SELECT 1 FROM covered c WHERE c.node_hash=n.node_hash) ORDER BY p.path,n.line,n.id",
         symbols::verified_calls_covered_cte(),
         projection::nodes_with_path("n", options.detail, "p.path"),
         crate::db::schema::not_archived_sql("p.path"),

@@ -2,68 +2,27 @@ use super::batch::{multi_value_batch_rows, BorrowedSqlValue, MultiValueBatch};
 use super::dictionary::{PathDictionaryCache, SharedKeyCache};
 use super::node_domain::{local_facts_leaf, NodeDomain};
 use crate::db::commitments;
-use crate::models::{stable_hash64, FileEntry, Node, NodeDetailKey};
+use crate::models::{stable_hash64, tags::NodeKind, FileEntry, NodeDetailKey};
 use crate::typed_facts::{encode_facts, TypedFacts};
+use acdd_core::contracts::facts::FileRole;
 use anyhow::{Context, Result};
 use rayon::prelude::*;
 use rusqlite::{params, types::Value as SqlValue, Connection};
-use serde_json::Value;
 use std::collections::BTreeMap;
 use std::time::Instant;
 
+mod local_facts;
+mod node_search;
+
+pub(crate) use local_facts::{
+    LocalFactsBatchWriter, StatementSkeletonsBatchWriter, STATEMENT_SKELETONS_INSERT,
+};
+pub(crate) use node_search::append_node_search_text;
+use node_search::{
+    declared_return_type, flush_owned_search_batch, push_node_search_row, SearchRow,
+};
+
 const COLD_LOCAL_FACTS_BATCH_ROWS: usize = 500;
-
-pub(crate) struct LocalFactsBatchWriter<'conn> {
-    rows: MultiValueBatch<'conn, 6, BorrowedSqlValue<'static>>,
-}
-
-impl<'conn> LocalFactsBatchWriter<'conn> {
-    pub fn new(conn: &'conn Connection, replace: bool) -> Result<Self> {
-        let prefix = if replace {
-            "INSERT OR REPLACE INTO local_facts VALUES"
-        } else {
-            "INSERT INTO local_facts VALUES"
-        };
-        Ok(Self {
-            rows: MultiValueBatch::new(conn, prefix)?,
-        })
-    }
-
-    pub fn push(&mut self, file: &FileEntry, blob: Vec<u8>) -> Result<()> {
-        self.rows.push([
-            BorrowedSqlValue::OwnedText(file.path.clone()),
-            BorrowedSqlValue::OwnedText(file.digest.clone()),
-            BorrowedSqlValue::OwnedText(file.language.clone()),
-            BorrowedSqlValue::Integer(i64::from(file.role.is_test())),
-            BorrowedSqlValue::Integer(0),
-            BorrowedSqlValue::OwnedBlob(blob),
-        ])
-    }
-
-    pub fn flush(&mut self) -> Result<()> {
-        self.rows.flush()
-    }
-}
-
-pub(crate) const STATEMENT_SKELETONS_INSERT: &str =
-    "INSERT OR REPLACE INTO statement_skeletons VALUES";
-
-pub(crate) struct StatementSkeletonsBatchWriter<'conn> {
-    pub(super) rows: MultiValueBatch<'conn, 2, BorrowedSqlValue<'static>>,
-}
-
-impl StatementSkeletonsBatchWriter<'_> {
-    pub fn push(&mut self, path: &str, blob: Vec<u8>) -> Result<()> {
-        self.rows.push([
-            BorrowedSqlValue::OwnedText(path.to_owned()),
-            BorrowedSqlValue::OwnedBlob(blob),
-        ])
-    }
-
-    pub fn flush(&mut self) -> Result<()> {
-        self.rows.flush()
-    }
-}
 
 #[derive(Debug)]
 pub(crate) struct FilePersistenceTimings {
@@ -197,6 +156,19 @@ struct EncodedLocalFactsEntry {
     blob: Option<Vec<u8>>,
     skeleton_blob: Option<Vec<u8>>,
     leaf: (String, String),
+    generated: bool,
+}
+
+/// The role stored for `file` and hashed into its `files` leaf: its path role, or `Generated` when extraction
+/// evidence marked it.
+pub(crate) fn persisted_role(file: &FileEntry, f: &TypedFacts) -> FileRole {
+    let marked =
+        |n: &crate::models::Node| n.kind == NodeKind::Module && n.path == file.path && n.generated;
+    if f.facts.nodes.iter().any(marked) {
+        FileRole::Generated
+    } else {
+        file.role
+    }
 }
 
 fn encode_chunk_local_facts(
@@ -212,6 +184,7 @@ fn encode_chunk_local_facts(
                 blob: std::mem::take(&mut file.updated_local_facts),
                 skeleton_blob: None,
                 leaf: std::mem::take(&mut file.local_facts_leaf),
+                generated: false,
             })
             .collect());
     }
@@ -220,17 +193,13 @@ fn encode_chunk_local_facts(
         let file_facts = facts.get(&file.path).context("missing extracted facts")?;
         let blob = encode_facts(file_facts)?;
         let skeleton_blob = crate::typed_facts::encode_statement_skeletons(&file_facts.facts);
-        let leaf = local_facts_leaf(
-            &file.path,
-            &file.digest,
-            &file.language,
-            file.role.is_test(),
-            &blob,
-        );
+        let generated = persisted_role(file, file_facts).is_generated();
+        let leaf = local_facts_leaf(file, generated, &blob);
         Ok(EncodedLocalFactsEntry {
             blob: Some(blob),
             skeleton_blob,
             leaf,
+            generated,
         })
     };
     let encoded = if file_chunk.len() == 1 {
@@ -386,28 +355,11 @@ fn persist_local_facts_entry<'tx>(
         return Ok(());
     };
     if let Some(writer) = insert_writer.as_mut() {
-        writer.push(file, blob)?;
+        writer.push(file, blob, entry.generated)?;
     } else {
         replace_writer
             .get_or_insert(LocalFactsBatchWriter::new(tx, true)?)
-            .push(file, blob)?;
-    }
-    Ok(())
-}
-
-fn push_node_search_row(
-    tx: &Connection,
-    owned_search_batch: &mut Vec<SearchRow>,
-    reusable_search_buffers: &mut Vec<String>,
-    owned_search_batch_rows: usize,
-    fts_insert_ms: &mut f64,
-    search_id: i64,
-    text: String,
-) -> Result<()> {
-    owned_search_batch.push(SearchRow { search_id, text });
-    if owned_search_batch.len() == owned_search_batch_rows {
-        *fts_insert_ms +=
-            flush_owned_search_batch(tx, owned_search_batch, reusable_search_buffers)?;
+            .push(file, blob, entry.generated)?;
     }
     Ok(())
 }
@@ -503,6 +455,7 @@ fn persist_file_record<'data, 'tx>(
     file_batch: &mut MultiValueBatch<'tx, 9, BorrowedSqlValue<'data>>,
     source_inventory_batch: Option<&mut MultiValueBatch<'tx, 4, BorrowedSqlValue<'data>>>,
     file: &'data FileEntry,
+    role: FileRole,
 ) -> Result<i64> {
     let owner_id = path_cache.get_or_insert(tx, &file.path)?;
     if let Some(batch) = source_inventory_batch {
@@ -519,10 +472,10 @@ fn persist_file_record<'data, 'tx>(
         BorrowedSqlValue::Text(&file.digest),
         BorrowedSqlValue::Integer(i64::try_from(file.bytes)?),
         BorrowedSqlValue::Text(&file.language),
-        BorrowedSqlValue::Integer(i64::from(file.role.is_test())),
-        BorrowedSqlValue::Integer(0),
+        BorrowedSqlValue::Integer(i64::from(role.is_test())),
+        BorrowedSqlValue::Integer(i64::from(role.is_generated())),
         BorrowedSqlValue::Integer(stable_hash64(&file.path)),
-        BorrowedSqlValue::Text(file.role.as_str()),
+        BorrowedSqlValue::Text(role.as_str()),
     ])?;
     Ok(owner_id)
 }
@@ -730,12 +683,15 @@ fn persist_files_impl<'data>(
                     (None, None, None)
                 };
             validate_staged_file_counts(&file.path, f, search_texts, doc_bodies.as_deref())?;
+            let role = persisted_role(file, f);
+            encoded_chunk[chunk_index].generated = role.is_generated();
             let owner_id = persist_file_record(
                 tx,
                 path_cache,
                 &mut file_batch,
                 source_inventory_batch.as_mut(),
                 file,
+                role,
             )?;
             persist_local_facts_entry(
                 tx,
@@ -811,125 +767,4 @@ fn persist_files_impl<'data>(
         local_facts_leaves,
         node_leaves,
     })
-}
-
-pub(crate) fn append_node_search_text(search: &mut String, node: &Node, facts: &TypedFacts) {
-    let doc = node
-        .detail_get(NodeDetailKey::DOC)
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    search.reserve(node.name.len() + node.qualname.len() + node.path.len() + doc.len() + 16);
-    search.push_str(&node.name);
-    search.push(' ');
-    search.push_str(&node.qualname);
-    search.push(' ');
-    search.push_str(&node.path);
-    if !doc.is_empty() {
-        search.push(' ');
-        search.push_str(doc);
-    }
-    if matches!(node.kind.as_str(), "function" | "method" | "constructor") {
-        for (name, annotation) in node.parameter_types() {
-            let ty = annotation.text.as_str();
-            search.push(' ');
-            search.push_str(name);
-            search.push(':');
-            search.push_str(ty);
-            write_type_tokens(search, "acddtakes", ty);
-        }
-        if let Some(ty) = declared_return_type(node, facts) {
-            search.push_str(" returns:");
-            search.push_str(&ty);
-            write_type_tokens(search, "acddreturns", &ty);
-        }
-    }
-    if let Some(decorators) = node
-        .detail_get(NodeDetailKey::DECORATORS)
-        .and_then(Value::as_array)
-    {
-        for decorator in decorators.iter().filter_map(Value::as_str) {
-            search.push(' ');
-            search.push_str(decorator);
-        }
-    }
-    if node.kind == crate::models::tags::NodeKind::Module {
-        let mut expressions: Vec<_> = facts
-            .references
-            .iter()
-            .map(|reference| reference.expression.as_str())
-            .collect();
-        if expressions.len() >= 8192 {
-            expressions.par_sort_unstable();
-        } else {
-            expressions.sort_unstable();
-        }
-        expressions.dedup();
-        for expression in expressions {
-            search.push(' ');
-            search.push_str(expression);
-        }
-    }
-}
-
-fn write_type_tokens(search: &mut String, prefix: &str, text: &str) {
-    for token in text
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|s| !s.is_empty())
-    {
-        search.push(' ');
-        search.push_str(prefix);
-        search.push_str(token);
-    }
-}
-
-/// The callable's declared return type: the typed signature fact its profile published at extraction
-/// (`Promise<Widget>`, a Rust async fn's `Widget`) first, else its typed flow return (the async payload when
-/// the direct return is `Unknown`).
-fn declared_return_type(node: &Node, facts: &TypedFacts) -> Option<String> {
-    use crate::semantic::types::primitives::TypeExpr;
-    if let Some(declared) = node
-        .detail_get(NodeDetailKey::RETURN_TYPE)
-        .and_then(|value| value.as_str().or_else(|| value["text"].as_str()))
-    {
-        return Some(declared.to_owned());
-    }
-    let flow = facts.flows.get(node)?;
-    let ty = flow
-        .return_type
-        .as_ref()
-        .filter(|ty| !matches!(ty, TypeExpr::Unknown))
-        .or(flow.async_return_type.as_ref())?;
-    let output = ty.declared_text();
-    (!output.is_empty()).then_some(output)
-}
-
-struct SearchRow {
-    search_id: i64,
-    text: String,
-}
-
-fn flush_owned_search_batch(
-    tx: &Connection,
-    batch: &mut Vec<SearchRow>,
-    reusable_buffers: &mut Vec<String>,
-) -> Result<f64> {
-    batch.sort_unstable_by_key(|row| row.search_id);
-    let started = Instant::now();
-    let mut rows = MultiValueBatch::<2, BorrowedSqlValue<'_>>::new(
-        tx,
-        "INSERT INTO node_search(rowid,search_text) VALUES",
-    )?;
-    for row in batch.iter() {
-        rows.push([
-            BorrowedSqlValue::Integer(row.search_id),
-            BorrowedSqlValue::Text(&row.text),
-        ])?;
-    }
-    rows.flush()?;
-    drop(rows);
-    let fts_ms = started.elapsed().as_secs_f64() * 1000.;
-    for row in batch.drain(..) {
-        reusable_buffers.push(row.text);
-    }
-    Ok(fts_ms)
 }

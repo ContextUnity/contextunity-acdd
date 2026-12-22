@@ -2,22 +2,11 @@
 
 use super::ingest::append_node_search_text;
 use super::payload_store::{NodeDocumentation, PackedStrings, PreparedCatalogStorage};
-use super::{node_domain, seal};
+use super::seal;
 use crate::models::{FileEntry, NodeDetailKey};
 use crate::typed_facts::TypedFacts;
 use anyhow::{Context, Result};
 use serde_json::Value;
-
-/// Computes the deterministic commitment leaf entry for a file's compressed local facts blob.
-pub(crate) fn local_facts_leaf(file: &FileEntry, facts_blob: &[u8]) -> (String, String) {
-    node_domain::local_facts_leaf(
-        &file.path,
-        &file.digest,
-        &file.language,
-        file.role.is_test(),
-        facts_blob,
-    )
-}
 
 fn non_empty_detail(value: &Value) -> bool {
     !value.is_null()

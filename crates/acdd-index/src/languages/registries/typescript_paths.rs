@@ -1,5 +1,7 @@
-use super::javascript_packages::{javascript_namespace, joined_scope, match_mapping};
-use crate::languages::types::{module_stem, workspace_path, ImportPath};
+use super::javascript_packages::{
+    javascript_namespace, javascript_stem, joined_scope, match_mapping,
+};
+use crate::languages::types::{workspace_path, ImportPath};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Default)]
@@ -87,8 +89,7 @@ impl TypeScriptPathsRegistry {
         indexed_modules: &HashSet<&str>,
     ) -> Option<ImportPath> {
         for path in self.candidate_paths(owner, module) {
-            let stem = module_stem(&path).trim_end_matches("/index");
-            if indexed_modules.contains(stem) {
+            if indexed_modules.contains(javascript_stem(&path)) {
                 return Some(ImportPath::absolute(javascript_namespace(&path)));
             }
         }

@@ -1,4 +1,5 @@
 use super::graph_persistence::{PreparedCoverage, PreparedDependency, PreparedGraph};
+use super::ingest::persisted_role;
 use super::node_domain::{finish_hashers, row_hasher, Leaves, OwnerHashers};
 use crate::models::{compact_graph::CompactGraph, FileEntry};
 use crate::typed_facts::TypedFacts;
@@ -187,7 +188,7 @@ fn project_file_domains<'a>(
             .get(&file.path)
             .with_context(|| format!("missing extracted facts for {}", file.path))?;
         let size = i64::try_from(file.bytes).context("file size exceeds SQLite integer range")?;
-        let test = i64::from(file.role.is_test());
+        let role = persisted_role(file, file_facts);
         let path_hash = stable_hash64(&file.path);
         {
             let hasher = row_hasher(&mut inventory, "source_inventory", &file.path);
@@ -203,10 +204,10 @@ fn project_file_domains<'a>(
             hasher.encode_text(&file.digest);
             hasher.encode_int(size);
             hasher.encode_text(&file.language);
-            hasher.encode_int(test);
-            hasher.encode_int(0);
+            hasher.encode_int(i64::from(role.is_test()));
+            hasher.encode_int(i64::from(role.is_generated()));
             hasher.encode_int(path_hash);
-            hasher.encode_text(file.role.as_str());
+            hasher.encode_text(role.as_str());
         }
 
         let mut file_errors: Vec<_> = file_facts.errors.iter().collect();

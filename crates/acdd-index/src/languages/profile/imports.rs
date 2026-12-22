@@ -162,9 +162,9 @@ pub(crate) trait ImportLinker: Send + Sync {
         false
     }
 
-    /// Reports whether pre-indexed module stems for this profile's family are needed during import normalization.
-    fn needs_family_module_stems(&self) -> bool {
-        false
+    /// Module stem `path` adds to its family's index, for profiles whose import normalization consults one.
+    fn family_module_stem<'a>(&self, _path: &'a str) -> Option<&'a str> {
+        None
     }
 
     /// Normalizes all import references for a single file into `out`.
@@ -252,11 +252,6 @@ pub(crate) trait ImportLinker: Send + Sync {
 
     /// Compares language-specific reference identity across an incremental update.
     fn reference_identity_changed(&self, _path: &str, _old: &Facts, _new: &Facts) -> bool {
-        false
-    }
-
-    /// Reports whether an indexed path is a declaration-only companion file.
-    fn is_declaration_only(&self, _path: &str) -> bool {
         false
     }
 
