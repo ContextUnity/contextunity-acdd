@@ -253,14 +253,17 @@ pub(crate) fn analyze_summary_paged(
     Ok(result)
 }
 
-/// SQL expression naming the typed resolution cause of coverage alias `c` from `reason_id`.
+/// SQL expression naming the canonical `UnresolvedReason` of coverage alias `cov` from `reason_id`;
+/// unknown ids read as `unclassified`, matching `UnresolvedReason::from_id`.
 pub(super) fn resolution_cause_sql() -> String {
     let arms: String = UnresolvedReason::ALL
         .iter()
-        .skip(1)
         .map(|reason| format!(" WHEN {} THEN '{}'", reason.id(), reason.as_str()))
         .collect();
-    format!("CASE WHEN cov.status='ambiguous' THEN 'ambiguous_candidates' ELSE CASE cov.reason_id{arms} ELSE 'other' END END")
+    format!(
+        "CASE cov.reason_id{arms} ELSE '{}' END",
+        UnresolvedReason::Unclassified.as_str()
+    )
 }
 
 #[derive(Deserialize, Serialize)]
@@ -283,18 +286,11 @@ fn annotate_diagnostic_page(page: &mut Value, source: &str) {
         let Ok(mut row) = serde_json::from_value::<AnnotatedDiagnosticRow>(item.clone()) else {
             continue;
         };
-        row.reason = diagnostic_reason(
-            row.fields
-                .get("status")
-                .and_then(Value::as_str)
-                .unwrap_or_default(),
-            UnresolvedReason::from_id(row.__reason.unwrap_or_default()),
-            row.fields
-                .get("expression")
-                .and_then(Value::as_str)
-                .unwrap_or_default(),
-        )
-        .map(str::to_owned);
+        row.reason = Some(
+            UnresolvedReason::from_id(row.__reason.unwrap_or_default())
+                .as_str()
+                .to_owned(),
+        );
         row.snippet = row
             .fields
             .get("line")
@@ -310,25 +306,5 @@ fn annotate_diagnostic_page(page: &mut Value, source: &str) {
         if let Ok(encoded) = serde_json::to_value(row) {
             *item = encoded;
         }
-    }
-}
-
-/// Diagnostic reason key for a coverage row, read from its typed reason; `None` when unclassified.
-pub(super) fn diagnostic_reason(
-    status: &str,
-    reason: UnresolvedReason,
-    expression: &str,
-) -> Option<&'static str> {
-    if status == CoverageStatus::Ambiguous.as_str() {
-        return Some("ambiguous_candidates");
-    }
-    match reason {
-        UnresolvedReason::Unclassified => None,
-        UnresolvedReason::ShadowedBinding if expression.contains('.') => {
-            Some("unresolved_receiver_type")
-        }
-        UnresolvedReason::ShadowedBinding => Some("dynamic_callback"),
-        UnresolvedReason::ExternalImportCall => Some("external_unindexed"),
-        reason => Some(reason.as_str()),
     }
 }

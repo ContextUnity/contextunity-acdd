@@ -157,7 +157,7 @@ pub(super) fn resolve_reference<'a, 'file, 'res>(
             lookup: lookup_key,
         },
     );
-    if handle_shadowed_reference(ctx, graph, r, owner, &state) {
+    if handle_shadowed_reference(ctx, graph, &query, &state) {
         return;
     }
 
@@ -740,14 +740,14 @@ where
 fn handle_shadowed_reference<'a, 'file, 'res>(
     ctx: &'res PhaseContext<'a, 'file, 'res>,
     graph: &mut Graph,
-    r: &Reference,
-    owner: Option<&'a Node>,
+    q: &RefQuery<'a, '_>,
     state: &ReferenceState<'res>,
 ) -> bool
 where
     'a: 'file,
     'file: 'res,
 {
+    let (r, owner) = (q.r, q.owner);
     if !state.shadowed
         || state.known_receiver
         || state
@@ -766,16 +766,20 @@ where
         if !resolve_language_reference(ctx, graph, r, owner, true)
             && !matches!(r.receiver_hint, Some(ReceiverHint::CallableArg))
         {
-            let (status, reason) = if absent_workspace_method(ctx.input.by_name, r) {
-                (
+            // Member calls lack a receiver type; bare calls invoke a local callback binding.
+            let (status, reason) = match (absent_workspace_method(ctx.input.by_name, r), q.tail) {
+                (true, _) => (
                     CoverageStatus::External,
                     UnresolvedReason::NoWorkspaceMethod,
-                )
-            } else {
-                (
+                ),
+                (false, "") => (
                     CoverageStatus::Unresolved,
-                    UnresolvedReason::ShadowedBinding,
-                )
+                    UnresolvedReason::DynamicCallback,
+                ),
+                _ => (
+                    CoverageStatus::Unresolved,
+                    UnresolvedReason::UnresolvedReceiverType,
+                ),
             };
             graph.reference_coverage_reason(ctx.path, r, status.as_str(), reason, "".into());
         }

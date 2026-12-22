@@ -179,17 +179,23 @@ Do not describe all nodes as code symbols or combine an aggregate unresolved
 count that already includes ambiguity with ambiguous counts a second time.
 
 Add granular counts using the same scoped coverage records and canonical
-`diagnostic_reason` classification as exact-file diagnostics. The four 053
-reasons are `dynamic_callback`, `unresolved_receiver_type`, `framework_magic`,
-and `external_unindexed`; the persisted per-record reason is the typed `UnresolvedReason` (engine schema `16`, `resolution_coverage.reason_id`, append-only ids, unknown ids read as `unclassified`) in `acdd-core` `contracts/facts.rs`; preserve `ambiguous_candidates`, unknown reasons and
-recorded status separately rather than forcing every record into those four.
+reasons as exact-file diagnostics. Every bucket is the persisted typed
+`UnresolvedReason` wire name (`resolution_coverage.reason_id` joined to
+`coverage_reasons.name`; append-only ids, unknown ids read as `unclassified`)
+from `acdd-core` `contracts/facts.rs`, labelled by `UnresolvedReason::label`;
+SQL causes, exact-file row reasons, and overview buckets never relabel it (no
+expression-text heuristics, no status-derived reason). The linker persists
+`unresolved_receiver_type` for member calls on an untyped receiver and
+`dynamic_callback` for bare calls through a local binding. Ambiguous and
+unclassified records keep their recorded reason (`unclassified` when none) and
+status separately.
 Produce these aggregate reason counts with bounded full-scope aggregation, not
 totals from a visible page.
 If a count cannot be established within the selected scope/budget, render
 `unavailable` with the cause. Emit zero only when the producer proves zero.
 Keep coverage status and diagnostic reason as separate dimensions: each reason
 retains its recorded `resolved`, `unresolved`, `ambiguous`, or `external` status.
-Unknown reasons are counted only for diagnostic rows without a canonical reason;
+Resolved records count under a reason only when one was recorded;
 external rows stay outside both the health denominator and non-external status
 subtotals.
 
@@ -198,12 +204,17 @@ subtotals.
 | External crates | Show `external_imports` as external **references**; package/crate count is unavailable without manifest-backed identity aggregation |
 | Dynamic callbacks | Records whose canonical reason is `dynamic_callback`; do not merge unresolved receivers |
 | Framework magic | Records explicitly classified `framework_magic` by persisted evidence |
-| Unindexed | Show `external_unindexed` diagnostic **references**, retaining their status; this is not a census of unindexed files/packages |
+| Unindexed | Show `external_import_call` diagnostic **references**, retaining their status; this is not a census of unindexed files/packages |
 
 External-status references stay outside the health denominator and outside the
 unresolved/ambiguous reason subtotal. An external-status record can itself carry
-`external_unindexed`; its reason does not reclassify its status. Keep the
+`external_import_call`; its reason does not reclassify its status. Keep the
 `unresolved_receiver_type` count visible as its own category.
+
+`counts` reports workspace totals; when linked workspaces are configured it
+also carries `primary` and `linked` partitions (by `[name]/` path prefix), and
+Markdown renders `- Primary: ...` and `- Linked workspaces: ...` lines instead
+of the single totals line.
 
 Discover actual Cargo crates, Python project/Poetry packages, npm packages and
 npm/pnpm/yarn workspaces, and Go modules from their manifests. Entries contain
@@ -354,7 +365,7 @@ relation headings unless the page is an intentional compact omission stub.
 | Request validation | `src/mcp/tools/inputs.rs`, `src/mcp/tools/`, `src/cli/` | All existing shared operations |
 | Symbols and source | `crates/acdd-index/src/db/symbols/` | Inspect/search/snippet Markdown and JSON |
 | Overview | `crates/acdd-index/src/db/reader/`, scanner/config roots, `src/state_bridge/overview.rs` (`active_runs`), and `src/format/presentation.rs` | Overview Markdown and JSON |
-| Resolution reasons | `crates/acdd-index/src/db/reader/diagnostics.rs` canonical `diagnostic_reason`; discovery supplies same-scope bounded aggregate counts | Overview reason breakdown, with external reference counts separate |
+| Resolution reasons | `acdd_core::contracts::facts::UnresolvedReason` persisted via `coverage_reasons`; `crates/acdd-index/src/db/reader/diagnostics.rs` (`resolution_cause_sql`) and `search.rs` supply same-scope bounded aggregate counts | Overview reason breakdown, with external reference counts separate |
 | Ecosystem manifests | Discovery component producer | Overview component entries |
 | AST | `crates/acdd-index/src/db/ast_search.rs`, `crates/acdd-index/src/ast/`, `crates/acdd-index/src/languages/` | AST results and language-specific alerts |
 | Relations / Git impact | `crates/acdd-index/src/db/traversal/`, `crates/acdd-index/src/db/symbols/test_discovery.rs` | Explain/impact/tests/query/removal |
@@ -435,13 +446,12 @@ Non-external diagnostic references:
 - Dynamic callbacks (dynamic_callback): 6
 - Unresolved receiver type (unresolved_receiver_type): 4
 - Framework magic (framework_magic): 3
-- Unindexed external references (external_unindexed, status=unresolved): 2
-- Ambiguous candidates (ambiguous_candidates): 5
-Unindexed package/file inventory: unavailable
+- Call through external import (external_import_call): 2
+- Unclassified (unclassified): 5
 ```
 
-The four named unresolved reasons sum to 15; ambiguity contributes five more
-records to the denominator. The 12 external references are a separate status
+The four named unresolved reasons sum to 15; the five ambiguous records carry
+no recorded reason and add to the denominator. The 12 external references are a separate status
 population, not 12 crates or additional unresolved records. An absent reason
 aggregate renders unavailable rather than the fixture's numbers.
 

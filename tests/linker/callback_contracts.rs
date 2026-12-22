@@ -269,7 +269,9 @@ pub fn destructured_no_shadowing(
     assert!(
         unresolved_samples
             .iter()
-            .any(|row| row["expression"] == "cb" && row["reason"] == "dynamic_callback"),
+            .any(|row| row["expression"] == "cb"
+                && row["reason"] == "dynamic_callback"
+                && row["cause"] == "dynamic_callback"),
         "expected dynamic_callback diagnostic for cb(item), got: {unresolved_samples:?}"
     );
     assert!(

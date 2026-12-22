@@ -104,21 +104,33 @@ pub(super) fn operation_scope(value: &Value, kind: DiscoveryKind) -> Option<Stri
     }
 }
 fn render_overview_counts_and_languages(out: &mut String, value: &Value) {
-    if let Some(counts) = value.get("counts").and_then(Value::as_object) {
-        let parts: Vec<String> = [
-            ("files", "files"),
-            ("nodes", "nodes"),
-            ("edges", "edges"),
-            ("doc_sections", "doc sections"),
-            ("parse_errors", "parse errors"),
-            ("unresolved", "unresolved"),
-            ("external_imports", "external"),
-        ]
-        .into_iter()
-        .filter_map(|(k, lbl)| counts.get(k).map(|c| format!("{lbl}: {}", scalar_text(c))))
-        .collect();
-        if !parts.is_empty() {
-            out.push_str(&format!("\n## Indexed counts\n\n- {}\n", parts.join(" | ")));
+    if let Some(counts) = value.get("counts").filter(|c| c.is_object()) {
+        let line = |counts: &Value| {
+            [
+                ("files", "files"),
+                ("nodes", "nodes"),
+                ("edges", "edges"),
+                ("doc_sections", "doc sections"),
+                ("parse_errors", "parse errors"),
+                ("unresolved", "unresolved"),
+                ("external_imports", "external"),
+            ]
+            .into_iter()
+            .filter_map(|(k, lbl)| counts.get(k).map(|c| format!("{lbl}: {}", scalar_text(c))))
+            .collect::<Vec<_>>()
+            .join(" | ")
+        };
+        if let (Some(primary), Some(linked)) = (counts.get("primary"), counts.get("linked")) {
+            out.push_str(&format!(
+                "\n## Indexed counts\n\n- Primary: {}\n- Linked workspaces: {}\n",
+                line(primary),
+                line(linked)
+            ));
+        } else {
+            let totals = line(counts);
+            if !totals.is_empty() {
+                out.push_str(&format!("\n## Indexed counts\n\n- {totals}\n"));
+            }
         }
     }
     if let Some(languages) = value
@@ -483,16 +495,9 @@ fn render_diagnostic_reason_counts(
     counts: &serde_json::Map<String, Value>,
     sep: &str,
 ) {
-    let reason_label = |r: &str| match r {
-        "dynamic_callback" => "Dynamic callbacks",
-        "unresolved_receiver_type" => "Unresolved receiver type",
-        "framework_magic" => "Framework magic",
-        "external_unindexed" => "Unindexed external references",
-        "ambiguous_candidates" => "Ambiguous candidates",
-        "shadowed_binding" => "Shadowed binding",
-        "unknown" => "Unknown reason",
-        other => acdd_core::contracts::facts::UnresolvedReason::parse(other)
-            .map_or("Recorded reason", |reason| reason.label()),
+    let reason_label = |r: &str| {
+        acdd_core::contracts::facts::UnresolvedReason::parse(r)
+            .map_or("Recorded reason", |reason| reason.label())
     };
     let mut non_ext_lines = Vec::new();
     let mut external_rows = Vec::new();

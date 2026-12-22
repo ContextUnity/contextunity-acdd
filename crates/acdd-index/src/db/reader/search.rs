@@ -1,7 +1,7 @@
 use super::super::commitments::{read_metadata, read_metadata_optional, MetadataKey};
 use super::super::paging;
 use super::super::traversal::cycles;
-use super::diagnostics::{diagnostic_reason, is_query_budget_exhaustion};
+use super::diagnostics::is_query_budget_exhaustion;
 use super::sql::rows;
 use super::types::{OverviewAspect, OverviewOptions};
 use crate::lint_config::LintConfig;
@@ -89,20 +89,7 @@ pub fn overview_with_options(conn: &Connection, request: &OverviewOptions<'_>) -
         })
         .transpose()?;
     let counts = has_aspect(OverviewAspect::Counts)
-        .then(|| {
-            Ok::<_, anyhow::Error>(
-                rows(
-                    conn,
-                    &format!(
-                        "SELECT (SELECT count(*) FROM files) files,(SELECT count(*) FROM nodes) nodes,(SELECT count(*) FROM edges) edges,(SELECT count(*) FROM doc_sections) doc_sections,(SELECT count(*) FROM errors) parse_errors,(SELECT count(*) FROM resolution_coverage WHERE status IN('{unresolved}','{ambiguous}')) unresolved,(SELECT count(*) FROM resolution_coverage WHERE status='{external}') external_imports",
-                        unresolved = CoverageStatus::Unresolved.as_str(), ambiguous = CoverageStatus::Ambiguous.as_str(), external = CoverageStatus::External.as_str(),
-                    ),
-                    &[],
-                    1,
-                )?
-                .remove(0),
-            )
-        })
+        .then(|| workspace_indexed_counts(conn))
         .transpose()?;
     let languages = if has_aspect(OverviewAspect::Languages) {
         let (island, resolved, ambiguous, unresolved, external) = (
@@ -345,6 +332,46 @@ pub fn documentation_hubs(conn: &Connection, options: &QueryOptions) -> Result<V
     )
 }
 
+/// Path predicate (on alias `p.path`, bound to linked-workspace JSON `?1`) selecting linked-workspace paths.
+const LINKED_PATH_SQL: &str = "EXISTS(SELECT 1 FROM json_each(?1) linked WHERE substr(p.path,1,length('['||json_extract(linked.value,'$.name')||']/'))='['||json_extract(linked.value,'$.name')||']/')";
+
+/// Indexed totals; with linked workspaces configured, also separate `primary` and `linked` partitions.
+fn workspace_indexed_counts(conn: &Connection) -> Result<Value> {
+    let mut total = indexed_counts(conn, None)?;
+    let linked_json = read_metadata_optional(conn, MetadataKey::AdapterLinkedWorkspaces)?
+        .unwrap_or_else(|| "[]".into());
+    let has_linked = serde_json::from_str::<Value>(&linked_json)?
+        .as_array()
+        .is_some_and(|workspaces| !workspaces.is_empty());
+    if has_linked {
+        let primary = format!("NOT {LINKED_PATH_SQL}");
+        total["primary"] = indexed_counts(conn, Some((&primary, &linked_json)))?;
+        total["linked"] = indexed_counts(conn, Some((LINKED_PATH_SQL, &linked_json)))?;
+    }
+    Ok(total)
+}
+
+/// Indexed counts restricted to paths matching `scope` (predicate, linked JSON), or all paths.
+fn indexed_counts(conn: &Connection, scope: Option<(&str, &str)>) -> Result<Value> {
+    let (by_path, by_id, and_id) = scope.map_or_else(Default::default, |(predicate, _)| {
+        let ids = format!("path_id IN(SELECT path_id FROM path_dictionary p WHERE {predicate})");
+        (
+            format!(" WHERE {predicate}"),
+            format!(" WHERE {ids}"),
+            format!(" AND {ids}"),
+        )
+    });
+    let sql = format!(
+        "SELECT (SELECT count(*) FROM files p{by_path}) files,(SELECT count(*) FROM nodes{by_id}) nodes,(SELECT count(*) FROM edges{by_id}) edges,(SELECT count(*) FROM doc_sections p{by_path}) doc_sections,(SELECT count(*) FROM errors p{by_path}) parse_errors,(SELECT count(*) FROM resolution_coverage WHERE status IN('{unresolved}','{ambiguous}'){and_id}) unresolved,(SELECT count(*) FROM resolution_coverage WHERE status='{external}'{and_id}) external_imports",
+        unresolved = CoverageStatus::Unresolved.as_str(), ambiguous = CoverageStatus::Ambiguous.as_str(), external = CoverageStatus::External.as_str(),
+    );
+    let params: Vec<&dyn rusqlite::ToSql> = scope
+        .iter()
+        .map(|(_, linked)| linked as &dyn rusqlite::ToSql)
+        .collect();
+    Ok(rows(conn, &sql, &params, 1)?.remove(0))
+}
+
 fn workspace_coverage(
     conn: &Connection,
     options: &QueryOptions,
@@ -483,12 +510,9 @@ fn for_each_workspace_row(
     on_row: &mut dyn FnMut(&rusqlite::Row<'_>) -> Result<()>,
 ) -> Result<()> {
     let (filter, parameter) = if prefix.is_empty() {
-        (
-            "NOT EXISTS(SELECT 1 FROM json_each(?1) linked WHERE substr(p.path,1,length('['||json_extract(linked.value,'$.name')||']/'))='['||json_extract(linked.value,'$.name')||']/')",
-            linked_json,
-        )
+        (format!("NOT {LINKED_PATH_SQL}"), linked_json)
     } else {
-        ("substr(p.path,1,length(?1))=?1", prefix)
+        ("substr(p.path,1,length(?1))=?1".to_owned(), prefix)
     };
     let sql = if suffix.is_empty() {
         format!("{select_from} WHERE {filter}")
@@ -543,27 +567,12 @@ fn workspace_diagnostic_reason_counts(
     prefix: &str,
     linked_json: &str,
 ) -> Result<Value> {
-    let select_from = "SELECT c.status,c.reason_id,x.expression FROM resolution_coverage c JOIN path_dictionary p ON p.path_id=c.path_id JOIN coverage_expressions x ON x.expression_id=c.expression_id";
-
-    const REASONS: &[&str] = &[
-        "dynamic_callback",
-        "unresolved_receiver_type",
-        "external_unindexed",
-        "ambiguous_candidates",
-        "shadowed_binding",
-        "unknown",
-    ];
-    let typed = UnresolvedReason::ALL
+    let select_from = "SELECT c.status,c.reason_id FROM resolution_coverage c JOIN path_dictionary p ON p.path_id=c.path_id";
+    let mut counts: BTreeMap<&'static str, BTreeMap<String, u64>> = UnresolvedReason::ALL
         .iter()
-        .skip(1)
-        .map(|reason| reason.as_str());
-    let mut counts: BTreeMap<String, BTreeMap<String, u64>> = REASONS
-        .iter()
-        .copied()
-        .chain(typed)
         .map(|reason| {
             (
-                (*reason).to_owned(),
+                reason.as_str(),
                 CoverageStatus::ALL
                     .iter()
                     .map(|status| (status.as_str().to_owned(), 0))
@@ -574,13 +583,10 @@ fn workspace_diagnostic_reason_counts(
 
     for_each_workspace_row(conn, select_from, "", prefix, linked_json, &mut |row| {
         let status = row.get_ref(0)?.as_str()?;
-        let reason_id = row.get_ref(1)?.as_i64()?;
-        let expression = row.get_ref(2)?.as_str()?;
-        let reason = diagnostic_reason(status, UnresolvedReason::from_id(reason_id), expression)
-            .or_else(|| (status != CoverageStatus::Resolved.as_str()).then_some("unknown"));
-        if let Some(reason) = reason {
+        let reason = UnresolvedReason::from_id(row.get_ref(1)?.as_i64()?);
+        if reason != UnresolvedReason::Unclassified || status != CoverageStatus::Resolved.as_str() {
             let count = counts
-                .entry(reason.to_owned())
+                .entry(reason.as_str())
                 .or_default()
                 .entry(status.to_owned())
                 .or_default();

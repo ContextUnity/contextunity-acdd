@@ -146,7 +146,7 @@ fn granular_diagnostics_preserve_resolution_evidence_and_crlf_utf8_source() {
             ("callback", "dynamic_callback", "unresolved", 7),
             ("value.run", "no_workspace_method", "external", 9),
             ("record.model_dump", "framework_magic", "external", 11),
-            ("requests.get", "external_unindexed", "external", 13),
+            ("requests.get", "external_import_call", "external", 13),
             ("Record.model_validate", "framework_magic", "external", 15),
         ] {
             let item = items
@@ -177,7 +177,10 @@ fn granular_diagnostics_preserve_resolution_evidence_and_crlf_utf8_source() {
                 ));
             }
             if status == "unresolved" {
-                assert!(item["cause"].is_string());
+                assert_eq!(
+                    item["cause"], reason,
+                    "SQL cause and row reason share one label"
+                );
             }
             if detail == "full" {
                 assert!(item["evidence"].is_string());

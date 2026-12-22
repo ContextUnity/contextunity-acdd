@@ -91,7 +91,7 @@ fn python_factory_and_constructor_contract_deltas_match_cold_builds() {
             "class Client:\n    def execute(self): return 1\ndef make_client():\n    return 0\n",
             "from provider import make_client\nclient = make_client()\nclient.execute()\n",
             "client.execute",
-            (("resolved", UnresolvedReason::Unclassified, None), ("unresolved", UnresolvedReason::ShadowedBinding)),
+            (("resolved", UnresolvedReason::Unclassified, None), ("unresolved", UnresolvedReason::UnresolvedReceiverType)),
         ),
         (
             "literal_factory_changes",
@@ -141,7 +141,7 @@ fn python_factory_and_constructor_contract_deltas_match_cold_builds() {
             limit_after.as_str(),
             "from provider import make_client\nclient = make_client()\nclient.execute()\n",
             "client.execute",
-            (("resolved", UnresolvedReason::Unclassified, None), ("unresolved", UnresolvedReason::ShadowedBinding)),
+            (("resolved", UnresolvedReason::Unclassified, None), ("unresolved", UnresolvedReason::UnresolvedReceiverType)),
         ),
     ];
 
@@ -158,7 +158,7 @@ fn typescript_factory_contract_changes_relink_consumers_like_cold_builds() {
     assert_factory_delta("provider.ts", "consumer.ts",
         "export class Client { execute() { return 1; } } export function makeClient() { return new Client(); }",
         "export class Client { execute() { return 1; } } export function makeClient() { return 0; }",
-        "import { makeClient } from './provider'; const client = makeClient(); client.execute();", "client.execute", (("resolved", UnresolvedReason::Unclassified, None), ("unresolved", UnresolvedReason::ShadowedBinding)));
+        "import { makeClient } from './provider'; const client = makeClient(); client.execute();", "client.execute", (("resolved", UnresolvedReason::Unclassified, None), ("unresolved", UnresolvedReason::UnresolvedReceiverType)));
 }
 
 #[cfg(feature = "lang-rust")]
