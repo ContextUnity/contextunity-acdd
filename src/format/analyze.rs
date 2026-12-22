@@ -392,21 +392,43 @@ fn render_score(out: &mut String, v: &Value) {
     if let Some(axes) = v["axes"].as_array() {
         out.push_str("## Axes\n\n| Axis | Score | Findings | Density | Coverage |\n|---|---:|---:|---:|---|\n");
         for a in axes {
+            let unavailable = text_field(a, "coverage") == Some("unavailable");
+            let num = |key: &str| {
+                if unavailable {
+                    "—".to_owned()
+                } else {
+                    format!("{:.2}", a[key].as_f64().unwrap_or(0.0))
+                }
+            };
             out.push_str(&format!(
-                "| {} | {:.2} | {} | {:.2} | `{}` |\n",
+                "| {} | {} | {} | {} | `{}` |\n",
                 escape_text(text_field(a, "label").unwrap_or("?")),
-                a["score"].as_f64().unwrap_or(0.0),
+                num("score"),
                 u64_field(a, "raw_findings").unwrap_or(0),
-                a["density"].as_f64().unwrap_or(0.0),
+                num("density"),
                 text_field(a, "coverage").unwrap_or("?"),
             ));
         }
         out.push('\n');
     }
     render_section(out, v, "hotspots", "Top Hotspots", |i| {
+        let location = match text_field(i, "symbol") {
+            Some(symbol) => format!("{} :: {}", text_field(i, "path").unwrap_or("?"), symbol),
+            None => text_field(i, "path").unwrap_or("?").to_owned(),
+        };
+        let signals = i["top_signals"]
+            .as_array()
+            .map(|s| {
+                s.iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .filter(|s| !s.is_empty())
+            .map_or_else(String::new, |s| format!(" [{s}]"));
         format!(
-            "{} — impact `{:.2}`, findings `{}`",
-            inline_code(text_field(i, "path").unwrap_or("?")),
+            "{}{signals} — impact `{:.2}`, findings `{}`",
+            inline_code(&location),
             i["weighted_impact"].as_f64().unwrap_or(0.0),
             u64_field(i, "finding_count").unwrap_or(0),
         )
@@ -513,4 +535,31 @@ fn render_worktree_diff(out: &mut String, v: &Value) {
             text_field(i, "message").unwrap_or("")
         )
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::render_if_analyze;
+    use acdd_core::subsystems::ToolId;
+    use serde_json::json;
+
+    #[test]
+    fn score_markdown_shows_hotspot_symbols_and_dashes_unavailable_axes() {
+        let rendered = render_if_analyze(
+            &json!({"mode":"score","overall_score":90.0,"ai_slop_index":10.0,"grade":"A","coverage":"partial",
+                "axes":[{"label":"Performance","score":0.0,"raw_findings":0,"density":0.0,"coverage":"unavailable"}],
+                "hotspots":[
+                    {"path":"src/a.rs","symbol":"f","weighted_impact":2.0,"finding_count":1,"top_signals":["x.y","z"]},
+                    {"path":"src/b.rs","weighted_impact":1.0,"finding_count":1,"top_signals":[]}]}),
+            ToolId::CodeMapAnalyze.as_str(),
+        )
+        .unwrap();
+        for needle in [
+            "| Performance | — | 0 | — | `unavailable` |",
+            "`src/a.rs :: f` [x.y, z] —",
+            "`src/b.rs` —",
+        ] {
+            assert!(rendered.contains(needle), "missing {needle}: {rendered}");
+        }
+    }
 }

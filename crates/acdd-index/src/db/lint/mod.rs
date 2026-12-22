@@ -22,13 +22,10 @@ use super::paging;
 use super::writer::lint_reports::{sidecar, sidecar_superset, store_at};
 use acdd_core::format::hash::sha256_serde_json_hex;
 use acdd_core::response::QueryOptions;
-use acdd_lint::{
-    ArchRuleKind, ArchitectureConfig, BuiltinRuleId, LintAllowFile, LintCategory, LintSeverity,
-};
+use acdd_lint::{ArchRuleKind, ArchitectureConfig, BuiltinRuleId, LintCategory, LintSeverity};
 use anyhow::Result;
 use rusqlite::Connection;
 use serde_json::{json, Map, Value};
-use std::borrow::Cow;
 use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -69,9 +66,9 @@ pub struct LintRequest<'a> {
 pub struct LintReport {
     categories: Vec<LintCategory>,
     pub(crate) rules_evaluated: usize,
-    /// Rule identifiers actively evaluated in this run (excludes disabled rules).
+    /// Score axes of the repository rules actively evaluated in this run (excludes disabled rules).
     #[serde(default)]
-    pub(crate) evaluated_rule_ids: Vec<String>,
+    pub(crate) evaluated_axes: Vec<acdd_lint::ScoreAxisId>,
     pub(crate) violations: Vec<LintViolation>,
     reuse_hints: Vec<String>,
     /// Enabled diff-scoped rules that could not compare against a baseline revision, with why.
@@ -233,10 +230,14 @@ fn evaluate_lint_uncached(
     })?;
 
     filter_and_sort_violations(&mut violations, &index.scope, request, minimum_severity);
+    allow::enrich(conn, &mut index, &loaded_rules, &mut violations)?;
     Ok(LintReport {
         categories,
         rules_evaluated: active_rules.len(),
-        evaluated_rule_ids: active_rules.iter().map(|r| r.spec.id.clone()).collect(),
+        evaluated_axes: active_rules
+            .iter()
+            .map(|r| r.spec.metadata().axis)
+            .collect(),
         violations,
         reuse_hints: diff_reuse_hints,
         skipped_rules: registry::skipped_rules(&passes, &inputs.baseline, diff),
@@ -251,15 +252,22 @@ impl LintReport {
         request: &LintRequest<'_>,
         diff: Option<&LintDiffContext<'_>>,
     ) -> Result<Value> {
-        let (visible, suppressed) = match load_allow(request, diff)? {
-            Some(allow) if !allow.entries.is_empty() => {
-                let mut kept = self.violations.clone();
-                let suppressed = allow::filter_violations(&mut kept, &allow);
-                (Cow::Owned(kept), suppressed)
-            }
-            _ => (Cow::Borrowed(self.violations.as_slice()), 0),
-        };
-        build_lint_response(self, request, &visible, suppressed)
+        build_lint_response(self, request, &self.partition(request, diff)?)
+    }
+
+    /// The report split by the suppression pipeline; stale allow entries are only reported on a full run.
+    pub fn partition(
+        &self,
+        request: &LintRequest<'_>,
+        diff: Option<&LintDiffContext<'_>>,
+    ) -> Result<allow::Partitioned> {
+        let (allow, path) = allow::load_for(request.workspace_root, diff)?;
+        let full = is_full_superset(request, &self.categories, diff);
+        Ok(allow::partition(
+            &self.violations,
+            allow.as_ref(),
+            full.then_some(path.as_str()),
+        ))
     }
 
     /// Every violation as its serialized JSON object, before the allow baseline applies.
@@ -619,27 +627,25 @@ fn slice_report(
     };
     let need_rules = req_categories.contains(&LintCategory::Arch)
         || req_categories.contains(&LintCategory::Docs);
-    let (rules_evaluated, evaluated_rule_ids) = if !need_rules {
+    let (rules_evaluated, evaluated_axes) = if !need_rules {
         (0, Vec::new())
     } else if let Some(ids) = rule_ids {
         let arch_cfg = catalog::rules::resolve_architecture(request.architecture);
-        let matched: Vec<String> = catalog::rules::load_all_rules(conn, arch_cfg.as_ref())?
-            .rules
-            .into_iter()
-            .filter(|r| ids.iter().any(|id| id == &r.spec.id))
-            .map(|r| r.spec.id)
-            .collect();
+        let matched: Vec<acdd_lint::ScoreAxisId> =
+            catalog::rules::load_all_rules(conn, arch_cfg.as_ref())?
+                .rules
+                .into_iter()
+                .filter(|r| ids.iter().any(|id| id == &r.spec.id))
+                .map(|r| r.spec.metadata().axis)
+                .collect();
         (matched.len(), matched)
     } else {
-        (
-            superset.rules_evaluated,
-            superset.evaluated_rule_ids.clone(),
-        )
+        (superset.rules_evaluated, superset.evaluated_axes.clone())
     };
     Ok(LintReport {
         categories: req_categories.to_vec(),
         rules_evaluated,
-        evaluated_rule_ids,
+        evaluated_axes,
         violations,
         reuse_hints,
         skipped_rules,
@@ -739,26 +745,12 @@ fn filter_and_sort_violations(
     violations.dedup();
 }
 
-fn load_allow(
-    request: &LintRequest<'_>,
-    diff: Option<&LintDiffContext<'_>>,
-) -> Result<Option<LintAllowFile>> {
-    if diff.is_some_and(|d| d.bypass_allow) {
-        return Ok(None);
-    }
-    let custom_allow_path = diff.and_then(|d| d.custom_allow_path);
-    request
-        .workspace_root
-        .and_then(|r| allow::load_allow_file(r, custom_allow_path).transpose())
-        .transpose()
-}
-
 fn build_lint_response(
     report: &LintReport,
     request: &LintRequest<'_>,
-    violations: &[LintViolation],
-    suppressed: usize,
+    partitioned: &allow::Partitioned,
 ) -> Result<Value> {
+    let violations = partitioned.visible.as_slice();
     let LintReport {
         categories,
         rules_evaluated,
@@ -813,8 +805,13 @@ fn build_lint_response(
         "next_offset": page["next_offset"],
         "generation": page["generation"],
     });
-    if suppressed > 0 {
-        response["summary"]["suppressed"] = json!(suppressed);
+    for (key, count) in [
+        ("suppressed", partitioned.suppressed.len()),
+        ("suppressed_by_dominance", partitioned.dominated),
+    ] {
+        if count > 0 {
+            response["summary"][key] = json!(count);
+        }
     }
     if !skipped_rules.is_empty() {
         response["skipped_rules"] = json!(skipped_rules);
@@ -938,7 +935,7 @@ mod tests {
             suggestion: None,
             fix: None,
             escalated: false,
-            duplicated_lines: None,
+            ..Default::default()
         };
         let doc_rule = BuiltinRuleId::ALL
             .iter()
@@ -948,7 +945,7 @@ mod tests {
         let superset = Arc::new(LintReport {
             categories: LintCategory::ALL.to_vec(),
             rules_evaluated: 12,
-            evaluated_rule_ids: Vec::new(),
+            evaluated_axes: Vec::new(),
             violations: vec![
                 mk(
                     LintCategory::Syntax,

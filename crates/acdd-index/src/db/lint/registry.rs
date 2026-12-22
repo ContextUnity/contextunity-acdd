@@ -393,17 +393,19 @@ pub(super) fn run(
     Ok(())
 }
 
-/// Collects the shared dependency registry with the root its first sequential reader would pass, so parallel lanes
-/// read the value a sequential run reads.
+/// Collects the shared dependency registry once from the run's real workspace root, so no reader that passes no root
+/// (pass-through) can seed the shared `OnceLock` with `None`.
 pub(super) fn preload_dependency_registry(cx: &Cx<'_>, passes: &[Pass]) {
-    let root = cx.sources.root();
-    let first = passes.iter().find_map(|p| match p.evaluator {
-        Evaluator::TypeHomonym | Evaluator::Duplicates | Evaluator::UnresolvedImports => Some(root),
-        Evaluator::PassThrough => Some(None),
-        _ => None,
-    });
-    if let Some(root) = first {
-        cx.index.dependency_registry(cx.conn, root);
+    if passes.iter().any(|p| {
+        matches!(
+            p.evaluator,
+            Evaluator::TypeHomonym
+                | Evaluator::Duplicates
+                | Evaluator::UnresolvedImports
+                | Evaluator::PassThrough
+        )
+    }) {
+        cx.index.dependency_registry(cx.conn, cx.sources.root());
     }
 }
 

@@ -39,7 +39,7 @@ fn push_violation(
         suggestion: Some(suggestion.to_owned()),
         fix: None,
         escalated: false,
-        duplicated_lines: None,
+        ..Default::default()
     });
 }
 

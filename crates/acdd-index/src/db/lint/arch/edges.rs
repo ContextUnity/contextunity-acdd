@@ -561,6 +561,7 @@ fn eval_dependency_edge(
             Some(dst.path.clone()),
         );
     } else if check_one_hop {
+        let first = violations.len();
         check_one_hop_loop_violation(
             index,
             graph,
@@ -570,6 +571,9 @@ fn eval_dependency_edge(
             loop_line.unwrap_or(edge.line),
             violations,
         );
+        for v in &mut violations[first..] {
+            v.via = Some(dst.qualname.clone());
+        }
     }
 }
 

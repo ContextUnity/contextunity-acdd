@@ -244,7 +244,17 @@ scope:
   - docs/adr/
   - docs/reference/
   - AGENTS.md
-  - tests/
+  - tests/acdd/
+  - tests/commitment_integrity/
+  - tests/common/
+  - tests/core/
+  - tests/framework_manifests/
+  - tests/languages/html/manifest_relations/configured/syntax_rules.rs
+  - tests/languages/html/syntax.rs
+  - tests/languages/support.rs
+  - tests/linker/
+  - tests/mcp/
+  - tests/query_context/
 invariants:
   - 'INV-NO-DEAD-CODE-SHIMS: `ARCH-ACYCLIC-HOST-MODULES`, `TEST-ISOLATED-EXTRACTION-CACHE`, and `pipeline::cold::build_with_cache_dir` are deleted cleanly.'
   - 'INV-SINGLE-OWNER: `.acdd/lint/` keeps exactly four canonical files (`zones.yaml`, `settings.yaml`, `rules.yaml`, `allow.yaml`) while the filename-agnostic `lint_dirs` loader keeps legacy `hygiene.yaml`/`design_depth.yaml` layouts in other repos loading with zero filename-specific compatibility code.'

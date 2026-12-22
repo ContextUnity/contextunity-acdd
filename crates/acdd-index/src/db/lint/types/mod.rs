@@ -20,6 +20,7 @@ use acdd_core::contracts::facts::{
 };
 use acdd_core::path_policy::{glob_matches, normalize_rel_path};
 pub use acdd_lint::RuleSource;
+use acdd_lint::{AllowStatus, ScoreAxisId};
 use acdd_lint::{ArchitectureConfig, BuiltinRuleId, LintCategory, LintSeverity};
 use anyhow::{ensure, Context as _, Result};
 pub(super) use local_facts::{CallSiteFacts, LocalFactsBundle, NodeTypeFacts};
@@ -60,6 +61,21 @@ pub struct LintViolation {
     /// Canonical duplicated LOC from `DuplicateGroup.duplicated_lines` when emitted by the duplicates lane.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duplicated_lines: Option<usize>,
+    /// Qualname of the enclosing callable (loop owner) the finding was raised in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller: Option<String>,
+    /// Intermediate helper a one-hop finding reaches its target through.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
+    /// Score axis charged for the finding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axis: Option<ScoreAxisId>,
+    /// How the allow baseline accepted the finding, when it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_status: Option<AllowStatus>,
+    /// A higher-ranked finding on the same `(path, symbol)` already reports this one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub suppressed_by_dominance: bool,
 }
 
 impl LintViolation {
@@ -92,11 +108,27 @@ impl Default for LintViolation {
             fix: None,
             escalated: false,
             duplicated_lines: None,
+            caller: None,
+            via: None,
+            axis: None,
+            allow_status: None,
+            suppressed_by_dominance: false,
         }
     }
 }
 
 impl LintViolation {
+    /// Records the suppression pipeline's classification: the rule's score axis and the enclosing callable.
+    pub(super) fn classify(&mut self, axis: ScoreAxisId, caller: Option<String>) {
+        self.axis = Some(axis);
+        self.caller = caller;
+    }
+
+    /// Marks the finding as already reported by a higher-ranked finding on the same symbol.
+    pub(super) fn set_dominated(&mut self, dominated: bool) {
+        self.suppressed_by_dominance = dominated;
+    }
+
     /// The finding with its built-in rule's resolved severity (a rule-specific escalation keeps its own) and
     /// invariant; `None` when that rule is disabled. A finding of another rule is kept as it is.
     pub(super) fn with_rule_settings(mut self, arch: &ArchitectureConfig) -> Option<Self> {

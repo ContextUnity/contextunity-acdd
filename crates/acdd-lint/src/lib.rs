@@ -11,6 +11,7 @@ mod ast_pattern;
 mod check_input;
 pub mod lint_file;
 mod load;
+mod metadata;
 mod positions;
 mod rule;
 mod rule_examples;
@@ -18,7 +19,7 @@ mod selector;
 mod settings;
 pub use acdd_rule::parse_acdd_rule_block;
 pub use allow::{
-    parse_deferred_seams, qualname_matches_seam, LintAllowEntry, LintAllowFile,
+    parse_deferred_seams, qualname_matches_seam, AllowStatus, LintAllowEntry, LintAllowFile,
     DEFAULT_LINT_ALLOW_PATH,
 };
 pub use architecture::{
@@ -29,6 +30,7 @@ pub use check_input::lint_check_input_schema;
 pub use closed_enums::{LintCategory, LintSeverity};
 pub use lint_file::validate_lint_file_yaml;
 pub use load::load_architecture;
+pub use metadata::{DominanceRank, ScoreAxisId};
 pub use positions::RuleSource;
 pub use rule::{ArchRuleKind, ArchRuleSpec};
 pub use rule_examples::{RuleExampleFile, RuleExampleFixture, RuleExamples};

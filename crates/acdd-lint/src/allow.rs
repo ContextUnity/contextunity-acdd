@@ -27,12 +27,42 @@ pub struct LintAllowEntry {
     pub symbol: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
+    /// Enclosing callable (loop owner) the entry is scoped to, e.g. `Server::admit`; unset matches any caller.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller: Option<String>,
     /// Owner-accepted reason the finding stays; `--write-allow` carries it over to the regenerated entry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
 
+/// How an allow entry accepted a finding: a scoped, reasoned exception or a legacy un-scoped omission.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AllowStatus {
+    SuppressedDocumented,
+    SuppressedLegacy,
+}
+
 impl LintAllowEntry {
+    /// Whether a finding raised in `caller` (a dotted indexed qualname) falls inside this entry's caller scope.
+    pub fn covers_caller(&self, caller: Option<&str>) -> bool {
+        self.caller.as_deref().is_none_or(|want| {
+            let want = want.replace("::", ".");
+            caller.is_some_and(|c| {
+                c == want || c.strip_suffix(&want).is_some_and(|p| p.ends_with('.'))
+            })
+        })
+    }
+
+    /// Documented entries carry both a caller scope and a reason; every other entry is legacy.
+    pub const fn status(&self) -> AllowStatus {
+        if self.caller.is_some() && self.reason.is_some() {
+            AllowStatus::SuppressedDocumented
+        } else {
+            AllowStatus::SuppressedLegacy
+        }
+    }
+
     /// Construct a normalized allow-baseline entry excluding line numbers.
     pub fn from_parts(
         rule_id: RuleId,
@@ -51,6 +81,7 @@ impl LintAllowEntry {
             path: normalize_rel_path(p).unwrap_or_else(|| p.to_owned()),
             symbol: trim_opt(symbol),
             target: trim_opt(target),
+            caller: None,
             reason: None,
         }
     }
@@ -74,13 +105,13 @@ impl LintAllowEntry {
                 ),
             ));
         }
-        if [&self.symbol, &self.target, &self.reason]
+        if [&self.symbol, &self.target, &self.caller, &self.reason]
             .into_iter()
             .any(|v| v.as_deref().is_some_and(|s| s.trim().is_empty()))
         {
             return Err(AcddError::new(
                 ErrorCode::WorkflowSchemaInvalid,
-                "lint allow entry 'symbol'/'target'/'reason' must not be empty",
+                "lint allow entry 'symbol'/'target'/'caller'/'reason' must not be empty",
             ));
         }
         Ok(())
@@ -115,6 +146,7 @@ impl LintAllowFile {
     pub fn from_entries(mut entries: Vec<LintAllowEntry>) -> Self {
         for e in &mut entries {
             *e = LintAllowEntry {
+                caller: e.caller.take(),
                 reason: e.reason.take(),
                 ..LintAllowEntry::from_parts(
                     e.rule_id.clone(),

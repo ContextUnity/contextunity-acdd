@@ -3,6 +3,7 @@
 use super::decl::{OptionKind, OptionValue, RuleDecl, RuleOption, COMMON_KEYS};
 use crate::closed_enums::LintSeverity;
 use crate::rule_examples::RuleExamples;
+use acdd_core::contracts::facts::ScoreAxisId;
 use acdd_core::errors::{AcddError, ErrorCode};
 use schemars::JsonSchema;
 use serde::de::Error as _;
@@ -44,6 +45,13 @@ pub struct CommonSettings {
         skip_serializing_if = "Option::is_none"
     )]
     pub invariant: Option<String>,
+    /// Score axis a repository rule charges (built-in rules take theirs from the catalog); unset takes the rule default.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub axis: Option<ScoreAxisId>,
 }
 
 impl CommonSettings {

@@ -121,7 +121,7 @@ pub(in crate::db::lint) fn collect_duplicate_violations(
             suggestion: Some(suggestion.clone()),
             fix: Some(suggestion),
             escalated: false,
-            duplicated_lines: None,
+            ..Default::default()
         });
     }
     Ok(diff_reuse_hints)
@@ -201,6 +201,7 @@ fn project_groups(
             fix: None,
             escalated,
             duplicated_lines: Some(g.duplicated_lines),
+            ..Default::default()
         });
     }
 }

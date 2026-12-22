@@ -416,4 +416,4 @@ pub enum OptionValue {
 }
 
 /// Keys every rule entry shares: the common settings.
-pub(super) const COMMON_KEYS: [&str; 3] = ["enabled", "severity", "invariant"];
+pub(super) const COMMON_KEYS: [&str; 4] = ["enabled", "severity", "invariant", "axis"];

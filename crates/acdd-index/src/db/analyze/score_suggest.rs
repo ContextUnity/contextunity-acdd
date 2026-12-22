@@ -1,9 +1,9 @@
 //! Deterministic candidate `.acdd/lint/` rule and built-in `settings:` proposals derived from a [`Scorecard`].
 
-use super::score::{ScoreAxisId, Scorecard};
+use super::score::Scorecard;
 use acdd_lint::{
     ArchRuleKind, ArchRuleSpec, ArchitectureConfig, BuiltinRuleId, CommonSettings, LintSeverity,
-    OptionValue, RuleOverride, RuleSettings,
+    OptionValue, RuleOverride, RuleSettings, ScoreAxisId,
 };
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -54,7 +54,7 @@ fn build_enforceable_rule(
         common: CommonSettings {
             enabled: Some(true),
             severity: Some(severity),
-            invariant: None,
+            ..Default::default()
         },
         kind,
         from: None,
@@ -116,7 +116,7 @@ fn propose_for_signal(
                 common: CommonSettings {
                     enabled: Some(true),
                     severity: Some(tightened_severity),
-                    invariant: None,
+                    ..Default::default()
                 },
                 options: options.clone(),
                 source: "score_suggest".to_owned(),

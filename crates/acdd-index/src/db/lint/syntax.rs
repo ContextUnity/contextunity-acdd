@@ -139,7 +139,7 @@ pub(super) fn collect_parse_violations(
             suggestion: None,
             fix: None,
             escalated: false,
-            duplicated_lines: None,
+            ..Default::default()
         });
     }
     Ok(())
@@ -172,7 +172,7 @@ fn push_syntax(
         suggestion: advice.0.map(str::to_owned),
         fix: advice.1,
         escalated,
-        duplicated_lines: None,
+        ..Default::default()
     });
 }
 

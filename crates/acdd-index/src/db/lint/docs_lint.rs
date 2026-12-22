@@ -863,7 +863,7 @@ fn push_finding_violation(
         suggestion: None,
         fix: rule.and_then(|r| r.spec.fix.clone()),
         escalated: false,
-        duplicated_lines: None,
+        ..Default::default()
     });
 }
 
