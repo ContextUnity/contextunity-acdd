@@ -1,5 +1,4 @@
-use super::parser::filename_matches;
-use super::parsers::MANIFEST_PARSERS;
+use super::parsers::{is_dependency_manifest_filename, is_lockfile_filename, MANIFEST_PARSERS};
 use super::registry::WorkspaceManifestSources;
 use super::registry::{
     join_workspace_root, read_confined_manifest_string, DependencyRegistry, ManifestEntrypoint,
@@ -203,7 +202,7 @@ impl DependencyRegistry {
             let manifest_paths = if let Some(discovered) = discovered_manifests {
                 scanner_manifest_paths(&root, &ignored_names, discovered)?
             } else {
-                walked_manifest_paths(&root, ignored_names)
+                walked_manifest_paths(&root, is_dependency_manifest_filename).collect()
             };
             for path in manifest_paths {
                 let metadata = match fs::symlink_metadata(&path) {
@@ -397,7 +396,7 @@ fn scanner_manifest_paths(
             let Some(filename) = filename.to_str() else {
                 continue;
             };
-            if ignored_names.contains(filename) || !is_dependency_manifest_filename(filename) {
+            if !admits_manifest(ignored_names, filename) {
                 continue;
             }
             let candidate = entry.path();
@@ -419,7 +418,7 @@ fn scanner_manifest_paths(
         let Some(filename) = discovered_path.file_name().and_then(|name| name.to_str()) else {
             continue;
         };
-        if ignored_names.contains(filename) || !is_dependency_manifest_filename(filename) {
+        if !admits_manifest(ignored_names, filename) {
             continue;
         }
         let path = crate::scanner::checked_child(root, relative)?;
@@ -431,32 +430,27 @@ fn scanner_manifest_paths(
     Ok(paths.into_iter().collect())
 }
 
-fn walked_manifest_paths(root: &Path, ignored_names: BTreeSet<String>) -> Vec<PathBuf> {
-    let ignored_names: HashSet<std::ffi::OsString> =
-        ignored_names.into_iter().map(Into::into).collect();
-    crate::scanner::workspace_files(root, Default::default(), move |name| {
-        !ignored_names.contains(name)
-            && !matches!(
-                name.to_str(),
-                Some(".git" | "node_modules" | "target" | ".venv" | "venv" | "__pycache__")
-            )
-    })
-    .filter(|path| {
-        path.file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(is_dependency_manifest_filename)
-    })
-    .collect()
+/// Whether a discovered `filename` is a manifest the source policy admits; lockfiles bypass `ignored_names`.
+fn admits_manifest(ignored_names: &BTreeSet<String>, filename: &str) -> bool {
+    is_lockfile_filename(filename)
+        || (!ignored_names.contains(filename) && is_dependency_manifest_filename(filename))
 }
 
-/// Reports whether a filename matches any registered parser manifest pattern.
-pub fn is_dependency_manifest_filename(filename: &str) -> bool {
-    MANIFEST_PARSERS.iter().any(|parser| {
-        parser
-            .filenames()
-            .iter()
-            .any(|pattern| filename_matches(pattern, filename))
-    })
+/// Yields the regular files under `root` whose name `matches`, from the canonical walk: only its built-in
+/// directory skips apply, never the source `exclude` / `ignored_names` policy.
+fn walked_manifest_paths(root: &Path, matches: fn(&str) -> bool) -> impl Iterator<Item = PathBuf> {
+    crate::scanner::workspace_files_ignoring(root, Default::default(), BTreeSet::new()).filter(
+        move |path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(matches)
+        },
+    )
+}
+
+/// Yields the lockfiles under `root` (a workspace or linked-workspace root), whatever the source policy excludes.
+pub(crate) fn lockfile_paths(root: &Path) -> impl Iterator<Item = PathBuf> {
+    walked_manifest_paths(root, is_lockfile_filename)
 }
 
 pub(super) const STANDARD_FRAMEWORK_MANIFESTS: &[(&str, &str, &str)] =

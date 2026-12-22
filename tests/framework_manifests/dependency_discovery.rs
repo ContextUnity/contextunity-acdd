@@ -137,7 +137,17 @@ fn manifest_discovery_matrix() {
                     registry.classification_for_path(profile, "axios", "[enabled]/consumer.ts"),
                     Some("external dependency".to_owned())
                 );
-                for module in ["ignored-only", "vendor-only", "disabled-only"] {
+                // Lockfiles are read independently of source exclusion (AC-3), so an excluded directory's
+                // lockfile still attests its own scope; only dependency directories and disabled workspaces stay out.
+                assert_eq!(
+                    registry.classification_for_path(
+                        profile,
+                        "ignored-only",
+                        "excluded/consumer.ts"
+                    ),
+                    Some("external dependency (manifest: excluded/package-lock.json)".to_owned())
+                );
+                for module in ["vendor-only", "disabled-only"] {
                     assert_eq!(
                         registry.classification(profile, module),
                         Some("external dependency"),

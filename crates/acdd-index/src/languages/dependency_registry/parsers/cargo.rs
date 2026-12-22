@@ -8,11 +8,15 @@ pub(crate) static CARGO_PARSER: CargoParser = CargoParser;
 
 impl ManifestParser for CargoParser {
     fn filenames(&self) -> &'static [&'static str] {
-        &["Cargo.toml"]
+        &["Cargo.toml", "Cargo.lock"]
     }
 
-    fn parse(&self, _filename: &str, content: &str) -> ParsedManifest {
+    fn parse(&self, filename: &str, content: &str) -> ParsedManifest {
         let mut parsed = ParsedManifest::new(Ecosystem::Rust);
+        if filename == "Cargo.lock" {
+            parse_cargo_lock(content, &mut parsed);
+            return parsed.finish();
+        }
         let Ok(root) = toml::from_str::<toml::Table>(content) else {
             parsed.mark_malformed();
             return parsed;
@@ -108,4 +112,22 @@ fn collect_dep_sections(table: &toml::Table, out: &mut Vec<String>) {
             out.extend(entries.keys().map(|name| name.replace('-', "_")));
         }
     }
+}
+
+/// Names the registry and git packages a `Cargo.lock` resolves; workspace and path members carry no `source`.
+fn parse_cargo_lock(content: &str, parsed: &mut ParsedManifest) {
+    let Ok(root) = toml::from_str::<toml::Table>(content) else {
+        parsed.mark_malformed();
+        return;
+    };
+    let packages = root.get("package").and_then(toml::Value::as_array);
+    parsed.extend_dependencies(
+        packages
+            .into_iter()
+            .flatten()
+            .filter_map(toml::Value::as_table)
+            .filter(|package| package.contains_key("source"))
+            .filter_map(|package| package.get("name")?.as_str())
+            .map(|name| name.replace('-', "_")),
+    );
 }
