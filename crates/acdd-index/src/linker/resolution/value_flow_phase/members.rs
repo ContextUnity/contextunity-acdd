@@ -84,6 +84,18 @@ fn emit_computed_receiver_member(
     else {
         return false;
     };
+    // A union-typed call result joins like any other candidate receiver (ADR 0010 bound).
+    if resolve_candidate_join(
+        path,
+        reference,
+        member,
+        owner,
+        Some(receiver),
+        input.semantic_context,
+        graph,
+    ) {
+        return true;
+    }
     let (fields, final_member) = member.rsplit_once('.').unwrap_or(("", member));
     let Some(nested_receiver) = chained_member_receiver(
         receiver,

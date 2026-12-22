@@ -369,3 +369,112 @@ fn declared_field_matrix() {
         }
     }
 }
+
+#[test]
+fn chained_receiver_links_resolve_or_fail_closed_at_the_unproven_link() {
+    let workspace = crate::common::Workspace::new();
+    workspace.write(
+        "src/lib.rs",
+        "pub struct Service;\nimpl Service { pub fn work(&self) {} }\npub struct Root;\nimpl Root { pub fn join(&self, _p: &str) -> Root { Root } pub fn run(&self) {} }\npub struct Workspace { root: Root }\nimpl Workspace { pub fn root(&self) -> &Root { &self.root } }\npub fn run(workspace: &Workspace, s: &str, items: Vec<Service>, hooks: Vec<fn() -> Service>) {\n    items.iter().for_each(|closure_item| closure_item.work());\n    for loop_item in &items { loop_item.work(); }\n    workspace.root().join(\"x\").run();\n    s.trim().is_empty();\n    let thing = external::make();\n    thing.first().second().work();\n    thing.iter().for_each(|untyped| untyped.work());\n    (hooks[1])();\n}\n",
+    );
+    workspace.build();
+    let db = workspace.open();
+    let mut statement = db
+        .prepare(
+            "SELECT coverage.status, reasons.name, evidence.evidence FROM resolution_coverage AS coverage \
+             JOIN coverage_reasons AS reasons ON reasons.reason_id = coverage.reason_id \
+             JOIN coverage_expressions AS expressions ON expressions.expression_id = coverage.expression_id \
+             JOIN coverage_evidence AS evidence ON evidence.evidence_id = coverage.evidence_id \
+             WHERE expressions.expression = ?1",
+        )
+        .unwrap();
+    let mut edge_statement = db
+        .prepare(
+            "SELECT occurrence.kind, target.qualname FROM edge_occurrences AS occurrence \
+             JOIN coverage_evidence AS evidence ON evidence.evidence_id = occurrence.evidence_id \
+             JOIN nodes AS target ON target.node_hash = occurrence.dst_hash \
+             WHERE evidence.evidence = ?1 ORDER BY occurrence.kind, target.qualname",
+        )
+        .unwrap();
+    // Closure parameters, loop items, and every chain link resolve; a link projected from an
+    // unproven call result fails closed as an untyped receiver while its prefix keeps its own
+    // reason, and only an opaque computed callee stays dynamic.
+    for (expression, status, reason, evidence) in [
+        (
+            "closure_item.work",
+            "resolved",
+            "unclassified",
+            "src.lib.Service.work",
+        ),
+        (
+            "loop_item.work",
+            "resolved",
+            "unclassified",
+            "src.lib.Service.work",
+        ),
+        (
+            "workspace.root().join",
+            "resolved",
+            "unclassified",
+            "src.lib.Root.join",
+        ),
+        (
+            "workspace.root().join(\"x\").run",
+            "resolved",
+            "unclassified",
+            "src.lib.Root.run",
+        ),
+        (
+            "s.trim().is_empty",
+            "external",
+            "language_builtin",
+            "Rust standard library",
+        ),
+        (
+            "thing.first().second",
+            "external",
+            "no_workspace_method",
+            "",
+        ),
+        (
+            "thing.first().second().work",
+            "unresolved",
+            "unresolved_receiver_type",
+            "",
+        ),
+        ("untyped.work", "unresolved", "unresolved_receiver_type", ""),
+        ("(hooks[1])", "unresolved", "dynamic_callee", ""),
+    ] {
+        let edges: Vec<(String, String)> = edge_statement
+            .query_map([expression], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        let rows: Vec<(String, String, String)> = statement
+            .query_map([expression], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(rows.len(), 1, "{expression}: {rows:?}");
+        let (actual_status, actual_reason, actual_evidence) = &rows[0];
+        assert_eq!(
+            (actual_status.as_str(), actual_reason.as_str()),
+            (status, reason),
+            "{expression}"
+        );
+        assert!(
+            actual_evidence.ends_with(evidence)
+                && (!evidence.is_empty() || actual_evidence.is_empty()),
+            "{expression}: {actual_evidence}"
+        );
+        // Proven links own exactly one call edge; unproven and external links own none.
+        let expected_edges: Vec<(String, String)> = if status == "resolved" {
+            vec![("calls".to_owned(), evidence.to_owned())]
+        } else {
+            vec![]
+        };
+        assert_eq!(edges, expected_edges, "{expression}");
+    }
+}

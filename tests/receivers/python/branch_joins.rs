@@ -264,25 +264,55 @@ fn union_parameter_types_emit_possible_calls_and_widen_beyond_bound() {
         "from typing import Union\n\
          class Alpha:\n    def execute(self): pass\n\
          class Beta:\n    def execute(self): pass\n\
+         class Gamma:\n    def other(self): pass\n\
          {too_many_classes}\
          def use_pipe(x: Alpha | Beta):\n    x.execute()\n\
          def use_union(y: Union[Alpha, Beta]):\n    y.execute()\n\
-         def use_wide(z: {too_many_union}):\n    z.execute()\n"
+         def use_wide(z: {too_many_union}):\n    z.execute()\n\
+         def make_pair() -> Alpha | Beta: ...\n\
+         def make_mixed() -> Alpha | Gamma: ...\n\
+         def make_wide() -> {too_many_union}: ...\n\
+         def make_unknown() -> Alpha | Missing: ...\n\
+         def use_results():\n    make_pair().execute()\n    make_mixed().execute()\n    make_wide().execute()\n    make_unknown().execute()\n"
     );
     let facts = ast::extract("unions.py", "python", &source).unwrap();
     let graph = linker::link(&BTreeMap::from([("unions.py".to_owned(), facts)]));
-    for (expr, expected_status, expected_possible) in [
+    let (_workspace, db) = build_workspace(&[("unions.py", &source)]);
+    for (expr, expected_status, expected_reason, expected_possible) in [
         (
             "x.execute",
             "ambiguous",
+            "unclassified",
             vec!["unions.Alpha.execute", "unions.Beta.execute"],
         ),
         (
             "y.execute",
             "ambiguous",
+            "unclassified",
             vec!["unions.Alpha.execute", "unions.Beta.execute"],
         ),
-        ("z.execute", "unresolved", vec![]),
+        ("z.execute", "unresolved", "analysis_gap", vec![]),
+        (
+            "make_pair().execute",
+            "ambiguous",
+            "unclassified",
+            vec!["unions.Alpha.execute", "unions.Beta.execute"],
+        ),
+        // An incomplete join keeps only the verified member as a possible target.
+        (
+            "make_mixed().execute",
+            "unresolved",
+            "analysis_gap",
+            vec!["unions.Alpha.execute"],
+        ),
+        ("make_wide().execute", "unresolved", "analysis_gap", vec![]),
+        // An unresolvable alternative fails the whole join closed with no calls.
+        (
+            "make_unknown().execute",
+            "unresolved",
+            "unresolved_receiver_type",
+            vec![],
+        ),
     ] {
         let cov = graph
             .coverage
@@ -290,6 +320,11 @@ fn union_parameter_types_emit_possible_calls_and_widen_beyond_bound() {
             .find(|c| c.expression == expr)
             .unwrap_or_else(|| panic!("missing coverage for {expr}"));
         assert_eq!(cov.status, expected_status, "{expr}: {cov:#?}");
+        assert_eq!(
+            persisted_reason(&db, "unions.py", expr),
+            expected_reason,
+            "{expr}"
+        );
         assert!(
             !graph
                 .edges
@@ -297,12 +332,16 @@ fn union_parameter_types_emit_possible_calls_and_widen_beyond_bound() {
                 .any(|e| e.kind == "calls" && e.evidence == expr),
             "union receiver must not emit exact calls: {expr}"
         );
-        let mut actual_possible: Vec<_> = graph
+        let possible_edges: Vec<_> = graph
             .edges
             .iter()
             .filter(|e| e.kind == "possible_calls" && e.evidence == expr)
-            .map(|e| e.dst.as_str())
             .collect();
+        assert!(
+            possible_edges.iter().all(|e| e.confidence == "possible"),
+            "{expr}: {possible_edges:#?}"
+        );
+        let mut actual_possible: Vec<_> = possible_edges.iter().map(|e| e.dst.as_str()).collect();
         actual_possible.sort();
         let mut expected_ids: Vec<String> = expected_possible
             .iter()
