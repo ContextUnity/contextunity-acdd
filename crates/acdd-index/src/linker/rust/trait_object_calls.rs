@@ -80,6 +80,34 @@ fn walk_module_scoped_constant<'a>(
     None
 }
 
+/// Whether `name` is an associated constant of the Rust primitive type `ty`.
+fn is_primitive_constant(ty: &str, name: &str) -> bool {
+    const FLOAT: [&str; 14] = [
+        "EPSILON",
+        "MIN",
+        "MAX",
+        "MIN_POSITIVE",
+        "INFINITY",
+        "NEG_INFINITY",
+        "NAN",
+        "DIGITS",
+        "MANTISSA_DIGITS",
+        "RADIX",
+        "MIN_EXP",
+        "MAX_EXP",
+        "MIN_10_EXP",
+        "MAX_10_EXP",
+    ];
+    let constants: &[&str] = match ty {
+        "i8" | "i16" | "i32" | "i64" | "i128" | "isize" | "u8" | "u16" | "u32" | "u64" | "u128"
+        | "usize" => &["MIN", "MAX", "BITS"],
+        "f32" | "f64" => &FLOAT,
+        "char" => &["MIN", "MAX", "REPLACEMENT_CHARACTER", "UNICODE_VERSION"],
+        _ => &[],
+    };
+    constants.contains(&name)
+}
+
 fn resolve_qualified_rust_constant<'a>(
     reference: &Reference,
     owner: &'a Node,
@@ -91,14 +119,16 @@ fn resolve_qualified_rust_constant<'a>(
     let Some((head, member)) = expr.rsplit_once("::") else {
         return false;
     };
-    if let crate::linker::value_flow::Symbol::Type(crate::linker::value_flow::TypeTarget::Local(
-        type_node,
-    )) = semantic_context.resolve_symbol(
+    let head_type = semantic_context.resolve_symbol(
         owner,
         head,
         reference.position(),
         crate::linker::value_flow::SymbolRole::Type,
-    ) {
+    );
+    if let crate::linker::value_flow::Symbol::Type(crate::linker::value_flow::TypeTarget::Local(
+        type_node,
+    )) = head_type
+    {
         if reference.kind == "references" || type_node.kind == crate::models::tags::NodeKind::Enum {
             let qualified = format!("{}.{}", type_node.qualname, member);
             if let Some(target) = semantic_context
@@ -114,6 +144,24 @@ fn resolve_qualified_rust_constant<'a>(
                 );
             }
         }
+    } else if reference.kind == "references"
+        && is_primitive_constant(head, member)
+        && matches!(
+            &head_type,
+            crate::linker::value_flow::Symbol::Type(crate::linker::value_flow::TypeTarget::Builtin(
+                builtin
+            )) if builtin == head
+        )
+    {
+        // A primitive associated constant (`usize::MAX`) whose type the site binds to the builtin.
+        graph.reference_coverage_reason(
+            path,
+            reference,
+            "external",
+            UnresolvedReason::LanguageBuiltin,
+            "Rust standard library".into(),
+        );
+        return true;
     }
     if reference.kind == "references" {
         if let Some(target) = resolve_module_scoped_constant(expr, owner, path, semantic_context) {
@@ -322,7 +370,11 @@ pub(in crate::linker) fn trait_object_call<'a>(
             crate::models::tags::EdgeKind::Calls,
             crate::models::tags::EdgeConfidence::Inferred,
         );
-        for target in implementors {
+        // An inherited default body is the declaration the `calls` edge already names.
+        for target in implementors
+            .iter()
+            .filter(|target| target.id != declaration.id)
+        {
             graph.reference_edge(
                 path,
                 reference,

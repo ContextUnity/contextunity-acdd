@@ -28,32 +28,38 @@ pub(super) fn normalize_module_import<'a, 'b>(
     raw: &'a str,
     normalized_imports: &'b HashMap<(&'a str, &'a str), Option<ImportPath>>,
 ) -> Option<ModuleImport<'b>> {
-    if is_inline_module_declaration(module)
-        && (raw == "self"
-            || raw.starts_with("self::")
-            || raw == "super"
-            || raw.starts_with("super::"))
-    {
-        let crate_root = crate_namespace(&module.path);
-        let canon = canonical_namespace(&module.qualname, &crate_root);
-        let expr = if raw == "self" {
-            "self::"
-        } else if raw == "super" {
-            "super::"
-        } else {
-            raw
-        };
-        let namespace = resolve_relative_module_prefix(&module.path, &canon, expr)?;
-        return Some(ModuleImport::Owned(ImportPath {
-            namespace,
-            relative: true,
-            symbol_path: true,
-        }));
+    if let Some(import) = inline_relative_import(module, raw) {
+        return Some(ModuleImport::Owned(import));
     }
     normalized_imports
         .get(&(module.path.as_str(), raw))
         .and_then(Option::as_ref)
         .map(ModuleImport::Borrowed)
+}
+
+/// The namespace a `self`/`super`-relative import written inside the inline module `module`
+/// names (`None` for other modules and paths).
+fn inline_relative_import(module: &Node, raw: &str) -> Option<ImportPath> {
+    if !is_inline_module_declaration(module)
+        || !(raw == "self"
+            || raw.starts_with("self::")
+            || raw == "super"
+            || raw.starts_with("super::"))
+    {
+        return None;
+    }
+    let crate_root = crate_namespace(&module.path);
+    let canon = canonical_namespace(&module.qualname, &crate_root);
+    let expr = match raw {
+        "self" => "self::",
+        "super" => "super::",
+        _ => raw,
+    };
+    Some(ImportPath {
+        namespace: resolve_relative_module_prefix(&module.path, &canon, expr)?,
+        relative: true,
+        symbol_path: true,
+    })
 }
 
 pub(crate) enum WorkspaceCrateMatch {

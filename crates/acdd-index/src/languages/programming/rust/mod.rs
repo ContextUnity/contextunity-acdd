@@ -53,10 +53,9 @@ use cargo::{
 };
 use items::{
     relate_function_item, relate_impl_item, relate_macro_definition, relate_mod_item,
-    relate_nominal_item, relate_type_item, rust_method_owner, set_owner_flag, static_module_path,
+    relate_nominal_item, relate_type_item, rust_method_owner, set_owner_flag,
 };
 use macros::tokens::extract_macro_invocation_paths;
-use patterns::collect_use;
 use visibility::DeclaredVisibility;
 
 fn language() -> tree_sitter::Language {
@@ -80,18 +79,8 @@ fn rust_kind(kind: &str) -> Option<&'static str> {
 }
 
 fn has_cfg_test(node: Syntax<'_>, source: &str) -> bool {
-    let mut current = Some(node);
-    while let Some(declaration) = current {
-        let mut sibling = declaration.prev_named_sibling();
-        while let Some(attribute) = sibling.filter(|sibling| sibling.kind() == "attribute_item") {
-            if macros::attributes::is_cfg_test_attribute(text(attribute, source)) {
-                return true;
-            }
-            sibling = attribute.prev_named_sibling();
-        }
-        current = declaration.parent();
-    }
-    false
+    std::iter::successors(Some(node), Syntax::parent)
+        .any(|declaration| items::has_own_cfg_test(declaration, source))
 }
 
 /// The nominal type an `impl` block names, without generic arguments.
@@ -112,21 +101,16 @@ fn impl_type_name<'a>(node: Syntax<'_>, source: &'a str) -> Option<&'a str> {
 }
 
 fn has_outer_attribute(node: Syntax<'_>, source: &str, prefixes: &[&str]) -> bool {
-    let mut previous = node.prev_named_sibling();
-    while let Some(attribute) = previous.filter(|node| node.kind() == "attribute_item") {
+    items::attribute_items(node).any(|attribute| {
         let raw: String = text(attribute, source)
             .chars()
             .filter(|c| !c.is_whitespace())
             .collect();
-        if prefixes.iter().any(|prefix| {
+        prefixes.iter().any(|prefix| {
             raw.strip_prefix(prefix)
                 .is_some_and(|suffix| suffix.starts_with(']') || suffix.starts_with('('))
-        }) {
-            return true;
-        }
-        previous = attribute.prev_named_sibling();
-    }
-    false
+        })
+    })
 }
 
 fn is_primitive_type(name: &str) -> bool {
@@ -406,66 +390,7 @@ impl LanguageProfile for Rust {
         source: &str,
         _bindings: &ScopeBindings,
     ) -> Option<Vec<crate::semantic::types::model::ExportBinding>> {
-        let container = if root.kind() == "mod_item" {
-            if has_cfg_test(root, source) {
-                return Some(Vec::new());
-            }
-            let Some(body) = root.child_by_field_name("body") else {
-                return Some(Vec::new());
-            };
-            body
-        } else {
-            root
-        };
-        let mut exports = Vec::new();
-        let mut cursor = container.walk();
-        for declaration in container
-            .named_children(&mut cursor)
-            .filter(|node| matches!(node.kind(), "use_declaration" | "mod_item"))
-        {
-            if has_cfg_test(declaration, source) {
-                continue;
-            }
-            if declaration.kind() == "mod_item" {
-                let is_inline = declaration.child_by_field_name("body").is_some();
-                if DeclaredVisibility::exported(declaration, source)
-                    && !declaration.has_error()
-                    && (is_inline || static_module_path(declaration, source).is_some())
-                {
-                    if let Some(name) = declaration.child_by_field_name("name") {
-                        let name = text(name, source).to_owned();
-                        exports.push(crate::semantic::types::model::ExportBinding {
-                            local: Some(name.clone()),
-                            name,
-                            module: None,
-                            type_only: false,
-                            star: false,
-                        });
-                    }
-                }
-                continue;
-            }
-            if !DeclaredVisibility::exported(declaration, source) {
-                continue;
-            }
-            let Some(argument) = declaration.child_by_field_name("argument") else {
-                continue;
-            };
-            let mut imports = Vec::new();
-            collect_use(argument, source, "", &mut imports);
-            exports.extend(imports.into_iter().map(|(target, name)| {
-                let star = name == "*";
-                let local = (!star).then(|| name.clone());
-                crate::semantic::types::model::ExportBinding {
-                    name,
-                    local,
-                    module: Some(target),
-                    type_only: false,
-                    star,
-                }
-            }));
-        }
-        Some(exports)
+        Some(items::module_exports(root, source))
     }
     fn value_flow(
         &self,
@@ -483,75 +408,7 @@ impl LanguageProfile for Rust {
         Some(ScopeAnalysis::rust(node, source))
     }
     fn extract_imports(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
-        if ctx.node.kind() == "extern_crate_declaration" {
-            let raw = text(ctx.node, ctx.source).trim_end_matches(';');
-            let tokens: Vec<&str> = raw.split_whitespace().collect();
-            let crate_name = tokens
-                .windows(2)
-                .find_map(|w| (w[0] == "crate").then_some(w[1]))
-                .unwrap_or_default()
-                .to_owned();
-            let alias = tokens
-                .windows(2)
-                .find_map(|w| (w[0] == "as").then_some(w[1]))
-                .map(ToOwned::to_owned);
-            if !crate_name.is_empty() {
-                let bound_name = alias.unwrap_or_else(|| crate_name.clone());
-                ctx.import(
-                    facts,
-                    crate_name.clone(),
-                    Some(bound_name),
-                    Some(crate_name),
-                );
-            }
-            return;
-        }
-        if ctx.node.kind() != "use_declaration" {
-            return;
-        }
-        if has_cfg_test(ctx.node, ctx.source)
-            && facts
-                .nodes
-                .iter()
-                .find(|node| node.id == ctx.owner)
-                .is_some_and(|owner| {
-                    matches!(
-                        owner.kind,
-                        crate::models::tags::NodeKind::Module
-                            | crate::models::tags::NodeKind::ModuleDeclaration
-                    ) && !owner.is_test
-                })
-        {
-            return;
-        }
-        if let Some(owner) = facts.nodes.iter_mut().find(|node| node.id == ctx.owner) {
-            if let Some(scope) = DeclaredVisibility::of(ctx.node, ctx.source)
-                .restricted_scope(&owner.qualname, &owner.path)
-            {
-                if let Some(argument) = ctx.node.child_by_field_name("argument") {
-                    let mut imports = Vec::new();
-                    collect_use(argument, ctx.source, "", &mut imports);
-                    let mut exports = visibility::RestrictedExport::of_module(owner);
-                    exports.extend(imports.into_iter().map(|(target, name)| {
-                        visibility::RestrictedExport {
-                            module: (name == "*").then_some(target),
-                            name,
-                            scope: scope.clone(),
-                        }
-                    }));
-                    *owner.detail_entry_mut(
-                        crate::models::details::NodeDetailKey::RUST_RESTRICTED_EXPORTS,
-                    ) = serde_json::to_value(exports).expect("Rust export visibility serializes");
-                }
-            }
-        }
-        if let Some(argument) = ctx.node.child_by_field_name("argument") {
-            let mut imports = Vec::new();
-            collect_use(argument, ctx.source, "", &mut imports);
-            for (name, alias) in imports {
-                ctx.import(facts, name.clone(), Some(alias), Some(name));
-            }
-        }
+        items::extract_imports(ctx, facts);
     }
     fn external_import(&self, module: &str) -> Option<&'static str> {
         match module.split("::").next()? {

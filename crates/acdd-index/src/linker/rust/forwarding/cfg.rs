@@ -12,30 +12,89 @@ pub(in crate::linker::rust) fn disambiguate_rust_cfg_siblings(candidates: &mut V
     {
         return;
     }
-    let parsed: Vec<Option<CfgExpr>> = candidates.iter().map(|node| node_cfg_expr(node)).collect();
-    if parsed.iter().any(Option::is_none) {
+    let Some(mut parsed) = (candidates.iter())
+        .map(|node| Some((*node, node_cfg_expr(node)?)))
+        .collect::<Option<Vec<_>>>()
+    else {
         return;
-    }
-    let exprs: Vec<&CfgExpr> = parsed.iter().filter_map(Option::as_ref).collect();
-    for i in 0..exprs.len() {
-        for j in (i + 1)..exprs.len() {
-            if !cfg_mutually_exclusive(exprs[i], exprs[j]) {
+    };
+    // A provably disabled declaration never wins over an enabled sibling.
+    parsed.retain(|(_, expr)| eval_cfg(expr) != CfgTruth::False);
+    for i in 0..parsed.len() {
+        for j in (i + 1)..parsed.len() {
+            if !cfg_mutually_exclusive(&parsed[i].1, &parsed[j].1) {
                 return;
             }
         }
     }
-    let best_idx = (0..candidates.len())
-        .min_by(|&a, &b| {
-            let a_neg = matches!(exprs[a], CfgExpr::Not(_));
-            let b_neg = matches!(exprs[b], CfgExpr::Not(_));
-            a_neg
-                .cmp(&b_neg)
-                .then_with(|| candidates[a].id.cmp(&candidates[b].id))
-        })
-        .unwrap_or(0);
-    let chosen = candidates[best_idx];
+    let Some(&(chosen, _)) = parsed.iter().min_by(|(a, a_expr), (b, b_expr)| {
+        let a_neg = matches!(a_expr, CfgExpr::Not(_));
+        let b_neg = matches!(b_expr, CfgExpr::Not(_));
+        a_neg.cmp(&b_neg).then_with(|| a.id.cmp(&b.id))
+    }) else {
+        return;
+    };
     candidates.clear();
     candidates.push(chosen);
+}
+
+/// Whether a Rust declaration can exist given its persisted attributes: lint, doc, and `path`
+/// attributes keep it, every `cfg` predicate must parse and be satisfiable (`cfg(any())` never
+/// holds), and a `cfg_attr` or attribute macro may remove or move it.
+pub(super) fn may_exist(node: &Node) -> bool {
+    let decorators = node.detail_entry(crate::models::details::NodeDetailKey::DECORATORS);
+    let raw = decorators.as_array().into_iter().flatten();
+    raw.filter_map(|value| value.as_str()).all(|raw| {
+        let inner = raw
+            .trim()
+            .strip_prefix("#[")
+            .unwrap_or_default()
+            .trim_start();
+        let name = inner
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .next();
+        match name.unwrap_or_default() {
+            "allow" | "warn" | "deny" | "forbid" | "expect" | "doc" | "path" => true,
+            "cfg" => {
+                parse_cfg_attribute(raw).is_some_and(|expr| eval_cfg(&expr) != CfgTruth::False)
+            }
+            _ => false,
+        }
+    })
+}
+
+/// Kleene truth of a `cfg` predicate whose options other than `true`/`false` are unknown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CfgTruth {
+    True,
+    False,
+    Unknown,
+}
+
+fn eval_cfg(expr: &CfgExpr) -> CfgTruth {
+    // `all` is absorbed by `False` (empty: `True`), `any` by `True` (empty: `False`).
+    let fold = |items: &[CfgExpr], absorbing: CfgTruth, empty: CfgTruth| {
+        items
+            .iter()
+            .map(eval_cfg)
+            .fold(empty, |acc, truth| match (acc, truth) {
+                _ if acc == absorbing || truth == absorbing => absorbing,
+                (_, CfgTruth::Unknown) | (CfgTruth::Unknown, _) => CfgTruth::Unknown,
+                _ => acc,
+            })
+    };
+    match expr {
+        CfgExpr::All(items) => fold(items, CfgTruth::False, CfgTruth::True),
+        CfgExpr::Any(items) => fold(items, CfgTruth::True, CfgTruth::False),
+        CfgExpr::Not(inner) => match eval_cfg(inner) {
+            CfgTruth::True => CfgTruth::False,
+            CfgTruth::False => CfgTruth::True,
+            CfgTruth::Unknown => CfgTruth::Unknown,
+        },
+        CfgExpr::Atom(atom) if atom == "true" => CfgTruth::True,
+        CfgExpr::Atom(atom) if atom == "false" => CfgTruth::False,
+        CfgExpr::Atom(_) | CfgExpr::KeyValue(..) => CfgTruth::Unknown,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,7 +154,7 @@ fn parse_cfg_expr(input: &str) -> Option<CfgExpr> {
             .into_iter()
             .map(parse_cfg_expr)
             .collect::<Option<Vec<_>>>()?;
-        return (!items.is_empty()).then_some(if is_all {
+        return Some(if is_all {
             CfgExpr::All(items)
         } else {
             CfgExpr::Any(items)

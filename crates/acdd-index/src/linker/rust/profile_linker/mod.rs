@@ -7,16 +7,18 @@ use crate::models::{Facts, Node};
 use crate::semantic::types::primitives::TypeExpr;
 use hashbrown::{HashMap, HashSet};
 
-use super::forwarding::{resolve_qualified_path, RustForwarding};
+use super::forwarding::RustForwarding;
 
 mod deref_targets;
 mod name_resolution;
+mod trait_impls;
 mod trait_visibility;
 use deref_targets::resolve_deref_targets;
 pub(super) use name_resolution::required_full_facts;
-use name_resolution::{
-    resolve_type, resolve_visible_macro, RustMemberBuildEnv, RustMemberBuildTables,
-    RUST_ALIAS_DEPTH,
+use name_resolution::{resolve_type, RustMemberBuildEnv, RustMemberBuildTables, RUST_ALIAS_DEPTH};
+use trait_impls::{
+    apply_macro_type_invocations, collect_missing_trait_defaults, populate_dynamic_implementors,
+    BuiltinImplReceiverMap, BuiltinTraitImplMap, ImplReceiverMap, TraitImplMap,
 };
 use trait_visibility::collect_file_visible_traits;
 
@@ -42,10 +44,7 @@ impl hashbrown::Equivalent<(&str, &str)> for DynamicLookup<'_> {
     }
 }
 
-type TraitImplMap<'a> = HashMap<(&'a str, &'a str, bool), Vec<(&'a Node, &'a Node)>>;
-
 type BuiltinTraitLookup<'a> = (&'static str, &'a str, bool, &'a str);
-type BuiltinTraitImplMap<'a> = HashMap<(&'static str, &'a str, bool), Vec<(&'a Node, &'a Node)>>;
 
 pub(crate) struct RustMembers<'a> {
     deref_targets: HashMap<&'a str, &'a Node>,
@@ -56,10 +55,13 @@ pub(crate) struct RustMembers<'a> {
     dynamic_declarations: HashMap<(&'a str, &'a str), &'a Node>,
     trait_associated: HashMap<(&'a str, &'a str), &'a Node>,
     dynamic_implementors: HashMap<(&'a str, &'a str), Vec<&'a Node>>,
+    /// Impls per `dyn`-capable trait; `None` when one has a receiver no bucket enumerates or a
+    /// macro generates one.
+    dyn_trait_impls: HashMap<&'a str, Option<usize>>,
     display_impls: HashSet<&'a str>,
 }
 
-fn builtin_receiver_key(annotation: &TypeExpr) -> Option<&'static str> {
+pub(in crate::linker::rust) fn builtin_receiver_key(annotation: &TypeExpr) -> Option<&'static str> {
     let base = match annotation {
         TypeExpr::Applied { base, .. } if base == "[]" => return Some("Slice"),
         TypeExpr::Path { segments, .. } => segments.last()?.as_str(),
@@ -143,9 +145,6 @@ fn collect_rust_member_tables<'a>(all: &'a dyn crate::FactsLookup) -> RustMember
     }
 }
 
-type ImplReceiverMap<'a> = HashMap<&'a str, (&'a Node, bool, Option<&'a Node>)>;
-type BuiltinImplReceiverMap<'a> = HashMap<&'a str, (&'static str, &'a Node)>;
-
 fn collect_trait_decl_tables<'a>(
     all: &'a dyn crate::FactsLookup,
     tables: &RustMemberBuildTables<'a>,
@@ -201,13 +200,18 @@ fn collect_file_impl_receivers<'a>(
 ) -> (ImplReceiverMap<'a>, BuiltinImplReceiverMap<'a>) {
     let mut impl_receivers = HashMap::new();
     let mut builtin_impl_receivers = HashMap::new();
-    for owner in facts.nodes.iter().filter(|node| {
-        node.kind == crate::models::tags::NodeKind::Impl
-            && (node.detail_entry(crate::models::details::NodeDetailKey::GENERIC_IMPL) != true
-                || node.detail_entry(crate::models::details::NodeDetailKey::UNIFORM_GENERIC_IMPL)
-                    == true)
-    }) {
-        let receiver = owner.receiver_type();
+    for owner in facts
+        .nodes
+        .iter()
+        .filter(|node| node.kind == crate::models::tags::NodeKind::Impl)
+    {
+        // A non-uniform generic impl (`impl<T: Bound> Trait for T`) covers receivers no member
+        // bucket can enumerate.
+        let enumerable = owner.detail_entry(crate::models::details::NodeDetailKey::GENERIC_IMPL)
+            != true
+            || owner.detail_entry(crate::models::details::NodeDetailKey::UNIFORM_GENERIC_IMPL)
+                == true;
+        let receiver = owner.receiver_type().filter(|_| enumerable);
         let local_receiver = receiver
             .as_ref()
             .and_then(|annotation| {
@@ -253,13 +257,21 @@ fn collect_file_impl_receivers<'a>(
             )
             .filter(|node| node.kind == crate::models::tags::NodeKind::Trait)
         });
+        let builtin_key = receiver
+            .as_ref()
+            .and_then(|annotation| builtin_receiver_key(&annotation.expr));
+        if let Some(trait_node) = trait_node {
+            // `None` once any impl of the trait has a receiver outside the member buckets.
+            let count = index
+                .dyn_trait_impls
+                .entry(trait_node.id.as_str())
+                .or_insert(Some(0));
+            *count = count
+                .filter(|_| local_receiver.is_some() || builtin_key.is_some())
+                .map(|count| count + 1);
+        }
         let Some(receiver) = local_receiver else {
-            if let (Some(builtin_key), Some(trait_node)) = (
-                receiver
-                    .as_ref()
-                    .and_then(|a| builtin_receiver_key(&a.expr)),
-                trait_node,
-            ) {
+            if let (Some(builtin_key), Some(trait_node)) = (builtin_key, trait_node) {
                 builtin_impl_receivers.insert(owner.id.as_str(), (builtin_key, trait_node));
             }
             continue;
@@ -330,6 +342,10 @@ fn collect_file_impl_members<'a>(
                     .entry((builtin_key, method.name.as_str(), associated))
                     .or_default()
                     .push((method, trait_node));
+                implemented
+                    .entry(owner.id.as_str())
+                    .or_default()
+                    .insert((method.name.as_str(), associated));
                 continue;
             }
             let Some(&impl_receiver) = impl_receivers.get(owner.id.as_str()) else {
@@ -367,7 +383,12 @@ fn collect_file_impl_members<'a>(
             None => index.inherent.entry(key).or_default().push(method),
         }
     }
-    collect_missing_trait_defaults(impl_receivers, &implemented, trait_defaults, traits);
+    collect_missing_trait_defaults(
+        (impl_receivers, builtin_impl_receivers),
+        &implemented,
+        trait_defaults,
+        (traits, builtin_traits),
+    );
     unproven_deref_members
 }
 
@@ -400,114 +421,6 @@ fn handle_unproven_bounds_member<'a>(
         || owner.detail_entry(crate::models::details::NodeDetailKey::GENERIC_IMPL) == true
 }
 
-fn collect_missing_trait_defaults<'a>(
-    impl_receivers: &ImplReceiverMap<'a>,
-    implemented: &HashMap<&str, HashSet<(&str, bool)>>,
-    trait_defaults: &HashMap<&'a str, Vec<&'a Node>>,
-    traits: &mut TraitImplMap<'a>,
-) {
-    for (owner_id, (receiver, _, trait_node)) in impl_receivers {
-        let Some(trait_node) = trait_node else {
-            continue;
-        };
-        let implemented = implemented.get(owner_id);
-        for method in trait_defaults
-            .get(trait_node.id.as_str())
-            .into_iter()
-            .flatten()
-        {
-            let associated =
-                method.detail_entry(crate::models::details::NodeDetailKey::IS_STATIC) == true;
-            if !implemented
-                .is_some_and(|methods| methods.contains(&(method.name.as_str(), associated)))
-            {
-                traits
-                    .entry((receiver.id.as_str(), method.name.as_str(), associated))
-                    .or_default()
-                    .push((method, *trait_node));
-            }
-        }
-    }
-}
-
-fn apply_macro_type_invocations<'a>(
-    all: &'a dyn crate::FactsLookup,
-    env: &RustMemberBuildEnv<'a, '_>,
-    trait_methods: &HashMap<&'a str, Vec<&'a Node>>,
-    traits: &mut TraitImplMap<'a>,
-) {
-    let RustMemberBuildEnv {
-        tables,
-        forwarding,
-        dependencies,
-        ..
-    } = *env;
-    let (macro_traits, crate_exported_macros) =
-        collect_macro_trait_tables(all, tables, dependencies);
-    for facts in all.values_facts() {
-        for owner_mod in facts
-            .nodes
-            .iter()
-            .filter(|node| matches!(node.kind.as_str(), "module" | "module_declaration"))
-        {
-            let Some(invocations) = owner_mod
-                .detail_entry(crate::models::details::NodeDetailKey::RUST_MACRO_TYPE_INVOCATIONS)
-                .as_array()
-            else {
-                continue;
-            };
-            for pair in invocations {
-                let Some([macro_raw, target_name]) = pair
-                    .as_array()
-                    .and_then(|arr| Some([arr.first()?.as_str()?, arr.get(1)?.as_str()?]))
-                else {
-                    continue;
-                };
-                let Some(macro_node) = resolve_visible_macro(
-                    facts,
-                    owner_mod,
-                    macro_raw,
-                    tables,
-                    forwarding,
-                    &crate_exported_macros,
-                    dependencies,
-                ) else {
-                    continue;
-                };
-                let Some(trait_nodes) = macro_traits.get(macro_node.id.as_str()) else {
-                    continue;
-                };
-                let Some(receiver) = resolve_type(
-                    facts,
-                    owner_mod,
-                    target_name,
-                    tables,
-                    forwarding,
-                    dependencies,
-                )
-                .filter(|node| matches!(node.kind.as_str(), "struct" | "enum")) else {
-                    continue;
-                };
-                for &trait_node in trait_nodes {
-                    for &method in trait_methods
-                        .get(trait_node.id.as_str())
-                        .into_iter()
-                        .flatten()
-                    {
-                        let associated = method
-                            .detail_entry(crate::models::details::NodeDetailKey::IS_STATIC)
-                            == true;
-                        traits
-                            .entry((receiver.id.as_str(), method.name.as_str(), associated))
-                            .or_default()
-                            .push((method, trait_node));
-                    }
-                }
-            }
-        }
-    }
-}
-
 fn finalize_rust_members<'a>(
     visible_traits: &HashMap<&'a str, HashSet<&'a str>>,
     traits: &mut TraitImplMap<'a>,
@@ -525,7 +438,7 @@ fn finalize_rust_members<'a>(
                 method.detail_entry(crate::models::details::NodeDetailKey::SYNTHESIZED) != true
             });
         }
-        super::linker_impl::disambiguate_rust_cfg_siblings(methods);
+        super::forwarding::disambiguate_rust_cfg_siblings(methods);
     }
     for methods in traits.values_mut() {
         methods.sort_by_key(|(method, _)| &method.id);
@@ -542,69 +455,13 @@ fn finalize_rust_members<'a>(
         unproven_deref_members,
         index,
     );
-    populate_dynamic_implementors(traits, index);
-}
-
-type MacroTraitTables<'a> = (
-    HashMap<&'a str, Vec<&'a Node>>,
-    HashMap<(&'a str, &'a str), Vec<&'a Node>>,
-);
-
-fn collect_macro_trait_tables<'a>(
-    all: &'a dyn crate::FactsLookup,
-    tables: &RustMemberBuildTables<'a>,
-    dependencies: &DependencyRegistry,
-) -> MacroTraitTables<'a> {
-    let mut macro_traits = HashMap::<&'a str, Vec<&'a Node>>::new();
-    let mut crate_exported_macros = HashMap::<(&'a str, &'a str), Vec<&'a Node>>::new();
-    for node in all
-        .values_facts()
-        .flat_map(|facts| &facts.nodes)
-        .filter(|node| {
-            node.language == crate::models::tags::LanguageId::Rust
-                && node.kind == crate::models::tags::NodeKind::Macro
-        })
-    {
-        if node.detail_entry(crate::models::details::NodeDetailKey::IS_PUBLIC) == true {
-            let crate_root = node
-                .path
-                .split_once("/src/")
-                .map_or("", |(prefix, _)| prefix);
-            crate_exported_macros
-                .entry((crate_root, node.name.as_str()))
-                .or_default()
-                .push(node);
-        }
-        let Some(impl_traits) = node
-            .detail_entry(crate::models::details::NodeDetailKey::RUST_MACRO_IMPL_TRAITS)
-            .as_array()
-        else {
-            continue;
-        };
-        let mod_qual = node.qualname.rsplit_once('.').map_or("", |(q, _)| q);
-        for clean in impl_traits.iter().filter_map(serde_json::Value::as_str) {
-            let normalized_expr = clean
-                .strip_prefix("$crate::")
-                .map(|tail| format!("crate::{tail}"))
-                .unwrap_or_else(|| clean.to_owned());
-            let qual = resolve_qualified_path(
-                &node.path,
-                mod_qual,
-                &normalized_expr,
-                dependencies,
-                &tables.profile_paths,
-            );
-            if let Some(candidates) = tables.by_qual.get(qual.as_str()) {
-                macro_traits.entry(node.id.as_str()).or_default().extend(
-                    candidates
-                        .iter()
-                        .copied()
-                        .filter(|n| n.kind == crate::models::tags::NodeKind::Trait),
-                );
-            }
-        }
-    }
-    (macro_traits, crate_exported_macros)
+    populate_dynamic_implementors(
+        traits,
+        builtin_traits,
+        &index.dynamic_declarations,
+        &index.dyn_trait_impls,
+        &mut index.dynamic_implementors,
+    );
 }
 
 fn populate_visible_trait_members<'a>(
@@ -669,36 +526,7 @@ fn populate_visible_trait_members<'a>(
     {
         methods.sort_by_key(|method| &method.id);
         methods.dedup_by_key(|method| method.id.as_str());
-        super::linker_impl::disambiguate_rust_cfg_siblings(methods);
-    }
-}
-
-fn populate_dynamic_implementors<'a>(traits: &TraitImplMap<'a>, index: &mut RustMembers<'a>) {
-    for ((_, member, associated), methods) in traits.iter() {
-        if *associated {
-            continue;
-        }
-        for (method, trait_node) in methods {
-            let key = (trait_node.id.as_str(), *member);
-            if index
-                .dynamic_declarations
-                .get(&key)
-                .is_some_and(|declaration| declaration.id != method.id)
-            {
-                index
-                    .dynamic_implementors
-                    .entry(key)
-                    .or_default()
-                    .push(method);
-            }
-        }
-    }
-    for methods in index.dynamic_implementors.values_mut() {
-        methods.sort_by_key(|method| &method.id);
-        methods.dedup_by_key(|method| method.id.as_str());
-        if methods.len() > crate::linker::value_flow::types::MAX_CANDIDATE_BRANCH_JOINS {
-            methods.clear();
-        }
+        super::forwarding::disambiguate_rust_cfg_siblings(methods);
     }
 }
 
@@ -720,6 +548,7 @@ impl<'a> RustMembers<'a> {
             dynamic_declarations: HashMap::new(),
             trait_associated: HashMap::new(),
             dynamic_implementors: HashMap::new(),
+            dyn_trait_impls: HashMap::new(),
             display_impls: HashSet::new(),
         };
         let mut traits: TraitImplMap<'a> = HashMap::new();
@@ -770,7 +599,12 @@ impl<'a> RustMembers<'a> {
                 &mut builtin_traits,
             ));
         }
-        apply_macro_type_invocations(all, &env, &trait_methods, &mut traits);
+        apply_macro_type_invocations(
+            all,
+            &env,
+            &trait_methods,
+            (&mut traits, &mut index.dyn_trait_impls),
+        );
         finalize_rust_members(
             &visible_traits,
             &mut traits,

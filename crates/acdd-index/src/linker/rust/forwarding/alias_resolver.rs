@@ -6,6 +6,7 @@ use crate::models::Node;
 use hashbrown::{HashMap, HashSet};
 
 use super::crate_paths::{modules_at_import, normalize_module_import};
+use super::module_files::{declaration_root, declared_module_file};
 use super::visibility::{
     is_crate_visible, is_descendant_module, is_inline_module_declaration, is_module_scope,
     is_public_export, AliasKey, AliasTargets, ModuleVisibility, RUST_ALIAS_DEPTH,
@@ -29,6 +30,12 @@ fn direct_members<'a>(
         .collect()
 }
 
+/// An out-of-line `mod` declaration names no item: its `mod` reference binds the declared file.
+fn is_file_binding(node: &Node) -> bool {
+    node.kind == crate::models::tags::NodeKind::ModuleDeclaration
+        && !is_inline_module_declaration(node)
+}
+
 fn extend_visible_members<'a>(
     all: &'a dyn crate::FactsLookup,
     module: &'a Node,
@@ -37,7 +44,9 @@ fn extend_visible_members<'a>(
     public_only: bool,
     candidates: &mut Vec<&'a Node>,
 ) -> bool {
-    let mut direct = direct_members(all, module, name);
+    let mut direct: Vec<_> = (direct_members(all, module, name).into_iter())
+        .filter(|node| !is_file_binding(node))
+        .collect();
     if public_only {
         direct.retain(|node| is_crate_visible(node, &requester.qualname));
     }
@@ -64,6 +73,7 @@ pub(super) struct AliasResolver<'a, 'lookup> {
     pub(super) memo: HashMap<(AliasKey<'a>, usize), AliasTargets<'a>>,
     pub(super) visiting: HashSet<AliasKey<'a>>,
     pub(super) module_visibility: &'lookup ModuleVisibility,
+    pub(super) declared_by: &'lookup HashMap<&'a str, Option<&'a Node>>,
 }
 
 fn merge_restricted_targets<'a>(
@@ -107,14 +117,8 @@ impl<'a, 'lookup> AliasResolver<'a, 'lookup> {
         public_only: bool,
     ) -> (Option<AliasTargets<'a>>, bool) {
         let mut direct = direct_members(self.all, module, name);
-        let module_declaration = direct.iter().any(|node| {
-            node.kind == crate::models::tags::NodeKind::ModuleDeclaration
-                && !is_inline_module_declaration(node)
-        });
-        direct.retain(|node| {
-            node.kind != crate::models::tags::NodeKind::ModuleDeclaration
-                || is_inline_module_declaration(node)
-        });
+        let module_declaration = direct.iter().any(|node| is_file_binding(node));
+        direct.retain(|node| !is_file_binding(node));
         if direct.is_empty() {
             return (None, module_declaration);
         }
@@ -324,6 +328,10 @@ impl<'a, 'lookup> AliasResolver<'a, 'lookup> {
                 &next_step, mid, rest, mid_public, mid_scope, candidates,
             );
         }
+        // `use self::name` inside the module binding `name` re-imports that binding: no target.
+        if mid.id == step.module.id && rest == step.name {
+            return true;
+        }
         let Some(resolved) = self.resolve(mid, rest, mid_public, step.depth + 1) else {
             return false;
         };
@@ -444,9 +452,33 @@ impl<'a, 'lookup> AliasResolver<'a, 'lookup> {
                                 .iter()
                                 .any(|e| e.module.as_deref() == reference.module.as_deref()))))
         }) {
+            // A `mod` declaration, also inside an inline module, binds exactly the file it names.
+            let all = self.all;
+            let is_file = |node: &&Node| node.kind == crate::models::tags::NodeKind::Module;
+            if let Some(declared) = facts.nodes.iter().find(is_file).and_then(|file| {
+                let indexed = |path: &str| all.contains_facts(path);
+                declared_module_file(
+                    &module.path,
+                    reference,
+                    (file, module),
+                    &facts.nodes,
+                    &indexed,
+                )
+            }) {
+                complete &= declared
+                    .and_then(|target| all.get_facts(&target)?.nodes.iter().find(is_file))
+                    .is_some_and(|target| {
+                        self.resolve_target_module_alias(
+                            step, reference, target, "", scope, candidates,
+                        )
+                    });
+                continue;
+            }
             let glob = reference.alias.as_deref() == Some("*");
             let raw = reference.module.as_deref().unwrap_or(&reference.expression);
-            let Some(normalized) = normalize_module_import(module, raw, self.normalized_imports)
+            let Some(normalized) = (!self.ambiguous_root(module, raw))
+                .then(|| normalize_module_import(module, raw, self.normalized_imports))
+                .flatten()
             else {
                 complete &= glob;
                 continue;
@@ -477,6 +509,15 @@ impl<'a, 'lookup> AliasResolver<'a, 'lookup> {
             }
         }
         complete
+    }
+
+    /// Whether `raw` starts at `crate`, or at a file module's `super`, in a file whose `mod`
+    /// chain is ambiguous: per-file normalization would pick one of its owners.
+    fn ambiguous_root(&self, module: &Node, raw: &str) -> bool {
+        let head = raw.split("::").next();
+        (head == Some("crate")
+            || head == Some("super") && module.kind == crate::models::tags::NodeKind::Module)
+            && declaration_root(self.declared_by, &module.path).is_none()
     }
 
     fn public_view_matches_local(

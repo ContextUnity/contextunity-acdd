@@ -8,6 +8,26 @@ use crate::linker::model::types::{ModulesByNamespace, PackageExports};
 use crate::models::{Node, Reference};
 use hashbrown::HashMap;
 
+/// The crate root a file's `crate::` paths name.
+#[derive(Debug, Clone, Copy)]
+pub enum CrateRoot<'a> {
+    /// The one root module the file proves.
+    Unique(&'a Node),
+    /// Several crates compile the file or its owning crate is unproven: `crate::` names nothing.
+    Ambiguous,
+    /// No workspace crate root applies.
+    None,
+}
+
+impl<'a> CrateRoot<'a> {
+    pub fn unique(self) -> Option<&'a Node> {
+        match self {
+            Self::Unique(root) => Some(root),
+            Self::Ambiguous | Self::None => Option::None,
+        }
+    }
+}
+
 /// Opaque per-language import resolver state shared by import and semantic resolution hooks.
 pub trait LanguageImportState: Send + Sync {
     fn module_path_visible(&self, _namespace: &str, _requester: &str) -> bool {
@@ -47,8 +67,8 @@ pub trait LanguageImportState: Send + Sync {
         _dependencies: &DependencyRegistry,
         _path: &str,
         _crate_name: &str,
-    ) -> Option<&Node> {
-        None
+    ) -> CrateRoot<'_> {
+        CrateRoot::None
     }
 
     fn tracks_binding(&self, _scope: &Node, _alias: &str) -> bool {

@@ -1,4 +1,6 @@
 use super::macros::tokens::{macro_transcription_references, unquote_rust_string};
+use super::patterns::collect_use;
+use super::visibility::DeclaredVisibility;
 use super::{cli_registration, macros, registrations, value_flow, visibility};
 use crate::ast::relations;
 use crate::ast::syntax::{field, text, Syntax};
@@ -17,25 +19,24 @@ pub(super) fn rust_method_owner(node: Syntax<'_>) -> Option<Syntax<'_>> {
     None
 }
 
+/// The `#[path = "..."]` literal of an out-of-line `mod` (`Some(None)` without one); `None` when
+/// another attribute (`cfg_attr`, a macro) could change where the module is, or the literal is
+/// not a single static relative path the linker can resolve. Lint, doc, and `cfg` attributes
+/// keep the binding; the linker decides from the persisted `cfg` predicates whether it exists.
 pub(super) fn static_module_path(node: Syntax<'_>, source: &str) -> Option<Option<String>> {
     let mut path = None;
-    let mut previous = node.prev_named_sibling();
-    while let Some(attribute) = previous.filter(|node| node.kind() == "attribute_item") {
-        let raw = text(attribute, source)
-            .trim()
-            .strip_prefix("#[")?
-            .strip_suffix(']')?;
-        let (name, value) = raw.split_once('=')?;
-        if name.trim() != "path" || path.is_some() {
-            return None;
+    for attribute in attribute_items(node) {
+        let attribute = attribute.named_child(0)?;
+        match text(attribute.named_child(0)?, source) {
+            "path" if path.is_none() => {}
+            "allow" | "warn" | "deny" | "forbid" | "expect" | "doc" | "cfg" => continue,
+            _ => return None,
         }
-        let value: String = serde_json::from_str(value.trim()).ok()?;
-        let name = text(node.child_by_field_name("name")?, source);
-        if value != format!("{name}.rs") {
+        let value = unquote_rust_string(attribute.child_by_field_name("value")?, source)?;
+        if value.is_empty() || value.starts_with(['/', '\\']) || value.contains(['\0', ':']) {
             return None;
         }
         path = Some(value);
-        previous = attribute.prev_named_sibling();
     }
     Some(path)
 }
@@ -234,14 +235,21 @@ pub(super) fn relate_mod_item(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
         );
         return;
     }
-    if !ctx
+    let top_level = ctx
         .parent()
-        .is_some_and(|parent| parent.kind() == "source_file")
-        || ctx.node.has_error()
-        || static_module_path(ctx.node, ctx.source).is_none()
-    {
+        .is_some_and(|parent| parent.kind() == "source_file");
+    let in_inline_module = ctx.parent().is_some_and(|parent| {
+        parent.kind() == "declaration_list"
+            && parent
+                .parent()
+                .is_some_and(|module| module.kind() == "mod_item")
+    });
+    if !(top_level || in_inline_module) || ctx.node.has_error() {
         return;
     }
+    let Some(path_attr) = static_module_path(ctx.node, ctx.source) else {
+        return;
+    };
     let Some(declaration) = facts
         .nodes
         .iter()
@@ -273,9 +281,14 @@ pub(super) fn relate_mod_item(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
                 serde_json::to_value(exports).expect("Rust export visibility serializes");
         }
     }
-    let root = declaration.path.ends_with("/src/lib.rs")
-        || declaration.path.ends_with("/src/main.rs")
-        || matches!(declaration.path.as_str(), "src/lib.rs" | "src/main.rs");
+    // A `#[path]` binding stays `self::` (relative to its declaring module, also inline) and
+    // carries the literal as its expression: the linker resolves it against the declaring
+    // module's directory instead of the module layout.
+    let root = top_level
+        && path_attr.is_none()
+        && (declaration.path.ends_with("/src/lib.rs")
+            || declaration.path.ends_with("/src/main.rs")
+            || matches!(declaration.path.as_str(), "src/lib.rs" | "src/main.rs"));
     let module = format!(
         "{}::{}",
         if root { "crate" } else { "self" },
@@ -283,7 +296,7 @@ pub(super) fn relate_mod_item(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
     );
     facts.push_reference(crate::models::Reference {
         source: parent_id,
-        expression: module.clone(),
+        expression: path_attr.unwrap_or_else(|| module.clone()),
         kind: "imports".into(),
         line: ctx.line(),
         column: ctx.node.start_position().column,
@@ -577,4 +590,166 @@ fn relate_variant_fields(ctx: &SyntaxContext<'_, '_>, variant_body: Syntax<'_>, 
             value_flow::type_references(facts, ctx.owner, ty, ctx.source, line);
         }
     }
+}
+
+/// The outer attribute items written directly on `declaration` (comments between them
+/// skipped), nearest first.
+pub(super) fn attribute_items(declaration: Syntax<'_>) -> impl Iterator<Item = Syntax<'_>> {
+    std::iter::successors(declaration.prev_named_sibling(), |node| {
+        node.prev_named_sibling()
+    })
+    .take_while(|node| {
+        matches!(
+            node.kind(),
+            "attribute_item" | "line_comment" | "block_comment"
+        )
+    })
+    .filter(|node| node.kind() == "attribute_item")
+}
+
+/// Whether `#[cfg(test)]` sits on `declaration` itself rather than on an enclosing item.
+pub(super) fn has_own_cfg_test(declaration: Syntax<'_>, source: &str) -> bool {
+    attribute_items(declaration)
+        .any(|attribute| macros::attributes::is_cfg_test_attribute(text(attribute, source)))
+}
+
+pub(super) fn extract_imports(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
+    if ctx.node.kind() == "extern_crate_declaration" {
+        let raw = text(ctx.node, ctx.source).trim_end_matches(';');
+        let tokens: Vec<&str> = raw.split_whitespace().collect();
+        let crate_name = tokens
+            .windows(2)
+            .find_map(|w| (w[0] == "crate").then_some(w[1]))
+            .unwrap_or_default()
+            .to_owned();
+        let alias = tokens
+            .windows(2)
+            .find_map(|w| (w[0] == "as").then_some(w[1]))
+            .map(ToOwned::to_owned);
+        if !crate_name.is_empty() {
+            let bound_name = alias.unwrap_or_else(|| crate_name.clone());
+            ctx.import(
+                facts,
+                crate_name.clone(),
+                Some(bound_name),
+                Some(crate_name),
+            );
+        }
+        return;
+    }
+    if ctx.node.kind() != "use_declaration" {
+        return;
+    }
+    // `#[cfg(test)] use` in a production module stays out of its bindings; a `use` inside a
+    // `#[cfg(test)] mod` binds in that test module.
+    if has_own_cfg_test(ctx.node, ctx.source)
+        && facts
+            .nodes
+            .iter()
+            .find(|node| node.id == ctx.owner)
+            .is_some_and(|owner| {
+                matches!(
+                    owner.kind,
+                    crate::models::tags::NodeKind::Module
+                        | crate::models::tags::NodeKind::ModuleDeclaration
+                ) && !owner.is_test
+            })
+    {
+        return;
+    }
+    if let Some(owner) = facts.nodes.iter_mut().find(|node| node.id == ctx.owner) {
+        if let Some(scope) = DeclaredVisibility::of(ctx.node, ctx.source)
+            .restricted_scope(&owner.qualname, &owner.path)
+        {
+            if let Some(argument) = ctx.node.child_by_field_name("argument") {
+                let mut imports = Vec::new();
+                collect_use(argument, ctx.source, "", &mut imports);
+                let mut exports = visibility::RestrictedExport::of_module(owner);
+                exports.extend(imports.into_iter().map(|(target, name)| {
+                    visibility::RestrictedExport {
+                        module: (name == "*").then_some(target),
+                        name,
+                        scope: scope.clone(),
+                    }
+                }));
+                *owner.detail_entry_mut(
+                    crate::models::details::NodeDetailKey::RUST_RESTRICTED_EXPORTS,
+                ) = serde_json::to_value(exports).expect("Rust export visibility serializes");
+            }
+        }
+    }
+    if let Some(argument) = ctx.node.child_by_field_name("argument") {
+        let mut imports = Vec::new();
+        collect_use(argument, ctx.source, "", &mut imports);
+        for (name, alias) in imports {
+            ctx.import(facts, name.clone(), Some(alias), Some(name));
+        }
+    }
+}
+
+/// The bindings a module (file root or inline `mod`) re-exports through `pub use` and `pub mod`.
+pub(super) fn module_exports(
+    root: Syntax<'_>,
+    source: &str,
+) -> Vec<crate::semantic::types::model::ExportBinding> {
+    let container = if root.kind() == "mod_item" {
+        if super::has_cfg_test(root, source) {
+            return Vec::new();
+        }
+        let Some(body) = root.child_by_field_name("body") else {
+            return Vec::new();
+        };
+        body
+    } else {
+        root
+    };
+    let mut exports = Vec::new();
+    let mut cursor = container.walk();
+    for declaration in container
+        .named_children(&mut cursor)
+        .filter(|node| matches!(node.kind(), "use_declaration" | "mod_item"))
+    {
+        if super::has_cfg_test(declaration, source) {
+            continue;
+        }
+        if declaration.kind() == "mod_item" {
+            let is_inline = declaration.child_by_field_name("body").is_some();
+            if DeclaredVisibility::exported(declaration, source)
+                && !declaration.has_error()
+                && (is_inline || static_module_path(declaration, source).is_some())
+            {
+                if let Some(name) = declaration.child_by_field_name("name") {
+                    let name = text(name, source).to_owned();
+                    exports.push(crate::semantic::types::model::ExportBinding {
+                        local: Some(name.clone()),
+                        name,
+                        module: None,
+                        type_only: false,
+                        star: false,
+                    });
+                }
+            }
+            continue;
+        }
+        if !DeclaredVisibility::exported(declaration, source) {
+            continue;
+        }
+        let Some(argument) = declaration.child_by_field_name("argument") else {
+            continue;
+        };
+        let mut imports = Vec::new();
+        collect_use(argument, source, "", &mut imports);
+        exports.extend(imports.into_iter().map(|(target, name)| {
+            let star = name == "*";
+            let local = (!star).then(|| name.clone());
+            crate::semantic::types::model::ExportBinding {
+                name,
+                local,
+                module: Some(target),
+                type_only: false,
+                star,
+            }
+        }));
+    }
+    exports
 }
