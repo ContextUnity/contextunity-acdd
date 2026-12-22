@@ -35,7 +35,7 @@ fn format_reuse_hint_message(hint: &ReuseHint, cross_package: bool) -> String {
         "reuse_hint"
     };
     format!(
-        "{label} ({:.0}% similar): '{}' overlaps canonical owner '{}' at {}:{} ({} inbound callers){sig_note}",
+        "{label} ({:.0}% similar): '{}' resembles '{}' at {}:{} ({} inbound callers){sig_note}",
         hint.similarity * 100.0,
         hint.probe_name,
         hint.owner_name,
@@ -221,7 +221,10 @@ pub(in crate::db::lint) fn collect_signature_homonym_violations(
     cfg: &ArchitectureConfig,
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
-    use super::design_depth::common::{is_node_excluded, is_source_language, push_violation};
+    use super::design_depth::common::{
+        is_conventional_callable, is_node_excluded, is_source_language, push_violation,
+    };
+    use super::design_depth::universal::load_callable_sig_info;
     use crate::models::tags::EdgeKind;
     use std::collections::BTreeMap;
 
@@ -241,6 +244,7 @@ pub(in crate::db::lint) fn collect_signature_homonym_violations(
         .map(|e| e.dst_hash)
         .collect();
     type SignatureGroups = BTreeMap<(String, Vec<String>), BTreeMap<String, (usize, String)>>;
+    let sig_info = load_callable_sig_info(conn);
     let mut groups: SignatureGroups = BTreeMap::new();
     for node in nodes.values() {
         if node.kind != "function"
@@ -250,6 +254,7 @@ pub(in crate::db::lint) fn collect_signature_homonym_violations(
             || node.receiver_type.is_some()
             || trait_members.contains(&node.hash)
             || is_node_excluded(index, node)
+            || is_conventional_callable(node, sig_info.get(&node.hash))
             || !index
                 .file_language(&node.path)
                 .is_some_and(is_source_language)

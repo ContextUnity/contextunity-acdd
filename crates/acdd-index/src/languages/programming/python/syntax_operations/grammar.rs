@@ -13,7 +13,8 @@ static PYTHON_TEST_FACTS: TestFactSpec = TestFactSpec {
     expected_operands: &[0, 1],
     assertions: &[
         "assertIs", "assertIn", "assertNotIn", "assertIsInstance", "assertRaises",
-        "assertRaisesRegex", "assertGreater", "assertLess", "assertRegex", "raises",
+        "assertRaisesRegex", "assertGreater", "assertLess", "assertRegex", "raises", "fail",
+        "assert_outcomes",
     ],
     presence_assertions: &["assertTrue", "assertFalse", "assertIsNone", "assertIsNotNone"],
     assertion_statements: &["assert_statement"],

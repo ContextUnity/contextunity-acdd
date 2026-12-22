@@ -2,9 +2,10 @@ use super::provenance::{
     is_trivial_trait_mapper, load_shadowed_paths, load_standard_mapper_method_ids,
 };
 use super::types::{
-    effective_restriction, effective_stmt_hash, owner_reachable, path_matches_probe,
-    DuplicateCandidate, DuplicateGroup, DuplicateLocation, DuplicateScanRequest, LiveDuplicateFile,
-    MatchType, ReuseHint, SymbolDuplicateReport,
+    dedup_sort_and_count_locations, effective_restriction, effective_stmt_hash,
+    hash_statement_slice, owner_reachable, path_matches_probe, DuplicateCandidate, DuplicateGroup,
+    DuplicateLocation, DuplicateScanRequest, LiveDuplicateFile, MatchType, PreparedDupCandidate,
+    ReuseHint, SymbolDuplicateReport,
 };
 use crate::db::test_scope::{load_test_line_spans, node_test_spans, FileRoles};
 use crate::models::{
@@ -15,8 +16,10 @@ use crate::models::{
 use acdd_core::file_roles::{is_test_line, TestLineSpans};
 use anyhow::Result;
 use rusqlite::Connection;
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+mod blocks;
+use blocks::coalesce_block_window_matches;
 
 fn lcs_statement_len(
     a: &[StatementFingerprint],
@@ -92,86 +95,6 @@ fn compute_statement_similarity(
     use_skeleton
         .then(|| score(true))
         .map_or(exact, |s| s.max(exact))
-}
-
-fn hash_statement_slice(stmts: &[StatementFingerprint]) -> [u8; 32] {
-    let mut hasher = Sha256::new();
-    for stmt in stmts {
-        hasher.update(stmt.hash.to_le_bytes());
-        hasher.update(stmt.token_count.to_le_bytes());
-    }
-    hasher.finalize().into()
-}
-
-#[derive(Clone, Copy)]
-struct StmtSpan {
-    candidate_idx: usize,
-    stmt_start: usize,
-    stmt_end: usize,
-}
-
-fn non_overlapping_window_occs(occs: &[(usize, usize)], window_size: usize) -> Vec<(usize, usize)> {
-    let mut by_candidate: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    for &(candidate_idx, stmt_start) in occs {
-        by_candidate
-            .entry(candidate_idx)
-            .or_default()
-            .push(stmt_start);
-    }
-    let mut selected = Vec::new();
-    for (candidate_idx, mut starts) in by_candidate {
-        starts.sort_unstable();
-        let mut sym_selected: Vec<usize> = Vec::new();
-        for start in starts {
-            if sym_selected
-                .iter()
-                .any(|&s| start.abs_diff(s) < window_size)
-            {
-                continue;
-            }
-            sym_selected.push(start);
-        }
-        for start in sym_selected {
-            selected.push((candidate_idx, start));
-        }
-    }
-    selected
-}
-
-struct PreparedDupCandidate {
-    body_hash: Option<[u8; 32]>,
-    statements: Vec<StatementFingerprint>,
-}
-
-fn dedup_sort_and_count_locations(
-    candidates: &[DuplicateCandidate],
-    mut raw: Vec<DuplicateLocation>,
-    counted_duplicate_locations: &mut HashSet<(String, usize)>,
-) -> Option<(Vec<DuplicateLocation>, usize)> {
-    let mut unique = Vec::new();
-    let mut seen = HashSet::new();
-    for loc in raw.drain(..) {
-        if seen.insert((candidates[loc.candidate_idx].path.as_str(), loc.line)) {
-            unique.push(loc);
-        }
-    }
-    if unique.len() < 2 {
-        return None;
-    }
-    unique.sort_by(|a, b| {
-        candidates[a.candidate_idx]
-            .path
-            .cmp(&candidates[b.candidate_idx].path)
-            .then_with(|| a.line.cmp(&b.line))
-    });
-    let dup_count = unique[1..]
-        .iter()
-        .filter(|loc| {
-            counted_duplicate_locations
-                .insert((candidates[loc.candidate_idx].path.clone(), loc.line))
-        })
-        .count();
-    Some((unique, dup_count))
 }
 
 fn push_symbol_group(
@@ -305,137 +228,6 @@ fn load_statement_fingerprints_for_paths(
     Ok(fp_by_node)
 }
 
-fn collect_block_window_buckets(
-    raw_candidates: &[DuplicateCandidate],
-    prepared: &[PreparedDupCandidate],
-    whole_symbol_duplicate_members: &HashSet<usize>,
-    window_size: usize,
-) -> BTreeMap<Vec<usize>, Vec<Vec<StmtSpan>>> {
-    let mut block_hashes: BTreeMap<[u8; 32], Vec<(usize, usize)>> = BTreeMap::new();
-    for (idx, p) in prepared.iter().enumerate() {
-        if p.statements.len() < window_size {
-            continue;
-        }
-        for w_start in 0..=p.statements.len().saturating_sub(window_size) {
-            let hash = hash_statement_slice(&p.statements[w_start..w_start + window_size]);
-            block_hashes.entry(hash).or_default().push((idx, w_start));
-        }
-    }
-
-    let mut buckets: BTreeMap<Vec<usize>, Vec<Vec<StmtSpan>>> = BTreeMap::new();
-    for (_hash, occs) in block_hashes {
-        let filtered = non_overlapping_window_occs(&occs, window_size);
-        if filtered.len() < 2
-            || filtered
-                .iter()
-                .all(|(idx, _)| whole_symbol_duplicate_members.contains(idx))
-        {
-            continue;
-        }
-        let mut seen_locs: HashSet<(&str, usize)> = HashSet::new();
-        let mut spans: Vec<StmtSpan> = Vec::with_capacity(filtered.len());
-        for (candidate_idx, stmt_start) in filtered {
-            let path = raw_candidates[candidate_idx].path.as_str();
-            let line = prepared[candidate_idx].statements[stmt_start].line;
-            if seen_locs.insert((path, line)) {
-                spans.push(StmtSpan {
-                    candidate_idx,
-                    stmt_start,
-                    stmt_end: stmt_start + window_size,
-                });
-            }
-        }
-        if spans.len() < 2 {
-            continue;
-        }
-        spans.sort_by(|a, b| {
-            a.candidate_idx
-                .cmp(&b.candidate_idx)
-                .then_with(|| a.stmt_start.cmp(&b.stmt_start))
-        });
-        let cand_key: Vec<usize> = spans.iter().map(|s| s.candidate_idx).collect();
-        buckets.entry(cand_key).or_default().push(spans);
-    }
-    buckets
-}
-
-fn merge_adjacent_window_groups(
-    mut group_list: Vec<Vec<StmtSpan>>,
-    window_size: usize,
-) -> Vec<Vec<StmtSpan>> {
-    group_list.sort_by(|a, b| {
-        a.iter()
-            .map(|s| s.stmt_start)
-            .cmp(b.iter().map(|s| s.stmt_start))
-    });
-    let mut merged: Vec<Vec<StmtSpan>> = Vec::new();
-    for next in group_list {
-        if let Some(prev) = merged.iter_mut().find(|prev| {
-            prev.len() == next.len()
-                && prev
-                    .iter()
-                    .zip(&next)
-                    .all(|(p, n)| n.stmt_start == p.stmt_end - window_size + 1)
-        }) {
-            for p in prev.iter_mut() {
-                p.stmt_end += 1;
-            }
-        } else {
-            merged.push(next);
-        }
-    }
-    merged
-}
-
-fn coalesce_block_window_matches(
-    raw_candidates: &[DuplicateCandidate],
-    prepared: &[PreparedDupCandidate],
-    whole_symbol_duplicate_members: &HashSet<usize>,
-    window_size: usize,
-    counted_duplicate_locations: &mut HashSet<(String, usize)>,
-    result_groups: &mut Vec<DuplicateGroup>,
-) {
-    let buckets = collect_block_window_buckets(
-        raw_candidates,
-        prepared,
-        whole_symbol_duplicate_members,
-        window_size,
-    );
-    for (_, group_list) in buckets {
-        for spans in merge_adjacent_window_groups(group_list, window_size) {
-            let raw_locs = spans
-                .into_iter()
-                .map(|span| {
-                    let stmts = &prepared[span.candidate_idx].statements;
-                    DuplicateLocation {
-                        candidate_idx: span.candidate_idx,
-                        line: stmts[span.stmt_start].line,
-                        end_line: stmts[span.stmt_end - 1].end_line,
-                    }
-                })
-                .collect();
-            let Some((locations, dup_line_locations)) = dedup_sort_and_count_locations(
-                raw_candidates,
-                raw_locs,
-                counted_duplicate_locations,
-            ) else {
-                continue;
-            };
-            let line_count = locations[0]
-                .end_line
-                .saturating_sub(locations[0].line)
-                .saturating_add(1);
-            result_groups.push(DuplicateGroup {
-                rep_idx: locations[0].candidate_idx,
-                line_count,
-                match_type: MatchType::Block,
-                locations,
-                duplicated_lines: line_count * dup_line_locations,
-            });
-        }
-    }
-}
-
 type StatementOverlapIndex = HashMap<(u64, usize), Vec<usize>>;
 
 fn build_statement_overlap_index(
@@ -552,6 +344,7 @@ fn cluster_similar_candidates(
             .filter(|&(idx, sim)| {
                 (hint_ratio..similar_ratio).contains(&sim)
                     && raw_candidates[idx].path != raw_candidates[rep_idx].path
+                    && raw_candidates[idx].is_async == raw_candidates[rep_idx].is_async
                     && owner_reachable(registry, &raw_candidates[rep_idx], &raw_candidates[idx])
             })
             .reduce(|best, next| {
@@ -654,7 +447,8 @@ fn load_db_duplicate_candidates(
                      LIMIT 1)
                 ) AS resolved_impl_trait,
                 json_extract(n.details, '$.{is_public}'),
-                json_extract(n.details, '$.{restricted}')
+                json_extract(n.details, '$.{restricted}'),
+                json_extract(n.details, '$.{is_async}')
          FROM nodes n
          JOIN path_dictionary p ON p.path_id = n.path_id
          LEFT JOIN files f ON f.path = p.path
@@ -664,6 +458,7 @@ fn load_db_duplicate_candidates(
         impl_trait = NodeDetailKey::IMPL_TRAIT,
         is_public = NodeDetailKey::IS_PUBLIC,
         restricted = NodeDetailKey::RESTRICTED_VISIBILITY,
+        is_async = NodeDetailKey::ASYNC,
         calls = EdgeKind::Calls.as_str(),
         contains = EdgeKind::Contains.as_str(),
         impl_kind = NodeKind::Impl.as_str(),
@@ -691,6 +486,7 @@ fn load_db_duplicate_candidates(
                     row.get::<_, Option<String>>(11)?.as_deref(),
                 ),
                 is_standard_mapper_impl,
+                is_async: row.get::<_, Option<bool>>(12)?.unwrap_or(false),
             },
         ))
     })?;
@@ -779,6 +575,7 @@ fn collect_live_duplicate_candidates(
                     node.detail_str(NodeDetailKey::RESTRICTED_VISIBILITY),
                 ),
                 is_standard_mapper_impl: false,
+                is_async: node.detail_bool(NodeDetailKey::ASYNC).unwrap_or(false),
             });
         }
     }

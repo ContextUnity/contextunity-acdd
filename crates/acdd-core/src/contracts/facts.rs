@@ -258,6 +258,7 @@ node_detail_keys! {
         ArchRules ARCH_RULES => "arch_rules",
         CognitiveComplexity COGNITIVE_COMPLEXITY => "cognitive_complexity",
         MaxNestingDepth MAX_NESTING_DEPTH => "max_nesting_depth",
+        HasLoop HAS_LOOP => "has_loop",
         CallSites CALL_SITES => "call_sites",
         CallSitesTruncated CALL_SITES_TRUNCATED => "call_sites_truncated",
         CallSitesUnrecorded CALL_SITES_UNRECORDED => "call_sites_unrecorded",

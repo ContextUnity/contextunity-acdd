@@ -135,6 +135,8 @@ pub(crate) struct IntegrityTracker {
     suppressions: Vec<Suppression>,
     stub_marker: Option<String>,
     error_handling: ErrorHandlingTracker,
+    /// The scope holds a profile-declared loop construct.
+    has_loop: bool,
 }
 
 impl IntegrityTracker {
@@ -148,6 +150,7 @@ impl IntegrityTracker {
         profile: &dyn LanguageProfile,
         in_loop: bool,
     ) {
+        self.has_loop |= syntax.has_flag(node.kind_id(), KindFlag::Loop);
         if let Some(test) = syntax.test_facts {
             self.observe_test(
                 node,
@@ -214,7 +217,7 @@ impl IntegrityTracker {
             return;
         };
         if test.sleep_callees.contains(&name) {
-            if !in_loop {
+            if !in_loop && !is_zero_duration(args, source) {
                 self.tests.add_sleep(node.start_position().row + offset + 1);
             }
         } else if test.skip_callees.contains(&name) {
@@ -281,6 +284,7 @@ impl IntegrityTracker {
             self.stub_marker = inner.stub_marker;
         }
         self.error_handling.absorb(inner.error_handling);
+        self.has_loop |= inner.has_loop;
     }
 
     /// Publishes the scope's facts; the skip markers among the declaration's own decorators count as skips.
@@ -330,7 +334,16 @@ impl IntegrityTracker {
             }
         }
         self.error_handling.publish(node);
+        if self.has_loop {
+            node.set_detail(NodeDetailKey::HAS_LOOP, serde_json::json!(true));
+        }
     }
+}
+
+/// Whether a sleep call's duration (its last argument) is a literal zero: a cooperative yield, not a wall-clock wait.
+fn is_zero_duration(args: Option<Syntax<'_>>, source: &str) -> bool {
+    args.and_then(|args| args.named_child(args.named_child_count().checked_sub(1)?))
+        .is_some_and(|last| text(last, source).parse::<f64>() == Ok(0.0))
 }
 
 /// Whether a macro invocation's condition argument only invokes `presence` predicates without value comparisons.

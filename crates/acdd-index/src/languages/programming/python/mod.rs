@@ -477,10 +477,13 @@ impl LanguageProfile for Python {
                 Some("property" | "setter" | "abstractmethod" | "override")
             );
         }
+        // Pydantic `BaseModel` and Django `models.Model` declare data carriers.
         let model = bases.is_some_and(|bases| {
             bases
-                .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-                .any(|token| token == "BaseModel")
+                .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'))
+                .any(|base| {
+                    base.rsplit('.').next() == Some("BaseModel") || base.ends_with("models.Model")
+                })
         });
         crate::models::details::AttributeRoles {
             wire_schema: dataclass || model,
