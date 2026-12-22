@@ -657,7 +657,7 @@ fn database_target_guard_matrix() {
                             .expect("code index must not become state store");
                         assert!(error.to_string().contains(expected), "{error:#}");
                     } else {
-                        let error = validate_code_map_target(&root, &target).unwrap_err();
+                        let error = validate_code_map_target(&root, &target, None).unwrap_err();
                         assert!(error.to_string().contains(expected), "{error:#}");
                         // Keep the external lock or FIFO live through validation.
                         if !matches!(input, Target::Locked | Target::Fifo) {

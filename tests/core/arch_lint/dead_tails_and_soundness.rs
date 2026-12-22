@@ -52,6 +52,8 @@ pub mod reexport_c;
 pub mod reexport_named_b;
 pub mod dead_glob_mod;
 pub mod data_only;
+pub mod facade;
+pub mod facade_user;
 
 pub use inner::unused_reexport;
 pub use inner::test_only_reexport;
@@ -313,6 +315,18 @@ fn main() {
 }
 "#,
     );
+    ws.write(
+        "src/facade/mod.rs",
+        "mod types;\npub use types::ViaFacade;\npub use types::Bypassed;\n",
+    );
+    ws.write(
+        "src/facade/types.rs",
+        "pub struct ViaFacade;\npub struct Bypassed;\n",
+    );
+    ws.write(
+        "src/facade_user.rs",
+        "use super::facade::types::Bypassed;\nuse super::facade::ViaFacade;\npub fn consume(_: ViaFacade, _: Bypassed) {}\n",
+    );
 
     ws.build();
     let conn = ws.open();
@@ -363,6 +377,7 @@ fn main() {
         ("prod_harness_unused", Some("src/harness.rs")),
         ("dual_cfg_unused", Some("src/dual_cfg.rs")),
         ("unused_in_c", Some("src/reexport_b.rs")),
+        ("Bypassed", Some("src/facade/mod.rs")),
     ];
     for (name, expected_path) in expect_flagged {
         assert!(
@@ -399,6 +414,7 @@ fn main() {
     for (name, disallowed_path) in [
         ("used_reexport", None),
         ("used_direct_pub", None),
+        ("ViaFacade", Some("src/facade/mod.rs")),
         ("main_reexport", Some("src/lib.rs")),
         ("used_via_a", Some("src/a/mod.rs")),
         ("used_via_alias", Some("src/a/mod.rs")),

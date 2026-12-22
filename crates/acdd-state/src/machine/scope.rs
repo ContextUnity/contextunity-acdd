@@ -11,9 +11,10 @@ use crate::types::{
     GateNodeRecord, IsolationMode, NodeKind, NodeStatus, NodeStatusPatch, RunGraphSnapshot,
     TransitionPlan, ValidatedObservations,
 };
+use crate::workflow::ResolvedWorkflow;
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::path_policy::{is_valid_scope_glob, normalize_rel_path};
-use acdd_spec::ExtendedScopeEntry;
+use acdd_core::path_policy::{is_valid_scope_glob, normalize_rel_path, scopes_overlap};
+use acdd_spec::{ExtendedScopeEntry, SpecDocument};
 
 /// Scope enforcement mode for a gate or task node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -221,7 +222,7 @@ fn check_scope_admission(
 /// Whether `norm` (a path or glob) stays inside the spec `owners`. A glob candidate is admitted
 /// only when an owner equals it or is recursive (`dir/` or `dir/**`) and contains its literal
 /// prefix, so a single-segment owner such as `src/*` can never be widened to `src/**`.
-fn within_owners(
+pub(crate) fn within_owners(
     policy: &acdd_core::path_policy::WorkspacePathPolicy,
     norm: &str,
     owners: &[String],
@@ -409,4 +410,79 @@ pub(crate) fn plan_extend_scope_with_obs(
         Some(next_contract_rev),
         true,
     ))
+}
+
+/// Fail closed on swarm-match drift and on task scopes that are malformed or hit `protected_paths`.
+pub(crate) fn validate_tasks_against_profile(
+    spec: &SpecDocument,
+    profile: &ResolvedWorkflow,
+) -> Result<(), AcddError> {
+    crate::machine::swarm::validate_task_swarm_matches(spec, profile)?;
+    for task in &spec.tasks {
+        validate_task_scopes(
+            task.task_ref.as_str(),
+            task.scope
+                .iter()
+                .chain(task.extended_scope.iter().map(|e| &e.path)),
+            &profile.protected_paths,
+        )?;
+    }
+    Ok(())
+}
+
+fn validate_task_scopes<'a>(
+    task_ref: &str,
+    scopes: impl Iterator<Item = &'a String>,
+    protected_paths: &[String],
+) -> Result<(), AcddError> {
+    for pat in scopes {
+        if !is_valid_scope_glob(pat) {
+            return Err(AcddError::new(
+                ErrorCode::SpecSchemaInvalid,
+                format!("task '{task_ref}' has invalid or non-normalized scope glob '{pat}'"),
+            ));
+        }
+        if !protected_paths.is_empty() && scopes_overlap(std::slice::from_ref(pat), protected_paths)
+        {
+            return Err(AcddError::new(
+                ErrorCode::OutOfScopeChanges,
+                format!(
+                    "task '{task_ref}' scope '{pat}' overlaps protected_paths {protected_paths:?}"
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Non-blocking task `scope` issues reported by `acdd validate`.
+#[derive(Clone, Copy)]
+pub(crate) enum ScopeValidationIssue {
+    NonexistentPath,
+    UnmatchedGlob,
+    OutsideOwners,
+}
+
+impl ScopeValidationIssue {
+    const fn code(self) -> &'static str {
+        match self {
+            Self::NonexistentPath => "SCOPE_PATH_NONEXISTENT",
+            Self::UnmatchedGlob => "SCOPE_GLOB_UNMATCHED",
+            Self::OutsideOwners => "SCOPE_OUTSIDE_OWNERS",
+        }
+    }
+
+    pub(crate) fn warning(
+        self,
+        rel_path: &str,
+        task_ref: &str,
+        pat: &str,
+        detail: &str,
+    ) -> serde_json::Value {
+        serde_json::json!({
+            "code": self.code(),
+            "path": rel_path,
+            "message": format!("task '{task_ref}' scope '{pat}' ({detail})"),
+        })
+    }
 }

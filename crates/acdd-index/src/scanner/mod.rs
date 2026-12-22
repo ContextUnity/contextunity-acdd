@@ -543,7 +543,7 @@ pub fn load_workspace(
     root: &Path,
     adapter_path: Option<&Path>,
 ) -> Result<(Adapter, crate::lint_config::LintConfig), acdd_core::errors::AcddError> {
-    let adapter = acdd_core::config::load_adapter(root, adapter_path)?;
+    let adapter = acdd_core::config::load_adapter_index_only(root, adapter_path)?;
     let lint = load_lint_config(root, &adapter.lint_dirs)?;
     #[cfg(feature = "lint")]
     let adapter = adapter.with_index_zones(lint.zones.clone());

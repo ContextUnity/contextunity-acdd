@@ -50,8 +50,12 @@ fn scan_cold_candidates(root: &Path, adapter: &Adapter) -> Result<scanner::ColdS
     })
 }
 
-fn prepare_stage_dir(root: &Path, output: &Path) -> Result<(PathBuf, PathBuf)> {
-    validate_code_map_target(root, output)?;
+fn prepare_stage_dir(
+    root: &Path,
+    output: &Path,
+    adapter_path: Option<&Path>,
+) -> Result<(PathBuf, PathBuf)> {
+    validate_code_map_target(root, output, adapter_path)?;
     let output = if output.is_absolute() {
         output.to_owned()
     } else {
@@ -93,12 +97,13 @@ fn publish_staged_generation(
     root: &Path,
     output: &Path,
     temporary: &Path,
+    adapter_path: Option<&Path>,
     before_publish: Option<&(dyn Fn() -> Result<()> + Sync)>,
     report: &mut Value,
 ) -> Result<()> {
     let _generation_lock = cache::exclusive_lock(output)?;
     let _idle_readers_guard = crate::db::reader::idle::release_idle_readers(output)?;
-    validate_code_map_target(root, output)?;
+    validate_code_map_target(root, output, adapter_path)?;
     if let Some(guard) = before_publish {
         guard()?;
     }
@@ -194,7 +199,7 @@ fn atomic_build(
         .as_ref()
         .and_then(|hooks| hooks.memory_budget_override)
         .map_or_else(|| resolve_memory_budget_bytes(&adapter.limits), Ok)?;
-    let (output, stage) = prepare_stage_dir(root, output)?;
+    let (output, stage) = prepare_stage_dir(root, output, adapter.adapter_path.as_deref())?;
     let temporary = stage.join("generation.sqlite");
     let payload_spool_path = stage.join("payloads.bin");
     let result: Result<Value> = (|| {
@@ -341,7 +346,14 @@ fn atomic_build(
         {
             action(&output);
         }
-        publish_staged_generation(root, &output, &temporary, before_publish, &mut report)?;
+        publish_staged_generation(
+            root,
+            &output,
+            &temporary,
+            adapter.adapter_path.as_deref(),
+            before_publish,
+            &mut report,
+        )?;
         Ok(report)
     })();
     let cleanup = cleanup_stage_dir(&stage, test_hooks.as_deref());
@@ -394,7 +406,7 @@ fn build_inner_with_options(
     };
     let output = resolved_output.as_path();
     manage_publication_sidecars(output, SidecarDisposition::Allow)?;
-    validate_code_map_target(root, output)?;
+    validate_code_map_target(root, output, adapter_path)?;
     let started = Instant::now();
     let root = canonical_root(root)?;
     let adapter = load_adapter_with_lint(&root, adapter_path)?;
@@ -454,14 +466,16 @@ fn check_configured_state_db_collision(
     base: &Path,
     output: &Path,
     output_abs: &Path,
+    adapter_path: Option<&Path>,
 ) -> Result<()> {
-    let state_adapter = if root.join(acdd_core::config::ACDD_CONFIG_FILE).exists() {
-        Some(load_adapter_with_lint(root, None))
-    } else if base != root && base.join(acdd_core::config::ACDD_CONFIG_FILE).exists() {
-        Some(load_adapter_with_lint(base, None))
-    } else {
-        None
-    };
+    let state_adapter =
+        if adapter_path.is_some() || root.join(acdd_core::config::ACDD_CONFIG_FILE).exists() {
+            Some(load_adapter_with_lint(root, adapter_path))
+        } else if base != root && base.join(acdd_core::config::ACDD_CONFIG_FILE).exists() {
+            Some(load_adapter_with_lint(base, None))
+        } else {
+            None
+        };
     let state_db_path = match state_adapter {
         Some(Ok(adapter)) => resolve_state_db_path(base, &adapter),
         Some(Err(error)) => {
@@ -537,7 +551,11 @@ fn check_existing_code_map_target(output: &Path, output_abs: &Path) -> Result<()
 
 /// Validates that a code map database output target does not point to or overwrite
 /// a task tracking database.
-pub fn validate_code_map_target(root: &Path, output: &Path) -> Result<()> {
+pub fn validate_code_map_target(
+    root: &Path,
+    output: &Path,
+    adapter_path: Option<&Path>,
+) -> Result<()> {
     let output_abs = if output.is_absolute() {
         output.to_path_buf()
     } else {
@@ -562,7 +580,7 @@ pub fn validate_code_map_target(root: &Path, output: &Path) -> Result<()> {
     for candidate_root in [root, base.as_path()] {
         check_legacy_tasks_db_collision(candidate_root, &base, output, &output_abs)?;
     }
-    check_configured_state_db_collision(root, &base, output, &output_abs)?;
+    check_configured_state_db_collision(root, &base, output, &output_abs, adapter_path)?;
     check_existing_code_map_target(output, &output_abs)?;
     Ok(())
 }

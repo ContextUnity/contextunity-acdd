@@ -3,7 +3,7 @@
 //! Owned by `acdd-state` so `acdd validate`, `acdd start`, `acdd draft`, `acdd sync`,
 //! `StateQuery::Validate`, and `docs check` share structural, profile, and state-backed checks.
 
-use crate::machine::effective_task_tags;
+use crate::machine::scope::{validate_tasks_against_profile, ScopeValidationIssue};
 use crate::store::traits::StateReader;
 use crate::usecases::config::StateEngineConfig;
 use crate::usecases::deps::try_resolve_effective_state_db;
@@ -18,7 +18,7 @@ use crate::workflow::{
 use acdd_core::config::{validate_external_spec_yaml, Adapter, ACDD_CONFIG_FILE, ACDD_DIR};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::confined_io::checked_child;
-use acdd_core::path_policy::{is_valid_scope_glob, scopes_overlap};
+use acdd_core::path_policy::is_valid_scope_glob;
 use acdd_core::ports::{is_rel_under_dirs, CompositeDomainProvider, ConfigScope, ConfigValidation};
 use acdd_core::subsystems::SubsystemId;
 use acdd_spec::discovery::collections::match_spec_collection;
@@ -30,6 +30,7 @@ use acdd_spec::validate::{
 };
 use acdd_spec::{parse_spec_with_collections, SpecDocument, SpecStatus};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 fn resolve_validation_state_db(
@@ -173,16 +174,19 @@ pub fn validate_workspace(
         overlay,
         active_docs: &active_docs,
     };
+    let mut scope_globs = ScopeGlobs::new();
     for entry in &scanned_specs {
         validate_parsed_spec(
             &ctx,
             providers,
             active_profile.as_ref(),
             entry,
+            &mut scope_globs,
             &mut diagnostics,
             &mut warnings,
         );
     }
+    warn_unmatched_scope_globs(root, &scope_globs, &mut warnings);
 
     absorb_config_validation(
         providers
@@ -432,14 +436,17 @@ fn validate_single_spec_doc(
         col: owning_col.map(|(_, v)| v.clone()),
         doc,
     };
+    let mut scope_globs = ScopeGlobs::new();
     validate_parsed_spec(
         &ctx,
         providers,
         active_profile.as_ref(),
         &entry,
+        &mut scope_globs,
         diagnostics,
         warnings,
     );
+    warn_unmatched_scope_globs(root, &scope_globs, warnings);
     Ok(())
 }
 
@@ -604,6 +611,7 @@ fn validate_parsed_spec(
     providers: &CompositeDomainProvider,
     workspace_profile: Option<&ResolvedWorkflow>,
     entry: &ScannedSpec,
+    scope_globs: &mut ScopeGlobs,
     diagnostics: &mut Vec<ValidateDiagnostic>,
     warnings: &mut Vec<Value>,
 ) {
@@ -666,6 +674,8 @@ fn validate_parsed_spec(
         }
     }
 
+    collect_task_scope_warnings(ctx.root, rel_path, spec, scope_globs, warnings);
+
     if !doc_failed {
         diagnostics.push(pass(
             rel_path,
@@ -675,153 +685,87 @@ fn validate_parsed_spec(
     }
 }
 
-fn static_when_matches(
-    when: Option<&str>,
-    eff_tags: &[String],
-    spec_json: Option<&serde_json::Value>,
-    item_json: Option<&serde_json::Value>,
-    allowed_tags: &std::collections::BTreeSet<String>,
-    known_gates: &std::collections::BTreeSet<String>,
-) -> Result<(bool, bool), AcddError> {
-    let Some(raw) = when else {
-        return Ok((true, false));
+/// Task scope globs with an existing literal prefix, mapped to their `(spec path, task)` users so
+/// one workspace walk answers them all.
+type ScopeGlobs = BTreeMap<String, Vec<(String, String)>>;
+
+/// Warn for every collected scope glob that matches no workspace file, reusing the workflow
+/// `paths.<name>` empty-glob walk.
+fn warn_unmatched_scope_globs(root: &Path, globs: &ScopeGlobs, warnings: &mut Vec<Value>) {
+    if globs.is_empty() {
+        return;
+    }
+    let probe = ResolvedWorkflow {
+        paths: globs
+            .keys()
+            .map(|pat| (pat.clone(), vec![pat.clone()]))
+            .collect(),
+        ..ResolvedWorkflow::default()
     };
-    let expr = crate::workflow::when::WhenExpr::parse(raw)?;
-    expr.validate_with_gates(allowed_tags, known_gates, "when")?;
-    if expr.references_runtime_namespace() && !(item_json.is_some() && expr.references_item()) {
-        return Ok((true, true));
-    }
-    let ctx = crate::workflow::when::WhenEvalContext {
-        tags: eff_tags,
-        spec: spec_json,
-        item: item_json,
-        ..Default::default()
-    };
-    Ok((expr.eval_with(&ctx), false))
-}
-
-type SpecTasksSwarm<'a> = (
-    &'a crate::workflow::schema::GateDef,
-    &'a acdd_core::SwarmDef<crate::workflow::schema::GateDef>,
-    std::collections::BTreeSet<String>,
-);
-
-fn validate_tasks_against_profile(
-    spec: &SpecDocument,
-    profile: &ResolvedWorkflow,
-) -> Result<(), AcddError> {
-    let mut known_gates = std::collections::BTreeSet::new();
-    crate::machine::swarm::collect_gate_ids(&profile.gates, &mut known_gates);
-    known_gates.extend(profile.proofs.keys().cloned());
-    let spec_json = crate::machine::swarm::spec_to_json(spec);
-    let empty_gates = std::collections::BTreeMap::new();
-    let mut spec_tasks_swarms = Vec::new();
-    for item in &profile.gates {
-        let Some(ref sw) = item.swarm else { continue };
-        let resolved = crate::machine::swarm::resolve_swarm_over_with_origin(
-            &sw.over,
-            Some(&spec_json),
-            None,
-            &empty_gates,
-        )?;
-        if resolved.from_spec_tasks {
-            spec_tasks_swarms.push((item, sw, resolved.items.into_iter().map(|i| i.id).collect()));
-        }
-    }
-
-    for task in &spec.tasks {
-        let eff_tags = effective_task_tags(&task.tags, &profile.tags)?;
-        let item_json = spec_json
-            .get("tasks")
-            .and_then(|t| t.get(task.task_ref.as_str()));
-        validate_task_swarm_match(
-            (task.task_ref.as_str(), &eff_tags, &spec_json, item_json),
-            profile,
-            &known_gates,
-            &spec_tasks_swarms,
-        )?;
-        validate_task_scopes(
-            task.task_ref.as_str(),
-            task.scope
-                .iter()
-                .chain(task.extended_scope.iter().map(|e| &e.path)),
-            &profile.protected_paths,
-        )?;
-    }
-    Ok(())
-}
-
-fn validate_task_swarm_match(
-    (task_ref, eff_tags, spec_json, item_json): (&str, &[String], &Value, Option<&Value>),
-    profile: &ResolvedWorkflow,
-    known_gates: &std::collections::BTreeSet<String>,
-    spec_tasks_swarms: &[SpecTasksSwarm<'_>],
-) -> Result<(), AcddError> {
-    let mut matched_blocks = 0usize;
-    let mut any_runtime_block = false;
-    for (item, sw, item_ids) in spec_tasks_swarms {
-        if !item_ids.contains(task_ref) {
-            continue;
-        }
-        let (block_matches, is_runtime) = static_when_matches(
-            item.when.as_deref(),
-            eff_tags,
-            Some(spec_json),
-            item_json,
-            &profile.tags,
-            known_gates,
-        )?;
-        any_runtime_block |= is_runtime;
-        if !block_matches {
-            continue;
-        }
-        matched_blocks += 1;
-        for g in &sw.gates {
-            static_when_matches(
-                g.when.as_deref(),
-                eff_tags,
-                Some(spec_json),
-                item_json,
-                &profile.tags,
-                known_gates,
-            )?;
-        }
-    }
-    if !spec_tasks_swarms.is_empty()
-        && ((matched_blocks == 0) || (matched_blocks > 1 && !any_runtime_block))
+    let mut unmatched = Vec::new();
+    collect_workflow_glob_warnings(root, "", &probe, &BTreeMap::new(), &mut unmatched);
+    for pat in unmatched
+        .iter()
+        .filter_map(|w| w["lens"].as_str()?.strip_prefix("paths."))
     {
-        return Err(AcddError::new(
-            ErrorCode::SpecSchemaInvalid,
-            format!(
-                "task '{task_ref}' matched {matched_blocks} 'swarm:' containers in workflow '{}' (expected 1)",
-                profile.workflow_id
-            ),
-        ));
+        for (rel_path, task_ref) in globs.get(pat).into_iter().flatten() {
+            warnings.push(ScopeValidationIssue::UnmatchedGlob.warning(
+                rel_path,
+                task_ref,
+                pat,
+                "glob matches no files",
+            ));
+        }
     }
-    Ok(())
 }
 
-fn validate_task_scopes<'a>(
-    task_ref: &str,
-    scopes: impl Iterator<Item = &'a String>,
-    protected_paths: &[String],
-) -> Result<(), AcddError> {
-    for pat in scopes {
-        if !is_valid_scope_glob(pat) {
-            return Err(AcddError::new(
-                ErrorCode::SpecSchemaInvalid,
-                format!("task '{task_ref}' has invalid or non-normalized scope glob '{pat}'"),
-            ));
-        }
-        if !protected_paths.is_empty() && scopes_overlap(std::slice::from_ref(pat), protected_paths)
-        {
-            return Err(AcddError::new(
-                ErrorCode::OutOfScopeChanges,
-                format!(
-                    "task '{task_ref}' scope '{pat}' overlaps protected_paths {protected_paths:?}"
-                ),
-            ));
+/// Warn about task scope entries whose literal directory prefix is absent or that leave the spec
+/// `owners`, and queue the remaining globs for [`warn_unmatched_scope_globs`].
+fn collect_task_scope_warnings(
+    root: &Path,
+    rel_path: &str,
+    spec: &SpecDocument,
+    globs: &mut ScopeGlobs,
+    warnings: &mut Vec<Value>,
+) {
+    let policy = acdd_core::path_policy::WorkspacePathPolicy::default();
+    let is_glob = |s: &str| s.contains(['*', '?', '[', '{']);
+    for task in &spec.tasks {
+        let scopes = task
+            .scope
+            .iter()
+            .chain(task.extended_scope.iter().map(|e| &e.path));
+        for pat in scopes.filter(|p| is_valid_scope_glob(p)) {
+            let prefix = pat
+                .split('/')
+                .take_while(|s| !is_glob(s))
+                .collect::<Vec<_>>();
+            let missing = !prefix.is_empty()
+                && checked_child(root, Path::new(&prefix.join("/"))).is_ok_and(|p| !p.exists());
+            let outside = !spec.owners.is_empty()
+                && !crate::machine::scope::within_owners(&policy, pat, &spec.owners);
+            let task_ref = task.task_ref.as_str();
+            if missing {
+                warnings.push(ScopeValidationIssue::NonexistentPath.warning(
+                    rel_path,
+                    task_ref,
+                    pat,
+                    "path does not exist",
+                ));
+            } else if is_glob(pat) {
+                globs
+                    .entry(pat.clone())
+                    .or_default()
+                    .push((rel_path.to_owned(), task_ref.to_owned()));
+            }
+            if outside {
+                warnings.push(ScopeValidationIssue::OutsideOwners.warning(
+                    rel_path,
+                    task_ref,
+                    pat,
+                    &format!("outside spec owners {:?}", spec.owners),
+                ));
+            }
         }
     }
-    Ok(())
 }

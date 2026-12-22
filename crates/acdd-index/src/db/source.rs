@@ -229,7 +229,7 @@ impl VerifiedSourceCache {
             None => (root.to_path_buf(), path.to_owned()),
         };
         if !self.adapters.contains_key(&source_root) {
-            let adapter = config::load_adapter(&source_root, None)?;
+            let adapter = config::load_adapter_index_only(&source_root, None)?;
             self.adapters.insert(source_root.clone(), adapter);
         }
         let adapter = self

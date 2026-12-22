@@ -606,7 +606,7 @@ impl Cli {
                     unreachable!("handled prior to run_selected")
                 }
                 Command::Serve => {
-                    writer::validate_code_map_target(&root, &db)?;
+                    writer::validate_code_map_target(&root, &db, explicit_config.as_deref())?;
                     let invocation = InvocationSettings {
                         root: root.clone(),
                         config: explicit_config.clone(),

@@ -1391,3 +1391,59 @@ pub fn new_masked_clone(x: i32) -> i32 {
         "new file exceeding max_file_prod_lines_error must fail syntax ratchet: {new_monolith:?}"
     );
 }
+
+#[test]
+fn lint_severity_alias_and_rule_owner_categories_matrix() {
+    use acdd_lint::{LintCategory as C, LintSeverity as S};
+    for (raw, expected) in [("warn", S::Warn), ("warning", S::Warn), ("error", S::Error)] {
+        assert_eq!(raw.parse::<S>().unwrap(), expected, "{raw}");
+        assert_eq!(
+            serde_json::from_value::<S>(json!(raw)).unwrap(),
+            expected,
+            "{raw}"
+        );
+    }
+    assert!("fatal".parse::<S>().is_err());
+
+    let ids = |raw: &[&str]| raw.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    let default = C::DEFAULT_VERIFY.to_vec();
+    let with = |extra: &[C]| [default.clone(), extra.to_vec()].concat();
+    for (label, requested, rules, expected) in [
+        ("no rules keeps engine default", None, ids(&[]), None),
+        ("repo rule id adds nothing", None, ids(&["ARCH-X"]), None),
+        (
+            "unknown prefix adds nothing",
+            None,
+            ids(&["bogus.rule"]),
+            None,
+        ),
+        (
+            "owner appended to default",
+            None,
+            ids(&["cycles.scc"]),
+            Some(with(&[C::Cycles])),
+        ),
+        (
+            "explicit categories preserved",
+            Some(vec![C::Syntax]),
+            ids(&[
+                " dead_tails.unreachable ",
+                "duplicates.block",
+                "dead_tails.x",
+            ]),
+            Some(vec![C::Syntax, C::DeadTails, C::Duplicates]),
+        ),
+        (
+            "owner already requested",
+            Some(vec![C::Cycles]),
+            ids(&["cycles.scc"]),
+            Some(vec![C::Cycles]),
+        ),
+    ] {
+        assert_eq!(
+            C::with_rule_owners(requested.as_deref(), &rules),
+            expected,
+            "{label}"
+        );
+    }
+}

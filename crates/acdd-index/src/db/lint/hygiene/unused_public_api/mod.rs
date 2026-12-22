@@ -258,12 +258,36 @@ fn mark_named_exports_in_module(
     matched_named
 }
 
+/// Credits re-exports an import names (`module::name`) although the linker resolved it
+/// straight to the declaring module `dst_mod_hash`.
+fn mark_exports_named_through_path(
+    ctx: &ExportResolutionCtx<'_>,
+    (dst_mod_hash, caller_path, evidence): (i64, &str, &str),
+    state: &mut LiveExportState,
+) {
+    let segs: Vec<&str> = syntax_for_file(caller_path).segments(evidence).collect();
+    let [.., through, name] = segs[..] else {
+        return;
+    };
+    let members = module_members(ctx.nodes, ctx.qual_to_hashes, dst_mod_hash, name);
+    for (idx, exp) in ctx.exports.iter().enumerate() {
+        if exp.star || exp.name != name || ctx.metas[idx].mod_tail != through {
+            continue;
+        }
+        for th in members.iter().filter(|th| exp.target_hashes.contains(th)) {
+            state.live_exports[idx] = true;
+            state.live_targets_by_export[idx].insert(*th);
+        }
+    }
+}
+
 fn mark_live_exports_from_module_imports(
     ctx: &ExportResolutionCtx<'_>,
     ev: &EdgeEvidence,
     state: &mut LiveExportState,
 ) {
     for (dst_mod_hash, caller_path, evidence) in &ev.consumer_module_imports {
+        mark_exports_named_through_path(ctx, (*dst_mod_hash, caller_path, evidence), state);
         let Some(mod_exp_idxs) = ctx.exports_by_module.get(dst_mod_hash) else {
             continue;
         };

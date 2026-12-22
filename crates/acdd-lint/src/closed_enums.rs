@@ -7,11 +7,11 @@ use std::fmt;
 use std::str::FromStr;
 
 macro_rules! closed_lint_enum {
-    ($(#[$meta:meta])* $vis:vis enum $name:ident { $($(#[$vmeta:meta])* $variant:ident => $wire:literal),+ $(,)? }) => {
+    ($(#[$meta:meta])* $vis:vis enum $name:ident { $($(#[$vmeta:meta])* $variant:ident => $wire:literal $(| $alias:literal)?),+ $(,)? }) => {
         $(#[$meta])*
         #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
         #[serde(rename_all = "snake_case")]
-        $vis enum $name { $($(#[$vmeta])* #[serde(rename = $wire)] $variant),+ }
+        $vis enum $name { $($(#[$vmeta])* #[serde(rename = $wire $(, alias = $alias)?)] $variant),+ }
 
         impl $name {
             /// All closed variants of this enum in canonical declaration order.
@@ -30,7 +30,7 @@ macro_rules! closed_lint_enum {
             type Err = AcddError;
             fn from_str(raw: &str) -> Result<Self, Self::Err> {
                 match raw {
-                    $($wire => Ok(Self::$variant),)+
+                    $($wire $(| $alias)? => Ok(Self::$variant),)+
                     other => Err(AcddError::new(ErrorCode::WorkflowSchemaInvalid, format!(
                         "unknown {} '{other}'; expected one of: {}",
                         stringify!($name),
@@ -58,6 +58,22 @@ impl LintCategory {
     /// Default verification categories enabled when callers omit an explicit category filter.
     pub const DEFAULT_VERIFY: [Self; 3] = [Self::Arch, Self::Syntax, Self::Docs];
 
+    /// `requested` (`None` = engine default) plus the category owning each `<category>.<rule>` rule id, so
+    /// `--rule cycles.scc` enables non-default categories; ids without a category prefix add nothing.
+    pub fn with_rule_owners(requested: Option<&[Self]>, rule_ids: &[String]) -> Option<Vec<Self>> {
+        let owners = rule_ids
+            .iter()
+            .filter_map(|id| id.trim().split_once('.')?.0.parse::<Self>().ok());
+        let mut all = requested.unwrap_or(&Self::DEFAULT_VERIFY).to_vec();
+        let base_len = all.len();
+        for owner in owners {
+            if !all.contains(&owner) {
+                all.push(owner);
+            }
+        }
+        (requested.is_some() || all.len() > base_len).then_some(all)
+    }
+
     /// Categories a lint request evaluates under the docs-subsystem gate: `requested` (`None` = engine default) when
     /// docs are enabled or not requested, else the effective set without `Docs` and `true` (docs skipped).
     pub fn gate_docs(requested: Option<&[Self]>, docs_enabled: bool) -> (Option<Vec<Self>>, bool) {
@@ -74,7 +90,7 @@ closed_lint_enum! {
     /// Closed diagnostic severity level ordered from lowest (`warn`) to highest (`error`).
     #[derive(Default)]
     pub enum LintSeverity {
-        Warn => "warn",
+        Warn => "warn" | "warning",
         #[default]
         Error => "error",
     }
