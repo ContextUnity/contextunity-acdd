@@ -1,33 +1,46 @@
 //! `macro_rules!` item projection: per-file extraction persists templates and unresolved
-//! module-level invocations; `project_cross_module_macros` resolves them across the crate pre-link.
-//! Known library macros are classified from `declarative_macros.toml`.
+//! module-level invocations; `project_cross_module_macros` resolves them across crates pre-link.
+//! `index` resolves macro paths to definitions; known library macros are classified in `library`
+//! from `declarative_macros.toml`.
 
 pub(in crate::languages::programming::rust) mod attributes;
 pub(in crate::languages::programming::rust) mod derives;
+mod expansion;
+mod index;
+pub(crate) mod library;
 pub(in crate::languages::programming::rust) mod templates;
 pub(in crate::languages::programming::rust) mod tokens;
 
 use self::derives::{
     push_synthetic_constant, push_synthetic_method, synthesize_derive_methods, SyntheticOwner,
 };
+use self::expansion::{expand, Expanded};
+use self::index::{MacroIndex, TLS};
 use self::templates::{
-    collect_templates, extract_invocation_name_and_variants, extract_invocation_target_path,
-    parse_macro_definition, MacroItemKind, MacroTemplate, PendingInvocation,
+    collect_templates, is_plain_ident, parse_macro_definition, FileTemplates, MacroItemKind,
+    PendingInvocation,
 };
+use self::tokens::{extract_invocation_target_path, Tok};
 use crate::ast::syntax::text;
-use crate::languages::types::{module_stem, SyntaxContext};
-use crate::models::details::{is_macro_use_module, NodeDetailKey};
+use crate::languages::types::SyntaxContext;
+use crate::models::details::NodeDetailKey;
 use crate::models::node_id::NodeId;
 use crate::models::tags::{LanguageId, NodeKind};
-use crate::models::{Edge, Facts, Node, Reference};
+use crate::models::{Edge, Facts, Node, ReceiverHint};
 use crate::typed_facts::TypedFacts;
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use tree_sitter::Node as TsNode;
 
+/// `ReceiverHint::CallResult` member stamped on a macro invocation's call reference once its
+/// expansion completed, so the linker reports `macro_expansion_not_analyzed` for every other one.
+pub(crate) const EXPANDED_MACRO_MEMBER: &str = "expanded";
+pub(crate) const MACRO_INVOCATION_CALLEE: &str = "macro_invocation";
+
 thread_local! {
-    static FILE_MACRO_TEMPLATES: RefCell<Option<(usize, HashMap<String, MacroTemplate>)>> =
+    static FILE_MACRO_TEMPLATES: RefCell<Option<(usize, FileTemplates)>> =
         const { RefCell::new(None) };
 }
 
@@ -68,7 +81,6 @@ pub(in crate::languages::programming::rust) fn persist_definition(
     }
     if !impl_traits.is_empty() {
         macro_node.set_detail(NodeDetailKey::RUST_MACRO_IMPL_TRAITS, json!(impl_traits));
-        macro_node.set_detail(NodeDetailKey::RUST_MACRO_PROJECTED, json!(true));
     }
 }
 
@@ -84,40 +96,57 @@ fn push_owner_entry(facts: &mut Facts, owner_id: &str, key: &'static str, entry:
     }
 }
 
-/// Projects the item a `macro_rules!` template generates for one invocation, owned by `owner`.
-/// Shared by file-local extraction and the crate-wide pre-link pass; returns whether nodes were added.
-fn apply_macro_template_projection(
-    template: &MacroTemplate,
-    owner: &Node,
-    invocation: &PendingInvocation,
+/// Node identity `(id, qualname, kind)` of an item a macro declares in module `owner` at `line`.
+type ItemIdentity = (String, String, NodeKind);
+
+fn generated_item_identity(owner: &Node, kind: NodeKind, name: &str, line: usize) -> ItemIdentity {
+    let id = NodeId::new("rs", &owner.path, line, name).to_string();
+    (id, format!("{}.{name}", owner.qualname), kind)
+}
+
+/// Whether a node in `facts` or an identity already `planned` shares the id, or the qualname and
+/// kind, of `identity`.
+fn identity_taken(facts: &Facts, planned: &[ItemIdentity], identity: &ItemIdentity) -> bool {
+    let existing = facts.nodes.iter();
+    let existing = existing.map(|node| (&node.id, &node.qualname, &node.kind));
+    let mut all = existing.chain(
+        planned
+            .iter()
+            .map(|(id, qualname, kind)| (id, qualname, kind)),
+    );
+    all.any(|(id, qualname, kind)| {
+        *id == identity.0 || (*qualname == identity.1 && *kind == identity.2)
+    })
+}
+
+/// Adds a macro-declared item contained by module `owner` unless a node with its identity exists.
+fn push_generated_item(
     facts: &mut Facts,
-) -> bool {
-    let item_name = invocation.item_name.as_str();
-    let item_public = template.visibility.resolve(invocation.public);
-    let item_qualname = format!("{}.{item_name}", owner.qualname);
-    let item_kind = match template.kind {
-        MacroItemKind::Struct => NodeKind::Struct,
-        MacroItemKind::Enum => NodeKind::Enum,
-        MacroItemKind::Function => NodeKind::Function,
-    };
-    if facts
-        .nodes
-        .iter()
-        .any(|node| node.qualname == item_qualname && node.kind == item_kind)
-    {
-        return false;
+    owner: &Node,
+    kind: NodeKind,
+    (name, is_public): (&str, bool),
+    span: (usize, usize),
+) {
+    let identity = generated_item_identity(owner, kind, name, span.0);
+    if !identity_taken(facts, &[], &identity) {
+        insert_generated_item(facts, owner, identity, (name, is_public), span);
     }
-    let (line, end_line) = (invocation.line, invocation.end_line);
-    let item_id = NodeId::new("rs", &owner.path, line, item_name).to_string();
-    if facts.nodes.iter().any(|node| node.id == item_id) {
-        return false;
-    }
-    facts.push_node(Node {
+}
+
+/// Inserts an item whose `identity` is known to be free, returning a copy of its node.
+fn insert_generated_item(
+    facts: &mut Facts,
+    owner: &Node,
+    (id, qualname, kind): ItemIdentity,
+    (name, is_public): (&str, bool),
+    (line, end_line): (usize, usize),
+) -> Node {
+    let node = Node {
         native_semantic: None,
-        id: item_id.clone(),
-        kind: item_kind,
-        name: item_name.to_owned(),
-        qualname: item_qualname.clone(),
+        id,
+        kind,
+        name: name.to_owned(),
+        qualname,
         path: owner.path.clone(),
         line,
         end_line,
@@ -125,72 +154,192 @@ fn apply_macro_template_projection(
         language: LanguageId::Rust,
         generated: true,
         details: json!({
-            "is_public": item_public,
+            "is_public": is_public,
             "rust_macro_generated": true,
         }),
-    });
+    };
+    facts.push_node(node.clone());
     facts.push_edge(Edge {
         src: owner.id.clone(),
-        dst: item_id.clone(),
+        dst: node.id.clone(),
         kind: "contains".into(),
         path: owner.path.clone(),
         line,
         evidence: "macro_rules".into(),
         confidence: "exact".into(),
     });
+    node
+}
 
-    if template.kind != MacroItemKind::Function {
-        let synth_owner = SyntheticOwner {
-            id: &item_id,
-            qualname: &item_qualname,
-            name: item_name,
-            path: &owner.path,
-            line,
-            end_line,
-            is_public: item_public,
-            is_test: owner.is_test,
+/// Synthetic-member owner for type `node`, with members placed at the invocation `span`.
+fn member_owner(node: &Node, (line, end_line): (usize, usize)) -> SyntheticOwner<'_> {
+    SyntheticOwner {
+        id: &node.id,
+        qualname: &node.qualname,
+        name: &node.name,
+        path: &node.path,
+        line,
+        end_line,
+        is_public: node.detail_bool(NodeDetailKey::IS_PUBLIC) == Some(true),
+        is_test: node.is_test,
+    }
+}
+
+/// What one expansion projects: new items with their identities, and impl-only parts whose members
+/// attach to a unique existing `struct`/`enum` of the invoking module.
+struct ExpansionPlan<'e, 't> {
+    new_items: Vec<(&'e Expanded<'t>, ItemIdentity)>,
+    existing_impls: Vec<(&'e Expanded<'t>, Node)>,
+}
+
+/// Whether `part` is impl-only and its expansion generates no same-named `struct`/`enum` for it.
+fn extends_existing(expanded: &[Expanded<'_>], part: &Expanded<'_>) -> bool {
+    part.item.kind == MacroItemKind::Impl
+        && !expanded.iter().any(|item| {
+            let nominal = matches!(item.item.kind, MacroItemKind::Struct | MacroItemKind::Enum);
+            nominal && item.name == part.name
+        })
+}
+
+/// Preflight of [`project_expansion`], mutating nothing: `None` unless the expansion is non-empty,
+/// every impl-only part attaches to a sibling new `struct`/`enum` or exactly one existing
+/// same-module type, and no new identity collides with an existing node or another planned item.
+fn plan_expansion<'e, 't>(
+    expanded: &'e [Expanded<'t>],
+    owner: &Node,
+    line: usize,
+    facts: &Facts,
+) -> Option<ExpansionPlan<'e, 't>> {
+    let (mut impls, items): (Vec<_>, Vec<_>) =
+        (expanded.iter()).partition(|part| part.item.kind == MacroItemKind::Impl);
+    impls.retain(|part| extends_existing(expanded, part));
+    let mut existing_impls = Vec::new();
+    for part in impls {
+        let qualname = format!("{}.{}", owner.qualname, part.name);
+        let mut targets = facts.nodes.iter().filter(|node| {
+            node.qualname == qualname && matches!(node.kind, NodeKind::Struct | NodeKind::Enum)
+        });
+        let target = targets.next()?;
+        targets.next().is_none().then_some(())?;
+        existing_impls.push((part, target.clone()));
+    }
+    let mut planned: Vec<ItemIdentity> = Vec::new();
+    for generated in &items {
+        let kind = match generated.item.kind {
+            MacroItemKind::Struct => NodeKind::Struct,
+            MacroItemKind::Enum => NodeKind::Enum,
+            MacroItemKind::Function | MacroItemKind::Impl => NodeKind::Function,
         };
-        if template.kind == MacroItemKind::Enum && template.has_variant_repetition {
-            for variant in &invocation.variants {
-                push_synthetic_constant(facts, &synth_owner, variant, item_public, true);
-            }
+        let identity = generated_item_identity(owner, kind, &generated.name, line);
+        if identity_taken(facts, &planned, &identity) {
+            return None;
         }
+        planned.push(identity);
+    }
+    let new_items = items.into_iter().zip(planned).collect();
+    (!expanded.is_empty()).then_some(ExpansionPlan {
+        new_items,
+        existing_impls,
+    })
+}
 
-        for c in &template.consts {
-            push_synthetic_constant(
-                facts,
-                &synth_owner,
-                &c.name,
-                c.visibility.resolve(invocation.public),
-                false,
-            );
+/// Projects the consts, methods, `FromStr`, and derived methods `parts` declare onto `owner`.
+fn project_impl_members<'p, 't: 'p>(
+    facts: &mut Facts,
+    owner: &SyntheticOwner<'_>,
+    parts: impl Iterator<Item = &'p Expanded<'t>>,
+) {
+    let from_str = ("from_str", true, owner.is_public, Some("Result<Self>"));
+    for part in parts {
+        for c in &part.item.consts {
+            let is_public = c.visibility.resolve(part.public);
+            push_synthetic_constant(facts, owner, &c.name, is_public, false);
         }
+        let methods = part.item.methods.iter().map(|method| {
+            let is_public = method.visibility.resolve(part.public);
+            let returns = method.synth_return.as_deref();
+            (method.name.as_str(), method.is_static, is_public, returns)
+        });
+        let methods = methods.chain(part.item.has_from_str.then_some(from_str));
+        for (name, is_static, is_public, ret) in methods {
+            push_synthetic_method(facts, owner, name, is_static, is_public, ret, None);
+        }
+        synthesize_derive_methods(owner, &part.item.derives, facts);
+    }
+}
 
-        for method in &template.methods {
-            push_synthetic_method(
-                facts,
-                &synth_owner,
-                &method.name,
-                method.is_static,
-                method.visibility.resolve(invocation.public),
-                method.synth_return.as_deref(),
-                None,
-            );
+/// Projects the items one completed invocation expands to, owned by `owner`; impl-only arms attach
+/// their members to the same-named generated item or existing type. Shared by file-local extraction
+/// and the pre-link pass. Commits only a full [`plan_expansion`], so an expansion projects whole or
+/// not at all; returns whether it projected.
+fn project_expansion(
+    expanded: &[Expanded<'_>],
+    owner: &Node,
+    span: (usize, usize),
+    facts: &mut Facts,
+) -> bool {
+    let Some(plan) = plan_expansion(expanded, owner, span.0, facts) else {
+        return false;
+    };
+    for (generated, identity) in plan.new_items {
+        let (is_fn, named) = (identity.2 == NodeKind::Function, generated.name.as_str());
+        let item_public = generated.item.visibility.resolve(generated.public);
+        let item = insert_generated_item(facts, owner, identity, (named, item_public), span);
+        if is_fn {
+            continue;
         }
-        if template.has_from_str {
-            push_synthetic_method(
-                facts,
-                &synth_owner,
-                "from_str",
-                true,
-                item_public,
-                Some("Result<Self>"),
-                None,
-            );
+        let synth_owner = member_owner(&item, span);
+        for variant in &generated.variants {
+            push_synthetic_constant(facts, &synth_owner, variant, item_public, true);
         }
-        synthesize_derive_methods(&synth_owner, &template.derives, facts);
+        let impls = expanded
+            .iter()
+            .filter(|part| part.item.kind == MacroItemKind::Impl && part.name == generated.name);
+        project_impl_members(facts, &synth_owner, std::iter::once(generated).chain(impls));
+    }
+    for (part, target) in &plan.existing_impls {
+        project_impl_members(facts, &member_owner(target, span), std::iter::once(*part));
     }
     true
+}
+
+/// `std::thread_local! { [pub] static NAME: T = …; }` declares addressable module-level statics.
+fn project_thread_locals(
+    ctx: &SyntaxContext<'_, '_>,
+    owner: &Node,
+    args: TsNode<'_>,
+    facts: &mut Facts,
+) {
+    let mut cursor = args.walk();
+    let children: Vec<_> = args.children(&mut cursor).collect();
+    for (index, keyword) in children.iter().enumerate() {
+        let Some(name) = children.get(index + 1).filter(|name| {
+            text(*keyword, ctx.source) == "static" && is_plain_ident(text(**name, ctx.source))
+        }) else {
+            continue;
+        };
+        let is_public = index > 0 && text(children[index - 1], ctx.source) == "pub";
+        let line = name.start_position().row + ctx.offset + 1;
+        let name = text(*name, ctx.source);
+        push_generated_item(
+            facts,
+            owner,
+            NodeKind::Constant,
+            (name, is_public),
+            (line, line),
+        );
+    }
+}
+
+/// `[pub] static NAME` declarations in bare `thread_local!` arguments, as `(public, name)`.
+fn thread_local_statics(args: &[Tok]) -> impl Iterator<Item = (bool, &str)> {
+    let leaf = |index: usize| match args.get(index) {
+        Some(Tok::Leaf(tok)) => tok.as_str(),
+        _ => "",
+    };
+    let statics =
+        (0..args.len()).filter(move |&i| leaf(i) == "static" && is_plain_ident(leaf(i + 1)));
+    statics.map(move |i| (i > 0 && leaf(i - 1) == "pub", leaf(i + 1)))
 }
 
 pub(super) fn project_macro_invocation(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
@@ -207,12 +356,6 @@ pub(super) fn project_macro_invocation(ctx: &SyntaxContext<'_, '_>, facts: &mut 
         return;
     };
     let macro_raw = text(macro_node, ctx.source).trim();
-    let macro_name = macro_raw.rsplit("::").next().unwrap_or(macro_raw);
-    let template: Option<MacroTemplate> = FILE_MACRO_TEMPLATES.with(|cell| {
-        cell.borrow()
-            .as_ref()
-            .and_then(|(_, map)| map.get(macro_name).cloned())
-    });
     let Some(args_tree) = ctx
         .node
         .children(&mut ctx.node.walk())
@@ -220,235 +363,157 @@ pub(super) fn project_macro_invocation(ctx: &SyntaxContext<'_, '_>, facts: &mut 
     else {
         return;
     };
-    let invocation = extract_invocation_name_and_variants(args_tree, ctx.source, true).map(
-        |(item_name, public, variants)| PendingInvocation {
-            macro_path: macro_raw.to_owned(),
-            item_name,
-            public,
-            variants,
-            line: ctx.line(),
-            end_line: ctx.node.end_position().row + ctx.offset + 1,
-        },
-    );
-    let Some(template) = template else {
-        if let Some(target_name) = extract_invocation_target_path(args_tree, ctx.source) {
-            let key = NodeDetailKey::RUST_MACRO_TYPE_INVOCATIONS;
-            push_owner_entry(facts, ctx.owner, key, json!([macro_raw, target_name]));
+    // A bare `thread_local!` may name a workspace macro, so it reaches the pre-link pass as pending.
+    if macro_raw.trim_start_matches("::") == "std::thread_local" {
+        return project_thread_locals(ctx, &owner, args_tree, facts);
+    }
+    let args = tokens::macro_tokens(args_tree, ctx.source);
+    let (line, column) = (ctx.line(), ctx.node.start_position().column);
+    let span = (line, ctx.node.end_position().row + ctx.offset + 1);
+    // `None`: no file-local definition (qualified paths never use one) or an expansion extending an
+    // existing type, which the pre-link pass resolves against the module's complete facts;
+    // `Some(None)`: an opaque, ambiguous, unmatched or partial local expansion, or bad arguments;
+    // `Some(Some(deferred))`: expanded, deferred when a nested macro is not file-local so the
+    // pre-link pass expands it. Textual scope makes a file-local definition win over imports.
+    let local = FILE_MACRO_TEMPLATES.with(|cell| {
+        let cell = cell.borrow();
+        let templates = &cell.as_ref()?.1;
+        let template = templates.get(macro_raw)?.as_ref();
+        let lookup = |path: &str| templates.get(path)?.as_ref();
+        let mut expanded = Vec::new();
+        let outcome = template
+            .zip(args.as_ref())
+            .and_then(|(template, args)| expand(template, args, &lookup, &mut expanded));
+        let extends = (expanded.iter()).any(|part| extends_existing(&expanded, part));
+        match outcome {
+            Some(false) => Some(Some(true)),
+            Some(true) if extends => None,
+            Some(true) => Some(project_expansion(&expanded, &owner, span, facts).then(|| {
+                let entry = json!([line, column, macro_raw]);
+                push_owner_entry(facts, ctx.owner, NodeDetailKey::RUST_MACRO_PROJECTED, entry);
+                false
+            })),
+            None => Some(None),
         }
-        if let Some(pending) = invocation {
-            let entry = serde_json::to_value(pending).expect("pending macro invocation serializes");
-            push_owner_entry(
-                facts,
-                ctx.owner,
-                NodeDetailKey::RUST_PENDING_MACRO_INVOCATIONS,
-                entry,
-            );
+    });
+    match local {
+        Some(Some(false)) => return,
+        Some(Some(true)) => {}
+        // Trait impls an unexpanded or existing-type invocation declares attach to its target type.
+        _ => {
+            if let Some(target_name) = extract_invocation_target_path(args_tree, ctx.source) {
+                let key = NodeDetailKey::RUST_MACRO_TYPE_INVOCATIONS;
+                push_owner_entry(facts, ctx.owner, key, json!([macro_raw, target_name]));
+            }
+            if local.is_some() {
+                return;
+            }
         }
+    }
+    let Some(args) = args else {
         return;
     };
-    if invocation.is_some_and(|invocation| {
-        apply_macro_template_projection(&template, &owner, &invocation, facts)
-    }) {
-        if let Some(macro_def) = facts
-            .nodes
-            .iter_mut()
-            .find(|node| node.kind == NodeKind::Macro && node.name == template.name)
-        {
-            macro_def.set_detail(NodeDetailKey::RUST_MACRO_PROJECTED, json!(true));
-        }
-    }
+    let pending = PendingInvocation {
+        macro_path: macro_raw.to_owned(),
+        args,
+        line,
+        column,
+        end_line: span.1,
+    };
+    let entry = serde_json::to_value(pending).expect("pending macro invocation serializes");
+    let key = NodeDetailKey::RUST_PENDING_MACRO_INVOCATIONS;
+    push_owner_entry(facts, ctx.owner, key, entry);
 }
 
-/// A templated `macro_rules!` definition visible to cross-module resolution.
-struct MacroDef {
-    path: String,
-    crate_root: String,
-    /// Crate-relative module path of the defining file (`a::b`, empty at the crate root).
-    module: String,
-    exported: bool,
-    /// Path-addressable: its module `use`s the macro name (`pub(crate) use name;`).
-    reexported: bool,
-    template: MacroTemplate,
-}
+/// Invocation positions `(module, line, column, macro path)`.
+type Positions = BTreeSet<(String, usize, usize, String)>;
 
-/// Directory holding a file's child modules.
-fn scope_dir(path: &str) -> &str {
-    let stem = module_stem(path);
-    let (dir, name) = stem.rsplit_once('/').unwrap_or(("", stem));
-    if matches!(name, "lib" | "main" | "mod") {
-        dir
-    } else {
-        stem
-    }
-}
-
-fn crate_root(path: &str) -> &str {
-    path.split_once("/src/").map_or("", |(prefix, _)| prefix)
-}
-
-/// Crate-relative module path (`a::b`) of a file, empty for the crate root.
-fn module_path(path: &str) -> String {
-    let dir = scope_dir(path);
-    let relative = dir.strip_prefix(crate_root(path)).unwrap_or(dir);
-    let relative = relative.trim_start_matches('/');
-    let relative = relative.strip_prefix("src").unwrap_or(relative);
-    relative.trim_start_matches('/').replace('/', "::")
-}
-
-/// Crate-relative module a macro path qualifier names from `invoker`; `None` for extern (`::x`) or
-/// out-of-crate (`super` past the root) paths. A leading segment that is not `crate`/`self`/`super`
-/// is a child module of the invoker, so dependency paths never match a local module.
-fn qualified_module(invoker: &str, qualifier: &str) -> Option<String> {
-    let base = module_path(invoker);
-    let mut module: Vec<&str> = base
-        .split("::")
-        .filter(|segment| !segment.is_empty())
-        .collect();
-    for (index, segment) in qualifier.split("::").enumerate() {
-        match segment {
-            "crate" if index == 0 => module.clear(),
-            "self" if index == 0 => {}
-            "super" => {
-                module.pop()?;
+/// Stamps the call reference of every invocation in `completed` as an expanded macro and clears
+/// stale stamps; returns whether any stamp changed.
+fn stamp_expanded_invocations(facts: &mut Facts, completed: &Positions) -> bool {
+    let mut changed = false;
+    for reference in facts.references_mut() {
+        let stamped = match &reference.receiver_hint {
+            Some(ReceiverHint::CallResult { callee, member })
+                if callee == MACRO_INVOCATION_CALLEE =>
+            {
+                member == EXPANDED_MACRO_MEMBER
             }
-            "" => return None,
-            _ => module.push(segment),
+            _ => continue,
+        };
+        let key = (
+            reference.source.clone(),
+            reference.line,
+            reference.column,
+            reference.expression.clone(),
+        );
+        let expanded = completed.contains(&key);
+        if expanded != stamped {
+            let member = if expanded { EXPANDED_MACRO_MEMBER } else { "" };
+            reference.set_receiver_hint(ReceiverHint::CallResult {
+                callee: MACRO_INVOCATION_CALLEE.to_owned(),
+                member: member.to_owned(),
+            });
+            changed = true;
         }
     }
-    Some(module.join("::"))
+    changed
 }
 
-/// Name an import binds: its alias, or the last path segment.
-fn import_name(reference: &Reference) -> &str {
-    reference.alias.as_deref().unwrap_or_else(|| {
-        let path = reference.module.as_deref().unwrap_or(&reference.expression);
-        path.rsplit("::").next().unwrap_or_default()
-    })
-}
-
-fn binds_import(facts: &Facts, name: &str) -> bool {
-    facts
-        .references
+/// Persisted per-module records: pending invocations with their module, and file-local completed
+/// positions. Unreadable records decode as empty, so they project nothing.
+fn invocation_records(facts: &Facts) -> (Vec<(Node, PendingInvocation)>, Positions) {
+    let (mut pending, mut completed) = (Vec::new(), Positions::new());
+    for owner in facts
+        .nodes
         .iter()
-        .any(|reference| reference.kind == "imports" && import_name(reference) == name)
-}
-
-/// Crate-wide view of templated macros and `#[macro_use] mod name;` declarations.
-#[derive(Default)]
-struct MacroIndex {
-    defs: Vec<MacroDef>,
-    /// `(declaring file, declaring scope directory, module name)` of every `#[macro_use] mod name;`;
-    /// the scope directory includes inline parent modules.
-    macro_use: Vec<(String, String, String)>,
-}
-
-impl MacroIndex {
-    fn collect(all: &BTreeMap<String, TypedFacts>) -> Self {
-        let mut index = Self::default();
-        for (path, typed) in all {
-            let nodes = || {
-                typed
-                    .facts
-                    .nodes
-                    .iter()
-                    .filter(|node| node.language == LanguageId::Rust)
-            };
-            let file_qualname = nodes()
-                .find(|node| node.kind == NodeKind::Module)
-                .map_or("", |node| node.qualname.as_str());
-            for node in nodes() {
-                if let Some(template) = node
-                    .detail_get(NodeDetailKey::RUST_MACRO_TEMPLATE)
-                    .and_then(|value| serde_json::from_value::<MacroTemplate>(value.clone()).ok())
-                {
-                    index.defs.push(MacroDef {
-                        path: path.clone(),
-                        crate_root: crate_root(path).to_owned(),
-                        module: module_path(path),
-                        exported: node.detail_bool(NodeDetailKey::IS_PUBLIC) == Some(true),
-                        reexported: binds_import(&typed.facts, &template.name),
-                        template,
-                    });
-                } else if is_macro_use_module(node) {
-                    // Inline parent modules sit between the file module and the declaration.
-                    let parents = node
-                        .qualname
-                        .strip_prefix(file_qualname)
-                        .and_then(|rest| rest.strip_suffix(node.name.as_str()))
-                        .unwrap_or_default()
-                        .trim_matches('.');
-                    let dir = scope_dir(path);
-                    let dir = match parents {
-                        "" => dir.to_owned(),
-                        parents => format!("{dir}/{}", parents.replace('.', "/")),
-                    };
-                    index.macro_use.push((path.clone(), dir, node.name.clone()));
-                }
-            }
-        }
-        index
+        .filter(|node| matches!(node.kind, NodeKind::Module | NodeKind::ModuleDeclaration))
+    {
+        let records = |key| owner.detail_get(key).unwrap_or(&Value::Null);
+        let local = Vec::<(usize, usize, String)>::deserialize(records(
+            NodeDetailKey::RUST_MACRO_PROJECTED,
+        ));
+        completed.extend(
+            local
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(line, column, macro_path)| (owner.id.clone(), line, column, macro_path)),
+        );
+        let entries = Vec::<PendingInvocation>::deserialize(records(
+            NodeDetailKey::RUST_PENDING_MACRO_INVOCATIONS,
+        ));
+        let entries = entries.unwrap_or_default().into_iter();
+        pending.extend(entries.map(|entry| (owner.clone(), entry)));
     }
+    (pending, completed)
+}
 
-    /// `#[macro_use] mod name;` makes the macro visible in its declaring scope and everything below it.
-    fn macro_use_reaches(&self, def: &MacroDef, invoker: &str) -> bool {
-        self.macro_use.iter().any(|(declaring, dir, name)| {
-            (def.path == format!("{dir}/{name}.rs") || def.path == format!("{dir}/{name}/mod.rs"))
-                && ((declaring == invoker && dir == scope_dir(declaring))
-                    || invoker.starts_with(&format!("{dir}/")))
+/// Removes the nodes earlier passes projected (marked `rust_macro_projected`) and their edges.
+fn strip_projected(facts: &mut Facts) -> (Vec<Node>, Vec<Edge>) {
+    let nodes: Vec<Node> = facts
+        .nodes
+        .extract_if(.., |node| {
+            node.generated && node.detail_entry(NodeDetailKey::RUST_MACRO_PROJECTED) == true
         })
-    }
-
-    /// The single visible template for `invocation`, or `None` when absent or ambiguous.
-    fn resolve(
-        &self,
-        invoker: &str,
-        facts: &Facts,
-        invocation: &PendingInvocation,
-    ) -> Option<&MacroDef> {
-        let (qualifier, name) = match invocation.macro_path.rsplit_once("::") {
-            Some((qualifier, name)) => (Some(qualifier), name),
-            None => (None, invocation.macro_path.as_str()),
-        };
-        let module = match qualifier {
-            Some(qualifier) => Some(qualified_module(invoker, qualifier)?),
-            None => None,
-        };
-        let root = crate_root(invoker);
-        let mut visible = self.defs.iter().filter(|def| {
-            def.template.name == name
-                && def.crate_root == root
-                && match &module {
-                    // `#[macro_export]` places the macro at the crate root.
-                    Some(module) => {
-                        (def.exported && module.is_empty())
-                            || (def.reexported && *module == def.module)
-                    }
-                    None => {
-                        def.exported
-                            || self.macro_use_reaches(def, invoker)
-                            || (def.reexported && binds_import(facts, name))
-                    }
-                }
-        });
-        let found = visible.next()?;
-        visible.next().is_none().then_some(found)
-    }
+        .collect();
+    let ids: HashSet<&str> = nodes.iter().map(|node| node.id.as_str()).collect();
+    let edges = facts
+        .edges
+        .extract_if(.., |edge| {
+            ids.contains(edge.src.as_str()) || ids.contains(edge.dst.as_str())
+        })
+        .collect();
+    (nodes, edges)
 }
 
-fn is_projection_of(id: &str, item_ids: &[String]) -> bool {
-    item_ids.iter().any(|item| {
-        id == item
-            || id
-                .strip_prefix(item.as_str())
-                .is_some_and(|rest| rest.starts_with("::"))
-    })
-}
-
-/// Projects `macro_rules!` items invoked across modules of the same crate into the invoking file's
-/// facts before linking, so linker, persistence and Merkle sealing see identical facts on cold and
-/// delta builds. Only files accepted by `in_scope` (complete macro context) are re-projected, after
-/// stripping their earlier projections, so the pass is idempotent. Resolution fails closed: only a
-/// single visible template projects. Returns the files whose projected nodes or edges changed.
+/// Projects `macro_rules!` items invoked across modules and workspace crates into the invoking
+/// file's facts before linking, so linker, persistence and Merkle sealing see identical facts on cold
+/// and delta builds. Only files accepted by `in_scope` (complete macro context) are re-projected,
+/// after stripping exactly the nodes and edges earlier passes projected (marked
+/// `rust_macro_projected`), so the pass is idempotent. Resolution fails closed: only a single
+/// visible template projects, only fully represented expansions project, and nested invocations
+/// resolve from the invoking module. Every completed invocation, file-local or cross-module, is
+/// stamped on its call reference. Returns the files whose projected nodes, edges, or stamps changed.
 pub(crate) fn project_cross_module_macros(
     all: &mut BTreeMap<String, TypedFacts>,
     in_scope: &dyn Fn(&str) -> bool,
@@ -456,94 +521,39 @@ pub(crate) fn project_cross_module_macros(
     let index = MacroIndex::collect(all);
     let mut changed = BTreeSet::new();
     for (path, typed) in all.iter_mut().filter(|(path, _)| in_scope(path)) {
-        let pending: Vec<(Node, PendingInvocation)> = typed
-            .facts
-            .nodes
-            .iter()
-            .filter(|node| matches!(node.kind, NodeKind::Module | NodeKind::ModuleDeclaration))
-            .filter_map(|node| {
-                let entries: Vec<PendingInvocation> = serde_json::from_value(
-                    node.detail_get(NodeDetailKey::RUST_PENDING_MACRO_INVOCATIONS)?
-                        .clone(),
-                )
-                .ok()?;
-                Some(entries.into_iter().map(|entry| (node.clone(), entry)))
-            })
-            .flatten()
-            .collect();
-        if pending.is_empty() {
-            continue;
-        }
-        let item_ids: Vec<String> = pending
-            .iter()
-            .map(|(_, entry)| NodeId::new("rs", path, entry.line, &entry.item_name).to_string())
-            .collect();
         let facts = &mut typed.facts;
-        let stripped_nodes: Vec<Node> = facts
-            .nodes
-            .extract_if(.., |node| is_projection_of(&node.id, &item_ids))
-            .collect();
-        let stripped_edges: Vec<Edge> = facts
-            .edges
-            .extract_if(.., |edge| {
-                is_projection_of(&edge.src, &item_ids) || is_projection_of(&edge.dst, &item_ids)
-            })
-            .collect();
+        let (pending, mut completed) = invocation_records(facts);
+        let (stripped_nodes, stripped_edges) = strip_projected(facts);
         let (nodes_before, edges_before) = (facts.nodes.len(), facts.edges.len());
         for (owner, entry) in &pending {
-            if let Some(def) = index.resolve(path, facts, entry) {
-                apply_macro_template_projection(&def.template, owner, entry, facts);
+            let span = (entry.line, entry.end_line);
+            let scope = (&*facts, owner.id.as_str());
+            if entry.macro_path == TLS {
+                let shadowed = index.shadows_std_thread_local(path, scope);
+                for (public, name) in thread_local_statics(&entry.args).filter(|_| !shadowed) {
+                    push_generated_item(facts, owner, NodeKind::Constant, (name, public), span);
+                }
+                continue;
+            }
+            let mut expanded = Vec::new();
+            let lookup = |nested: &str| index.resolve(path, scope, nested).flatten();
+            let outcome = (index.resolve(path, scope, &entry.macro_path).flatten())
+                .and_then(|template| expand(template, &entry.args, &lookup, &mut expanded));
+            if outcome == Some(true) && project_expansion(&expanded, owner, span, facts) {
+                let macro_path = entry.macro_path.clone();
+                completed.insert((owner.id.clone(), entry.line, entry.column, macro_path));
             }
         }
-        if json!([stripped_nodes, stripped_edges])
-            != json!([&facts.nodes[nodes_before..], &facts.edges[edges_before..]])
+        for node in &mut facts.nodes_mut()[nodes_before..] {
+            node.set_detail(NodeDetailKey::RUST_MACRO_PROJECTED, json!(true));
+        }
+        let stamps_changed = stamp_expanded_invocations(facts, &completed);
+        if stamps_changed
+            || json!([stripped_nodes, stripped_edges])
+                != json!([&facts.nodes[nodes_before..], &facts.edges[edges_before..]])
         {
             changed.insert(path.clone());
         }
     }
     changed
-}
-
-#[derive(Debug, Clone, serde::Deserialize)]
-struct DeclarativeMacroEntry {
-    name: String,
-    provider: String,
-    pack: String,
-    #[serde(default)]
-    aliases: Vec<String>,
-}
-
-#[derive(Debug, Clone, serde::Deserialize)]
-struct DeclarativeMacrosFile {
-    macros: Vec<DeclarativeMacroEntry>,
-}
-
-static DECLARATIVE_MACRO_TABLE: std::sync::OnceLock<
-    std::collections::HashMap<String, (&'static str, &'static str)>,
-> = std::sync::OnceLock::new();
-
-/// Classifies a known library macro (`declarative_macros.toml`) by provider and framework pack.
-pub(crate) fn declarative_macro_classification(
-    expression: &str,
-) -> Option<(&'static str, &'static str)> {
-    let table = DECLARATIVE_MACRO_TABLE.get_or_init(|| {
-        let parsed: DeclarativeMacrosFile =
-            ::toml::from_str(include_str!("../declarative_macros.toml"))
-                .expect("declarative_macros.toml must be valid TOML");
-        let mut map = std::collections::HashMap::new();
-        for entry in parsed.macros {
-            let provider: &'static str = Box::leak(entry.provider.into_boxed_str());
-            let pack: &'static str = Box::leak(entry.pack.into_boxed_str());
-            map.insert(entry.name.clone(), (provider, pack));
-            if provider != "Rust standard library" {
-                map.insert(format!("{provider}::{}", entry.name), (provider, pack));
-            }
-            for alias in entry.aliases {
-                map.insert(alias, (provider, pack));
-            }
-        }
-        map
-    });
-    let name = expression.strip_prefix("::").unwrap_or(expression);
-    table.get(name).copied()
 }
