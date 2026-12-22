@@ -677,23 +677,18 @@ fn test_linked_workspace_local_facts_reuse_commitment_parity_and_fail_closed() {
 
     // 1. Baseline cold build with no linked code-map.sqlite.
     let cold_db = base.join("main-cold.sqlite");
-    let cold_report =
-        pipeline::build_with_cache_dir(&ws_main, &cold_db, None, &base.join("cache-cold"))
-            .expect("cold build");
+    let cold_report = pipeline::build(&ws_main, &cold_db, None).expect("cold build");
     assert_eq!(cold_report["pipeline"]["linked_facts_hits"], 0);
     let cold_root = cold_report["output_root"].as_str().unwrap().to_owned();
     let cold_graph = snapshot_graph(&cold_db, &ws_main);
 
     // 2. Build standalone linked workspace DB, then build main with a fresh extraction cache.
     let linked_db = ws_linked.join(".acdd/code-map.sqlite");
-    pipeline::build_with_cache_dir(&ws_linked, &linked_db, None, &base.join("cache-linked"))
-        .expect("linked standalone build");
+    pipeline::build(&ws_linked, &linked_db, None).expect("linked standalone build");
     let linked_mtime_before = fs::metadata(&linked_db).unwrap().modified().unwrap();
 
     let reused_db = base.join("main-reused.sqlite");
-    let reused_report =
-        pipeline::build_with_cache_dir(&ws_main, &reused_db, None, &base.join("cache-reused"))
-            .expect("reused build");
+    let reused_report = pipeline::build(&ws_main, &reused_db, None).expect("reused build");
     assert_eq!(
         reused_report["pipeline"].get("extraction_cache_hits"),
         None,
@@ -727,13 +722,8 @@ fn test_linked_workspace_local_facts_reuse_commitment_parity_and_fail_closed() {
     .unwrap();
     let stale_cold_db = base.join("main-stale-cold.sqlite");
     let stale_reused_db = base.join("main-stale-reused.sqlite");
-    let stale_reused_report = pipeline::build_with_cache_dir(
-        &ws_main,
-        &stale_reused_db,
-        None,
-        &base.join("cache-stale-reused"),
-    )
-    .expect("reused build with one stale linked file");
+    let stale_reused_report = pipeline::build(&ws_main, &stale_reused_db, None)
+        .expect("reused build with one stale linked file");
     assert_eq!(
         stale_reused_report["pipeline"]["linked_facts_hits"], 1,
         "only unchanged linked file should be reused: {stale_reused_report}"
@@ -741,13 +731,8 @@ fn test_linked_workspace_local_facts_reuse_commitment_parity_and_fail_closed() {
     // Compare against a truly cold build with linked DB moved aside.
     let linked_backup = base.join("linked-backup.sqlite");
     fs::rename(&linked_db, &linked_backup).unwrap();
-    let stale_cold_report = pipeline::build_with_cache_dir(
-        &ws_main,
-        &stale_cold_db,
-        None,
-        &base.join("cache-stale-cold"),
-    )
-    .expect("cold build with modified linked file");
+    let stale_cold_report = pipeline::build(&ws_main, &stale_cold_db, None)
+        .expect("cold build with modified linked file");
     assert_eq!(
         stale_reused_report["output_root"], stale_cold_report["output_root"],
         "mixed reused + re-extracted build must match cold build output_root"
@@ -761,13 +746,8 @@ fn test_linked_workspace_local_facts_reuse_commitment_parity_and_fail_closed() {
     // 4. Schema mismatch fails closed cleanly to cold extraction.
     fs::write(ws_linked.join("src/orders.py"), orders_v1).unwrap();
     let restored_cold_db = base.join("main-restored-cold.sqlite");
-    let restored_cold_report = pipeline::build_with_cache_dir(
-        &ws_main,
-        &restored_cold_db,
-        None,
-        &base.join("cache-restored-cold"),
-    )
-    .expect("cold build with restored linked file");
+    let restored_cold_report = pipeline::build(&ws_main, &restored_cold_db, None)
+        .expect("cold build with restored linked file");
     let restored_cold_root = restored_cold_report["output_root"]
         .as_str()
         .unwrap()
@@ -787,13 +767,8 @@ fn test_linked_workspace_local_facts_reuse_commitment_parity_and_fail_closed() {
         .unwrap();
     }
     let mismatch_db = base.join("main-schema-mismatch.sqlite");
-    let mismatch_report = pipeline::build_with_cache_dir(
-        &ws_main,
-        &mismatch_db,
-        None,
-        &base.join("cache-schema-mismatch"),
-    )
-    .expect("build with incompatible linked schema");
+    let mismatch_report = pipeline::build(&ws_main, &mismatch_db, None)
+        .expect("build with incompatible linked schema");
     assert_eq!(
         mismatch_report["pipeline"]["linked_facts_hits"], 0,
         "incompatible linked schema must fail closed"
@@ -811,13 +786,8 @@ fn test_linked_workspace_local_facts_reuse_commitment_parity_and_fail_closed() {
         fs::rename(&linked_db, &moved_db).unwrap();
         std::os::unix::fs::symlink(&moved_db, &linked_db).unwrap();
         let symlink_db = base.join("main-symlink.sqlite");
-        let symlink_report = pipeline::build_with_cache_dir(
-            &ws_main,
-            &symlink_db,
-            None,
-            &base.join("cache-symlink"),
-        )
-        .expect("build with symlinked linked DB");
+        let symlink_report =
+            pipeline::build(&ws_main, &symlink_db, None).expect("build with symlinked linked DB");
         assert_eq!(
             symlink_report["pipeline"]["linked_facts_hits"], 0,
             "symlinked linked database must fail closed"
@@ -854,16 +824,9 @@ fn test_linked_workspace_local_facts_reuse_commitment_parity_and_fail_closed() {
     )
     .unwrap();
     let ep_linked_db = ws_ep.join(".acdd/code-map.sqlite");
-    pipeline::build_with_cache_dir(&ws_ep, &ep_linked_db, None, &base.join("cache-ep-linked"))
-        .expect("standalone ep linked build");
+    pipeline::build(&ws_ep, &ep_linked_db, None).expect("standalone ep linked build");
     let ep_reused_db = base.join("ep-main-reused.sqlite");
-    let ep_reused = pipeline::build_with_cache_dir(
-        &ws_ep_main,
-        &ep_reused_db,
-        None,
-        &base.join("cache-ep-reused"),
-    )
-    .expect("ep reused build");
+    let ep_reused = pipeline::build(&ws_ep_main, &ep_reused_db, None).expect("ep reused build");
     assert_eq!(
         ep_reused["pipeline"]["linked_facts_hits"], 0,
         "MainRegistration file must fail closed to cold extraction"
@@ -871,9 +834,7 @@ fn test_linked_workspace_local_facts_reuse_commitment_parity_and_fail_closed() {
     let ep_linked_bak = base.join("ep-linked-bak.sqlite");
     fs::rename(&ep_linked_db, &ep_linked_bak).unwrap();
     let ep_cold_db = base.join("ep-main-cold.sqlite");
-    let ep_cold =
-        pipeline::build_with_cache_dir(&ws_ep_main, &ep_cold_db, None, &base.join("cache-ep-cold"))
-            .expect("ep cold build");
+    let ep_cold = pipeline::build(&ws_ep_main, &ep_cold_db, None).expect("ep cold build");
     assert_eq!(
         ep_reused["output_root"], ep_cold["output_root"],
         "MainRegistration fallback must match cold output_root bit-for-bit"
@@ -891,26 +852,16 @@ fn test_linked_workspace_local_facts_reuse_commitment_parity_and_fail_closed() {
     )
     .unwrap();
     let stale_manifest_db = base.join("ep-main-stale-manifest.sqlite");
-    let stale_manifest_report = pipeline::build_with_cache_dir(
-        &ws_ep_main,
-        &stale_manifest_db,
-        None,
-        &base.join("cache-ep-stale-manifest"),
-    )
-    .expect("stale manifest build");
+    let stale_manifest_report =
+        pipeline::build(&ws_ep_main, &stale_manifest_db, None).expect("stale manifest build");
     assert_eq!(
         stale_manifest_report["pipeline"]["linked_facts_hits"], 0,
         "stale linked manifest_digest must fail closed"
     );
     fs::remove_file(&ep_linked_db).unwrap();
     let stale_manifest_cold_db = base.join("ep-main-stale-manifest-cold.sqlite");
-    let stale_manifest_cold_report = pipeline::build_with_cache_dir(
-        &ws_ep_main,
-        &stale_manifest_cold_db,
-        None,
-        &base.join("cache-ep-stale-manifest-cold"),
-    )
-    .expect("stale manifest cold build");
+    let stale_manifest_cold_report = pipeline::build(&ws_ep_main, &stale_manifest_cold_db, None)
+        .expect("stale manifest cold build");
     assert_eq!(
         stale_manifest_report["output_root"], stale_manifest_cold_report["output_root"],
         "stale manifest fallback must match cold output_root bit-for-bit"

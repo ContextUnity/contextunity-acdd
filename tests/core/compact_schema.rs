@@ -181,7 +181,7 @@ fn cold_build_populates_node_owner_paths() -> Result<()> {
     let source = workspace.path("source");
     let db = workspace.path("index.sqlite");
     let cache = workspace.path(".acdd/extraction-cache");
-    writer::build_with_cache_dir(&source, &db, None, &cache)?;
+    writer::build(&source, &db, None)?;
     let conn = Connection::open(&db)?;
     let owned: i64 = conn.query_row(
         "SELECT count(*) FROM nodes n JOIN path_dictionary p ON p.path_id=n.owner_path_id
@@ -357,8 +357,7 @@ fn cold_build_populates_node_owner_paths() -> Result<()> {
         );
         let delta =
             writer::delta_with_selection(&source, &db, &["models.py".into()], None, Some(&cache))?;
-        let fresh =
-            writer::build_with_cache_dir(&source, &workspace.path("fresh.sqlite"), None, &cache)?;
+        let fresh = writer::build(&source, &workspace.path("fresh.sqlite"), None)?;
         assert_eq!(delta["output_root"], fresh["output_root"]);
     }
     commitments::verify(&conn)?;

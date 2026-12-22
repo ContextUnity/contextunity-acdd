@@ -6,8 +6,7 @@ use std::path::{Path, PathBuf};
 
 fn build_isolated(root: &Path) -> PathBuf {
     let database = root.join(".acdd/code-map.sqlite");
-    pipeline::build_with_cache_dir(root, &database, None, &root.join(".acdd/extraction-cache"))
-        .unwrap();
+    pipeline::build(root, &database, None).unwrap();
     database
 }
 

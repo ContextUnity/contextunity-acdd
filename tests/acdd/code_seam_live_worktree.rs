@@ -62,13 +62,7 @@ fn run_git(root: &Path, args: &[&str]) {
 }
 
 fn build_db(root: &Path) {
-    acdd_index::pipeline::build_with_cache_dir(
-        root,
-        &root.join(".acdd/code-map.sqlite"),
-        None,
-        &root.join(".acdd/extraction-cache"),
-    )
-    .unwrap();
+    acdd_index::pipeline::build(root, &root.join(".acdd/code-map.sqlite"), None).unwrap();
 }
 
 /// Live git workspace with a mutated public signature plus the composite provider.
@@ -1127,13 +1121,7 @@ fn code_seam_live_overlay_matches_selectors_and_fails_closed() {
     // Stale index: an indexed edge into a now-sensitive or oversized destination that the scope walk
     // no longer reaches must not satisfy the seam walk.
     write("src/big.rs", "pub fn heavy() -> i32 { 1 }\n");
-    acdd_index::pipeline::build_with_cache_dir(
-        root,
-        &root.join(".acdd/code-map.sqlite"),
-        None,
-        &root.join(".acdd/extraction-cache"),
-    )
-    .unwrap();
+    acdd_index::pipeline::build(root, &root.join(".acdd/code-map.sqlite"), None).unwrap();
     write(".ignore", "src/secret.rs\n");
     let wide_req = req("src/*.rs", "tests/seam_test.rs::calls_secret");
     assert!(passes(&provider, &wide_req, &json!({})), "indexed hop");

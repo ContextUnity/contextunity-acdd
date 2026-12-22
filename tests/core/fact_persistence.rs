@@ -12,7 +12,7 @@ fn navigation_storage_preserves_compressed_analysis_and_delta_calls() {
     ws.write("caller.py", "from service import Service\n\ndef run():\n    service = Service()\n    return service.execute()\n");
     let db_path = ws.root().join(".acdd/code-map.sqlite");
     let cache_dir = ws.path(".acdd/extraction-cache");
-    writer::build_with_cache_dir(ws.root(), &db_path, None, &cache_dir).unwrap();
+    writer::build(ws.root(), &db_path, None).unwrap();
     let conn = reader::open(&db_path, ws.root()).unwrap();
     let blob: Vec<u8> = conn
         .query_row(
@@ -73,7 +73,7 @@ fn navigation_storage_preserves_compressed_analysis_and_delta_calls() {
         )
         .unwrap();
     drop(conn);
-    writer::build_with_cache_dir(ws.root(), &db_path, None, &cache_dir).unwrap();
+    writer::build(ws.root(), &db_path, None).unwrap();
     let rebuilt = reader::open(&db_path, ws.root()).unwrap();
     let cold_root: String = rebuilt
         .query_row(

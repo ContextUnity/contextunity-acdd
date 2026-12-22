@@ -180,13 +180,8 @@ impl Workspace {
 
     /// Builds an index with the supplied adapter path.
     pub fn build_with_adapter(&self, database: impl AsRef<Path>, adapter: Option<&Path>) -> Value {
-        pipeline::build_with_cache_dir(
-            self.root(),
-            database.as_ref(),
-            adapter,
-            &self.path(".acdd/extraction-cache"),
-        )
-        .unwrap_or_else(|error| panic!("could not build test workspace index: {error:#}"))
+        pipeline::build(self.root(), database.as_ref(), adapter)
+            .unwrap_or_else(|error| panic!("could not build test workspace index: {error:#}"))
     }
 
     /// Applies a production delta to the default index for the changed paths.

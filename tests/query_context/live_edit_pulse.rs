@@ -113,6 +113,7 @@ fn rule(
         confidences: vec![],
         in_loop: None,
         consistent_param_types: false,
+        forbid_external_symbols: Vec::new(),
         ast_pattern: None,
         include_tests: false,
         message: Some(id.into()),

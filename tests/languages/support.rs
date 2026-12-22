@@ -42,10 +42,9 @@ pub(crate) fn fresh_cold_database(workspace: &Workspace) -> PathBuf {
     static NEXT_COLD: AtomicU64 = AtomicU64::new(0);
     let sequence = NEXT_COLD.fetch_add(1, Ordering::Relaxed);
     let database = workspace.path(format!(".acdd/cold-{sequence}.sqlite"));
-    let cache = workspace.path(".acdd/cold-cache");
     assert!(!database.exists(), "cold database must be new");
     with_build_permit(|| {
-        pipeline::build_with_cache_dir(workspace.root(), &database, None, &cache).unwrap();
+        pipeline::build(workspace.root(), &database, None).unwrap();
     });
     database
 }

@@ -187,7 +187,6 @@ fn cold_disk_build_sealing_matches_serial_and_preserves_previous_generation() {
         .unwrap()
     };
 
-    let extraction_cache = workspace.path(".acdd/extraction-cache-cold");
     let mut expected_disk_root = None;
     let mut expected_domains = None;
     let mut control_domain_workers = BTreeMap::new();
@@ -202,7 +201,7 @@ fn cold_disk_build_sealing_matches_serial_and_preserves_previous_generation() {
         let observation = start_observer(workspace.path(""), db.clone())
             .expect("SQLite FTS observer registration succeeds");
         let report = pool
-            .install(|| pipeline::build_with_cache_dir(&source, &db, None, &extraction_cache))
+            .install(|| pipeline::build(&source, &db, None))
             .expect("cold production pipeline builds the disk fixture");
         let reads = FTS_READS.lock().unwrap().take().unwrap();
         drop(observation);
@@ -304,8 +303,7 @@ fn cold_disk_build_sealing_matches_serial_and_preserves_previous_generation() {
         .num_threads(4)
         .build()
         .unwrap();
-    let failed_build_result =
-        pool.install(|| pipeline::build_with_cache_dir(&source, &db, None, &extraction_cache));
+    let failed_build_result = pool.install(|| pipeline::build(&source, &db, None));
     let reads = FTS_READS.lock().unwrap().take().unwrap();
     drop(observation);
 

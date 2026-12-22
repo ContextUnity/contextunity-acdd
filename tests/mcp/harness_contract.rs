@@ -630,13 +630,7 @@ fn mcp_relative_worktrees_custom_dbs_and_extra_providers_contract() {
     );
     crate::harness::with_build_permit(|| workspace.build_to(&custom_code_db));
     crate::harness::with_build_permit(|| {
-        acdd_index::pipeline::build_with_cache_dir(
-            &rel_wt,
-            &wt_code_db,
-            None,
-            &workspace.path(".acdd/extraction-cache"),
-        )
-        .unwrap();
+        acdd_index::pipeline::build(&rel_wt, &wt_code_db, None).unwrap();
     });
 
     let server = Server::new(workspace.root().to_path_buf(), custom_code_db.clone())

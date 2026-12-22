@@ -61,14 +61,7 @@ fn cold_build_preserves_extracted_storage_across_full_and_remainder_batches() ->
     })?;
 
     let db_path = workspace.root().join(".acdd/storage.sqlite");
-    extraction_pool.install(|| {
-        pipeline::build_with_cache_dir(
-            workspace.root(),
-            &db_path,
-            None,
-            &workspace.path(".acdd/extraction-cache"),
-        )
-    })?;
+    extraction_pool.install(|| pipeline::build(workspace.root(), &db_path, None))?;
     let conn = Connection::open(&db_path)?;
 
     let inventory: Vec<(String, String, String, u64)> = conn

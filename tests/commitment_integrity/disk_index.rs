@@ -12,13 +12,7 @@ fn unchanged_input_cold_builds_have_the_same_root_after_reindex_and_vacuum() {
         "pub fn stable_build_fixture() -> &'static str { \"unchanged\" }\n",
     );
     let first_db = workspace.path("first.sqlite");
-    let first_report = writer::build_with_cache_dir(
-        &source,
-        &first_db,
-        None,
-        &workspace.path("extraction-cache"),
-    )
-    .unwrap();
+    let first_report = writer::build(&source, &first_db, None).unwrap();
     let first_root = first_report["output_root"].as_str().unwrap().to_owned();
     let first_conn = Connection::open(&first_db).unwrap();
     first_conn
@@ -39,13 +33,7 @@ fn unchanged_input_cold_builds_have_the_same_root_after_reindex_and_vacuum() {
     drop(first_conn);
 
     let second_db = workspace.path("second.sqlite");
-    let second_report = writer::build_with_cache_dir(
-        &source,
-        &second_db,
-        None,
-        &workspace.path("extraction-cache"),
-    )
-    .unwrap();
+    let second_report = writer::build(&source, &second_db, None).unwrap();
     let second_root = second_report["output_root"].as_str().unwrap();
     assert_eq!(
         second_root, first_root,
@@ -78,8 +66,7 @@ fn unchanged_input_cold_builds_have_the_same_root_after_reindex_and_vacuum() {
                 blob.map(|b| acdd_index::typed_facts::decode_statement_skeletons(&b).unwrap())
             };
         let db1 = workspace.path("cold-skel.sqlite");
-        let cold_report =
-            writer::build_with_cache_dir(&skel_source, &db1, None, &cache_dir).unwrap();
+        let cold_report = writer::build(&skel_source, &db1, None).unwrap();
         let cold_root = cold_report["output_root"].as_str().unwrap().to_owned();
         let lib_skels =
             read_skeletons(&db1, "src/lib.rs").expect("cold build writes src/lib.rs skeletons");
@@ -104,8 +91,7 @@ fn unchanged_input_cold_builds_have_the_same_root_after_reindex_and_vacuum() {
                 .expect("deleting non-committed statement_skeletons keeps seal valid");
         }
         let db2 = workspace.path("cached-skel.sqlite");
-        let cached_report =
-            writer::build_with_cache_dir(&skel_source, &db2, None, &cache_dir).unwrap();
+        let cached_report = writer::build(&skel_source, &db2, None).unwrap();
         assert_eq!(cached_report["output_root"].as_str().unwrap(), cold_root);
         assert!(
             cached_report["pipeline"]
@@ -124,7 +110,7 @@ fn unchanged_input_cold_builds_have_the_same_root_after_reindex_and_vacuum() {
             "pub fn alpha(x: i32) -> i32 {\n    let a = x + 99;\n    let b = a * 2;\n    let c = b - 3;\n    let d = c + 4;\n    d\n}\n",
         );
         std::fs::remove_file(skel_source.join("src/extra.rs")).unwrap();
-        writer::build_with_cache_dir(&skel_source, &db2, None, &cache_dir).unwrap();
+        writer::build(&skel_source, &db2, None).unwrap();
         let updated_skels =
             read_skeletons(&db2, "src/lib.rs").expect("delta updates src/lib.rs skeletons");
         assert_ne!(updated_skels, lib_skels);
@@ -227,9 +213,8 @@ fn built_nodes_keep_owner_paths_and_repeatable_merkle_leaves() {
     workspace.write("source/a.rs", "pub fn exported() {}\n");
     let first = workspace.path("first.sqlite");
     let second = workspace.path("second.sqlite");
-    let cache_dir = workspace.path("extraction-cache");
-    writer::build_with_cache_dir(&source, &first, None, &cache_dir).unwrap();
-    writer::build_with_cache_dir(&source, &second, None, &cache_dir).unwrap();
+    writer::build(&source, &first, None).unwrap();
+    writer::build(&source, &second, None).unwrap();
 
     let (first_node_count, first_digest) = read_owner_leaf(&first);
     let (_second_node_count, second_digest) = read_owner_leaf(&second);
@@ -283,7 +268,7 @@ fn built_nodes_keep_owner_paths_and_repeatable_merkle_leaves() {
             "{}",
             schema_label(mutation)
         );
-        writer::build_with_cache_dir(&source, &legacy, None, &cache_dir).unwrap();
+        writer::build(&source, &legacy, None).unwrap();
         let conn = reader::open(&legacy, &source).unwrap();
         let schema_after_rebuild: String = conn
             .query_row(

@@ -36,18 +36,7 @@ from:
   zones: [lint]
 to:
   zones: [core]
-include_tests: true
-```
-
-```acdd-rule
-id: INV-LINT-CONTRACT-EXTERNALS
-invariant: INV-LINT-CONTRACT-CRATE
-severity: error
-kind: forbid_dependency
-from:
-  zones: [lint]
-to:
-  external_symbols: ["acdd_spec", "acdd_index", "acdd_state", "rusqlite", "tree_sitter", "pulldown_cmark", "zstd", "rayon", "hashbrown", "petgraph", "walkdir", "ignore", "clap", "rmcp", "tokio", "libc", "regex", "unsafe_libyaml"]
+forbid_external_symbols: ["acdd_spec", "acdd_index", "acdd_state", "rusqlite", "tree_sitter", "pulldown_cmark", "zstd", "rayon", "hashbrown", "petgraph", "walkdir", "ignore", "clap", "rmcp", "tokio", "libc", "regex", "unsafe_libyaml"]
 include_tests: true
 ```
 

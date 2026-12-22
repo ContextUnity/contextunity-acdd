@@ -380,16 +380,6 @@ pub fn build_with_selection_and_guard(
     build_inner_with_options(root, output, adapter_path, test_hooks, before_publish)
 }
 
-/// Builds index; `ExtractionCache` is retired so `_cache_dir` is ignored.
-pub fn build_with_cache_dir(
-    root: &Path,
-    output: &Path,
-    adapter_path: Option<&Path>,
-    _cache_dir: &Path,
-) -> Result<Value> {
-    build_inner_with_options(root, output, adapter_path, None, None)
-}
-
 fn build_inner_with_options(
     root: &Path,
     output: &Path,

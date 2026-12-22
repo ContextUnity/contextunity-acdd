@@ -299,13 +299,7 @@ fn scanner_delta_policy_matrix() {
                 "roots: [repo-a/src, repo-b/src]\nlimits:\n  allow_broad_root: true\n{limits}"
             ),
         );
-        writer::build_with_cache_dir(
-            workspace.root(),
-            &database,
-            Some(&adapter),
-            &workspace.path(".acdd/extraction-cache"),
-        )
-        .unwrap();
+        writer::build(workspace.root(), &database, Some(&adapter)).unwrap();
         let conn = Connection::open(&database).unwrap();
         let previous_digest: String = conn
             .query_row(

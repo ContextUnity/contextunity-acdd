@@ -19,9 +19,7 @@ pub mod shared;
 mod staging;
 
 pub use crate::models::SourceSnapshotMismatch;
-pub use cold::{
-    build, build_with_cache_dir, build_with_selection_and_guard, validate_code_map_target,
-};
+pub use cold::{build, build_with_selection_and_guard, validate_code_map_target};
 #[cfg(any(test, feature = "test-support"))]
 pub use delta::delta_with_test_hooks;
 pub use delta::{delta_with_selection, delta_with_selection_and_guard};
@@ -88,20 +86,15 @@ impl<'a> CodeMapStore<'a> {
         validate_code_map_target(self.worktree, self.db).map_err(crate::db::IndexError::from_anyhow)
     }
 
-    /// Run a full cold build into `db`, optionally using `adapter_path` and `cache_dir`.
+    /// Run a full cold build into `db`, optionally using `adapter_path` (`_cache_dir` is retired and ignored).
     pub fn build(
         &self,
         adapter_path: Option<&std::path::Path>,
-        cache_dir: Option<&std::path::Path>,
+        _cache_dir: Option<&std::path::Path>,
     ) -> Result<(), crate::db::IndexError> {
-        match cache_dir {
-            Some(dir) => build_with_cache_dir(self.worktree, self.db, adapter_path, dir)
-                .map(|_| ())
-                .map_err(crate::db::IndexError::from_anyhow),
-            None => build(self.worktree, self.db, adapter_path)
-                .map(|_| ())
-                .map_err(crate::db::IndexError::from_anyhow),
-        }
+        build(self.worktree, self.db, adapter_path)
+            .map(|_| ())
+            .map_err(crate::db::IndexError::from_anyhow)
     }
 
     /// Run an incremental delta update for `modified` paths, classifying `SourceSnapshotMismatch`.

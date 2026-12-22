@@ -192,12 +192,7 @@ fn configured_syntax_rules_follow_effective_rules_and_delta() {
         workspace.write_pack(manifest, &pack);
         assert!(
             crate::languages::support::with_build_permit(|| {
-                acdd_index::pipeline::build_with_cache_dir(
-                    workspace.root(),
-                    &workspace.db(),
-                    None,
-                    &workspace.path(".acdd/extraction-cache"),
-                )
+                acdd_index::pipeline::build(workspace.root(), &workspace.db(), None)
             })
             .is_err(),
             "unknown operation/field must fail closed"

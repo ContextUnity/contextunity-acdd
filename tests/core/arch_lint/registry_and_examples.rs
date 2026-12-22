@@ -216,7 +216,7 @@ fn builtin_examples_fail_closed_on_unknown_rule_ids_and_unnormalizable_fixture_p
         ("empty path", pass("{ path: \"\", code: \"x = 1\\n\" }"), "invalid workspace-relative path"),
         ("multi-file path", pass("{ files: [{ path: ../a.py, code: \"x = 1\\n\" }] }"), "invalid workspace-relative path"),
         ("baseline path", pass("{ path: app/a.py, code: \"x = 1\\n\", baseline_files: [{ path: /b.py, code: \"x = 1\\n\" }] }"), "baseline_files"),
-        ("unknown option", "settings:\n  cycles.scc:\n    example: {}\n".to_owned(), "valid keys: enabled, severity, invariant, examples"),
+        ("unknown option", "settings:\n  cycles.scc:\n    example: {}\n".to_owned(), "valid keys: enabled, severity, invariant, axis, examples"),
         ("empty examples", "settings:\n  cycles.scc:\n    examples: {}\n".to_owned(), "at least one fail, pass, or skip"),
     ];
     for (label, yaml, expected) in rows {
