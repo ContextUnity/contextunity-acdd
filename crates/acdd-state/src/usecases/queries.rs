@@ -464,6 +464,36 @@ fn build_node_context_request(
     Ok(Some((ctx_req, temp_dir)))
 }
 
+/// Build and assemble the context of a gate node; `None` when it has no gate definition.
+fn assemble_node_context(
+    config: &StateEngineConfig,
+    reader: &dyn StateReader,
+    provider: &CompositeDomainProvider,
+    graph: &RunGraphSnapshot,
+    node: &GateNodeRecord,
+    (claim_revision, worker_id): (u32, WorkerId),
+    detail: acdd_core::response::Detail,
+) -> Result<Option<crate::context::ClaimResp>, AcddError> {
+    let Some((ctx_req, _temp_object_dir)) = build_node_context_request(
+        config,
+        reader,
+        graph,
+        node,
+        claim_revision,
+        worker_id,
+        detail,
+    )?
+    else {
+        return Ok(None);
+    };
+    let swarm_state = reader.load_swarm_runtime_state(&graph.run.run_id)?;
+    let inputs = swarm_state
+        .node_inputs
+        .get(node.node_id.as_str())
+        .or(swarm_state.run_inputs.as_ref());
+    GateContextAssembler::assemble(&ctx_req, provider, inputs).map(Some)
+}
+
 fn build_show_context_preview(
     config: &StateEngineConfig,
     reader: &dyn StateReader,
@@ -475,33 +505,24 @@ fn build_show_context_preview(
         .worker_id
         .clone()
         .unwrap_or_else(|| WorkerId::new("preview").expect("valid WorkerId"));
-    let Some((ctx_req, _temp_object_dir)) = build_node_context_request(
+    assemble_node_context(
         config,
         reader,
+        provider,
         graph,
         node,
-        node.claim_revision.max(1),
-        worker_id,
+        (node.claim_revision.max(1), worker_id),
         acdd_core::response::Detail::Compact,
     )?
-    else {
-        return Ok(None);
-    };
-
-    let swarm_state = reader.load_swarm_runtime_state(&graph.run.run_id)?;
-    let inputs = swarm_state
-        .node_inputs
-        .get(node.node_id.as_str())
-        .or(swarm_state.run_inputs.as_ref());
-    match GateContextAssembler::assemble(&ctx_req, provider, inputs) {
-        Ok(resp) => Ok(Some(serde_json::to_value(resp).map_err(|err| {
+    .map(|resp| {
+        serde_json::to_value(resp).map_err(|err| {
             AcddError::new(
                 ErrorCode::WorkflowSchemaInvalid,
                 format!("failed to serialize context preview: {err}"),
             )
-        })?)),
-        Err(err) => Err(err),
-    }
+        })
+    })
+    .transpose()
 }
 
 fn handle_next(
@@ -672,13 +693,13 @@ fn handle_context(
         .clone()
         .or_else(|| node.worker_id.clone())
         .unwrap_or_else(|| WorkerId::new("context").expect("valid WorkerId"));
-    let (ctx_req, _temp_object_dir) = build_node_context_request(
+    let resp = assemble_node_context(
         config,
         reader,
+        provider,
         &graph,
         node,
-        claim_revision,
-        worker_id,
+        (claim_revision, worker_id),
         req.detail.unwrap_or(acdd_core::response::Detail::Compact),
     )?
     .ok_or_else(|| {
@@ -687,12 +708,6 @@ fn handle_context(
             format!("no gate definition found for '{cursor}'"),
         )
     })?;
-    let swarm_state = reader.load_swarm_runtime_state(&graph.run.run_id)?;
-    let inputs = swarm_state
-        .node_inputs
-        .get(node.node_id.as_str())
-        .or(swarm_state.run_inputs.as_ref());
-    let resp = GateContextAssembler::assemble(&ctx_req, provider, inputs)?;
 
     if let Some(graph_after) = reader.load_run_graph(&run.run_id)? {
         if let Some(after) = graph_after

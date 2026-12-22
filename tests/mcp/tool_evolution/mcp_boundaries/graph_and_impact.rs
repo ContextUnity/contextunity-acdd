@@ -506,6 +506,12 @@ fn mcp_graph_hunk_shifts_and_decorator_via_boundaries() {
         "hunk/decorator review boundary regressions:\n{}",
         regression_failures.join("\n")
     );
+    let predecessors = parse_tool_payload(&response).expect("reverse predecessor JSON");
+    let via = predecessors["nodes"]["items"]
+        .as_array()
+        .and_then(|items| items.iter().find(|item| item["name"] == "target"))
+        .map(|node| (&node["distance"], &node["via"]["kind"]));
+    assert_eq!(via, Some((&json!(2), &json!("decorates"))));
     m.finish().expect("server must finish successfully");
 }
 
@@ -626,6 +632,8 @@ fn mcp_graph_scale_630_and_670_cyclic_impact_boundaries() {
         "review boundary regressions:\n{}",
         regression_failures.join("\n")
     );
+    let selected = parse_tool_payload(&selected_graph_response).expect("deep selector JSON");
+    assert_eq!(selected["nodes"]["total"], 689);
     m.finish().expect("server must finish successfully");
 }
 

@@ -852,17 +852,18 @@ fn context_entry_serializes_canonically_compact_or_object() {
         context: "specs.memories".to_owned(),
         with: serde_json::json!({}),
     };
-    assert_eq!(
-        serde_json::to_value(&compact_entry).unwrap(),
-        serde_json::json!("specs.memories")
-    );
+    let compact_value = serde_json::to_value(&compact_entry).unwrap();
+    let compact_json = acdd_core::format::json::canonical_json_string(&compact_value);
+    assert_eq!(compact_json, r#""specs.memories""#);
     let non_empty_entry = acdd_state::workflow::schema::ContextEntry {
         context: "http.endpoints".to_owned(),
         with: serde_json::json!({"url": "https://example.test"}),
     };
+    let object_value = serde_json::to_value(&non_empty_entry).unwrap();
+    let object_json = acdd_core::format::json::canonical_json_string(&object_value);
     assert_eq!(
-        serde_json::to_value(&non_empty_entry).unwrap(),
-        serde_json::json!({"context": "http.endpoints", "with": {"url": "https://example.test"}})
+        object_json,
+        r#"{"context":"http.endpoints","with":{"url":"https://example.test"}}"#
     );
 }
 

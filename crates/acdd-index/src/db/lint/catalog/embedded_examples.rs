@@ -618,7 +618,7 @@ fn over_wide_visibility() -> Fixtures {
     );
     let py_outside = fixture_file(
         "tools/src/use_helper.py",
-        "from app.src.engine import helper\n\n\ndef go():\n    return helper()\n",
+        "from app.src.engine import helper\n\n\ndef go():\n    return helper()\n\n\nif __name__ == \"__main__\":\n    go()\n",
     );
     let ts_manifest = fixture_file("package.json", "{\"name\": \"app\"}\n");
     let ts_engine = |export: &str| {
@@ -629,7 +629,7 @@ fn over_wide_visibility() -> Fixtures {
     };
     let ts_runner = fixture_file(
         "src/runner.ts",
-        "import { helper } from \"./engine\";\nexport function run(): number {\n  return helper();\n}\n",
+        "import { helper } from \"./engine\";\nfunction run(): number {\n  return helper();\n}\nrun();\n",
     );
     [
         vec![
