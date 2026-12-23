@@ -82,7 +82,29 @@ owner_paths: ["src/http_client/**"]
 ```
 ````
 
-Rules: [`acdd lint`](docs/reference/cli.md#unified-architectural-and-documentation-lint-acdd-lint) · [built-in rule IDs](docs/reference/mcp-tools.md#built-in-lint-rule-ids) · [lint configuration](docs/reference/configuration.md#architectural-zones-rules-and-built-in-rule-settings-lint_dirs--acddlintyaml).
+Rules: [`acdd lint`](docs/reference/cli.md#unified-architectural-and-documentation-lint-acdd-lint) · [built-in rule IDs](docs/reference/mcp-tools.md#built-in-lint-rule-ids) · [lint configuration](docs/reference/configuration.md#architectural-zones-rules-and-built-in-rule-settings-lint_dirs--acddlintyaml) · [score weights & formula](https://acdd.contextunity.com/docs/lint/score/).
+
+---
+
+## Performance & Architecture Score
+
+Measured on this repository (`schema 22`, release build: **1,623 files · 46,586 nodes · 165,963 edges · 2,078 doc sections · 0 parse errors**):
+
+| Metric | Value | Notes |
+| --- | --- | --- |
+| **Cold build** | **7.01 s** (`6.36 s` worktree) | Down from `9.58 s` pre-`PF-009` |
+| **Repeat / cached build** | **~4.97 s** | Same-workspace `local_facts` reuse |
+| **FTS5 seal** | **11.4 ms** | Single-segment `'optimize'` |
+| **Resolution coverage** | **85.3%** overall (**88.5%** prod) | `110,210 / 129,163` non-external (`176,483` external excluded) |
+| **Index DB / RSS budget** | **159 MB** / **1.50 GiB** cap | Peak RSS `~955 MB` (`-1` = unlimited) |
+| **Cleanliness Score** | **100.00 / 100** (Grade **A**) | **AI-Slop Index `0.00`**, `7 / 7` axes, `0` errors / `0` warnings / `0` partial (`110` rules) |
+
+```bash
+acdd score --top 10 --suggest-rules   # 0–100 Cleanliness Score, AI-Slop Index & PageRank hotspots
+acdd score --base main                # Compare current tree against a baseline ref
+```
+
+Full axis weights, decay constants (`100 × exp(−k × density)`), and penalties: **[Architecture Cleanliness Score](https://acdd.contextunity.com/docs/lint/score/)**.
 
 ---
 
@@ -102,7 +124,7 @@ Markdown/MDX docs are always indexed. Framework packs and project overrides: [fr
 | Area | MCP | CLI |
 | --- | --- | --- |
 | **Navigate** | `code_map_overview`, `acdd_search`, `code_map_inspect`, `code_map_explain`, `code_map_impact`, `ast_grep_search` | `query overview \| inspect \| explain \| impact`, `search`, `ast grep` |
-| **Analyze** | `code_map_query` (tests, removal, clones, dead code, SQL…), `code_map_analyze` (hotspots, boundary, diff impact, co-change…) | `query tests \| remove \| run <op> \| sql \| analyze` |
+| **Analyze** | `code_map_query` (tests, removal, clones, dead code, SQL…), `code_map_analyze` (score, hotspots, boundary, diff impact, co-change…) | `score`, `query tests \| remove \| run <op> \| sql \| analyze` |
 | **Read & docs** | `acdd_read`, `get_doc` | `read`, `docs get \| check` |
 | **Lint** | `code_map_lint` | `lint`, `lint eval` |
 | **Runs & gates** | `acdd_state`, `acdd_claim`, `acdd_verify`, `acdd_submit`, `acdd_blackboard` | `start`, `next`, `claim`, `verify`, `submit`, `blackboard`, `roadmap`, `draft`, `run`, `exec` |
@@ -122,10 +144,9 @@ Full reference: **[MCP tools](docs/reference/mcp-tools.md)** · **[CLI](docs/ref
 
 ## What's Next
 
-Current stable: `v0.9.3` ([changelog](CHANGELOG.md)). Details in [`ROADMAP.md`](ROADMAP.md) and the [next-release page](https://acdd.contextunity.com/docs/releases/next/).
+Current stable: `v0.9.4` ([changelog](CHANGELOG.md)). Details in [`ROADMAP.md`](ROADMAP.md) and the [next-release page](https://acdd.contextunity.com/docs/releases/next/).
 
-- **`v0.9.4`** — generated language vocabularies and deep Python value-flow (`LS-012`), cross-repo indexer accuracy and polyglot lint guards (`LS-013`), and worktree delta overlays with build diet and throughput improvements (`PF-007`).
-- **Next** — Live Gate Board with Prometheus/OTLP telemetry (`AC-007`), offline Web UI architecture map and diff viewer (`UX-007`), structured specification indexing (`LS-010`), graph-anchored incident ledger with CI PR gatekeeper (`AC-014`/`AC-015`), zero-daemon approvals and timers (`acdd tick`, `AC-008`), and an ACP multi-harness connector (`AC-010`).
+- **Next (`v0.10`)** — Live Gate Board with Prometheus/OTLP telemetry (`AC-007`), offline Web UI architecture map and diff viewer (`UX-007`), structured specification indexing (`LS-010`), graph-anchored incident ledger with CI PR gatekeeper (`AC-014`/`AC-015`), zero-daemon approvals and timers (`acdd tick`, `AC-008`), and an ACP multi-harness connector (`AC-010`).
 - **Later** — authenticated HTTP MCP, interactive web steering, HMAC webhook ingress, and pluggable domain crates.
 
 ---
