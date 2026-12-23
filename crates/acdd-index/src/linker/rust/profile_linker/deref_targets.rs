@@ -4,6 +4,7 @@ use super::name_resolution::{resolve_type, RustMemberBuildEnv, RUST_ALIAS_DEPTH}
 
 use crate::models::{Facts, Node};
 use hashbrown::{HashMap, HashSet};
+use rayon::prelude::*;
 
 fn resolve_deref_impl_target<'a>(
     facts: &'a Facts,
@@ -130,29 +131,30 @@ fn resolve_deref_trait_name<'a>(
 }
 
 pub(super) fn resolve_deref_targets<'a>(
-    all: &'a dyn crate::FactsLookup,
+    all: &'a (dyn crate::FactsLookup + Sync),
     env: &RustMemberBuildEnv<'a, '_>,
 ) -> HashMap<&'a str, &'a Node> {
+    let files: Vec<_> = all.values_facts().collect();
+    let found: Vec<_> = files
+        .par_iter()
+        .flat_map_iter(|facts| {
+            let module = facts.nodes.iter().find(|node| {
+                node.kind == crate::models::tags::NodeKind::Module
+                    && node.language == crate::models::tags::LanguageId::Rust
+            });
+            module.into_iter().flat_map(move |module| {
+                (facts.nodes.iter())
+                    .filter(|node| node.kind == crate::models::tags::NodeKind::Impl)
+                    .filter_map(move |owner| resolve_deref_impl_target(facts, module, owner, env))
+            })
+        })
+        .collect();
     let mut deref_candidates = HashMap::<&str, Option<&Node>>::new();
-    for facts in all.values_facts() {
-        let Some(module) = facts.nodes.iter().find(|node| {
-            node.kind == crate::models::tags::NodeKind::Module
-                && node.language == crate::models::tags::LanguageId::Rust
-        }) else {
-            continue;
-        };
-        for owner in facts
-            .nodes
-            .iter()
-            .filter(|node| node.kind == crate::models::tags::NodeKind::Impl)
-        {
-            if let Some((receiver, target)) = resolve_deref_impl_target(facts, module, owner, env) {
-                deref_candidates
-                    .entry(receiver.id.as_str())
-                    .and_modify(|candidate| *candidate = None)
-                    .or_insert(target);
-            }
-        }
+    for (receiver, target) in found {
+        deref_candidates
+            .entry(receiver.id.as_str())
+            .and_modify(|candidate| *candidate = None)
+            .or_insert(target);
     }
     let mut targets: HashMap<&str, &Node> = deref_candidates
         .into_iter()

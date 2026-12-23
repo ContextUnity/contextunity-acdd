@@ -5,6 +5,7 @@ use crate::linker::semantic_context;
 use crate::models::tags::{EdgeConfidence, EdgeKind, NodeKind, ReferenceKind};
 use rayon::prelude::*;
 use std::borrow::Cow;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(super) mod context;
 mod documentation;
@@ -14,6 +15,9 @@ mod value_flow_phase;
 
 use context::{FileResolver, LinkerContext};
 pub(super) use input::ResolutionInput;
+
+/// Files linked between two samples of the resident set.
+const RSS_SAMPLE_FILES: usize = 64;
 
 pub(super) fn resolve<'a>(input: ResolutionInput<'a>, memory_budget: u64) -> Vec<GraphPart> {
     let ResolutionInput {
@@ -53,6 +57,7 @@ pub(super) fn resolve<'a>(input: ResolutionInput<'a>, memory_budget: u64) -> Vec
         })
         .collect();
 
+    let over_budget = AtomicBool::new(false);
     let parts: Vec<GraphPart> = prepared_files
         .par_iter()
         .map(|(path, facts, file_language_context)| {
@@ -117,11 +122,17 @@ pub(super) fn resolve<'a>(input: ResolutionInput<'a>, memory_budget: u64) -> Vec
             debug_assert_eq!(file_resolver.path_arc.as_ref(), path);
             std::mem::take(&mut file_resolver.graph)
         })
-        .map(|graph| {
-            // Packing trades CPU for memory, so it pays only once the budget is exceeded.
-            let pack = occurrences.is_some()
-                && acdd_core::platform::sys::exceeds_memory_budget(memory_budget);
-            GraphPart::new(graph, pack)
+        .enumerate()
+        .map(|(index, graph)| {
+            // Packing trades CPU for memory, so it pays only once the budget is exceeded. Reading
+            // the resident set costs a syscall round trip, so it is sampled and then latched.
+            if occurrences.is_some()
+                && index % RSS_SAMPLE_FILES == 0
+                && acdd_core::platform::sys::exceeds_memory_budget(memory_budget)
+            {
+                over_budget.store(true, Ordering::Relaxed);
+            }
+            GraphPart::new(graph, over_budget.load(Ordering::Relaxed))
         })
         .collect();
     parts
