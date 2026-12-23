@@ -342,6 +342,10 @@ fn resolve_dynamic_reference<'a, 'file, 'res>(
             reason = UnresolvedReason::ExternalImportCall;
             (CoverageStatus::External.as_str(), module.to_string().into())
         }
+        LanguageMemberResult::Open => {
+            reason = UnresolvedReason::NoWorkspaceMethod;
+            (CoverageStatus::External.as_str(), "".into())
+        }
         _ if literal_builtin => (
             CoverageStatus::Resolved.as_str(),
             format!("standard library or built-in callee: {}", r.expression).into(),

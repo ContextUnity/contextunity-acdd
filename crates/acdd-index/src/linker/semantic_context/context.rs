@@ -103,6 +103,8 @@ pub(crate) enum Member<'a> {
         evidence: &'a str,
     },
     Builtin,
+    /// An unindexed base may declare the member; no provider is claimed.
+    Open,
     Ambiguous,
     Unknown,
 }

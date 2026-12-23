@@ -156,6 +156,10 @@ impl<'a> ValueFlowIndex<'a> {
         if let TypeTarget::Promise(inner) = evaluated {
             return *inner;
         }
+        // Awaiting an external value does not bring it into the workspace.
+        if matches!(evaluated, TypeTarget::External { .. }) {
+            return evaluated;
+        }
         let ValueExpr::Call { callee, .. } = value else {
             if crate::languages::by_id(owner.language.as_str())
                 .is_some_and(|profile| profile.linker().payload_uses_async_return())
@@ -219,14 +223,15 @@ impl<'a> ValueFlowIndex<'a> {
                 return TypeTarget::Builtin("Promise".to_owned());
             }
             if let Some((receiver_name, member)) = callee.rsplit_once('.') {
-                if let Some(receiver_target) =
-                    self.value_expression(owner, receiver_name, at, resolver, trace)
+                if let Some(target) = self
+                    .named_receiver(owner, receiver_name, at, resolver, trace)
+                    .and_then(|receiver| {
+                        resolver
+                            .resolve_member_result(&receiver, member, owner, at)
+                            .or_else(|| third_party_origin(owner, &receiver))
+                    })
                 {
-                    if let Some(target) =
-                        resolver.resolve_member_result(receiver_target, member, owner, at)
-                    {
-                        return target;
-                    }
+                    return target;
                 }
             }
         }
@@ -579,10 +584,16 @@ impl<'a> ValueFlowIndex<'a> {
         let ValueExpr::Call { callee, site } = callee_expr else {
             return TypeTarget::Unknown;
         };
+        let owner = self.callback_call_scope(owner, at);
         let call_at = site.as_ref().map_or(at, |site| site.position);
         if let Some(receiver_expr) = site.as_ref().and_then(|site| site.receiver.as_deref()) {
-            let receiver =
+            let mut receiver =
                 self.evaluate_tracked(owner, receiver_expr, call_at, resolver, definitions, trace);
+            if let (TypeTarget::Unknown, ValueExpr::Alias { name }) = (&receiver, receiver_expr) {
+                if let Some(named) = self.named_receiver(owner, name, call_at, resolver, trace) {
+                    receiver = named;
+                }
+            }
             if let Symbol::Callable(callable) =
                 resolver.resolve_member(&receiver, callee, owner, call_at)
             {
@@ -600,60 +611,19 @@ impl<'a> ValueFlowIndex<'a> {
                 param_index,
             );
         }
-        let Some(callable) =
+        if let Some(callable) =
             self.callable_expression_tracked(owner, callee, call_at, resolver, trace)
-        else {
-            return TypeTarget::Unknown;
-        };
-        self.callback_param_from_signature(callable, arg_index, param_index, resolver)
+        {
+            return self
+                .callback_param_from_signature(callable, arg_index, param_index, resolver)
+                .unwrap_or(TypeTarget::Unknown);
+        }
+        // A dotted callee without a recorded receiver (`dependency.on`) still names its origin.
+        callee
+            .rsplit_once('.')
+            .and_then(|(name, _)| self.named_receiver(owner, name, call_at, resolver, trace))
+            .and_then(|receiver| third_party_origin(owner, &receiver))
             .unwrap_or(TypeTarget::Unknown)
-    }
-
-    fn callback_param_from_signature(
-        &self,
-        callable: &'a Node,
-        arg_index: usize,
-        param_index: usize,
-        resolver: &impl SemanticResolver<'a>,
-    ) -> Option<TypeTarget<'a>> {
-        let sig = resolver.callable_signature(callable)?;
-        let param = sig.params.get(arg_index)?;
-        let callback_ty = param.callback_params.get(param_index)?;
-        let resolved = resolve_type(
-            callable,
-            callback_ty,
-            node_position(callable),
-            resolver,
-            self.limits,
-        );
-        (!matches!(resolved, TypeTarget::Unknown)).then_some(resolved)
-    }
-
-    fn callback_param_from_receiver(
-        owner: &Node,
-        receiver: &TypeTarget<'a>,
-        method: &str,
-        arg_index: usize,
-        param_index: usize,
-    ) -> TypeTarget<'a> {
-        if param_index != 0 {
-            return TypeTarget::Unknown;
-        }
-        if let Some(result) = crate::languages::by_id(owner.language.as_str()).and_then(|profile| {
-            profile
-                .linker()
-                .callback_receiver(receiver, method, arg_index)
-        }) {
-            return result;
-        }
-        match receiver {
-            TypeTarget::Collection { item, .. }
-                if arg_index == 0 && collection_callback(owner, method) =>
-            {
-                (**item).clone()
-            }
-            _ => TypeTarget::Unknown,
-        }
     }
 
     pub(super) fn explicit_payload(
@@ -867,8 +837,16 @@ fn join_branch_targets<'a>(
     TypeTarget::join(targets)
 }
 
-/// Whether `method` takes an element callback on a collection of the `owner`'s language.
-fn collection_callback(owner: &Node, method: &str) -> bool {
+/// What a third-party dependency returns or passes back still originates outside the workspace.
+/// The standard library's surface is enumerated, so its unlisted results stay unknown.
+pub(in crate::linker) fn third_party_origin<'a>(
+    owner: &Node,
+    target: &TypeTarget<'a>,
+) -> Option<TypeTarget<'a>> {
+    let TypeTarget::External { module, .. } = target else {
+        return None;
+    };
     crate::languages::by_id(owner.language.as_str())
-        .is_some_and(|profile| profile.collection_callbacks().contains(&method))
+        .is_some_and(|profile| !profile.is_stdlib(module))
+        .then(|| target.clone())
 }

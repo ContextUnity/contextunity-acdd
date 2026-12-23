@@ -420,6 +420,10 @@ pub(in crate::linker) fn resolve_type<'a>(
     let mut visited = Vec::new();
     for _ in 0..limits.alias_depth {
         let linker = crate::languages::by_id(scope.language.as_str()).map(|p| p.linker());
+        if let Some(inner) = unqualified_field(scope, &expression, at, resolver) {
+            expression = Cow::Owned(inner);
+            continue;
+        }
         if let Some(resolved) = valid_type(&expression, limits, 0)
             .then(|| {
                 linker.and_then(|l| {
@@ -466,6 +470,19 @@ pub(in crate::linker) fn resolve_type<'a>(
         at = node_position(node);
     }
     TypeTarget::Unknown
+}
+
+/// The argument of a field qualifier, unless the workspace declares that name itself.
+fn unqualified_field<'a>(
+    scope: &'a Node,
+    expression: &crate::semantic::types::primitives::TypeExpr,
+    at: SourcePosition,
+    resolver: &dyn SemanticResolver<'a>,
+) -> Option<crate::semantic::types::primitives::TypeExpr> {
+    let (qualifier, inner) = crate::languages::types::syntax_for_language(scope.language.as_str())
+        .unqualified(expression)?;
+    let declared = resolver.resolve_symbol(scope, qualifier, at, SymbolRole::Type);
+    (!matches!(declared, Symbol::Type(TypeTarget::Local(_)))).then_some(inner)
 }
 
 fn load_node_type_alias<'a, 'r>(

@@ -1,11 +1,32 @@
 //! Field-receiver fallback and module/class alias resolution helpers for [`ValueFlowIndex`].
 
+use super::evaluate::third_party_origin;
 use super::lookup::ValueFlowIndex;
 use super::types::{symbol_type, ReadTrace, SemanticResolver, Symbol, SymbolRole, TypeTarget};
 use crate::models::Node;
 use crate::semantic::types::{model::ValueExpr, primitives::SourcePosition};
 
 impl<'a> ValueFlowIndex<'a> {
+    /// The value bound to `name`, else the third-party namespace imported under it
+    /// (`require('pkg')` and `import pkg` leave no local value entry).
+    pub(super) fn named_receiver(
+        &self,
+        owner: &'a Node,
+        name: &str,
+        at: SourcePosition,
+        resolver: &impl SemanticResolver<'a>,
+        trace: Option<&ReadTrace<'a, '_>>,
+    ) -> Option<TypeTarget<'a>> {
+        self.value_expression(owner, name, at, resolver, trace)
+            .filter(|value| !matches!(value, TypeTarget::Unknown))
+            .cloned()
+            .or_else(|| {
+                let imported =
+                    symbol_type(resolver.resolve_symbol(owner, name, at, SymbolRole::Type));
+                third_party_origin(owner, &imported)
+            })
+    }
+
     pub(super) fn resolve_fallback_member_receiver(
         &self,
         owner: &'a Node,

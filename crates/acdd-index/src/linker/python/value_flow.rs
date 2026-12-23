@@ -1,8 +1,8 @@
-use crate::linker::value_flow::resolve_type;
 use crate::linker::value_flow::types::{
     node_position, symbol_type, ConfiguredReceiverAuthority, ReadTrace, SemanticLimits,
     SemanticResolver, Symbol, SymbolRole, TypeTarget, ValueFlowLookup,
 };
+use crate::linker::value_flow::{resolve_type, third_party_origin};
 use crate::models::Node;
 use crate::semantic::types::primitives::{SourcePosition, TypeExpr};
 
@@ -83,9 +83,11 @@ pub(in crate::linker) fn dotted_member_result<'a>(
                 symbol_type(resolver.resolve_symbol(owner, prefix, at, SymbolRole::Type))
             });
         if !matches!(receiver, TypeTarget::Unknown | TypeTarget::Ambiguous) {
+            let result =
+                resolver.resolve_member_result(&receiver, &callee[prefix.len() + 1..], owner, at);
             return Some(
-                resolver
-                    .resolve_member_result(&receiver, &callee[prefix.len() + 1..], owner, at)
+                result
+                    .or_else(|| third_party_origin(owner, &receiver))
                     .unwrap_or(TypeTarget::Unknown),
             );
         }
@@ -314,4 +316,5 @@ pub(in crate::linker) fn synthetic_member_result<'a>(
         }
     }
     synthetic_property_result(owner, receiver, callee)
+        .or_else(|| third_party_origin(owner, receiver))
 }

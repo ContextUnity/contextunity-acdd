@@ -202,6 +202,18 @@ fn is_type_checking_condition(condition: &str, known: &HashSet<String>) -> bool 
         || known.contains(condition)
 }
 
+/// Whether `node` sits directly in the body of an `if TYPE_CHECKING:` statement.
+pub(super) fn type_checking_declaration(node: Node<'_>, source: &str) -> bool {
+    node.parent()
+        .and_then(|statement| statement.parent())
+        .and_then(|body| {
+            let guard = body.parent()?;
+            (guard.child_by_field_name("consequence")? == body).then_some(guard)
+        })
+        .and_then(|guard| field(guard, source, "condition"))
+        .is_some_and(|condition| is_type_checking_condition(condition.trim(), &HashSet::new()))
+}
+
 fn nested_guards(
     node: Node<'_>,
     source: &str,

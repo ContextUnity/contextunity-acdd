@@ -246,6 +246,7 @@ impl<'a> Context<'a> {
                     provider,
                     ..
                 } => Member::External(module, provider),
+                crate::languages::profile::member_index::LanguageMemberResult::Open => Member::Open,
                 crate::languages::profile::member_index::LanguageMemberResult::Ambiguous => {
                     Member::Ambiguous
                 }

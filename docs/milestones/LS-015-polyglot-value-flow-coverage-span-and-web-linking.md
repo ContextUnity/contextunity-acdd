@@ -15,6 +15,8 @@ owners:
   - crates/acdd-index/src/linker/
   - crates/acdd-index/src/models/
   - crates/acdd-index/src/pipeline/
+  - crates/acdd-index/src/semantic/
+  - crates/acdd-index/src/typed_facts/
   - tests/commitment_integrity/disk_index.rs
   - tests/core/
   - tests/incremental/
@@ -79,6 +81,8 @@ scope:
   - crates/acdd-index/src/linker/rust/resolution.rs
   - crates/acdd-index/src/linker/rust/trait_object_calls.rs
   - crates/acdd-index/src/pipeline/
+  - crates/acdd-index/src/semantic/
+  - crates/acdd-index/src/typed_facts/
   - tests/commitment_integrity/disk_index.rs
   - tests/core/
   - tests/incremental/resolution_identity.rs
@@ -140,16 +144,26 @@ subtasks:
 ```yaml
 task_ref: value-namespaces-type-aliases-and-narrowing
 target: "Extract module-level `const`/object-literal value-namespace nodes owning member callables, persist structured `aliased_type` `TypeExpr` (including PEP 604 unions), propagate `TypeGuard`/`x is T` narrowing, resolve generic `Type[T](...)` constructors, wrapper passthrough, callable aliases/re-exports, and convergent ternary initializers"
-contract_revision: 2
+contract_revision: 4
 depends_on:
   - external-provenance-qualifiers-and-open-mro
 tags:
   - default
 scope:
   - crates/acdd-index/src/ast/
+  - crates/acdd-index/src/semantic/
+  - crates/acdd-index/src/typed_facts/
+  - crates/acdd-index/src/languages/types/type_syntax.rs
+  - crates/acdd-index/src/languages/programming/python/value_flow/mod.rs
+  - crates/acdd-index/src/languages/programming/python/value_flow/branches.rs
+  - crates/acdd-index/src/languages/programming/python/value_flow/expr.rs
   - crates/acdd-index/src/languages/programming/typescript/dom/
+  - crates/acdd-index/src/languages/programming/typescript/grammar.rs
+  - crates/acdd-index/src/languages/programming/typescript/metadata.rs
+  - crates/acdd-index/src/languages/programming/typescript/mod.rs
   - crates/acdd-index/src/languages/programming/typescript/projections/
   - crates/acdd-index/src/languages/programming/typescript/value_flow/
+  - crates/acdd-index/src/languages/programming/typescript/visibility.rs
   - crates/acdd-index/src/linker/typescript/imports.rs
   - crates/acdd-index/src/linker/typescript/package_exports.rs
   - crates/acdd-index/src/linker/typescript/required_facts.rs
@@ -235,7 +249,14 @@ scope:
   - crates/acdd-index/src/languages/programming/python/lazy_exports.rs
   - crates/acdd-index/src/languages/programming/python/template_loaders.rs
   - crates/acdd-index/src/languages/programming/python/value_flow/type_imports.rs
-  - crates/acdd-index/src/languages/programming/typescript/
+  - crates/acdd-index/src/languages/programming/typescript/commonjs.rs
+  - crates/acdd-index/src/languages/programming/typescript/deferred.rs
+  - crates/acdd-index/src/languages/programming/typescript/imports.rs
+  - crates/acdd-index/src/languages/programming/typescript/mutations.rs
+  - crates/acdd-index/src/languages/programming/typescript/prototypes.rs
+  - crates/acdd-index/src/languages/programming/typescript/runner_detection.rs
+  - crates/acdd-index/src/languages/programming/typescript/scope_facts.rs
+  - crates/acdd-index/src/languages/programming/typescript/types.rs
   - crates/acdd-index/src/linker/html/expression_registry.rs
   - crates/acdd-index/src/linker/html/mod.rs
   - crates/acdd-index/src/linker/html/reference_phase.rs

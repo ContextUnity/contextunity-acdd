@@ -121,7 +121,8 @@ fn unknown_cycles_and_inconsistent_mro_do_not_invent_inherited_members() {
 #[test]
 fn external_ancestors_and_assignment_overrides_are_member_barriers() {
     let (_, graph) = linked(&[("barriers.py", "from vendor import Unknown\nfrom django.core.management.base import BaseCommand\nclass Local:\n    def work(self): pass\nclass Child(Unknown, Local):\n    def run(self): self.work()\nclass Command(BaseCommand):\n    stdout = custom\n    def run(self):\n        self.stdout.write('ok')\n        self.execute()\n    def execute(self): pass\n    execute = custom\n")]);
-    for expression in ["self.work", "self.stdout.write", "self.execute"] {
+    assert_eq!(status(&graph, "self.work"), "external", "{graph:#?}");
+    for expression in ["self.stdout.write", "self.execute"] {
         assert_eq!(status(&graph, expression), "unresolved", "{graph:#?}");
     }
     assert!(!graph.edges.iter().any(|edge| edge.kind == "calls"

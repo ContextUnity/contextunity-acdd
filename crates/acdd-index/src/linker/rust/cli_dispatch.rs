@@ -168,6 +168,8 @@ fn is_parse_method_overridden<'a>(
             .iter()
             .any(|method| method.detail_entry(NodeDetailKey::SYNTHESIZED) != true),
         LanguageMemberResult::Ambiguous => true,
-        LanguageMemberResult::External { .. } | LanguageMemberResult::Unknown => false,
+        LanguageMemberResult::External { .. }
+        | LanguageMemberResult::Open
+        | LanguageMemberResult::Unknown => false,
     }
 }

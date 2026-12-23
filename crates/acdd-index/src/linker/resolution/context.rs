@@ -95,6 +95,10 @@ pub(in crate::linker) fn emit_inferred(
                 .into(),
             ),
         },
+        semantic_context::Member::Open => {
+            reason = UnresolvedReason::NoWorkspaceMethod;
+            ("external", "".into())
+        }
         semantic_context::Member::Ambiguous => (
             "ambiguous",
             "statically inferred receiver has multiple method candidates".into(),
@@ -388,11 +392,20 @@ where
         alias: &'a str,
         targets: impl IntoIterator<Item = &'a Node>,
     ) {
+        let input = self.input;
+        let mut local = Vec::new();
+        for target in targets {
+            // A module exporting a package's instance hands consumers that package.
+            match input.semantic_context.external_export_surface(target) {
+                Some(package) => self.record_external_alias(scope, alias, Some((package, 1))),
+                None => local.push(target),
+            }
+        }
         self.aliases
             .entry(scope)
             .or_default()
             .entry(alias)
             .or_default()
-            .extend(targets);
+            .extend(local);
     }
 }

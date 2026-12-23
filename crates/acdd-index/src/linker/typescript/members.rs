@@ -11,6 +11,8 @@ pub(crate) struct TypeScriptMembers<'a> {
     members: HashMap<&'a str, MemberMap<'a>>,
     fields: HashMap<&'a str, MemberMap<'a>>,
     implementors: HashMap<&'a str, Vec<&'a Node>>,
+    /// Classes whose chain reaches an external base, which may declare their missing members.
+    open: HashSet<&'a str>,
 }
 
 impl<'a> TypeScriptMembers<'a> {
@@ -23,13 +25,17 @@ impl<'a> TypeScriptMembers<'a> {
         let mut own_fields = HashMap::<&str, MemberMap<'a>>::new();
         let mut parents = HashMap::<&str, Option<Vec<&Node>>>::new();
         let mut implements_targets = HashMap::<&str, Vec<&Node>>::new();
+        let mut external_bases = HashSet::<&str>::new();
         for class in &classes {
             let Some(facts) = all.get_facts(&class.path) else {
                 continue;
             };
             collect_own_class_members(class, facts, resolver, &mut own, &mut own_fields);
-            let (bases, invalid) =
+            let (bases, invalid, external) =
                 collect_class_bases(class, facts, resolver, &mut implements_targets);
+            if external {
+                external_bases.insert(class.id.as_str());
+            }
             parents.insert(class.id.as_str(), (!invalid).then_some(bases));
         }
         let mut members = HashMap::new();
@@ -61,10 +67,16 @@ impl<'a> TypeScriptMembers<'a> {
             list.sort_unstable_by(|a, b| a.id.cmp(&b.id));
             list.dedup_by(|a, b| a.id == b.id);
         }
+        let open = classes
+            .iter()
+            .map(|class| class.id.as_str())
+            .filter(|id| reaches_external(id, &parents, &external_bases, 0))
+            .collect();
         Self {
             members,
             fields,
             implementors,
+            open,
         }
     }
 
@@ -109,7 +121,11 @@ impl LanguageMemberIndex for TypeScriptMembers<'_> {
         associated: bool,
         _caller: &Node,
     ) -> LanguageMemberResult<'a> {
-        LanguageMemberResult::from_hits(self.lookup(receiver, member, associated))
+        let hits = self.lookup(receiver, member, associated);
+        if hits.is_empty() && self.open.contains(receiver.id.as_str()) {
+            return LanguageMemberResult::Open;
+        }
+        LanguageMemberResult::from_hits(hits)
     }
 
     fn lookup_property<'a>(&'a self, receiver: &Node, member: &str) -> LanguageMemberResult<'a> {
@@ -253,9 +269,10 @@ fn collect_class_bases<'a>(
     facts: &'a crate::models::Facts,
     resolver: &impl SemanticResolver<'a>,
     implements_targets: &mut HashMap<&'a str, Vec<&'a Node>>,
-) -> (Vec<&'a Node>, bool) {
+) -> (Vec<&'a Node>, bool, bool) {
     let mut bases = Vec::new();
     let mut invalid = false;
+    let mut external = false;
     for reference in facts.references.iter().filter(|reference| {
         reference.source == class.id && matches!(reference.kind.as_str(), "inherits" | "implements")
     }) {
@@ -282,6 +299,9 @@ fn collect_class_bases<'a>(
                         .push(base);
                 }
             }
+            Symbol::Type(TypeTarget::External { .. }) if reference.kind == "inherits" => {
+                external = true;
+            }
             _ if reference.kind == "inherits" => invalid = true,
             _ => {}
         }
@@ -289,7 +309,7 @@ fn collect_class_bases<'a>(
     if class.kind == crate::models::tags::NodeKind::Class && bases.len() > 1 {
         invalid = true;
     }
-    (bases, invalid)
+    (bases, invalid, external)
 }
 
 fn record_concrete_implementors<'a>(
@@ -399,4 +419,23 @@ fn merge_inherited_members<'a>(
         }
         candidates.sort_unstable_by(|a, b| a.id.cmp(&b.id));
     }
+}
+
+/// Whether `class` or a workspace ancestor extends a base outside the workspace.
+fn reaches_external(
+    class: &str,
+    parents: &HashMap<&str, Option<Vec<&Node>>>,
+    external_bases: &HashSet<&str>,
+    depth: usize,
+) -> bool {
+    external_bases.contains(class)
+        || depth < 128
+            && parents
+                .get(class)
+                .and_then(Option::as_ref)
+                .is_some_and(|bases| {
+                    bases.iter().any(|base| {
+                        reaches_external(base.id.as_str(), parents, external_bases, depth + 1)
+                    })
+                })
 }
