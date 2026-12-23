@@ -177,7 +177,7 @@ better request latency.
 - **Correctness evidence**: `parallel_owner_sealing_matches_serial_encoding_and_thread_counts` in `tests/commitment_integrity.rs` compares every persisted domain and owner digest across one, two, and four threads and against the SQL sealing oracle. Its SQLite authorizer observes stage-private read-only FTS access and verifies that a reader failure preserves the published database.
 
 ### 6. Binary Local-Facts Reuse and Worktree Delta Overlays (Replacing `ExtractionCache`)
-- **Retired `ExtractionCache`**: The standalone `~/.cache/contextunity-acdd/extractions` disk mirror (`db/writer/cache.rs`) was retired in `PF-007` in favor of two canonical SQLite-backed reuse paths: compatible linked-workspace `local_facts` reuse ([`LinkedLocalFactsIndex`](../../crates/acdd-index/src/db/reader/linked_facts.rs)) and per-worktree delta overlays anchored to `base_tree_oid` (`crates/acdd-index/src/db/facade/overlay.rs`).
+- **Retired `ExtractionCache`**: The standalone `~/.cache/contextunity-acdd/extractions` disk mirror (`db/writer/cache.rs`) was retired in `PF-007` in favor of two canonical SQLite-backed reuse paths: compatible linked-workspace `local_facts` reuse ([`LinkedLocalFactsIndex`](../../crates/acdd-index/src/db/reader/linked_facts.rs), which also reuses a repeat cold build's own previous rows when the build fingerprint matches) and per-worktree delta overlays anchored to `base_tree_oid` (`crates/acdd-index/src/db/facade/overlay.rs`). Hydration restores statement skeleton hashes from `statement_skeletons`, because `local_facts` does not encode them; a missing or mismatched row falls back to extraction.
 - **Reuse Key Identity**: Reuse checks bind source SHA-256 digest, grammar/schema compatibility, `INDEX_SEMANTICS_VERSION`, and ruleset/manifest digest (including bundled framework manifests via `build.rs` and `crates/acdd-index/src/languages/dependency_registry/mod.rs`), plus `base_tree_oid` for linked Git worktree overlays.
 - **Direct Binary Codecs**: [`BinaryEncode`](../../crates/acdd-index/src/typed_facts/binary.rs) and [`BinaryDecode`](../../crates/acdd-index/src/typed_facts/binary.rs) encode borrowed record fields without intermediate cloned DTOs into canonical `ACDD-LOCAL-FACTS\0\x07` payloads persisted inside SQLite `local_facts` and staged via [`PreparedCatalogStorage`](../../crates/acdd-index/src/db/writer/payload_store.rs).
 
@@ -228,7 +228,32 @@ Cold `populate_owned` runs the linker on its own thread while the main thread wr
 | `index_and_seal_ms` | Wall time from the start of index creation through sealing. |
 | `persist_ms` | Writer wall time from transaction start through sealing, excluding the link wait. |
 
-Phase values overlap, so their sum exceeds elapsed time. The pre-optimization reference is a single release cold build of this repository (schema 20, 16 threads): `elapsed_ms` 9489, `link` 3914 ms, `persist` 3785 ms (`rows` 2820 ms). Compare new measurements against the same host profile; see [benchmarks](../../benchmarks/README.md).
+Phase values overlap, so their sum exceeds elapsed time. Compare new measurements against the same host profile; see [benchmarks](../../benchmarks/README.md).
+
+#### Measured release build of this repository
+
+The baseline is schema 20 before PF-009; the result is a schema 21 release build on the same host.
+
+| Measurement | Baseline | PF-009 |
+| :--- | ---: | ---: |
+| Cold build | 9,583 ms | 6,565 ms (-31.5%) |
+| Repeat build with local-facts reuse (1,397 `local_facts_hits`, identical `output_root`) | - | 5,010 ms (-47.7% against the baseline cold build) |
+| `link_ms` | 3,946 ms | 2,589 ms |
+| `value_flow` | 2,335 ms | 1,520 ms |
+| `namespace+exports` | 422 ms | 241 ms |
+| `semantic+members` | 262 ms | 115 ms |
+| `merge+sort` | 223 ms | 110 ms |
+| `interner` | 140 ms | 97 ms |
+| `persist_ms` | 3,817 ms | 3,060 ms |
+| `persist_files` | 1,196 ms | 768 ms |
+| `coverage_dictionaries` | 281 ms | 109 ms |
+| `seal_fts_ms` | 334 ms | 9.6 ms |
+| `index_and_seal_ms` | 839 ms | 532 ms |
+| `extract_cpu_ms` | 22,842 ms | 20,356 ms |
+| `extract_wall_ms` (repeat build) | 1,537 ms | 297 ms |
+| `restore_payload_ms` | ~245 ms | 102 ms |
+| Database size | 185 MB | 159 MB (-14.1%) |
+| Default memory budget (`memory_budget_bytes`; `-1` lifts it) | 4.71 GB | 1.50 GiB fallback cap |
 
 #### Regression guards
 

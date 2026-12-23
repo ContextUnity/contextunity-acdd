@@ -12,7 +12,7 @@ use super::super::commitments::{
 };
 use super::open::validate_database_header;
 use crate::models::{details::NodeDetailKey, tags::NodeKind, FileEntry, INDEX_SEMANTICS_VERSION};
-use crate::typed_facts::{decode_facts, TypedFacts};
+use crate::typed_facts::{decode_facts, decode_statement_skeletons, TypedFacts};
 use acdd_core::{
     config::{resolve_code_db_path, LinkedWorkspace, ENGINE_SCHEMA_VERSION},
     fs::database_path::confined_database_open_path,
@@ -31,6 +31,17 @@ struct LinkedLocalFactsRow {
     is_test: bool,
     file_role: Option<String>,
     facts_blob: Vec<u8>,
+    skeleton_blob: Option<Vec<u8>>,
+}
+
+impl LinkedLocalFactsRow {
+    fn byte_len(&self) -> u64 {
+        blob_bytes(&self.facts_blob, self.skeleton_blob.as_deref())
+    }
+}
+
+fn blob_bytes(facts_blob: &[u8], skeleton_blob: Option<&[u8]>) -> u64 {
+    (facts_blob.len() + skeleton_blob.map_or(0, <[u8]>::len)) as u64
 }
 
 /// Batch-loaded `local_facts`: linked-workspace rows keyed by host-prefixed path (`[name]/rel`),
@@ -80,7 +91,7 @@ impl LinkedLocalFactsIndex {
             ) {
                 Ok(loaded) => {
                     for (prefixed, row) in loaded {
-                        total_bytes = total_bytes.saturating_add(row.facts_blob.len() as u64);
+                        total_bytes = total_bytes.saturating_add(row.byte_len());
                         rows.insert(prefixed, row);
                     }
                 }
@@ -133,7 +144,14 @@ impl LinkedLocalFactsIndex {
         {
             return None;
         }
-        let facts = decode_facts(&row.facts_blob).ok()?; // allow-discard: corrupt blob fails closed to cold extraction
+        let mut facts = decode_facts(&row.facts_blob).ok()?; // allow-discard: corrupt blob fails closed to cold extraction
+        let skeletons = match &row.skeleton_blob {
+            Some(blob) => decode_statement_skeletons(blob)?,
+            None => Vec::new(),
+        };
+        if !facts.facts.restore_skeleton_hashes(skeletons) {
+            return None;
+        }
         match split_linked_path(&file.path) {
             Some((_, rel_path)) => {
                 rebase_linked_facts(facts, rel_path, &file.path).map(|facts| (facts, true))
@@ -309,8 +327,10 @@ fn query_rows(
     max_bytes: u64,
 ) -> Result<Vec<(String, LinkedLocalFactsRow)>> {
     let mut stmt = conn.prepare(
-        "SELECT lf.path, lf.source_digest, lf.language, lf.is_test, f.file_role, lf.facts_blob
-         FROM local_facts lf LEFT JOIN files f ON f.path = lf.path",
+        "SELECT lf.path, lf.source_digest, lf.language, lf.is_test, f.file_role, lf.facts_blob,
+                s.skeleton_blob
+         FROM local_facts lf LEFT JOIN files f ON f.path = lf.path
+         LEFT JOIN statement_skeletons s ON s.path = lf.path",
     )?;
     let mut used_bytes = 0u64;
     let mut result = Vec::new();
@@ -321,7 +341,8 @@ fn query_rows(
             continue;
         }
         let facts_blob: Vec<u8> = row.get(5)?;
-        let blob_len = facts_blob.len() as u64;
+        let skeleton_blob: Option<Vec<u8>> = row.get(6)?;
+        let blob_len = blob_bytes(&facts_blob, skeleton_blob.as_deref());
         if blob_len > MAX_SQLITE_VALUE_BYTES as u64
             || used_bytes.saturating_add(blob_len) > max_bytes
         {
@@ -336,6 +357,7 @@ fn query_rows(
                 is_test: row.get::<_, i64>(3)? != 0,
                 file_role: row.get(4)?,
                 facts_blob,
+                skeleton_blob,
             },
         ));
     }

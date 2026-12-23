@@ -143,6 +143,30 @@ impl Facts {
         self.statement_fingerprints = fingerprints;
     }
 
+    /// Restores the skeleton hashes `local_facts` omits from the `(node_id, hashes)` pairs of the
+    /// matching `statement_skeletons` row; `false` when the two rows do not describe the same
+    /// statements.
+    pub(crate) fn restore_skeleton_hashes(&mut self, skeletons: Vec<(String, Vec<u64>)>) -> bool {
+        let mut skeletons = skeletons.into_iter();
+        let restored = self
+            .statement_fingerprints
+            .iter_mut()
+            .filter(|entry| !entry.statements.is_empty())
+            .all(|entry| {
+                let Some((node_id, hashes)) = skeletons.next() else {
+                    return false;
+                };
+                if node_id != entry.node_id.as_str() || hashes.len() != entry.statements.len() {
+                    return false;
+                }
+                for (statement, hash) in entry.statements.iter_mut().zip(hashes) {
+                    statement.skeleton_hash = hash;
+                }
+                true
+            });
+        restored && skeletons.next().is_none()
+    }
+
     pub fn push_fingerprints(&mut self, fingerprints: CallableFingerprints) {
         self.statement_fingerprints.push(fingerprints);
     }
