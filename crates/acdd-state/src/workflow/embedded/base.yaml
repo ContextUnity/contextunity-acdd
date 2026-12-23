@@ -45,15 +45,21 @@ guidance:
   core.execution:
     description: "EXECUTION & COMPLETION"
     criteria:
-      - "Stay inside `admitted_scope`, satisfy every declared `acceptance_criteria`, keep verification proportional to risk, and submit once green without out-of-scope churn."
-      - "REBUTTAL OVER BLIND REWRITE: If a review finding contradicts an accepted spec, decision, or verified check, post an evidence-backed rebuttal on `acdd_blackboard` (`topic: decisions`) with citations rather than weakening the contract."
+      - "Stay inside `admitted_scope`. Satisfy every declared `acceptance_criteria`. Keep verification proportional to risk. Submit once green without out-of-scope churn."
+      - "REBUTTAL OVER BLIND REWRITE: If a review finding contradicts an accepted spec, decision, or verified check, post an evidence-backed rebuttal with citations on `acdd_blackboard` (`topic: decisions`). Do not weaken the contract."
   core.review:
     description: "INDEPENDENT EVIDENCE-BASED REVIEW"
     criteria:
-      - "NO EARLY-ABORT: Audit every declared contour and changed file so all findings for the round are reported in one pass."
-      - "DEFECT-CLASS SWEEP: On finding any bug pattern, search every sibling call site and report all affected locations together."
-      - "BURDEN OF PROOF: Reject only on concrete contract/invariant violations or reproducible defects (weighing blackboard rebuttals objectively); log optional ideas in `acdd_blackboard` (`topic: deferred`) and pass."
-  hitl.pro: "HITL PRO: internal changes within `admitted_scope` are autonomous; escalate public interfaces, schemas, or cross-run contract changes via `acdd_blackboard` (`decisions` or `blockers`)."
+      - "NO EARLY-ABORT: Audit every declared contour and changed file. Report all findings for the round in one pass."
+      - "DEFECT-CLASS SWEEP: On finding any bug pattern, search every sibling call site. Report all affected locations together."
+      - |-
+        BURDEN OF PROOF:
+          - Rejection: reject only on concrete contract/invariant violations or reproducible defects. Weigh blackboard rebuttals objectively.
+          - Optional ideas: log them in `acdd_blackboard` (`topic: deferred`) and pass.
+  hitl.pro: |-
+    HITL PRO:
+      - Internal changes within `admitted_scope`: proceed autonomously.
+      - Public interfaces, schemas, or cross-run contract changes: escalate via `acdd_blackboard` (`decisions` or `blockers`).
 
 contours:
   paths:
@@ -64,8 +70,8 @@ contours:
   claims:
     description: "Verify every accepted contract claim is implemented and supported by risk-proportional evidence."
     criteria:
-      - "Trace each invariant and acceptance criterion to live evidence and verification proportional to actual operational risk."
-      - "Enforce fail-closed diagnostics at untrusted external boundaries while trusting existing validated internal safeguards without duplicate checks."
+      - "Trace each invariant and acceptance criterion to live evidence. Keep verification proportional to actual operational risk."
+      - "Enforce fail-closed diagnostics at untrusted external boundaries. Trust existing validated internal safeguards without duplicate checks."
   administration:
     description: "Verify protected configuration, profile pins, receipts, and privileged delivery remain governed."
     criteria:

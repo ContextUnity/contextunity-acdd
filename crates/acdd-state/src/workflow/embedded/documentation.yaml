@@ -61,11 +61,11 @@ agents:
   architect:
     mode: subagent
     reuse: on_reject
-    guidance: "Spawn an architect subagent to map canonical doc/invariant owners and acdd-rule coverage; reuse on rejection."
+    guidance: "Spawn an architect subagent to map canonical doc/invariant owners and acdd-rule coverage. On rejection, reuse the same worker."
   builder:
     mode: subagent
     reuse: on_reject
-    guidance: "Spawn a documentation builder in the assigned worktree; reuse on review rejection."
+    guidance: "Spawn a documentation builder in the assigned worktree. On review rejection, reuse the same worker."
   independent_reviewer:
     mode: subagent
     reuse: never
@@ -75,17 +75,24 @@ guidance:
   docs.principles:
     description: "LIVING DOCUMENTATION & EXECUTABLE INVARIANT PRINCIPLES"
     criteria:
-      - "Follow `paths.instructions` SSOT: place canonical `INV-*` rules in `paths.adrs` or `paths.docs` architecture pages with unique IDs and concise routers in `paths.instructions`."
-      - "Pair enforceable architectural invariants with `acdd-rule` YAML blocks referencing valid `acdd.yaml` zones and live symbols via `code_map_*`."
-      - "Keep prose accurate against live code/tests; never duplicate `INV-*` definitions across non-contract docs or mutate `docs/**/archive/`."
+      - "Follow `paths.instructions` SSOT. Place canonical `INV-*` rules with unique IDs in `paths.adrs` or `paths.docs` architecture pages. Place concise routers in `paths.instructions`."
+      - "Pair enforceable architectural invariants with `acdd-rule` YAML blocks. Reference valid `acdd.yaml` zones and live symbols via `code_map_*`."
+      - "Keep prose accurate against live code/tests. Never duplicate `INV-*` definitions across non-contract docs. Never mutate `docs/**/archive/`."
   docs.tools:
     description: "DOCUMENTATION & LINT NAVIGATION PROTOCOL"
     criteria:
-      - "ACDD-FIRST: use MCP or `acdd` CLI for docs/code discovery (omit `-C` in target CWD or set `ACDD_WORKSPACE_ROOT`; reserve `rg -n` for unadmitted paths, leftover sweeps, or fallback). Docs: `acdd_search(scope=\"docs\")`/`get_doc` (`acdd search <q> --scope docs` / `acdd docs get <path> [--detail compact|--section <h>]`); Code: `code_map_overview|inspect|explain`, `acdd_search`, `acdd_read` (`acdd read --selector <Sym> [<path>]`); Lint/help: `code_map_lint` (`acdd lint --categories arch,docs`), `acdd_guide`; Proofs >8 KiB: `--evidence @.acdd/tmp/<name>.json`."
+      - |-
+        ACDD-FIRST: use MCP or `acdd` CLI for docs/code discovery.
+          - Workspace: omit `-C` in target CWD or set `ACDD_WORKSPACE_ROOT`.
+          - `rg -n`: reserve it for unadmitted paths, leftover sweeps, or fallback.
+          - Docs: `acdd_search(scope="docs")`/`get_doc` (`acdd search <q> --scope docs` / `acdd docs get <path> [--detail compact|--section <h>]`).
+          - Code: `code_map_overview|inspect|explain`, `acdd_search`, `acdd_read` (`acdd read --selector <Sym> [<path>]`).
+          - Lint/help: `code_map_lint` (`acdd lint --categories arch,docs`), `acdd_guide`.
+          - Proofs >8 KiB: `--evidence @.acdd/tmp/<name>.json`.
   docs.synthesis:
     description: "DOCUMENTATION BLUEPRINT SYNTHESIS"
     criteria:
-      - "Audit `paths.docs`, `paths.adrs`, and `paths.instructions`, assign disjoint doc/invariant ownership per task, post the decision to `acdd_blackboard`, and cite `blackboard_decision_id`."
+      - "Audit `paths.docs`, `paths.adrs`, and `paths.instructions`. Assign disjoint doc/invariant ownership per task. Post the decision to `acdd_blackboard`. Cite `blackboard_decision_id`."
   docs.blueprint_review:
     description: "INDEPENDENT BLUEPRINT REVIEW"
     criteria:
@@ -93,24 +100,27 @@ guidance:
   docs.build:
     description: "DOCUMENTATION AUTHORING & LINT VERIFICATION"
     criteria:
-      - "Author or refactor docs and `acdd-rule` blocks strictly within `admitted_scope`, and pass `docs.links` + `lint.lint` (`[arch, docs]`) before submit."
+      - "Author or refactor docs and `acdd-rule` blocks strictly within `admitted_scope`. Before submit, pass `docs.links` + `lint.lint` (`[arch, docs]`)."
   docs.review:
     description: "INDEPENDENT DOCUMENTATION REVIEW"
     criteria:
       - "Verify every `AC` 1:1, valid `acdd-rule` blocks, non-contract `INV-*` uniqueness, verified symbol/file links, and clean `code_map_lint` across all contours."
-      - "Reject localized defects to `build` (`kind: defect`); reject structural SSOT/ownership conflicts to `rearchitect` (`kind: architectural_drift`)."
+      - |-
+        Rejection routing:
+          - Localized defects: reject to `build` (`kind: defect`).
+          - Structural SSOT/ownership conflicts: reject to `rearchitect` (`kind: architectural_drift`).
   docs.rearchitect:
     description: "DOCUMENTATION DRIFT RECOVERY"
     criteria:
-      - "Resolve conflicting doc/invariant ownership via `acdd_blackboard` (`topic: decisions`) before routing back to `build`."
+      - "Before routing back to `build`, resolve conflicting doc/invariant ownership via `acdd_blackboard` (`topic: decisions`)."
   docs.polish:
     description: "INTEGRATION POLISH & CROSS-REFERENCE RECONCILIATION"
     criteria:
-      - "Resolve `verify_docs` and `integration_review` findings within admitted polish paths while preserving accepted contracts."
+      - "Resolve `verify_docs` and `integration_review` findings within admitted polish paths. Preserve accepted contracts."
   docs.integration_review:
     description: "INTEGRATION DOCUMENTATION REVIEW"
     criteria:
-      - "Audit the integrated diff against `target_base` across all contours and confirm `docs.links` and workspace-wide `lint.lint` (`[arch, docs]`) pass."
+      - "Audit the integrated diff against `target_base` across all contours. Confirm `docs.links` and workspace-wide `lint.lint` (`[arch, docs]`) pass."
   docs.handoff:
     description: "TERMINAL DELIVERY RECEIPT"
     criteria:

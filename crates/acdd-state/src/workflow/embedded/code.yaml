@@ -225,11 +225,25 @@ agents:
   architect:
     mode: subagent
     reuse: on_reject
-    guidance: "Spawn an architect subagent in the run worktree with thin (run, cursor, worker, worktree) prompt; reuse the same worker on blueprint rejection. Amend the spec only in the run worktree and run `acdd sync` (commits it to the run branch; new task worktrees copy it), leave live task worktrees untouched and rebase each task branch onto the run branch before resuming its builder (claim rejects a spec digest mismatch). Re-plan a new AC, CLI/MCP surface, or tool-count change as its own task with its own budget, never as a scope extension of an in-progress task."
+    guidance: |-
+      Spawn an architect subagent in the run worktree with thin (run, cursor, worker, worktree) prompt.
+        - Blueprint rejection: reuse the same worker.
+        - Spec amendment: amend the spec only in the run worktree and run `acdd sync`. `acdd sync` commits the spec to the run branch. New task worktrees copy it.
+        - Live task worktrees: leave them untouched during the amendment. Rebase each task branch onto the run branch before resuming its builder. Claim rejects a spec digest mismatch.
+        - New AC, CLI/MCP surface, or tool-count change: re-plan it as its own task with its own budget. Never add it as a scope extension of an in-progress task.
   builder:
     mode: subagent
     reuse: on_reject
-    guidance: "Spawn a builder subagent in the assigned worktree with thin prompt; reuse the same worker on review rejection. When a task spans multiple crates/packages or >15-20 files and declares `subtasks`, never run one builder across the entire scope at once: dispatch one worker per `subtask_ref` inside the task worktree (in parallel only when their write paths are strictly disjoint; sequentially for shared files or the final threshold/config step), having each worker record `acdd subtask <task_ref> <subtask_ref> --status in_progress` then `--status completed --evidence \"...\"` after local check/tests, and run final `acdd verify` + `acdd submit` once all subtasks are terminal. Approve budget overruns only as numeric `{\"approved_max_net_loc\": N, \"reason\": \"...\"}` decisions (the engine applies only the latest non-self numeric approval covering the measured net LOC; free text never lifts the budget), raise a task's ceiling at most once, and above 2x the blueprint `max_net_loc` stop: critically assess the growth (duplicates, speculative layers, scope drift, split or descope options), present the conclusion and recommendation to the operator, and wait for their decision. The engine counts rejected build/review cycles per task across reopen (`review_cycles`) and escalates at `limits.max_review_cycles`; hand an escalated task to the operator instead of reopening it."
+    guidance: |-
+      Spawn a builder subagent in the assigned worktree with thin prompt.
+        - Review rejection: reuse the same worker.
+        - Task that spans multiple crates/packages or >15-20 files and declares `subtasks`: never run one builder across the entire scope at once. Dispatch one worker per `subtask_ref` inside the task worktree.
+        - Subtask order: run workers in parallel only when their write paths are strictly disjoint. Run them sequentially for shared files or the final threshold/config step.
+        - Subtask status: have each worker record `acdd subtask <task_ref> <subtask_ref> --status in_progress`. After local check/tests, have the worker record `--status completed --evidence "..."`.
+        - All subtasks terminal: run final `acdd verify` + `acdd submit`.
+        - Budget overrun: approve only as numeric `{"approved_max_net_loc": N, "reason": "..."}` decisions. The engine applies only the latest non-self numeric approval covering the measured net LOC. Free text never lifts the budget. Raise a task's ceiling at most once.
+        - Above 2x the blueprint `max_net_loc`: stop. Critically assess the growth (duplicates, speculative layers, scope drift, split or descope options). Present the conclusion and recommendation to the operator. Wait for their decision.
+        - Review cycles: the engine counts rejected build/review cycles per task across reopen (`review_cycles`) and escalates at `limits.max_review_cycles`. Hand an escalated task to the operator. Do not reopen it.
   independent_reviewer:
     mode: subagent
     reuse: never
@@ -239,68 +253,104 @@ guidance:
   code.principles:
     description: "ENGINEERING & SIMPLICITY PRINCIPLES"
     criteria:
-      - "Reuse canonical owners (`INV-SINGLE-OWNER`), keep one SSOT with native closed enums/types instead of magic strings or shadow layers, and avoid unrequested fallback architecture."
-      - "Extend upstream producers instead of re-implementing downstream: when a consumer (query, lint, report, validator, or gate) lacks a structural fact, extend the canonical upstream extractor/resolver (`incoming_seams`) that owns that domain — never build parallel parsers, resolvers, or string heuristics in downstream consumers."
-      - "Zero production N+1 I/O, DB, parse, or subprocess loops: batch/preload once at the boundary, skip branches discarded by caller filters, and trust validated internal types without re-checking."
-      - "Extract shared helpers for `>= 5`-line repeated pipelines, keep cohesive single-caller code together, and decompose large routines only into distinct domain phases or reusable (`>= 2` callers) helpers — never slice a cohesive algorithm into single-use pass-through micro-functions or pack statements onto single lines."
-      - "Eliminate clones, `dead_tails`, `phantom_tested`, `dangling_calls`, and dead/test-only public API surface; escalate new subsystems or `max_net_loc` overages via `acdd_blackboard` (`decisions`/`blockers`) or `submit --action escalate` — never convert one-time incidents into permanent layers."
-      - "Follow `test-suite-rules`: keep logic/state tests in-memory with hoisted setup and table matrices; fold review fixes as matrix rows (no per-finding bloat/sleeps); reserve tempdirs/VCS/processes for isolation contracts."
+      - "Reuse canonical owners (`INV-SINGLE-OWNER`). Keep one SSOT with native closed enums/types. Do not use magic strings or shadow layers. Do not add unrequested fallback architecture."
+      - "Extend upstream producers. Do not re-implement them downstream. When a consumer (query, lint, report, validator, or gate) lacks a structural fact, extend the canonical upstream extractor/resolver (`incoming_seams`) that owns that domain. Never build parallel parsers, resolvers, or string heuristics in downstream consumers."
+      - "Zero production N+1 I/O, DB, parse, or subprocess loops: batch/preload once at the boundary. Skip branches discarded by caller filters. Trust validated internal types without re-checking."
+      - |-
+        Function boundaries:
+          - `>= 5`-line repeated pipelines: extract shared helpers.
+          - Cohesive single-caller code: keep it together.
+          - Large routines: decompose only into distinct domain phases or reusable (`>= 2` callers) helpers. Never slice a cohesive algorithm into single-use pass-through micro-functions. Never pack statements onto single lines.
+      - "Eliminate clones, `dead_tails`, `phantom_tested`, `dangling_calls`, and dead/test-only public API surface. Escalate new subsystems or `max_net_loc` overages via `acdd_blackboard` (`decisions`/`blockers`) or `submit --action escalate`. Never convert one-time incidents into permanent layers."
+      - "Follow `test-suite-rules`. Keep logic/state tests in-memory with hoisted setup and table matrices. Fold review fixes as matrix rows (no per-finding bloat/sleeps). Reserve tempdirs/VCS/processes for isolation contracts."
   code.tools:
     description: "ACDD NAVIGATION & HYGIENE PROTOCOL"
     criteria:
-      - "ACDD-FIRST: use MCP or flat `acdd` CLI for code/docs discovery (omit `-C` in target CWD or set `ACDD_WORKSPACE_ROOT`; batch read-only queries; never wrap `acdd` in `ctx_shell` or use `cat`/`sed`/`sqlite3` on indexed files; reserve `rg -n` for unadmitted paths, leftover literal sweeps, or fallback)."
-      - "Docs: `acdd_search(scope=\"docs\")`/`get_doc` (`acdd search <q> --scope docs` / `acdd docs get <path> [--detail compact|--section <h>]`). Code: `code_map_overview|inspect|impact|explain`, `acdd_search` + `ast_grep_search` (`acdd query overview|inspect|impact|explain`, `acdd search <pat>`, `acdd ast grep`). Read: `acdd_read` (`acdd read --selector <Sym> [<path>]` / `--mode outline|delta|search --pattern <p> [--detail full]`). Help: `acdd_guide` (`acdd guide [code|lifecycle]`)."
-      - "Hygiene/proofs: `code_map_lint` (`acdd lint --categories all`), `code_map_impact`/`tests`/`prove_removal` before interface changes, and `duplicates`/`dead_tails` (`acdd query run duplicates --level symbol --path <p>`, `dead_tails --path <p>`) before submit. Proofs >8 KiB: `--evidence @.acdd/tmp/<name>.json` (unquoted `task_ref` keys). No inline `python -c`/heredocs."
+      - |-
+        ACDD-FIRST: use MCP or flat `acdd` CLI for code/docs discovery.
+          - Workspace: omit `-C` in target CWD or set `ACDD_WORKSPACE_ROOT`.
+          - Read-only queries: batch them.
+          - Prohibited: never wrap `acdd` in `ctx_shell`. Never use `cat`/`sed`/`sqlite3` on indexed files.
+          - `rg -n`: reserve it for unadmitted paths, leftover literal sweeps, or fallback.
+      - |-
+        Lookup by intent:
+          - Docs: `acdd_search(scope="docs")`/`get_doc` (`acdd search <q> --scope docs` / `acdd docs get <path> [--detail compact|--section <h>]`).
+          - Code: `code_map_overview|inspect|impact|explain`, `acdd_search` + `ast_grep_search` (`acdd query overview|inspect|impact|explain`, `acdd search <pat>`, `acdd ast grep`).
+          - Read: `acdd_read` (`acdd read --selector <Sym> [<path>]` / `--mode outline|delta|search --pattern <p> [--detail full]`).
+          - Help: `acdd_guide` (`acdd guide [code|lifecycle]`).
+      - |-
+        Hygiene/proofs:
+          - Lint: `code_map_lint` (`acdd lint --categories all`).
+          - Before interface changes: `code_map_impact`/`tests`/`prove_removal`.
+          - Before submit: `duplicates`/`dead_tails` (`acdd query run duplicates --level symbol --path <p>`, `dead_tails --path <p>`).
+          - Proofs >8 KiB: `--evidence @.acdd/tmp/<name>.json` (unquoted `task_ref` keys).
+          - Prohibited: inline `python -c`/heredocs.
   milestone.synthesis:
     description: "ARCHITECTURAL BLUEPRINT SYNTHESIS"
     criteria:
-      - "Audit canonical owners (`INV-SINGLE-OWNER`), layers, and ADRs first; map `AC-*` in `ac_mapping` and `cited_invariants` at seam level without pseudocode, flags, SQL, or code recipes."
+      - "Audit canonical owners (`INV-SINGLE-OWNER`), layers, and ADRs first. Map `AC-*` in `ac_mapping` and `cited_invariants` at seam level without pseudocode, flags, SQL, or code recipes."
       - "Decompose vertically by hidden knowledge (narrow interface, `blackboard_decision_id`), disjoint same-wave `scope:`, no `protected_paths`, realistic `max_net_loc`. Split >15-20-file or multi-crate work into parallel tasks or disjoint `subtasks`."
-      - "Satisfy `proofs.blueprint` (`consumers`, `edge_cases`, `reference_patterns` per `contract-planning`, plus `rejected_alternatives` steelmen) with every affected consumer in `scope:`."
+      - "Satisfy `proofs.blueprint` (`consumers`, `edge_cases`, `reference_patterns` per `contract-planning`, plus `rejected_alternatives` steelmen). Put every affected consumer in `scope:`."
       - "Refactor/optimization tasks require a quantified baseline and target (counts, LOC, duplicates, lint totals)."
   milestone.blueprint_review:
     description: "INDEPENDENT BLUEPRINT REVIEW"
     criteria:
-      - "Audit owners (`INV-SINGLE-OWNER`), layers, 1:1 `AC-*`, DAG/seams, disjoint same-wave `scope:`, `protected_paths`, vertical slices, `max_net_loc`, and `blackboard_decision_id` — no pseudocode or code recipes."
-      - "Record `spec_audit` per `contract-planning`: reject missing `scope:`, generic slices, mechanisms/wall-clock ACs, or unquantified/cosmetic/partial plans."
-      - "Record `steelman_audit` on `rejected_alternatives`: reject strawmen, ungrounded `killer_evidence`, missing `revisit_when`, or dismissed simpler owners (sketch 1 blind option before reading on `adr_required`/new subsystems)."
+      - "Audit owners (`INV-SINGLE-OWNER`), layers, 1:1 `AC-*`, DAG/seams, disjoint same-wave `scope:`, `protected_paths`, vertical slices, `max_net_loc`, and `blackboard_decision_id`. Do not allow pseudocode or code recipes."
+      - "Record `spec_audit` per `contract-planning`. Reject missing `scope:`, generic slices, mechanisms/wall-clock ACs, or unquantified/cosmetic/partial plans."
+      - "Record `steelman_audit` on `rejected_alternatives`. Reject strawmen, ungrounded `killer_evidence`, missing `revisit_when`, or dismissed simpler owners. On `adr_required`/new subsystems, sketch 1 blind option before reading."
   task.code:
     description: "TASK BUILD & SEAM PROOF"
     criteria:
-      - "Follow `pre_task_slice` (`canonical_owners`, `mechanism_rules`, `max_net_loc`); fix defects across all sibling call sites at the canonical owner, and extend upstream fact producers (`incoming_seams`) rather than adding downstream workarounds."
-      - "Route every configuration and domain-model consumer through one canonical resolver/owner without parallel parsers or ad-hoc fallback heuristics, and cover precedence/override boundaries in seam tests."
-      - "Author compiling, passing seam tests directly in `build` (`code.seam`, `exit_code == 0`); fold review-fix cases as rows in existing matrices (never append standalone tests, copied fixtures, or sleeps)."
-      - "If `context_reset_required` is set, read the latest `rearchitect` decision from `acdd_blackboard` and rebuild cleanly from scratch."
-      - "For multi-crate or >15-file tasks with `subtasks`, execute bounded per-subtask slices (parallel only on disjoint paths), close each via `acdd subtask`, then run final `acdd verify` and `acdd submit`."
-      - "extend_scope admits only spec `owners` roots that no other open task declares (`OUT_OF_SCOPE_CHANGES` / `TASK_SCOPE_CONFLICT`). Never extend scope to add a production caller for another task's surface; escalate the task boundary instead."
-      - "Fix lint and review findings from first principles: restructure the owning abstraction holistically, never hide a finding with mechanical moves (renames, pass-through wrappers, early wiring, test-only callers)."
-      - "Before editing, read `pre_task_slice` `consumers`, `edge_cases`, and `reference_patterns`: update every listed consumer, handle and test every listed case, and mirror the named sibling feature's conventions. When you find a boundary case or consumer the slice missed, post it on `acdd_blackboard` (`topic: findings`, tagged `blueprint_gap`) before handling it."
-      - "Never post or request `BUDGET_OVERRIDE`. On overrun or when a remediation round adds more than the defect-fix threshold, delete duplicate or speculative code first, then escalate the measured net LOC. Never delete, loosen, or make conditional an existing test assertion unless the contract changed it."
+      - "Follow `pre_task_slice` (`canonical_owners`, `mechanism_rules`, `max_net_loc`). Fix defects across all sibling call sites at the canonical owner. Extend upstream fact producers (`incoming_seams`). Do not add downstream workarounds."
+      - "Route every configuration and domain-model consumer through one canonical resolver/owner. Do not add parallel parsers or ad-hoc fallback heuristics. Cover precedence/override boundaries in seam tests."
+      - "Author compiling, passing seam tests directly in `build` (`code.seam`, `exit_code == 0`). Fold review-fix cases as rows in existing matrices. Never append standalone tests, copied fixtures, or sleeps."
+      - "If `context_reset_required` is set, read the latest `rearchitect` decision from `acdd_blackboard`. Then rebuild cleanly from scratch."
+      - "For multi-crate or >15-file tasks with `subtasks`, execute bounded per-subtask slices (parallel only on disjoint paths). Close each via `acdd subtask`. Then run final `acdd verify` and `acdd submit`."
+      - "extend_scope admits only spec `owners` roots that no other open task declares (`OUT_OF_SCOPE_CHANGES` / `TASK_SCOPE_CONFLICT`). Never extend scope to add a production caller for another task's surface. Escalate the task boundary instead."
+      - "Fix lint and review findings from first principles. Restructure the owning abstraction holistically. Never hide a finding with mechanical moves (renames, pass-through wrappers, early wiring, test-only callers)."
+      - |-
+        Slice coverage:
+          - Before editing: read `pre_task_slice` `consumers`, `edge_cases`, and `reference_patterns`. Update every listed consumer. Handle and test every listed case. Mirror the named sibling feature's conventions.
+          - Boundary case or consumer the slice missed: before handling it, post it on `acdd_blackboard` (`topic: findings`, tagged `blueprint_gap`).
+      - |-
+        Budget and assertions:
+          - `BUDGET_OVERRIDE`: never post or request it.
+          - Overrun or a remediation round that adds more than the defect-fix threshold: delete duplicate or speculative code first. Then escalate the measured net LOC.
+          - Existing test assertions: never delete, loosen, or make one conditional unless the contract changed it.
   task.review:
     description: "INDEPENDENT TASK REVIEW"
     criteria:
-      - "Gate 0 (before edge cases): the change must reuse canonical owners (`INV-SINGLE-OWNER`), including semantic equivalents outside the task scope; reject a parallel parser/resolver/walker/heuristic outright instead of patching it."
-      - "Verify every `AC` 1:1, each slice `consumers` entry updated, each `edge_cases` entry handled and tested, `reference_patterns` followed, net LOC within the numeric budget, and `duplicates`/`dead_tails`/`phantom_tested`/`dangling_calls`; report missed cases or consumers as `blueprint_gap` findings."
-      - "WHOLE-TASK AUDIT: verify the entire stated goal and every AC are satisfied across the full admitted scope (not only the diff lines), re-measuring any quantified baseline/target; reject cosmetic or partial workarounds and report remaining gaps in the same round."
+      - "Gate 0 (before edge cases): the change must reuse canonical owners (`INV-SINGLE-OWNER`), including semantic equivalents outside the task scope. Reject a parallel parser/resolver/walker/heuristic outright. Do not patch it."
+      - |-
+        Report missed cases or consumers as `blueprint_gap` findings. Verify each item:
+          - Every `AC` 1:1.
+          - Slice: each `consumers` entry is updated, each `edge_cases` entry is handled and tested, and `reference_patterns` are followed.
+          - Budget: net LOC is within the numeric budget.
+          - Hygiene: `duplicates`/`dead_tails`/`phantom_tested`/`dangling_calls`.
+      - "WHOLE-TASK AUDIT: Verify the entire stated goal and every AC are satisfied across the full admitted scope (not only the diff lines). Re-measure any quantified baseline/target. Reject cosmetic or partial workarounds. Report remaining gaps in the same round."
       - "Reject weakened assertions, foreign `scope:` writes, test-only branches, N+1 loops, `>= 5`-line clones, single-use micro-helpers, review-fix test bloat/sleeps, and disk/subprocess tests for pure logic."
-      - "Route localized bugs, AC gaps, and test bloat as `kind: defect` (`fail.defect: build`); reserve `kind: architectural_drift` (`rearchitect`) strictly for blueprint/design violations. Back every rejection with rubric proof (file/symbol/AC/invariant reference and concrete remediation) — never reject on taste or preference alone."
+      - |-
+        Rejection routing:
+          - Localized bugs, AC gaps, and test bloat: route as `kind: defect` (`fail.defect: build`).
+          - Blueprint/design violations: route as `kind: architectural_drift` (`rearchitect`). Reserve `kind: architectural_drift` strictly for blueprint/design violations.
+          - Every rejection: back it with rubric proof (file/symbol/AC/invariant reference and concrete remediation). Never reject on taste or preference alone.
   task.rearchitect:
     description: "ARCHITECTURAL RECOVERY AFTER DRIFT"
     criteria:
-      - "Diagnose the structural drift against invariants/canonical owners and post the simplest seam correction to `acdd_blackboard` (`topic: decisions`) before routing to `build`."
-      - "Prefer deleting, consolidating, splitting the task, or descoping an `AC-*` over enlarging the budget; propose a split or descope to the operator whenever the correction would push the task beyond `2×` its blueprint `max_net_loc`."
-      - "Treat reviewer architecture suggestions as optional: keep only real defects. Cut persistence, schema/version bumps, new fields and projections that no production consumer reads."
+      - "Diagnose the structural drift against invariants/canonical owners. Before routing to `build`, post the simplest seam correction to `acdd_blackboard` (`topic: decisions`)."
+      - "By default, delete, consolidate, split the task, or descope an `AC-*` instead of enlarging the budget. Whenever the correction would push the task beyond `2×` its blueprint `max_net_loc`, propose a split or descope to the operator."
+      - "Treat reviewer architecture suggestions as optional. Keep only real defects. Cut persistence, schema/version bumps, new fields and projections that no production consumer reads."
   milestone.polish:
     description: "INTEGRATION POLISH & DOCS RECONCILIATION"
     criteria:
-      - "Resolve integration/review findings strictly inside admitted polish paths without weakening verified contracts."
-      - "Whenever fixing an isolation, cache, or visibility defect, sweep all equivalent aggregation points, fallbacks, cache keys (including active config/schema discriminators), derived views, and secondary projections behind one canonical scoped helper."
-      - "Run a live end-to-end smoke check against real runtime state or a stateful fixture exercising the reported path before submitting `polish`."
-      - "On repeated (`>= 2`) multi-boundary rejections, escalate for an architectural reset or stronger remediation tier instead of patching incrementally."
+      - "Resolve integration/review findings strictly inside admitted polish paths. Do not weaken verified contracts."
+      - "Whenever fixing an isolation, cache, or visibility defect, sweep all equivalent aggregation points, fallbacks, cache keys (including active config/schema discriminators), derived views, and secondary projections. Put them behind one canonical scoped helper."
+      - "Before submitting `polish`, run a live end-to-end smoke check that exercises the reported path. Run it against real runtime state or a stateful fixture."
+      - "On repeated (`>= 2`) multi-boundary rejections, escalate for an architectural reset or stronger remediation tier. Do not patch incrementally."
   milestone.review:
     description: "INTEGRATION REVIEW"
     criteria:
-      - "Audit the integrated diff against `target_base` across all contours, verify trace freshness, runtime test budgets, zero leaked temp resources, and workspace-wide `duplicates`/`dead_tails`."
+      - "Audit the integrated diff against `target_base` across all contours. Verify trace freshness, runtime test budgets, zero leaked temp resources, and workspace-wide `duplicates`/`dead_tails`."
   milestone.handoff:
     description: "TERMINAL DELIVERY RECEIPT"
     criteria:
@@ -310,8 +360,8 @@ contours:
   architecture:
     description: "Verify single-owner reuse, simplicity, layer boundaries, and absence of redundant or incident-driven abstractions."
     criteria:
-      - "Confirm canonical owners and existing upstream producers are reused instead of accumulating defensive wrappers, redundant validations, parallel parsers/resolvers, or downstream string heuristics."
-      - "Verify strict layer boundaries, cohesive functions without artificial single-use micro-helper fragmentation, zero unnecessary code where structural data already exists, and zero incident-driven permanent abstractions."
+      - "Confirm the change reuses canonical owners and existing upstream producers. It must not accumulate defensive wrappers, redundant validations, parallel parsers/resolvers, or downstream string heuristics."
+      - "Verify strict layer boundaries and cohesive functions without artificial single-use micro-helper fragmentation. Verify zero unnecessary code where structural data already exists. Verify zero incident-driven permanent abstractions."
   concurrency:
     description: "Verify concurrent operations preserve revision fencing, claim ownership, and rollback integrity."
     criteria:
