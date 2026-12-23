@@ -1,5 +1,6 @@
 use super::context::FileResolver;
 use crate::models::tags::{EdgeKind, ReferenceKind};
+use crate::models::ReceiverHint;
 
 mod candidates;
 mod context;
@@ -33,6 +34,7 @@ where
                 || k == ReferenceKind::Injects.as_str()
         )
     }) {
+        let (edges, coverage) = (graph.edges.len(), graph.coverage.len());
         dispatch::resolve_reference(
             &ctx,
             graph,
@@ -41,5 +43,20 @@ where
             &mut candidates,
             &mut lookup_key,
         );
+        if matches!(r.receiver_hint, Some(ReceiverHint::CallableArg)) {
+            // The consumer may invoke a callable passed as a value, so it is a possible call.
+            // An argument reaching no callable is plain data and reports nothing.
+            let added = graph.coverage.split_off(coverage);
+            graph.coverage.extend(
+                added
+                    .into_iter()
+                    .filter(|row| row.status.as_str() == "resolved"),
+            );
+            for edge in &mut graph.edges[edges..] {
+                if edge.kind == EdgeKind::Calls {
+                    edge.kind = EdgeKind::PossibleCalls;
+                }
+            }
+        }
     }
 }

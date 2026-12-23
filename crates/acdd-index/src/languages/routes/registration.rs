@@ -86,6 +86,8 @@ struct Route<'a> {
     path: &'a str,
     method: String,
     handler: Option<&'a str>,
+    /// Start column of the handler expression, so its coverage row shares the occurrence.
+    handler_column: usize,
     direct: bool,
     route_name: Option<String>,
     include_module: Option<String>,
@@ -164,6 +166,9 @@ fn add(route: Route<'_>, owner: &str, facts: &mut Facts, offset: usize) {
             });
         } else {
             relations::reference(facts, &id, handler, "handles", line);
+            if let Some(reference) = facts.references.last_mut() {
+                reference.set_column(route.handler_column);
+            }
         }
     }
 }
@@ -256,6 +261,7 @@ pub(crate) fn declaration_with_context(
                         path: &path,
                         method,
                         handler: Some(owner),
+                        handler_column: 0,
                         direct: true,
                         route_name: None,
                         include_module: None,
@@ -363,6 +369,8 @@ pub(crate) fn registration_with_context_filtered(
                                 .map(String::as_str)
                                 .unwrap_or_else(|| text(handler, source))
                         }),
+                        handler_column: handler
+                            .map_or(0, |handler| handler.start_position().column),
                         direct: direct.is_some(),
                         route_name: route_name.clone(),
                         include_module,
@@ -443,6 +451,7 @@ pub(crate) fn object_registration(
                         .map(String::as_str)
                         .unwrap_or_else(|| text(handler, source)),
                 ),
+                handler_column: handler.start_position().column,
                 direct: symbols.contains_key(&handler.id()),
                 route_name: None,
                 include_module: None,

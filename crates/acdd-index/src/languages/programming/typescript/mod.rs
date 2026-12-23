@@ -72,6 +72,24 @@ fn is_iife_callee(mut node: Syntax<'_>) -> bool {
     }
 }
 
+/// Records the names and member paths a `call` or `new` receives as callable arguments.
+fn callable_arguments(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
+    // Tagged templates carry a template string, not an argument list.
+    let Some(arguments) = ctx
+        .node
+        .child_by_field_name("arguments")
+        .filter(|arguments| arguments.kind() == "arguments")
+    else {
+        return;
+    };
+    let mut cursor = arguments.walk();
+    for argument in arguments.named_children(&mut cursor) {
+        if matches!(argument.kind(), "identifier" | "member_expression") {
+            relations::callable_argument(facts, ctx.owner, argument, ctx.source, ctx.offset);
+        }
+    }
+}
+
 pub(crate) fn finalize_configured_projections(
     facts: &mut Facts,
     flows: Option<&mut crate::typed_facts::FlowStore>,
@@ -448,6 +466,9 @@ impl LanguageProfile for TypeScript {
                 ctx.node.start_position().column,
                 None,
             ));
+        }
+        if matches!(ctx.node.kind(), "call_expression" | "new_expression") {
+            callable_arguments(ctx, facts);
         }
         if ctx.node.kind() == "new_expression" {
             if let Some(constructor) = field(ctx.node, ctx.source, "constructor")

@@ -272,6 +272,8 @@ scope:
   - crates/acdd-index/src/linker/resolution/context.rs
   - crates/acdd-index/src/linker/resolution/imports.rs
   - crates/acdd-index/src/db/traversal/cycles.rs
+  - crates/acdd-index/src/pipeline/delta_frontiers/
+  - crates/acdd-index/src/languages/programming/typescript/grammar.rs
   - tests/linker/
   - tests/receivers/
 invariants:

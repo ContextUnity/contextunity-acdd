@@ -2,7 +2,7 @@
 use super::super::batch::{BorrowedSqlValue, MultiValueBatch};
 use super::super::dictionary::PathDictionaryCache;
 use crate::models::compact_graph::{CompactCoverage, CompactGraph};
-use crate::models::FileEntry;
+use crate::models::{tags::CoverageStatus, FileEntry};
 use crate::typed_facts::TypedFacts;
 use anyhow::{Context, Result};
 use rayon::prelude::*;
@@ -18,6 +18,30 @@ fn compare_coverage_rows(left: &CompactCoverage, right: &CompactCoverage) -> std
         .then_with(|| left.expression.as_bytes().cmp(right.expression.as_bytes()))
         .then_with(|| left.status.cmp(&right.status))
         .then_with(|| left.evidence.as_bytes().cmp(right.evidence.as_bytes()))
+}
+
+/// Drops bare rows an occurrence's other rows make phantom: a bare `unresolved` row beside a
+/// `resolved` one, and a bare `resolved` row beside one naming its evidence. A row with evidence
+/// (a rule's diagnostic, a reason subject) always stays, as does a same-line row at another span.
+fn without_phantom_rows<'a>(sorted: &[&'a CompactCoverage]) -> Vec<&'a CompactCoverage> {
+    let mut kept = Vec::with_capacity(sorted.len());
+    for occurrence in sorted.chunk_by(|left, right| {
+        (&left.path, left.line, left.span, &left.expression)
+            == (&right.path, right.line, right.span, &right.expression)
+    }) {
+        let resolved =
+            |row: &&CompactCoverage| row.status.as_str() == CoverageStatus::Resolved.as_str();
+        let any_resolved = occurrence.iter().any(resolved);
+        let labelled = occurrence
+            .iter()
+            .any(|row| resolved(row) && !row.evidence.is_empty());
+        kept.extend(occurrence.iter().copied().filter(|row| {
+            let unresolved = row.status.as_str() == CoverageStatus::Unresolved.as_str();
+            !row.evidence.is_empty()
+                || !((any_resolved && unresolved) || (labelled && resolved(row)))
+        }));
+    }
+    kept
 }
 
 type HtmlCoverageOwners<'a> =
@@ -112,7 +136,7 @@ impl<'a> PreparedCoverage<'a> {
         }
         rows.dedup_by(|later, first| compare_coverage_rows(first, later).is_eq());
         let mut prepared = Self {
-            rows,
+            rows: without_phantom_rows(&rows),
             file_languages: entries
                 .into_iter()
                 .flatten()
@@ -360,4 +384,41 @@ pub(super) fn persist_coverage(
     }
     language_count_batch.flush()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_bare_rows_of_the_same_occurrence_are_phantom() {
+        let row = |span, status: &str, evidence: &str| CompactCoverage {
+            path: "a.py".into(),
+            line: 1,
+            span,
+            expression: "foo".into(),
+            status: status.into(),
+            reason: Default::default(),
+            evidence: evidence.into(),
+        };
+        let rows = [
+            row(0, "resolved", ""),
+            row(0, "resolved", "rule"),
+            row(0, "unresolved", ""),
+            row(0, "unresolved", "rule"),
+            row(9, "unresolved", ""),
+        ];
+        let kept: Vec<_> = without_phantom_rows(&rows.iter().collect::<Vec<_>>())
+            .into_iter()
+            .map(|row| (row.span, row.status.as_str(), row.evidence.as_ref()))
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                (0, "resolved", "rule"),
+                (0, "unresolved", "rule"),
+                (9, "unresolved", ""),
+            ]
+        );
+    }
 }

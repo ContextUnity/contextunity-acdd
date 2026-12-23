@@ -173,6 +173,19 @@ fn expected_public_facts(baseline: &Value) -> Value {
             "kind": "applied", "base": "&", "args": [{"kind": "named", "name": "Self"}]
         }}
     }]);
+    // `invoke(worker)`-style value arguments are recorded as callable references.
+    let references = expected["src/main.ts"]["references"]
+        .as_array_mut()
+        .unwrap();
+    let call = references
+        .iter()
+        .position(|reference| reference["expression"] == "worker.run" && reference["line"] == 15)
+        .unwrap();
+    let mut argument = references[call].clone();
+    argument["expression"] = json!("worker");
+    argument["column"] = json!(37);
+    argument["receiver_hint"] = json!({"kind": "callable_arg"});
+    references.insert(call + 1, argument);
     expected
 }
 

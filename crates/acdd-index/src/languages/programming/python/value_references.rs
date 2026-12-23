@@ -1,5 +1,6 @@
 //! References to symbols handed to a consumer without being called.
 
+use crate::ast::relations;
 use crate::ast::syntax::{text, Syntax};
 use crate::languages::types::SyntaxContext;
 use crate::models::tags::{EdgeKind, ReferenceKind};
@@ -49,7 +50,8 @@ fn loaded_path(ctx: &SyntaxContext<'_, '_>) -> Option<String> {
 
 /// Records imported names passed as call arguments, any name passed to a call or held by a list,
 /// tuple, or dict assigned at module or class scope (ORM defaults, dispatch tables, admin
-/// `actions`), and the files a loader call names.
+/// `actions`), and the files a loader call names. Every name or attribute a call receives is also a
+/// callable argument.
 pub(super) fn extract(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
     if ctx.kind() == "call" {
         if let Some(path) = loaded_path(ctx) {
@@ -75,8 +77,14 @@ pub(super) fn extract(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
             "pair" | "keyword_argument" => entry.child_by_field_name("value"),
             _ => Some(entry),
         };
-        if let Some(value) = value.filter(|value| value.kind() == "identifier") {
+        let Some(value) = value else {
+            continue;
+        };
+        if value.kind() == "identifier" {
             push(ctx, facts, value, imported_only);
+        }
+        if ctx.kind() == "call" && matches!(value.kind(), "identifier" | "attribute") {
+            relations::callable_argument(facts, ctx.owner, value, ctx.source, ctx.offset);
         }
     }
 }
