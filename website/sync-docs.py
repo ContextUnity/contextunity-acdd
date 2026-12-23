@@ -390,6 +390,12 @@ def main() -> None:
         weight=10,
         title="Writing Docs & Linter Rules",
     )
+    emit_from_curated(
+        "lint_score.md.in",
+        "lint/score.md",
+        weight=15,
+        title="Architecture Cleanliness Score",
+    )
     emit_from_repo(
         "docs/reference/lint-rule-recipes.md",
         "lint/rule-recipes.md",

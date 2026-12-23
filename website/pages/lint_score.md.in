@@ -1,0 +1,68 @@
+ACDD computes a deterministic, size-normalized **0–100 Cleanliness Score** (letter grade `A–F`) and its complementary **AI-Slop Index** (`100 − score`) from a full code-graph lint run.
+
+Run it from either surface:
+
+```bash
+# Score the repo, list Top-10 PageRank-weighted hotspots & draft lock-in rules
+acdd score --top 10 --suggest-rules
+
+# Compare the current tree against a baseline Git ref
+acdd score --base main
+
+# Run the built-in debloat workflow end to end
+acdd start --workflow debloat --goal "Burn down lint debt" --worktree
+```
+
+MCP equivalent: `code_map_analyze(mode="score")`.
+
+## Axes, weights, and denominators
+
+The overall score is the weighted sum of **7 axes** (weights sum to **100%**):
+
+| Axis | Weight | Decay `k` | Denominator | Scale | Self-hosted (`schema 22`) |
+|---|---:|---:|---|---:|---:|
+| **Modularity & Cohesion** | 15% | `0.15` | `prod_files` | `100` | **100.00** |
+| **API & Encapsulation Depth** | 15% | `0.10` | `prod_public_symbols` | `100` | **100.00** |
+| **Duplication & Dead Weight** | 20% | `0.10` | `prod_symbols` | `100` | **100.00** |
+| **Agent Integrity & Error Hygiene** | 20% | `0.15` | `prod_loc` | `1,000` | **100.00** |
+| **Test Signal & Isolation** | 10% | `0.10` | `test_callables` | `100` | **100.00** |
+| **Boundary & Doc Alignment** | 10% | `0.15` | `prod_and_doc_files` | `100` | **100.00** |
+| **Performance** | 10% | `0.15` | `prod_loc` | `1,000` | **100.00** |
+
+## Scoring formula
+
+Each axis decays smoothly with finding density so small and large repositories are comparable on the same scale:
+
+```text
+density    = axis_penalty / (denominator / scale)
+axis_score = clamp(100.0 * exp(-decay_k * density), 0.0, 100.0)
+overall    = sum(weight_i * axis_score_i)
+slop_index = 100.0 - overall
+```
+
+### Finding penalties
+
+- **Lint error:** `2.0`
+- **Lint warning:** `1.0`
+- **Clone / duplicate finding:** `base * (duplicated_lines / 5.0)`
+- **Dependency cycle (`cycles.scc`):** `1.5`
+- **Legacy unscoped `allow.yaml` entry** (missing `caller` or `reason`): `0.5` (`lint.allow_override`). Narrow caller-scoped entries with a `reason` cost `0.0`.
+- **Hotspot ranking:** PageRank centrality amplifies `weighted_impact = weighted_penalty * (1 + centrality * CENTRALITY_AMPLIFIER)` so architectural hubs surface first under `--top N`.
+
+## Letter grades
+
+| Grade | Score range |
+|---|---|
+| **A** | `>= 90.0` |
+| **B** | `80.0 – 89.99` |
+| **C** | `70.0 – 79.99` |
+| **D** | `60.0 – 69.99` |
+| **F** | `< 60.0` |
+
+## Coverage status (`full` / `partial` / `unavailable`)
+
+- **`full`**: Every rule assigned to the axis ran with complete evidence.
+- **`partial`**: One or more rules on the axis were skipped (e.g., diff-scoped rules on a workspace-wide run) or reported `partial_rules` (sites with unknown evidence). The score never silently treats unknown sites as clean.
+- **`unavailable`**: No rule backing the axis ran (for example, `Performance` when the `perf.*` pack is disabled).
+
+On `contextunity-acdd` (`schema 22`), `perf.no_io_in_loop` reads `in_loop` directly from `edge_occurrences` and `resolution_coverage`, giving `0` partial sites and `Performance: 100.00 (full)`.

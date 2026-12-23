@@ -339,10 +339,10 @@ acceptance_criteria: [AC-1]
       </article>
 
       <article class="matrix-cell">
-        <div class="cell-tag">Benchmark speed</div>
-        <h3>Fast cold builds &amp; 11–34 ms lookups</h3>
+        <div class="cell-tag">Indexing speed &amp; scale</div>
+        <h3>7.0 s cold build · 159 MB DB · 85.3% coverage</h3>
         <p>
-          Measured on a 4,276-file polyglot corpus (74,510 nodes, 228,894 edges, 3,069 doc sections): cold build finishes in <strong>~11.3 s</strong> median, a single-file incremental delta in <strong>~1 s</strong>, and warm symbol search, inspect, explain, and impact lookups respond in <strong>11–34 ms</strong> p50.
+          Measured on <code>contextunity-acdd</code> (<strong>1,623 files</strong>, <strong>46,586 nodes</strong>, <strong>165,963 edges</strong>, <strong>2,078 doc sections</strong>, 0 parse errors): cold build completes in <strong>7.01 s</strong> (<strong>6.36 s</strong> worktree median, down from 9.58 s), repeat cached build in <strong>~4.97 s</strong>, FTS5 seal in <strong>11.4 ms</strong>, and resolution coverage reaches <strong>85.3%</strong> overall (<strong>88.5%</strong> prod). Default RSS budget cap is <strong>1.50 GiB</strong> (peak ~955 MB).
         </p>
       </article>
 
@@ -361,6 +361,70 @@ acceptance_criteria: [AC-1]
           Markdown headings index into BM25 sections with verified symbol governance edges surfaced on inspection. Configure <code>linked_workspaces</code> in <code>acdd.yaml</code> to resolve imports and docs across sibling repositories.
         </p>
       </article>
+    </div>
+
+    <div class="code-frame code-frame-tabs" data-code-tabs style="margin-top: 1.5rem;">
+      <div class="code-tabs-bar" role="tablist" aria-label="Graph query examples">
+        <button type="button" role="tab" aria-selected="true" class="code-tab-btn active" data-code-tab="idx-search">Search symbol</button>
+        <button type="button" role="tab" aria-selected="false" class="code-tab-btn" data-code-tab="idx-impact">Impact analysis</button>
+        <button type="button" role="tab" aria-selected="false" class="code-tab-btn" data-code-tab="idx-overview">Coverage &amp; stats</button>
+        <button type="button" role="tab" aria-selected="false" class="code-tab-btn" data-code-tab="idx-score">Cleanliness score</button>
+      </div>
+      <div class="code-tab-panel active" data-code-panel="idx-search">
+        <pre><code>$ acdd search "InLoopIndex" --kind struct
+# acdd_search
+
+## Search for `InLoopIndex` — 1 indexed matches
+
+1. **crates.acdd-index.src.db.lint.arch.edges.InLoopIndex** (`struct`, `production`) — `crates/acdd-index/src/db/lint/arch/edges.rs#L202`
+   `pub(super) struct InLoopIndex` | /// Occurrence-backed `in_loop` index built directly from `edge_occurrences.in_loop` and `resolution_coverage.in_loop`.
+```rust
+/// Occurrence-backed `in_loop` index built directly from `edge_occurrences.in_loop` and `resolution_coverage.in_loop`.
+pub(super) struct InLoopIndex {
+    edge_state: HashMap&lt;(i64, i64), LoopEdgeState&gt;,
+}
+```</code></pre>
+      </div>
+      <div class="code-tab-panel" data-code-panel="idx-impact">
+        <pre><code>$ acdd query impact InLoopIndex --path crates/acdd-index/src/db/lint/arch/edges.rs
+# code_map_impact
+
+## Selected target
+- **InLoopIndex** — `crates/acdd-index/src/db/lint/arch/edges.rs:206`
+  - **kind**: `"impl"` | **language**: `"rust"`
+
+## Reached nodes (total: 2, has_more: false)
+- **InLoopIndex** (impl, d=0, seed) — `crates/acdd-index/src/db/lint/arch/edges.rs:206`
+- **edges.rs** (module, d=1) — `crates/acdd-index/src/db/lint/arch/edges.rs:1`
+
+## Affected documents (total: 1, has_more: false)
+- `docs/architecture/performance.md:193` — "8. Shared Rule-IR Dispatch and Zero-Allocation Proof Lookups"</code></pre>
+      </div>
+      <div class="code-tab-panel" data-code-panel="idx-overview">
+        <pre><code>$ acdd query overview
+# code_map_overview
+- files: 1623 | nodes: 46586 | edges: 134032 | doc sections: 2078 | parse errors: 0
+
+## Resolution health (primary)
+Resolution Health: 85.3% (110210 / 129163 non-external references)
+- Prod:  88.5% (79757 / 90167) — unresolved: 10410; ambiguous: 0
+- Tests: 78.1% (30453 / 38996) — unresolved: 8539; ambiguous: 4
+- External: 176483 (excluded from health)</code></pre>
+      </div>
+      <div class="code-tab-panel" data-code-panel="idx-score">
+        <pre><code>$ acdd score --top 5
+# code_map_analyze (score)
+- **Cleanliness Score**: `100.00` / 100 (Grade `A`)
+- **AI-Slop Index**: `0.00`
+- **Coverage**: `partial` (diff-scoped rules skipped on full workspace run)
+
+| Axis | Score | Findings | Coverage |
+|---|---:|---:|---|
+| Modularity &amp; Cohesion | 100.00 | 0 | `full` |
+| Duplication &amp; Dead Weight | 100.00 | 0 | `full` |
+| Boundary &amp; Doc Alignment | 100.00 | 0 | `full` |
+| Performance | 100.00 | 0 | `full` |</code></pre>
+      </div>
     </div>
 
     <div class="lang-bar" id="languages">
@@ -553,92 +617,39 @@ settings:
       <div class="section-kicker">Architecture Cleanliness Score</div>
       <h2>One deterministic 0–100 score — not guesswork</h2>
       <p>
-        <code>acdd score</code> (and MCP <code>code_map_analyze(mode="score")</code>) turns your full code-graph lint run into a size-normalized <strong>0–100 Cleanliness Score</strong> (grade <code>A–F</code>) and its complementary <strong>AI-Slop Index</strong> (<code>100 − score</code>). Every axis decays smoothly as <code>100 × exp(−k × density)</code> against a real codebase denominator, so a 300k-LOC repo and a 5k-LOC repo are scored on the same scale — with PageRank-weighted Top-N hotspots and ready-to-lock <code>--suggest-rules</code> drafts.
+        Size-normalized across 7 weighted axes with PageRank-weighted hotspots.
+        <a href="{{ get_url(path='@/docs/lint/score.md') }}">See axis weights, formulas, and scoring details →</a>
       </p>
     </div>
 
-    <div class="metric-strip" aria-label="Self-hosted v0.9.3 debloat run result">
+    <div class="metric-strip" aria-label="Self-hosted schema 22 cleanliness score">
       <div class="metric-cell">
-        <span class="metric-val">94.63</span>
-        <span class="metric-label">Cleanliness Score (Grade A, +3.48)</span>
+        <span class="metric-val">100.00</span>
+        <span class="metric-label">Cleanliness Score (Grade A)</span>
       </div>
       <div class="metric-cell">
-        <span class="metric-val">5.37</span>
-        <span class="metric-label">AI-Slop Index (8.85 → 5.37)</span>
+        <span class="metric-val">0.00</span>
+        <span class="metric-label">AI-Slop Index</span>
       </div>
       <div class="metric-cell">
-        <span class="metric-val">0</span>
-        <span class="metric-label">Allowlist overrides (allow.yaml)</span>
+        <span class="metric-val">0 / 0</span>
+        <span class="metric-label">Lint errors / warnings (110 rules)</span>
       </div>
       <div class="metric-cell">
-        <span class="metric-val">5 / 6</span>
-        <span class="metric-label">Axes at 99.9–100.0</span>
+        <span class="metric-val">7 / 7</span>
+        <span class="metric-label">Axes at 100.0</span>
       </div>
     </div>
 
-    <div class="split-2col">
-      <div class="table-frame">
-        <table class="data-table table-numeric">
-          <thead>
-            <tr>
-              <th>Axis</th>
-              <th>Weight</th>
-              <th>Normalized by</th>
-              <th>v0.9.3</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td><strong>Modularity &amp; Cohesion</strong></td>
-              <td data-label="Weight">20%</td>
-              <td data-label="Normalized by"><code>prod_files</code></td>
-              <td data-label="v0.9.3" class="delta-good"><strong>100.0</strong></td>
-            </tr>
-            <tr>
-              <td><strong>API &amp; Encapsulation Depth</strong></td>
-              <td data-label="Weight">15%</td>
-              <td data-label="Normalized by"><code>prod_public_symbols</code></td>
-              <td data-label="v0.9.3" class="delta-good"><strong>100.0</strong></td>
-            </tr>
-            <tr>
-              <td><strong>Duplication &amp; Dead Weight</strong></td>
-              <td data-label="Weight">20%</td>
-              <td data-label="Normalized by"><code>prod_symbols</code></td>
-              <td data-label="v0.9.3" class="delta-good"><strong>99.93</strong></td>
-            </tr>
-            <tr>
-              <td><strong>Agent Integrity &amp; Error Hygiene</strong></td>
-              <td data-label="Weight">20%</td>
-              <td data-label="Normalized by"><code>prod_loc</code></td>
-              <td data-label="v0.9.3" class="delta-good"><strong>100.0</strong></td>
-            </tr>
-            <tr>
-              <td><strong>Test Signal &amp; Isolation</strong></td>
-              <td data-label="Weight">10%</td>
-              <td data-label="Normalized by"><code>test_callables</code></td>
-              <td data-label="v0.9.3" class="delta-good"><strong>100.0</strong></td>
-            </tr>
-            <tr>
-              <td><strong>Boundary &amp; Doc Alignment</strong></td>
-              <td data-label="Weight">15%</td>
-              <td data-label="Normalized by"><code>prod_and_doc_files</code></td>
-              <td data-label="v0.9.3">64.30</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-
-      <div class="code-frame">
-        <pre><code># Score the repo, show Top-10 hotspots &amp; draft lock-in rules
+    <div class="code-frame" style="margin-top: 1.5rem;">
+      <pre><code># Score the repo, show Top-10 hotspots &amp; draft lock-in rules
 acdd score --top 10 --suggest-rules
 
 # Compare current tree against a baseline ref
 acdd score --base main
 
 # Run the built-in debloat workflow end to end
-# audit → plan → remediate → lock_rules → review → verify_score → handoff
 acdd start --workflow debloat --goal "Burn down lint debt" --worktree</code></pre>
-      </div>
     </div>
   </div>
 </section>
@@ -882,14 +893,13 @@ Verify protected configuration, receipts, and privileged delivery remain governe
     <div class="split-2col">
       <div class="panel panel-flex">
         <div class="release-col-head">
-          <h3>Next patch · v0.9.4</h3>
+          <h3>Available now in Nightly</h3>
           <span class="badge-nightly">nightly · dev</span>
         </div>
-        <p class="release-col-sub">Language resolution fidelity and worktree overlays, staged on <code>dev</code> and installable via <code>install.sh --nightly</code> as they land:</p>
+        <p class="release-col-sub">Rolling builds from <code>dev</code> track the <code>v{{ config.extra.next_minor }}</code> wave as milestones land; <code>v{{ config.extra.version }}</code> is now live on <code>main</code>:</p>
         <ul class="release-list">
-          <li><strong>Generated language vocabularies (<code>LS-012</code>)</strong> — compile-time builtin/stdlib vocabularies generated from official declarations, deeper Python value-flow, and workspace import-root discovery.</li>
-          <li><strong>Cross-repo indexer accuracy (<code>LS-013</code>)</strong> — <code>VisibilityModel</code> for <code>over_wide_visibility</code>, capability/entropy guards for lint rules, lockfile distribution mapping, and type-narrowing fidelity from a 5-repo audit.</li>
-          <li><strong>Worktree delta overlays &amp; build diet (<code>PF-007</code>)</strong> — canonical delta overlays anchored to <code>base_tree_oid</code>, trimmed multiline decorators, faster <code>value_flow</code>/<code>persist_graph</code>, and a dedicated <code>performance</code> score axis.</li>
+          <li><strong>Just shipped in <code>v{{ config.extra.version }}</code></strong> — generated language vocabularies (<code>LS-012</code>), polyglot value-flow &amp; web linking (<code>LS-013</code>/<code>LS-014</code>/<code>LS-015</code>), worktree delta overlays (<code>PF-007</code>), cold-build throughput &amp; <code>schema 22</code> (<code>PF-009</code>), and a <strong>100.00 / Grade A</strong> Cleanliness Score across all 7 axes.</li>
+          <li><strong>Next on <code>dev</code></strong> — <code>acdd mcp</code> / read-only <code>acdd serve</code> Live Gate Board (<code>AC-007</code>), offline Architecture Map &amp; diff viewer (<code>UX-007</code>), and declarative <code>hooks.yaml</code> policy with role-scoped <code>git.*</code> guards (<code>UX-008</code>).</li>
         </ul>
       </div>
 
