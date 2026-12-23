@@ -457,7 +457,7 @@ fn design_depth_lints_matrix() {
         .unwrap();
     let conf_id: i64 = rw_conn
         .query_row(
-            "SELECT evidence_id FROM coverage_evidence LIMIT 1",
+            "SELECT evidence_id FROM coverage_evidence WHERE evidence = 'exact'",
             [],
             |r| r.get(0),
         )

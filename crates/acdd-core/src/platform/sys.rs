@@ -224,9 +224,9 @@ pub fn exceeds_memory_budget(budget_bytes: u64) -> bool {
     resident.is_none_or(|resident| resident > budget_bytes)
 }
 
-/// Calls [`trim_allocator`] only when [`exceeds_memory_budget`] holds.
+/// Calls [`trim_allocator`] unless `budget_bytes` disables memory limits (`-1`).
 pub fn trim_allocator_over_budget(budget_bytes: u64) {
-    if exceeds_memory_budget(budget_bytes) {
+    if budget_bytes != UNLIMITED_MEMORY_BUDGET_BYTES {
         trim_allocator();
     }
 }

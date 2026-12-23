@@ -94,7 +94,7 @@ pub(crate) fn prepare_pipeline_schema(
 
 pub(crate) fn sqlite_cache_size_kib(memory_budget: u64) -> usize {
     let raw = memory_budget / 8 / 1024;
-    raw.clamp(4_096, 262_144) as usize
+    raw.clamp(4_096, 32_768) as usize
 }
 
 fn load_composed_sources(
@@ -762,7 +762,7 @@ fn cached(conn: &Connection, sql: &str, params: impl rusqlite::Params) -> rusqli
 mod tests {
     #[test]
     fn sqlite_cache_size_is_clamped_in_kibibytes() {
-        for (budget, expected) in [(0, 4_096), (64 * 1024 * 1024, 8_192), (u64::MAX, 262_144)] {
+        for (budget, expected) in [(0, 4_096), (64 * 1024 * 1024, 8_192), (u64::MAX, 32_768)] {
             assert_eq!(super::sqlite_cache_size_kib(budget), expected);
         }
     }
