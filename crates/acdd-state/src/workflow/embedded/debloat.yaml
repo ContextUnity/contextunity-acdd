@@ -11,15 +11,15 @@ agents:
   auditor:
     mode: subagent
     reuse: on_reject
-    guidance: "Spawn an auditor to capture baseline cleanliness scores and rank remediation hotspots; reuse on rejection."
+    guidance: "Spawn an auditor to capture baseline cleanliness scores and rank remediation hotspots. On rejection, reuse the same worker."
   architect:
     mode: subagent
     reuse: on_reject
-    guidance: "Spawn an architect to sequence bounded remediation waves and target lint rules; reuse on rejection."
+    guidance: "Spawn an architect to sequence bounded remediation waves and target lint rules. On rejection, reuse the same worker."
   builder:
     mode: subagent
     reuse: on_reject
-    guidance: "Spawn a builder to execute bounded remediation and lock in regression rules; reuse on rejection."
+    guidance: "Spawn a builder to execute bounded remediation and lock in regression rules. On rejection, reuse the same worker."
   independent_reviewer:
     mode: subagent
     reuse: never
@@ -29,31 +29,44 @@ guidance:
   debloat.tools:
     description: "DEBLOAT & SCORECARD NAVIGATION PROTOCOL"
     criteria:
-      - "ACDD-FIRST: inspect architecture and metrics with `code_map_analyze(mode=\"score\")` (`acdd score --suggest-rules`), `code_map_lint`, `code_map_overview|inspect|impact`, `acdd_read`, and `get_doc`."
+      - "ACDD-FIRST: Inspect architecture and metrics with `code_map_analyze(mode=\"score\")` (`acdd score --suggest-rules`), `code_map_lint`, `code_map_overview|inspect|impact`, `acdd_read`, and `get_doc`."
   debloat.audit:
     description: "BASELINE SCORECARD & HOTSPOT AUDIT"
     criteria:
-      - "Run `acdd score --format json --top 10 --suggest-rules` (or `code_map_analyze(mode=\"score\")`) against the baseline ref and post the baseline scorecard and highest-ROI hotspots to `acdd_blackboard`."
+      - "Run `acdd score --format json --top 10 --suggest-rules` (or `code_map_analyze(mode=\"score\")`) against the baseline ref. Post the baseline scorecard and highest-ROI hotspots to `acdd_blackboard`."
   debloat.plan:
     description: "BOUNDED REMEDIATION & RULE LOCK-IN PLAN"
     criteria:
-      - "Group findings into bounded remediation steps paired with concrete `.acdd/lint/` rule or threshold proposals from `--suggest-rules` that prevent regression."
+      - "Group findings into bounded remediation steps. Pair the steps with concrete `.acdd/lint/` rule or threshold proposals from `--suggest-rules` that prevent regression."
   debloat.remediate:
     description: "BOUNDED DEBLOAT REMEDIATION"
     criteria:
-      - "Simplify, deduplicate, and remove dead weight along canonical domain seams without changing behavior or weakening tests."
+      - "Simplify, deduplicate, and remove dead weight along canonical domain seams. Do not change behavior or weaken tests."
   debloat.lock_rules:
     description: "REGRESSION-PREVENTING RULE LOCK-IN"
     criteria:
-      - "Install or tighten `.acdd/lint/` rules only (route any code/test defects back to `remediate`) and pass `lint.lint` across all categories (`[arch, syntax, docs, duplicates, dead_tails, cycles]`) before review."
+      - |-
+        Rule lock-in:
+          - Edits: install or tighten `.acdd/lint/` rules only.
+          - Code/test defects: route them back to `remediate`.
+          - Before review: pass `lint.lint` across all categories (`[arch, syntax, docs, duplicates, dead_tails, cycles]`).
   debloat.review:
     description: "INDEPENDENT DEBLOAT CODE & RULE-LOCK REVIEW"
     criteria:
-      - "Verify remediations stay idiomatic, single-owner, and free of reward-hacking or weakened tests, and verify `.acdd/lint/` locks remediated rules using calibrated defaults with zero new allowlist suppressions. Route any defect back to `remediate`."
+      - |-
+        Review checks and routing:
+          - Remediations: confirm they stay idiomatic, single-owner, and free of reward-hacking or weakened tests.
+          - Rules: confirm `.acdd/lint/` locks remediated rules using calibrated defaults with zero new allowlist suppressions.
+          - Any defect: route it back to `remediate`.
   debloat.handoff:
     description: "TERMINAL DEBLOAT DELIVERY RECEIPT"
     criteria:
-      - "Confirm `review` and `verify_score` passed (`code.score` non-regression against run `target_base_commit`, full `lint.lint` zero errors across `[arch, syntax, docs, duplicates, dead_tails, cycles]`, plus `verify_all`), locked rules are committed, and `receipt.need_proofs.verify_score.check_results` records the before/after scorecard."
+      - |-
+        Confirm each item:
+          - `review` passed.
+          - `verify_score` passed: `code.score` non-regression against run `target_base_commit`, full `lint.lint` zero errors across `[arch, syntax, docs, duplicates, dead_tails, cycles]`, plus `verify_all`.
+          - Locked rules are committed.
+          - `receipt.need_proofs.verify_score.check_results` records the before/after scorecard.
 
 commands:
   verify_all:
