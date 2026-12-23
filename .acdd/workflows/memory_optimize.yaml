@@ -23,20 +23,20 @@ guidance:
   memory.consolidate:
     description: "CONSOLIDATE RETROSPECTIVES INTO DOMAIN MEMORY & INSTRUCTIONS"
     criteria:
-      - "Inspect every unprocessed retrospective under `<primary_root>/docs/memories/.retro/*/` (excluding `.processed/`; surfaced via `specs.retrospectives` even in isolated worktrees). Group recurring problems by domain, stage, frequency, and tool-usage gaps."
-      - "Update or create domain-grouped `memory` Spec files directly under `docs/memories/<domain>.md` (keep `instructions-and-skills.md` scoped to `AGENTS.md`, `**/AGENTS.md`, and `skills/**` so prior instruction lessons are never dropped during edits). Add optional `symbols:` only when a rule targets specific code declarations."
-      - "Move retired or superseded memory files to `docs/memories/archive/`. Propose targeted, concise refinements to `AGENTS.md`, subtree `AGENTS.md`, or skills only when evidence shows repeated friction across runs, preserving strict separation between project rules and reusable skills."
-      - "Run `acdd validate` (and `docs.specs`) so every active memory file validates cleanly before submitting."
+      - "Inspect every unprocessed retrospective under `<primary_root>/docs/memories/.retro/*/` (excluding `.processed/`). `specs.retrospectives` surfaces them even in isolated worktrees. Group recurring problems by domain, stage, frequency, and tool-usage gaps."
+      - "Update or create domain-grouped `memory` Spec files directly under `docs/memories/<domain>.md`. Keep `instructions-and-skills.md` scoped to `AGENTS.md`, `**/AGENTS.md`, and `skills/**`, so that edits never drop prior instruction lessons. Add optional `symbols:` only when a rule targets specific code declarations."
+      - "Move retired or superseded memory files to `docs/memories/archive/`. Propose targeted, concise refinements to `AGENTS.md`, subtree `AGENTS.md`, or skills only when evidence shows repeated friction across runs. Preserve strict separation between project rules and reusable skills."
+      - "Before submitting, run `acdd validate` (and `docs.specs`). Every active memory file must validate cleanly."
   memory.review:
     description: "INDEPENDENT REVIEW OF MEMORY CONSOLIDATION & INSTRUCTION UPDATES"
     criteria:
-      - "Verify every consolidated rule cites concrete retrospective evidence, stays concise, and preserves prior lessons without silent deletion or weakening."
-      - "Verify strict domain separation: no repository-specific internals leaked into reusable shared skills."
-      - "Verify `docs.specs` passes and no raw `.retro/` files are staged in Git."
+      - "Verify that every consolidated rule cites concrete retrospective evidence and stays concise. Verify that it preserves prior lessons without silent deletion or weakening."
+      - "Verify strict domain separation. Reusable shared skills must contain no repository-specific internals."
+      - "Verify that `docs.specs` passes. Verify that no raw `.retro/` files are staged in Git."
   memory.finalize:
     description: "FINALIZE CONSOLIDATION & MARK RETROSPECTIVES PROCESSED"
     criteria:
-      - "After independent review passes, move each consolidated retrospective from `<primary_root>/docs/memories/.retro/<workflow>/<file>.md` to `<primary_root>/docs/memories/.retro/<workflow>/.processed/<file>.md` (gitignored in primary root, so `claim_tree` stays untouched), then submit `finalize` to commit and prune the run."
+      - "After independent review passes, move each consolidated retrospective from `<primary_root>/docs/memories/.retro/<workflow>/<file>.md` to `<primary_root>/docs/memories/.retro/<workflow>/.processed/<file>.md`. The target is gitignored in primary root, so `claim_tree` stays untouched. Then submit `finalize` to commit and prune the run."
 
 gates:
   - id: consolidate

@@ -19,8 +19,8 @@ Do not aggregate separate template engines into one file.
 - `manifest_relations.rs`: Configured generic manifest relations that do not belong to one HTML framework.
 - `relation_support.rs`: Shared SQL and fixture helpers for the HTML relation modules.
 
-The HTMX and Alpine persisted-relation contract shares one fixture and remains
-in `htmx_relations.rs`; its Alpine cases are not copied into another test.
+The HTMX and Alpine persisted-relation contract shares one fixture in `htmx_relations.rs`.
+Keep the contract there. Do not copy its Alpine cases into another test.
 
 ## Shared Helpers and Fixtures
 
@@ -46,6 +46,6 @@ cargo test --test languages html::manifest_relations::
 ## Rules and Invariants
 
 - Verify cross-language links through real AST extractions and linker graph outputs.
-- Test template syntax with realistic multi-line fixtures rather than trivial single tags.
-- Split modules strictly along logical engine boundaries; do not duplicate an
+- Test template syntax with realistic multi-line fixtures, not trivial single tags.
+- Split modules strictly along logical engine boundaries. Do not duplicate an
   integrated persisted-fixture contract across files.

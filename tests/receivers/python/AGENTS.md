@@ -4,7 +4,7 @@ Subtree tests for Python receiver binding, branch joins, factories, collections,
 
 ## Scope and Modules
 
-The current cases are grouped by their actual contracts and logical domains; keep each contract coherent:
+Each module groups cases by contract and logical domain. Keep each contract coherent:
 
 - `c3_mro.rs`: Existing imported-factory inheritance and `super()` baselines.
 - `bindings.rs`, `branch_joins.rs`: Binding provenance, invalidation, and joined receiver states.
@@ -12,9 +12,10 @@ The current cases are grouped by their actual contracts and logical domains; kee
 - `builtin_members.rs`, `class_members.rs`, `fields.rs`, `external_api.rs`: Member/provider boundaries.
 - `return_boundaries.rs`: Async, decorated-factory, and annotated-return boundaries.
 
-The current suite has no test for C3 precedence or a mixin class. Do not describe
-the two inheritance baselines as proving C3 ordering, and do not create a
-`mixins.rs` module until a real mixin contract is admitted.
+The current suite has no test for C3 precedence or a mixin class.
+
+- Do not describe the two inheritance baselines as proof of C3 ordering.
+- Do not create a `mixins.rs` module until a real mixin contract is admitted.
 
 ## Shared Helpers and Fixtures
 
@@ -38,5 +39,5 @@ cargo test --test linker python::factories::
 ## Rules and Invariants
 
 - Preserve exact imported-provider identity through inheritance and `super()` calls.
-- Ensure type-only imports under `TYPE_CHECKING` guards are marked as type hints, not runtime callables.
+- Verify that type-only imports under `TYPE_CHECKING` guards are marked as type hints, not runtime callables.
 - Keep test files focused. Split only where a real contract boundary makes the suite easier to understand or run.

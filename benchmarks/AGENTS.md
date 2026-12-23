@@ -9,17 +9,17 @@
 ## Host Performance Profile Precondition
 
 > [!IMPORTANT]
-> **Performance Governor Required**: Benchmark measurements are invalid if run under the OS `power-saver` platform profile, which caps CPU clocks and inflates measured latencies.
+> **Performance Governor Required**: The OS `power-saver` platform profile caps CPU clocks and inflates measured latencies. Benchmark measurements under this profile are invalid.
 > Before running benchmarks, verify the active host profile:
 > ```bash
 > powerprofilesctl get  # must be 'performance' (or at minimum not 'power-saver')
 > # If power-saver: powerprofilesctl set performance
 > ```
-> `benchmarks/run_benchmarks.py` fails closed when `powerprofilesctl get` reports `power-saver` unless `--allow-power-saver` is explicitly passed.
+> When `powerprofilesctl get` reports `power-saver`, `benchmarks/run_benchmarks.py` fails closed. Exception: pass `--allow-power-saver` explicitly.
 
 ## Profile-Based Benchmarks
 
-Declarative JSON profiles live in `benchmarks/profiles/` (`commerce-release-update.json` primary control profile; `self-acdd.json` optional self-hosted profile):
+Declarative JSON profiles live in `benchmarks/profiles/`. `commerce-release-update.json` is the primary control profile. `self-acdd.json` is an optional self-hosted profile.
 
 - **Main Runner**:
   ```bash
@@ -45,9 +45,12 @@ Declarative JSON profiles live in `benchmarks/profiles/` (`commerce-release-upda
 
 - `benchmarks/run_benchmarks.py`: Primary CLI orchestrator enforcing host power-profile preconditions and writing JSON + Markdown reports.
 - `benchmarks/benchmark_profile.py`: Profile loader, binary resolver, tracked workspace cloning, and `wait4` CLI timing helpers.
-- `benchmarks/cold_build_benchmark.py` + `benchmarks/cold_coverage_metrics.py`: Sequential isolated cold `acdd --format json build` benchmark (single-binary or paired `--baseline-binary`), verifying deterministic `output_root`, DB size, peak RSS, CPU seconds, graph counts, and resolution coverage in disposable `TemporaryDirectory` workspaces.
-- `benchmarks/delta_benchmark.py`: Clones tracked workspace source files into an isolated `TemporaryDirectory`, builds a warm index, and benchmarks `acdd --format json delta` on 1 `.rs` edit, 10 `.rs` edits, and 1 `.md` edit without modifying the source tree.
-- `benchmarks/mcp_latency_benchmark.py`: Spawns `acdd serve` over stdio JSON-RPC 2.0, runs all profile scenarios, verifies zero JSON-RPC/tool errors, measures initialize latency + per-scenario p50/p95/mean ms + payload bytes + peak RSS, and probes `acdd.yaml` open counts on warm calls via Linux `inotify`.
+- `benchmarks/cold_build_benchmark.py` + `benchmarks/cold_coverage_metrics.py`: Sequential isolated cold `acdd --format json build` benchmark (single-binary or paired `--baseline-binary`). It runs in disposable `TemporaryDirectory` workspaces. It verifies deterministic `output_root`, DB size, peak RSS, CPU seconds, graph counts, and resolution coverage.
+- `benchmarks/delta_benchmark.py`: Clones tracked workspace source files into an isolated `TemporaryDirectory` and builds a warm index. It benchmarks `acdd --format json delta` on 1 `.rs` edit, 10 `.rs` edits, and 1 `.md` edit. It does not modify the source tree.
+- `benchmarks/mcp_latency_benchmark.py`: Spawns `acdd serve` over stdio JSON-RPC 2.0 and runs all profile scenarios.
+  - It verifies zero JSON-RPC/tool errors.
+  - It measures initialize latency, per-scenario p50/p95/mean ms, payload bytes, and peak RSS.
+  - It probes `acdd.yaml` open counts on warm calls via Linux `inotify`.
 
 ## Staged Lifecycle
 

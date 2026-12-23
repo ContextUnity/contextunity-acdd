@@ -4,11 +4,20 @@ Read [root instructions](../../AGENTS.md), [source router](../../src/AGENTS.md),
 
 ## Local Rules & Ownership
 
-- Enforce `INV-LINT-CONTRACT-CRATE` (rule `INV-LINT-CONTRACT-CRATE`): depend strictly on `acdd-core` within the workspace and strictly on workspace-inherited `serde`, `serde_json`, `serde_yaml`, and `schemars` externally. Never import `acdd-spec`, `acdd-index`, `acdd-state`, `src/`, `rusqlite`, `tree-sitter`, or `pulldown-cmark`.
-- Own every lint contract and its configuration here (`INV-SINGLE-OWNER`): closed enums, rule and selector contracts, `ast_pattern`, rule examples, the allow file, built-in rule declarations and the `settings/` resolver (`decl.rs` declarations, `common.rs` overrides and resolver, `mod.rs` decoding and the single `RuleSettings::validate`), `.acdd/lint/*.yaml` loading (`load.rs`, `lint_file.rs`), fenced `acdd-rule` block validation (`parse_acdd_rule_block`), and the rule-entry position scanner (`positions/`).
-- Keep the crate `#![forbid(unsafe_code)]`; the position scanner is safe Rust and reproduces the line of every rule entry and zone key of the parsed YAML (`ARCH-UNSAFE-CONFINED`).
-- Keep SQL-confined evaluators in `crates/acdd-index/src/db/lint/`; this crate holds no SQLite, index fact, or evaluator code. `acdd-core` and `acdd-state` never depend on this crate.
-- Settings change only through decoding plus `RuleSettings::validate`; there is no mutable access to the override map.
+- Enforce `INV-LINT-CONTRACT-CRATE` (rule `INV-LINT-CONTRACT-CRATE`):
+  - Depend strictly on `acdd-core` within the workspace.
+  - Depend strictly on workspace-inherited `serde`, `serde_json`, `serde_yaml`, and `schemars` externally.
+  - Never import `acdd-spec`, `acdd-index`, `acdd-state`, `src/`, `rusqlite`, `tree-sitter`, or `pulldown-cmark`.
+- Own every lint contract and its configuration here (`INV-SINGLE-OWNER`):
+  - Closed enums, rule and selector contracts, `ast_pattern`, rule examples, and the allow file.
+  - Built-in rule declarations and the `settings/` resolver: `decl.rs` declarations, `common.rs` overrides and resolver, `mod.rs` decoding and the single `RuleSettings::validate`.
+  - `.acdd/lint/*.yaml` loading (`load.rs`, `lint_file.rs`).
+  - Fenced `acdd-rule` block validation (`parse_acdd_rule_block`).
+  - The rule-entry position scanner (`positions/`).
+- Keep the crate `#![forbid(unsafe_code)]` (`ARCH-UNSAFE-CONFINED`). The position scanner is safe Rust. It reproduces the line of every rule entry and zone key of the parsed YAML.
+- Keep SQL-confined evaluators in `crates/acdd-index/src/db/lint/`. This crate holds no SQLite, index fact, or evaluator code.
+- `acdd-core` and `acdd-state` never depend on this crate.
+- Change settings only through decoding plus `RuleSettings::validate`. There is no mutable access to the override map.
 
 ## Verification
 

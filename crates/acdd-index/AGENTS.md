@@ -4,18 +4,101 @@ Read [root instructions](../../AGENTS.md), [source router](../../src/AGENTS.md),
 
 ## Local Rules & Ownership
 
-- Depend only on `acdd-core`, `acdd-lint` (lint contracts and configuration, `INV-LINT-CONTRACT-CRATE`), and `acdd-spec` (`acdd_spec::frontmatter` via `ARCH-INDEX-SPEC-ENTRY`, never `acdd-state` or `src/`); reuse `acdd_core::{config, errors, file_roles, format, fs, git, path_policy, platform::{lock, sys, telemetry}}` (`INV-SINGLE-OWNER`, `INV-GIT-SINGLE-OWNER`).
-- File roles (`INV-FILE-ROLE-SINGLE-OWNER`): ingest stamps `FileEntry.role` from the configured `FileRoleClassifier` and persists `files.file_role`; `nodes.is_test` is syntax evidence OR the file role (extraction never decides it from the path). Indexed consumers read `files.file_role`/`nodes.is_test` (`LintIndexData::file_role`, `FileRoles::load`); `classify_path` is only for live paths without a `files` row (`ast::extract_typed`, live-edit pulse, filesystem walks).
-- Owns `ast/`, `languages/`, `linker/`, `scanner/`, `pipeline/` (`CodeMapStore`), `reader/` (`acdd_read_tool`), `docs/{mod,links}.rs`, `models/`, `semantic/`, `typed_facts/`, `interner.rs`, `commitments.rs`, and `db/{facade/{codemap_handle,codemap,read_facade,pipeline_facade},ast_search,reader,symbols,traversal/cycles,lint/{catalog,hygiene,design_depth},cache,commitments,paging,schema,source,writer,analyze}` (`CodeMapReader`, `LockedCodeMapSession`, `IndexError`). Confine all `rusqlite` usage strictly inside `db/` (`ARCH-INDEX-SQLITE-CONFINED`).
-- Path syntax (`INV-SHARED-CODE-LANGUAGE-FREE`): `LanguageProfile::type_syntax()` also declares separator, relative roots (`RelativeRoot`), module-root and package-root files; the segmenter methods on `TypeSyntax` and `languages::types::{syntax_for_language, syntax_for_file, dotted_any, last_any, head_any, split_last_any}` are the only reference-expression splitters, and the host reads root files through `languages::{module_root_files, sibling_module_extensions}`. Manifest package scoping goes through `DependencyRegistry::package_for_file`.
-- Profile grammar tables (`INV-SHARED-CODE-LANGUAGE-FREE`): Shared `ast/` extraction and `ast/search/` read node kinds only through `CompiledSyntaxGrammar` flags/rules compiled from each profile's `SyntaxGrammarSpec`, `MetricsGrammarSpec`, and `BindingGrammarSpec` (anonymous `logical_ops` and `callable_scopes` subset of `scopes` validated at compile time). Never add grammar node-kind literals or substring heuristics to shared `ast/` code.
-- Type references: profiles declare `LanguageProfile::type_syntax()` and the shared `languages/support` parser normalises parameter, receiver, impl-trait, and alias-target annotations into `TypeExpr::Path` facts at extraction (`TypeAnnotation {text, expr}` under `param_types`, `receiver_type`, `impl_trait`, `alias_target`). Consumers read `expr`; no consumer-side type text cleaner may exist (`INV-SHARED-CODE-LANGUAGE-FREE`).
-- Layer 2 facade & shared value-flow owners: `languages::LanguageProfile` (with `ProfileFlags` and capability hooks), crate-private `languages::profile::profile_owners` (single id-to-owner table for `ProfileLinker::linker()`, `mutation_shape`, `ImportStateSlot`, embedded extractors, and optional single-pass `VisitHook`), `languages::LanguageFileState`, `languages::support::value_flow_core::{ScopeFrameFlags, ScopeState, ValueFlowCollectorCore, GenericScopeAnalysis}`, `languages::dependency_registry::parser::{ManifestParser, MANIFEST_PARSERS}`, and `languages::manifests::semantic::{ActivationCondition, FileActivationSignals}` (`ACDD-LOCAL-FACTS\0\x07`). Shared `ast/`, `pipeline/`, `db/`, `semantic/`, `typed_facts/`, `models/details.rs`, and non-language `linker/` modules contain zero hardcoded language-id literals (`ARCH-NO-HARDCODED-LANG-IN-GENERIC`) and zero direct feature-gated profile calls. `mutates` edges (any-receiver field writes, `&mut` borrows, mutating calls) come only from `ast::relations::{MutationShape, mutation}` and the language-neutral place resolver `ast::places` (no language syntax literals) plus each profile's `mutations.rs` place, binder and method vocabulary and the value-flow receiver resolver; lints such as `field_leak` consume edges and never re-scan source.
-- Records change only through their owner (`INV-FIELDS-CHANGED-BY-OWNER`): `Facts` (`push_node`/`push_deferred_node`/`push_edge`/`push_reference`/`retain_*`/`append_remapped`/`rows_mut`, slice-only element access that keeps deferred node indexes valid), `Node`, `Reference`, `DocSection`, `FileEntry`, `ParsedManifest`, `ImportContext`, `FileResolver`, `ValueFlowFacts`/`FrameworkScopeFacts` and the other records expose owning methods, so no sibling module assigns, pushes into, or `&mut`-borrows their fields. Callables are not pass-through layers (`INV-NO-PASS-THROUGH-LAYERS`): inline them, or deepen them until they hide a decision. The `pass_through` rule exempts trait-implementation members and trait/interface default hooks, declared entrypoints (`entrypoint` category, e.g. `#[tool]` handlers), cross-package boundary facades and adapters, and facades that fix an argument of their delegate (a `call_sites` argument that is not an identifier the wrapper's parameters bind (`param_bindings`); forwarding into a delegate default fixes nothing).
-- Recurring parameter clusters travel through the context type that owns their state (`INV-PARAMETER-CONTEXTS-ALONG-SEAMS`): `linker::LinkerIndex` (lookup indexes embedded in `ResolutionInput` and `semantic_context::Context`), `ReadEnv`/`SearchSink` in the reader, `ImportContext`, `FileRelationContext`, and `SetupFactOutputs`. No production `#[allow(clippy::too_many_arguments)]`: delete dead parameters or extend the owning context.
-- Rust `macro_rules!` projection (`languages/programming/rust/macros/{mod,derives,templates}.rs`): extraction persists templates on macro nodes and unresolved module-level invocations on their module; `macros::project_cross_module_macros` is the only cross-module resolver, run pre-link beside `compose_route_includes` in cold and delta pipelines, fails closed on ambiguity, and never runs in the extractor (`ARCH-L2-EXTRACTOR-NO-LINKER-RESOLUTION`).
-- Preserve `INV-PERF-DETERMINISTIC-MERKLE-SEALING`, zero `N+1` SQLite/disk/Git loops, `verified_source` disk reads (ban raw `std::fs::read_to_string`), `SQLITE_OPEN_NOFOLLOW` + `confined_database_open_path`, `PayloadStore`/`TempTableGuard`, `acdd_core::format::sha256_serde_json`, non-fallback fast-path seam proofs, and `--release` hot-path timing checks.
-- Run `code_map_query(operation="duplicates", path="crates/acdd-index")` and `code_map_query(operation="dead_tails", path="crates/acdd-index")` before submission; escalate new subsystems or `~80-100`+ net LOC defect fixes via `acdd_blackboard`.
+### Dependencies and module ownership
+
+- Depend only on `acdd-core`, `acdd-lint`, and `acdd-spec`:
+  - `acdd-lint` supplies lint contracts and configuration (`INV-LINT-CONTRACT-CRATE`).
+  - `acdd-spec` supplies `acdd_spec::frontmatter` via `ARCH-INDEX-SPEC-ENTRY`.
+  - Never depend on `acdd-state` or `src/`.
+- Reuse `acdd_core::{config, errors, file_roles, format, fs, git, path_policy, platform::{lock, sys, telemetry}}` (`INV-SINGLE-OWNER`, `INV-GIT-SINGLE-OWNER`).
+- This crate owns these modules:
+  - `ast/`, `languages/`, `linker/`, `scanner/`, `pipeline/` (`CodeMapStore`), `reader/` (`acdd_read_tool`), `docs/{mod,links}.rs`, `models/`, `semantic/`, `typed_facts/`, `interner.rs`, and `commitments.rs`.
+  - `db/{facade/{codemap_handle,codemap,read_facade,pipeline_facade},ast_search,reader,symbols,traversal/cycles,lint/{catalog,hygiene,design_depth},cache,commitments,paging,schema,source,writer,analyze}` (`CodeMapReader`, `LockedCodeMapSession`, `IndexError`).
+- Confine all `rusqlite` usage strictly inside `db/` (`ARCH-INDEX-SQLITE-CONFINED`).
+
+### File roles (`INV-FILE-ROLE-SINGLE-OWNER`)
+
+- Ingest stamps `FileEntry.role` from the configured `FileRoleClassifier` and persists `files.file_role`.
+- `nodes.is_test` is syntax evidence OR the file role. Extraction never decides it from the path.
+- Indexed consumers read `files.file_role`/`nodes.is_test` (`LintIndexData::file_role`, `FileRoles::load`).
+- Use `classify_path` only for live paths without a `files` row (`ast::extract_typed`, live-edit pulse, filesystem walks).
+
+### Language-free shared code (`INV-SHARED-CODE-LANGUAGE-FREE`)
+
+- Path syntax:
+  - `LanguageProfile::type_syntax()` also declares separator, relative roots (`RelativeRoot`), module-root files, and package-root files.
+  - The only reference-expression splitters are the segmenter methods on `TypeSyntax` and `languages::types::{syntax_for_language, syntax_for_file, dotted_any, last_any, head_any, split_last_any}`.
+  - The host reads root files through `languages::{module_root_files, sibling_module_extensions}`.
+  - Manifest package scoping goes through `DependencyRegistry::package_for_file`.
+- Profile grammar tables:
+  - Shared `ast/` extraction and `ast/search/` read node kinds only through `CompiledSyntaxGrammar` flags/rules.
+  - Each profile's `SyntaxGrammarSpec`, `MetricsGrammarSpec`, and `BindingGrammarSpec` compile into these flags/rules. Grammar compilation validates anonymous `logical_ops` and verifies that `callable_scopes` is a subset of `scopes`.
+  - Never add grammar node-kind literals or substring heuristics to shared `ast/` code.
+- Type references:
+  - Profiles declare `LanguageProfile::type_syntax()`. The shared `languages/support` parser normalises parameter, receiver, impl-trait, and alias-target annotations into `TypeExpr::Path` facts at extraction.
+  - The facts are `TypeAnnotation {text, expr}` under `param_types`, `receiver_type`, `impl_trait`, `alias_target`.
+  - Consumers read `expr`. Do not add a consumer-side type text cleaner.
+
+### Layer 2 facade & shared value-flow owners
+
+- `languages::LanguageProfile` (with `ProfileFlags` and capability hooks).
+- Crate-private `languages::profile::profile_owners`: single id-to-owner table for `ProfileLinker::linker()`, `mutation_shape`, `ImportStateSlot`, embedded extractors, and optional single-pass `VisitHook`.
+- `languages::LanguageFileState`.
+- `languages::support::value_flow_core::{ScopeFrameFlags, ScopeState, ValueFlowCollectorCore, GenericScopeAnalysis}`.
+- `languages::dependency_registry::parser::{ManifestParser, MANIFEST_PARSERS}`.
+- `languages::manifests::semantic::{ActivationCondition, FileActivationSignals}` (`ACDD-LOCAL-FACTS\0\x07`).
+
+Shared `ast/`, `pipeline/`, `db/`, `semantic/`, `typed_facts/`, `models/details.rs`, and non-language `linker/` modules contain:
+
+- Zero hardcoded language-id literals (`ARCH-NO-HARDCODED-LANG-IN-GENERIC`).
+- Zero direct feature-gated profile calls.
+
+`mutates` edges cover any-receiver field writes, `&mut` borrows, and mutating calls. They come only from these sources:
+
+- `ast::relations::{MutationShape, mutation}`.
+- The language-neutral place resolver `ast::places` (no language syntax literals).
+- Each profile's `mutations.rs` place, binder and method vocabulary.
+- The value-flow receiver resolver.
+
+Lints such as `field_leak` consume edges and never re-scan source.
+
+### Record ownership and call layers
+
+- Records change only through their owner (`INV-FIELDS-CHANGED-BY-OWNER`). No sibling module assigns, pushes into, or `&mut`-borrows their fields.
+  - `Facts` exposes `push_node`/`push_deferred_node`/`push_edge`/`push_reference`/`retain_*`/`append_remapped`/`rows_mut`. Its slice-only element access keeps deferred node indexes valid.
+  - `Node`, `Reference`, `DocSection`, `FileEntry`, `ParsedManifest`, `ImportContext`, `FileResolver`, `ValueFlowFacts`/`FrameworkScopeFacts` and the other records also expose owning methods.
+- Callables are not pass-through layers (`INV-NO-PASS-THROUGH-LAYERS`). Inline them, or deepen them until they hide a decision. The `pass_through` rule exempts:
+  - Trait-implementation members and trait/interface default hooks.
+  - Declared entrypoints (`entrypoint` category, e.g. `#[tool]` handlers).
+  - Cross-package boundary facades and adapters.
+  - Facades that fix an argument of their delegate. A fixed argument is a `call_sites` argument that is not an identifier the wrapper's parameters bind (`param_bindings`). Forwarding into a delegate default fixes nothing.
+- Recurring parameter clusters travel through the context type that owns their state (`INV-PARAMETER-CONTEXTS-ALONG-SEAMS`):
+  - `linker::LinkerIndex` (lookup indexes embedded in `ResolutionInput` and `semantic_context::Context`).
+  - `ReadEnv`/`SearchSink` in the reader.
+  - `ImportContext`, `FileRelationContext`, and `SetupFactOutputs`.
+- Do not add production `#[allow(clippy::too_many_arguments)]`. Delete dead parameters or extend the owning context.
+
+### Rust `macro_rules!` projection
+
+These rules apply to `languages/programming/rust/macros/{mod,derives,templates}.rs`:
+
+- Extraction persists templates on macro nodes and unresolved module-level invocations on their module.
+- `macros::project_cross_module_macros` is the only cross-module resolver.
+- It runs pre-link beside `compose_route_includes` in cold and delta pipelines.
+- It fails closed on ambiguity.
+- It never runs in the extractor (`ARCH-L2-EXTRACTOR-NO-LINKER-RESOLUTION`).
+
+### Performance and submission
+
+- Preserve these properties:
+  - `INV-PERF-DETERMINISTIC-MERKLE-SEALING`.
+  - Zero `N+1` SQLite/disk/Git loops.
+  - `verified_source` disk reads (ban raw `std::fs::read_to_string`).
+  - `SQLITE_OPEN_NOFOLLOW` + `confined_database_open_path`.
+  - `PayloadStore`/`TempTableGuard` and `acdd_core::format::sha256_serde_json`.
+  - Non-fallback fast-path seam proofs and `--release` hot-path timing checks.
+- Before submission, run `code_map_query(operation="duplicates", path="crates/acdd-index")` and `code_map_query(operation="dead_tails", path="crates/acdd-index")`.
+- Escalate new subsystems or `~80-100`+ net LOC defect fixes via `acdd_blackboard`.
 
 ## Verification
 

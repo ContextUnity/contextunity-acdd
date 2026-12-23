@@ -4,8 +4,8 @@ Subtree tests for declarative framework packs, TOML manifests, and syntax operat
 
 ## Scope and Structure
 
-The modules follow the current test boundaries; keep unrelated test groups
-separate and do not create empty per-framework modules.
+The modules follow the current test boundaries. Keep unrelated test groups
+separate. Do not create empty per-framework modules.
 
 - `activation.rs` and `activation/user_manifests.rs`: bundled-pack activation, user-manifest validation, and typed rule formats.
 - `fastapi.rs`: the standalone FastAPI dependency-injection relation contract.
@@ -16,8 +16,8 @@ separate and do not create empty per-framework modules.
 - `manifest_deltas.rs`: manifest-only and manifest-change delta behavior.
 - `support.rs`: helpers shared by these manifest tests.
 
-Most framework-operation cases are generic and table-driven; keep them under
-their semantic operation tests rather than giving them pack-specific labels.
+Most framework-operation cases are generic and table-driven. Keep them under
+their semantic operation tests. Do not give them pack-specific labels.
 
 ## Shared Helpers and Fixtures
 
@@ -42,10 +42,10 @@ cargo test --test languages manifests::finite_operations::
 
 ## Rules and Invariants
 
-- Table-driven tests over function duplication: use structured cases (`for case in cases`) for parameter permutations.
+- Use table-driven structured cases (`for case in cases`) for parameter permutations. Do not duplicate functions.
 - Drive assertions through real public seams (live SQLite and reader APIs).
 - Split operation or workflow cases strictly by logical domain boundaries
-  and distinct contracts; keep shared persistence and transition logic once.
-- `cross_pack_relations.rs` remains an integrated fixture because its relations
+  and distinct contracts. Keep shared persistence and transition logic once.
+- Keep `cross_pack_relations.rs` as an integrated fixture. Its relations
   share one persisted graph contract.
-- Ensure tests fail on assertion failure (exit code 101) for contract gate evidence.
+- Ensure that tests fail on assertion failure (exit code 101) for contract gate evidence.

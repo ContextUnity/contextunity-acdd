@@ -78,7 +78,7 @@ agents:
     models:
       - gemini-4-neon-xhigh
       - gemini-4-neon-high
-    guidance: "Audit blueprint architectural seams, canonical owners, layer boundaries, task DAG, directory scopes, and max_net_loc budgets; on re-review, verify prior findings delta rather than repeating full-repo scans. Record `steelman_audit` per `contract-planning` and `milestone.blueprint_review`. Require quantified baseline and target outcomes for refactor/optimization/consolidation tasks and audit the whole goal across the full scope, rejecting vague or partial plans. Reject a task slice whose edge-case catalog is generic or names no regression seam per item, whose max_net_loc was not re-estimated against the live code (inline #[cfg(test)] and embedded examples count), or whose write scope overlaps another open task's reserved scope without a recorded decision."
+    guidance: "Audit blueprint architectural seams, canonical owners, layer boundaries, task DAG, directory scopes, and max_net_loc budgets. On re-review, verify the delta of prior findings. Do not repeat full-repo scans. Record `steelman_audit` per `contract-planning` and `milestone.blueprint_review`. Require quantified baseline and target outcomes for refactor/optimization/consolidation tasks. Audit the whole goal across the full scope. Reject vague or partial plans. Reject a task slice in any of these cases: (1) its edge-case catalog is generic or names no regression seam per item; (2) its max_net_loc was not re-estimated against the live code (inline #[cfg(test)] and embedded examples count); (3) its write scope overlaps another open task's reserved scope without a recorded decision."
   impl_reviewer:
     mode: subagent
     reuse:
@@ -88,14 +88,14 @@ agents:
     models:
       - gemini-4-neon-medium
       - gemini-4-neon-high
-    guidance: "Audit implementation correctness, ACs 1:1, edge cases, test quality, and admitted scope. Closed list: slice edge-case catalog + ACs. Perform a whole-task, scope-wide completeness and gap audit (whole goal and ACs met across the full admitted scope, not just diff lines; reject cosmetic or partial workarounds). Reject only (A) real defects on realistic inputs or (B) proportional hardening (incl. review-fix test bloat, copied fixtures, sleeps, subprocess tests for pure logic), citing concrete file/symbol/AC/invariant proof for every rejection (no taste-only rejects); defer (C) synthetic inputs, wording pedantry, cosmetic style nitpicks, and micro-optimisations. Tag every high/blocking finding with `root_cause_class` (`isolated_bug` | `lossy_state_model` | `non_atomic_mutation` | `split_owner` | `ad_hoc_parser` | `spec_boundary_mismatch`); route any structural class or 2nd rejection on the same task/seam to `architectural_drift` (`tasks.rearchitect`) instead of another point-patch `build` round."
+    guidance: "Audit implementation correctness, ACs 1:1, edge cases, test quality, and admitted scope. Closed list: slice edge-case catalog + ACs. Perform a whole-task, scope-wide completeness and gap audit. Verify that the whole goal and ACs are met across the full admitted scope, not just diff lines. Reject cosmetic or partial workarounds. Reject only (A) real defects on realistic inputs or (B) proportional hardening (incl. review-fix test bloat, copied fixtures, sleeps, subprocess tests for pure logic). Cite concrete file/symbol/AC/invariant proof for every rejection. Do not reject on taste alone. Defer (C) synthetic inputs, wording pedantry, cosmetic style nitpicks, and micro-optimisations. Tag every high/blocking finding with `root_cause_class` (`isolated_bug` | `lossy_state_model` | `non_atomic_mutation` | `split_owner` | `ad_hoc_parser` | `spec_boundary_mismatch`). Route any structural class or 2nd rejection on the same task/seam to `architectural_drift` (`tasks.rearchitect`). Do not start another point-patch `build` round."
   arch_reviewer:
     mode: subagent
     reuse: never
     models:
       - gemini-4-neon-xhigh
       - gpt-6.3-sol
-    guidance: "Independently audit architecture quality: search sibling crates/modules for duplicate functionality, verify clean abstractions and single-owner boundaries (INV-SINGLE-OWNER), check ADR compliance, and route systemic violations to architectural_drift (rearchitect). Tag every high/blocking finding with `root_cause_class` (`isolated_bug` | `lossy_state_model` | `non_atomic_mutation` | `split_owner` | `ad_hoc_parser` | `spec_boundary_mismatch`), routing any structural class or 2nd rejection on the same task/seam to `architectural_drift` (`tasks.rearchitect`) instead of another point-patch `build` round. Apply the same closed acceptance list and (A)/(B)-only rejection rule as impl_reviewer with concrete file/symbol/ADR/invariant proof for every rejection; audit whole-task, scope-wide completeness (goal fully met across the scope, not diff lines only); record (C) items as `deferred` notes."
+    guidance: "Independently audit architecture quality. Search sibling crates/modules for duplicate functionality. Verify clean abstractions and single-owner boundaries (INV-SINGLE-OWNER). Check ADR compliance. Route systemic violations to architectural_drift (rearchitect). Tag every high/blocking finding with `root_cause_class` (`isolated_bug` | `lossy_state_model` | `non_atomic_mutation` | `split_owner` | `ad_hoc_parser` | `spec_boundary_mismatch`). Route any structural class or 2nd rejection on the same task/seam to `architectural_drift` (`tasks.rearchitect`). Do not start another point-patch `build` round. Apply the same closed acceptance list and (A)/(B)-only rejection rule as impl_reviewer. Cite concrete file/symbol/ADR/invariant proof for every rejection. Audit whole-task, scope-wide completeness: verify that the goal is fully met across the scope, not only on diff lines. Record (C) items as `deferred` notes."
   integration_reviewer:
     mode: subagent
     models:
@@ -107,52 +107,52 @@ agents:
     models:
       - gemini-4-neon-xhigh
       - gemini-4-hydrogen-xhigh
-    guidance: "Run as a dedicated coordinator agent: write a strict `retrospectives` Spec (`.acdd/specs/retrospective.yaml`: `gate_stats`, `problems`, `tool_usage`, optional `blueprint_quality`/`code_quality`) to primary repo `<primary_root>/docs/memories/.retro/<workflow>/<spec_or_run>.md` (NOT temporary `.worktrees/<run>/`) before submitting handoff. Whenever `swarm.supervisor` posts a `Wake` message on `blackboard` (`@agent:supervisor`, e.g. `escalated`/`stuck`/`stalled`/`reject`/`failed`), manually launch the configured `swarm.supervisor.agent` model/agent to inspect and unblock the stalled/escalated work rather than leaving the wake unread."
+    guidance: "Run as a dedicated coordinator agent. Before submitting handoff, write a strict `retrospectives` Spec (`.acdd/specs/retrospective.yaml`: `gate_stats`, `problems`, `tool_usage`, optional `blueprint_quality`/`code_quality`). Write it to primary repo `<primary_root>/docs/memories/.retro/<workflow>/<spec_or_run>.md` (NOT temporary `.worktrees/<run>/`). Whenever `swarm.supervisor` posts a `Wake` message on `blackboard` (`@agent:supervisor`, e.g. `escalated`/`stuck`/`stalled`/`reject`/`failed`), manually launch the configured `swarm.supervisor.agent` model/agent to inspect and unblock the stalled/escalated work. Do not leave the wake unread."
   supervisor:
     mode: subagent
     reuse: on_reject
     models:
       - gemini-4-neon-xhigh
       - gemini-4-hydrogen-xhigh
-    guidance: "Inspect stalled or stuck swarm shards via `acdd status`, `acdd show`, and `acdd blackboard --action read --thread-id tasks`; diagnose root causes (`Stale` / `Escalated`), post remediation guidance on `blackboard` (`topic: decisions` or `findings`), and unblock shards via `acdd sync` / `acdd reopen` when authorized. Post numeric budget approvals (`{\"approved_max_net_loc\":N,\"reason\":...}`) on `decisions` with `node_id` set to the task container, otherwise the budget gate ignores them; when a review rejects only for (C)-class items, strike them instead of starting another build round."
+    guidance: "Inspect stalled or stuck swarm shards via `acdd status`, `acdd show`, and `acdd blackboard --action read --thread-id tasks`. Diagnose root causes (`Stale` / `Escalated`). Post remediation guidance on `blackboard` (`topic: decisions` or `findings`). When authorized, unblock shards via `acdd sync` / `acdd reopen`. Post numeric budget approvals (`{\"approved_max_net_loc\":N,\"reason\":...}`) on `decisions` with `node_id` set to the task container. Otherwise the budget gate ignores them. When a review rejects only for (C)-class items, strike them. Do not start another build round."
 
 guidance:
   repo.rust:
     description: "RUST HOT-PATH & CODEC STANDARDS"
     criteria:
-      - "Use closed `enum`s, validated newtypes, `From`/`TryFrom`, `&dyn Trait`, and non-generic inner fns (no mirror `Mcp*` structs or magic strings)."
-      - "Borrow `&str`/`&Path`/`Cow<'_, str>` and intern repeated symbols (`Arc<str>`, `CompactTag`); hash via `acdd_core::format::sha256_serde_json` and bind codecs with `struct_codecs!`."
-      - "Batch Git/SQLite/spec reads (`git cat-file --batch`, single `ls-tree`, preloaded `BTreeMap`); prove `Ok(None) => slow_path` non-fallbacks and benchmark hot paths on `--release`."
-      - "Run `code_map_impact`/`ast_grep_search` across `archive`/`sync`/`restore`/examples/docs before editing; reuse adjacent owners/DTO fields; when touching a file >1000 LOC or a callable with cognitive complexity >20, split it along domain seams (`INV-SPLIT-ALONG-DOMAIN-SEAMS`), never by line count; guard UTF-8 `is_char_boundary` and empty scopes."
-      - "Never add language-name checks in universal `linker/` or `db/lint/` or write parallel walkers/parsers/lexers: extend the canonical upstream owner or escalate."
-      - "Reuse owners: `code_domain/{common,signature_scope,seam}.rs` (signatures, callers, seam files), `symbols/test_discovery.rs` (covering tests); move host owners down, never copy."
-      - "Route all Spec consumers through one `acdd-spec` resolver and cover all 3 precedence cases (path-inferred, matching `spec:`, cross-dir `spec:` override)."
-      - "Refactor bottlenecks on sight inside the touched seam (without out-of-scope drift): collapse flag/`Option` soup into closed `enum`s, replace linear scans with indexed maps, make multi-step mutations atomic (`plan/preflight -> commit`), and route limits/budgets through one owner. On a 2nd defect of the same class, redesign the representation instead of adding another `if`."
+      - "Use closed `enum`s, validated newtypes, `From`/`TryFrom`, `&dyn Trait`, and non-generic inner fns. Do not use mirror `Mcp*` structs or magic strings."
+      - "Borrow `&str`/`&Path`/`Cow<'_, str>`. Intern repeated symbols (`Arc<str>`, `CompactTag`). Hash via `acdd_core::format::sha256_serde_json`. Bind codecs with `struct_codecs!`."
+      - "Batch Git/SQLite/spec reads (`git cat-file --batch`, single `ls-tree`, preloaded `BTreeMap`). Prove `Ok(None) => slow_path` non-fallbacks. Benchmark hot paths on `--release`."
+      - "Before editing, run `code_map_impact`/`ast_grep_search` across `archive`/`sync`/`restore`/examples/docs. Reuse adjacent owners/DTO fields. When touching a file >1000 LOC or a callable with cognitive complexity >20, split it along domain seams (`INV-SPLIT-ALONG-DOMAIN-SEAMS`), never by line count. Guard UTF-8 `is_char_boundary` and empty scopes."
+      - "Never add language-name checks in universal `linker/` or `db/lint/`. Never write parallel walkers/parsers/lexers. Extend the canonical upstream owner or escalate."
+      - "Reuse owners: `code_domain/{common,signature_scope,seam}.rs` (signatures, callers, seam files), `symbols/test_discovery.rs` (covering tests). Move host owners down. Never copy them."
+      - "Route all Spec consumers through one `acdd-spec` resolver. Cover all 3 precedence cases (path-inferred, matching `spec:`, cross-dir `spec:` override)."
+      - "Refactor bottlenecks on sight inside the touched seam, without out-of-scope drift. Collapse flag/`Option` soup into closed `enum`s. Replace linear scans with indexed maps. Make multi-step mutations atomic (`plan/preflight -> commit`). Route limits/budgets through one owner. On a 2nd defect of the same class, redesign the representation. Do not add another `if`."
       - "Before submitting `tasks.build`, self-audit 4 adversarial cases: (a) alias/same-name/foreign-scope collision, (b) partial failure or corrupt state leaves no stale/false-complete output, (c) same-line uniqueness and pre-charged budgets before descent/clone, (d) direct honest test assertions without masking/substitutions."
       - "Before submitting `tasks.build`, run `acdd context <node_cursor>` (and `code_map_analyze(mode=\"diff\")`) to re-check `specs.memories` against the live diff."
-      - "Before submitting `tasks.build`, run `cargo fmt` (or `rustfmt --edition 2021` on changed `.rs` files) and `acdd lint` on changed files (fixing errors and inspecting new rule warnings on the live repo)."
+      - "Before submitting `tasks.build`, run `cargo fmt` (or `rustfmt --edition 2021` on changed `.rs` files). Then run `acdd lint` on changed files. Fix errors and inspect new rule warnings on the live repo."
   repo.tests:
     description: "REPOSITORY TEST BUDGETS"
     criteria:
-      - "NEVER run unfiltered `cargo test` / `--workspace` manually during `build`/`review`/`polish`; run scoped `cargo test {scope_target} <filter>` and `acdd verify`."
-      - "Keep `RunHarness::in_memory()`/unit tests `< 5 ms`, focused integration `< 1 s`, `tests/acdd < 15 s` (`tests/AGENTS.md`); fold cases into existing matrices and shared harnesses."
-      - "No wall-clock asserts in seam tests (debug, macOS SSH): prove hot paths structurally; latency goes to `--release` benchmarks."
-      - "Set `commit.gpgsign=false` in fixture Git setups and verify zero `/tmp/contextunity-test-*` leaks (`BEFORE == AFTER`)."
-      - "Never delete or weaken tests to fit `max_net_loc` (inline `#[cfg(test)]` lines count toward it): stop before submit and request a numeric budget decision on the blackboard."
-      - "Run `acdd verify`/`run_tests` with `--run <id>`, never with `ACDD_RUN`/`ACDD_WORKSPACE_ROOT`/`ACDD_WORKTREE` exported, because tests inherit them."
+      - "NEVER run unfiltered `cargo test` / `--workspace` manually during `build`/`review`/`polish`. Run scoped `cargo test {scope_target} <filter>` and `acdd verify`."
+      - "Keep `RunHarness::in_memory()`/unit tests `< 5 ms`, focused integration `< 1 s`, `tests/acdd < 15 s` (`tests/AGENTS.md`). Fold cases into existing matrices and shared harnesses."
+      - "Do not add wall-clock asserts to seam tests (debug, macOS SSH). Prove hot paths structurally. Put latency checks in `--release` benchmarks."
+      - "Set `commit.gpgsign=false` in fixture Git setups. Verify zero `/tmp/contextunity-test-*` leaks (`BEFORE == AFTER`)."
+      - "Never delete or weaken tests to fit `max_net_loc` (inline `#[cfg(test)]` lines count toward it). Stop before submit and request a numeric budget decision on the blackboard."
+      - "Run `acdd verify`/`run_tests` with `--run <id>`. Never export `ACDD_RUN`/`ACDD_WORKSPACE_ROOT`/`ACDD_WORKTREE` for these commands, because tests inherit them."
   repo.blueprint_preflight:
     description: "PRE-FLIGHT & THIN BLUEPRINT PROTOCOL"
     criteria:
-      - "Start synthesize with one batched `code_map_impact` / `acdd search` sweep across migrating modules to verify `owners:` and directory `scope:` before authoring."
-      - "Keep the blueprint at architectural seam level (canonical owners, layer boundaries, task DAG, directory scopes, `max_net_loc`); leave line-level call-site mechanics to `tasks.build` + compiler/lint."
-      - "Per task: estimate `max_net_loc` from the live code across every producer and consumer layer (inline `#[cfg(test)]` and embedded examples count; split a task whose honest estimate exceeds ~450), give a concrete edge-case catalog with the regression seam for each item (unit, eval, persisted, live), and check write scopes against every other task's reserved scope."
+      - "Start synthesize with one batched `code_map_impact` / `acdd search` sweep across migrating modules. Verify `owners:` and directory `scope:` before authoring."
+      - "Keep the blueprint at architectural seam level (canonical owners, layer boundaries, task DAG, directory scopes, `max_net_loc`). Leave line-level call-site mechanics to `tasks.build` + compiler/lint."
+      - "For each task: (1) Estimate `max_net_loc` from the live code across every producer and consumer layer (inline `#[cfg(test)]` and embedded examples count). Split a task whose honest estimate exceeds ~450. (2) Give a concrete edge-case catalog with the regression seam for each item (unit, eval, persisted, live). (3) Check write scopes against every other task's reserved scope."
   repo.memory_synthesis:
     description: "PRE-HANDOFF RETROSPECTIVE SPEC SYNTHESIS"
     criteria:
-      - "Before submitting `handoff`, analyze the live run via `acdd_state(action: \"show\")` (or `acdd show <run>`), `.acdd/state.sqlite` read-only data (`runs`, `gate_nodes`, `gate_claims`, `gate_traces`, `gate_artifacts`, `blackboard`), and `git log --stat <target_base_commit>..HEAD`."
-      - "Write a strict `retrospectives` Spec (`.acdd/specs/retrospective.yaml`) into primary repository `<primary_root>/docs/memories/.retro/<workflow>/<spec_id_or_run_name>.md` (NOT inside the temporary `.worktrees/<run>/` checkout deleted on landing; `/docs/memories/.retro/` is gitignored so `claim_tree` stays untouched): frontmatter `id`, `title`, `spec: retrospectives`, `status: active`, `workflow`, `run_id`, `outcome`, optional `blueprint_quality` and `code_quality`."
+      - "Before submitting `handoff`, analyze these sources: the live run via `acdd_state(action: \"show\")` (or `acdd show <run>`), `.acdd/state.sqlite` read-only data (`runs`, `gate_nodes`, `gate_claims`, `gate_traces`, `gate_artifacts`, `blackboard`), and `git log --stat <target_base_commit>..HEAD`."
+      - "Write a strict `retrospectives` Spec (`.acdd/specs/retrospective.yaml`) into primary repository `<primary_root>/docs/memories/.retro/<workflow>/<spec_id_or_run_name>.md`. Do NOT write it inside the temporary `.worktrees/<run>/` checkout, which landing deletes. `/docs/memories/.retro/` is gitignored, so `claim_tree` stays untouched. Set frontmatter `id`, `title`, `spec: retrospectives`, `status: active`, `workflow`, `run_id`, `outcome`, optional `blueprint_quality` and `code_quality`."
       - "Populate structured items with zero free-form bloat: `### gate_stat: <ref>` (`gate`, `attempts`, `rejections`, `cycles`, optional `top_reasons`), `### problem: <ref>` (`domain`, `stage`, `count`, `summary`, optional `root_cause`), and `### tool_usage: <ref>` (`tool`, `pattern`, `issue`, optional `instruction_gap`)."
-      - "Validate the written retrospective file explicitly with `acdd validate <retro_rel_path>` (from `<primary_root>`) before submitting `handoff` so missing YAML frontmatter or schema violations fail immediately."
+      - "Before submitting `handoff`, validate the written retrospective file explicitly with `acdd validate <retro_rel_path>` (from `<primary_root>`). Missing YAML frontmatter or schema violations then fail immediately."
 
 gates_patch:
   - id: blueprint_synthesis.synthesize

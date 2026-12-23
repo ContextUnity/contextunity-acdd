@@ -4,7 +4,7 @@ Subtree tests for TypeScript and JavaScript framework rules, projections, and de
 
 ## Scope and Structure
 
-Split framework-specific rules into dedicated modules and smaller children where
+Split framework-specific rules into dedicated modules. Use smaller child modules where
 the test cases have natural boundaries:
 
 - `nestjs.rs`: NestJS route-decorator coverage.
@@ -35,7 +35,7 @@ cargo test --test languages typescript::frameworks::vue_runtime::
 ## Rules and Invariants
 
 - Validate both ESM (`import`) and CommonJS (`require`) export semantics where applicable.
-- Prove symbol definitions link to concrete callees without falling back to lexical heuristics.
+- Prove that symbol definitions link to concrete callees without falling back to lexical heuristics.
 - Group test modules strictly by framework domain (NestJS, Nuxt, Vue runtime).
-  The persisted Nuxt/Vue/Pinia case and composable-return case remain intact
-  single-contract modules rather than being split artificially.
+- Keep the persisted Nuxt/Vue/Pinia case and the composable-return case as intact
+  single-contract modules. Do not split them artificially.

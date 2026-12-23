@@ -35,22 +35,22 @@ guidance:
   release.prepare:
     description: "BUMP VERSION, UPDATE CHANGELOG, AND SYNC WEBSITE / NIGHTLY"
     criteria:
-      - "Determine the target version `X.Y.Z` and the latest stable tag (`git describe --tags --abbrev=0 --match 'v*'`); collect shipped changes with `git log <latest_tag>..HEAD --oneline`, `docs/milestones/`, and `ROADMAP.md`."
-      - "Bump one version everywhere: `Cargo.toml` `[workspace.package].version`, `crates/*/Cargo.toml` (when not workspace-inherited), `INSTALL.md`, the `README.md` Current stable line, `website/config.toml` `extra.version`, and workspace contract tests. Move `[Unreleased]` entries in `CHANGELOG.md` under `## [X.Y.Z] - YYYY-MM-DD` and refresh `ROADMAP.md`."
-      - "Keep landing copy and core docs clean — do NOT scatter `nightly` badges. Centralize all `nightly` items in ONE block inside the Roadmap section (`#coming-soon` in `website/templates/index.html`) plus `/docs/releases/next/` (`website/pages/next_release.md.in`); keep `#coming-soon` split into 'Available now in Nightly' vs. 'Planned to complete vX.Y'."
+      - "Determine the target version `X.Y.Z` and the latest stable tag (`git describe --tags --abbrev=0 --match 'v*'`). Collect shipped changes with `git log <latest_tag>..HEAD --oneline`, `docs/milestones/`, and `ROADMAP.md`."
+      - "Bump one version everywhere: `Cargo.toml` `[workspace.package].version`, `crates/*/Cargo.toml` (when not workspace-inherited), `INSTALL.md`, the `README.md` Current stable line, `website/config.toml` `extra.version`, and workspace contract tests. Move `[Unreleased]` entries in `CHANGELOG.md` under `## [X.Y.Z] - YYYY-MM-DD`. Refresh `ROADMAP.md`."
+      - "Keep landing copy and core docs clean. Do NOT scatter `nightly` badges. Centralize all `nightly` items in ONE block inside the Roadmap section (`#coming-soon` in `website/templates/index.html`) plus `/docs/releases/next/` (`website/pages/next_release.md.in`). Keep `#coming-soon` split into 'Available now in Nightly' vs. 'Planned to complete vX.Y'."
       - "When cutting a stable minor (`vX.Y.0`), advance `config.extra.next_minor`, clear shipped items from the Nightly block, and roll `next_release.md.in` forward. Past releases sync automatically from `CHANGELOG.md`."
-      - "Verify `release_check` passes with zero broken links or stale version strings (`rg -n` for the previous version across `README.md`, `INSTALL.md`, `docs/`, and `website/`)."
+      - "Verify that `release_check` passes with zero broken links or stale version strings. Run `rg -n` for the previous version across `README.md`, `INSTALL.md`, `docs/`, and `website/`."
   release.review:
     description: "INDEPENDENT REVIEW OF RELEASE PREPARATION"
     criteria:
-      - "Verify version parity across `Cargo.toml`, `crates/*/Cargo.toml`, `INSTALL.md`, `README.md`, and `website/config.toml`, and that `CHANGELOG.md` has a complete `## [X.Y.Z]` section."
-      - "Verify zero stale version strings on the landing page and docs, `nightly` highlights centralized in `#coming-soon` and `/docs/releases/next/`, and that both match `ROADMAP.md` and `docs/milestones/`."
-      - "Verify `release_check` and `release_full_check` pass with valid links."
+      - "Verify version parity across `Cargo.toml`, `crates/*/Cargo.toml`, `INSTALL.md`, `README.md`, and `website/config.toml`. Verify that `CHANGELOG.md` has a complete `## [X.Y.Z]` section."
+      - "Verify zero stale version strings on the landing page and docs. Verify that `#coming-soon` and `/docs/releases/next/` centralize `nightly` highlights. Verify that both match `ROADMAP.md` and `docs/milestones/`."
+      - "Verify that `release_check` and `release_full_check` pass with valid links."
   release.handoff:
     description: "FINALIZE RELEASE PREPARATION"
     criteria:
-      - "Confirm the working tree matches the reviewed `candidate_tree`, then submit to create the atomic commit and prune the run."
-      - "`git push`, tagging, and publishing a release require explicit user approval; never perform them from this gate."
+      - "Confirm that the working tree matches the reviewed `candidate_tree`. Then submit to create the atomic commit and prune the run."
+      - "`git push`, tagging, and publishing a release require explicit user approval. Never perform them from this gate."
 
 gates:
   - id: prepare

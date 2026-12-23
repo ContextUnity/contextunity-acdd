@@ -10,10 +10,12 @@
 - `workspace_factories.rs`: filesystem roots, crate visibility, canonical targets,
   cross-file factories, and persisted return policy.
 
-Use `ExtractorHarness` for parser inputs. Preserve real filesystem and persisted
-boundaries in workspace and policy tests. Read-only persisted baselines use one
-production build and return an independent SQLite backup per test; mutation and
-cold-build scenarios own fresh workspaces.
+Rules:
+
+- Use `ExtractorHarness` for parser inputs.
+- Preserve real filesystem and persisted boundaries in workspace and policy tests.
+- Use one production build for read-only persisted baselines. Return an independent SQLite backup per test.
+- Give each mutation and cold-build scenario its own fresh workspace.
 
 Run `cargo test --test languages languages::rust::` and
 `cargo clippy --test languages --all-features -- -D warnings`.
