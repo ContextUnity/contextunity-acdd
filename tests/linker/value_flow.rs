@@ -687,14 +687,23 @@ fn driver(
         ref_graph.coverage
     );
     for (name, id, expected) in expected_ids {
-        let count = ref_graph
-            .edges
-            .iter()
-            .filter(|e| e.kind == "calls" && e.dst == id)
-            .count();
+        let count = |kind: &str| {
+            ref_graph
+                .edges
+                .iter()
+                .filter(|e| e.kind == kind && e.dst == id)
+                .count()
+        };
+        // Only `same_line_shadow` is invoked; the others are passed as values.
+        let expected = if name == "same_line_shadow" {
+            (expected, 0)
+        } else {
+            (0, expected)
+        };
         assert_eq!(
-            count, expected,
-            "unexpected calls edge count for `{name}`: {:#?}",
+            (count("calls"), count("possible_calls")),
+            expected,
+            "unexpected (calls, possible_calls) edges for `{name}`: {:#?}",
             ref_graph.edges
         );
     }
@@ -955,7 +964,11 @@ fn rust_functions_passed_as_values_emit_call_edges_without_phantoms() {
              }\n",
         ),
     ]);
-    let calls = edge_pairs(&files, &graph, "calls");
+    let mut calls = edge_pairs(&files, &graph, "calls");
+    assert!(calls.iter().all(|(_, dst)| dst == "query"), "{calls:#?}");
+    // Function values are `possible_calls`; only `query` itself is invoked.
+    calls.extend(edge_pairs(&files, &graph, "possible_calls"));
+    calls.sort();
     let from = |writer: &str| -> Vec<&str> {
         calls
             .iter()

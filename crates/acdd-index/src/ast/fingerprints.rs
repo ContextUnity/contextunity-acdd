@@ -318,7 +318,7 @@ const MAX_CALL_ARGS: usize = 64;
 /// Byte cap on each name a site persists (callee, keyword, forwarded identifier), bounding the stored payload.
 const MAX_SITE_NAME: usize = 128;
 
-fn is_identifier_char(c: char) -> bool {
+pub(super) fn is_identifier_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$'
 }
 

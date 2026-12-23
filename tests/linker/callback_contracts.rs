@@ -4,7 +4,7 @@ use acdd_index::semantic::types::{
     primitives::{SourcePosition, TypeExpr},
 };
 use acdd_index::typed_facts::{decode_facts, encode_facts, TypedFacts};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[test]
 fn callback_param_callable_signature_and_compact_graph_contracts() {
@@ -401,4 +401,82 @@ def drive_py():
             .unwrap_or_else(|e| panic!("missing coverage for {path} `{expr}`: {e}"));
         assert_eq!(status, expected_status, "{path} `{expr}` ({evidence})");
     }
+}
+
+#[test]
+fn callable_value_arguments_are_possible_calls_and_type_slots_skip_metadata() {
+    let python = r#"
+from typing import Annotated
+from fastapi import Depends
+import typer
+
+def work(): pass
+def provider(): pass
+def check(value): pass
+
+class Base:
+    def __init__(self, hook): pass
+
+class Child(Base):
+    def __init__(self):
+        super().__init__(work)
+
+def route(a: Annotated[int, Depends(provider)], b: Annotated[str, typer.Option(callback=check, help="Rule prose.")]):
+    pass
+
+def main(data):
+    executor.submit(work)
+    atexit.register(check)
+    items.map(data)
+"#;
+    let typescript = "function transform(x: number) { return x; }\n\
+         function $handler(x: number) { return x; }\n\
+         export function run(arr: number[], data: number) { arr.map(transform); arr.map($handler); send(data); }\n";
+    let files: BTreeMap<String, Facts> = [
+        ("app.py", "python", python),
+        ("a.ts", "typescript", typescript),
+    ]
+    .into_iter()
+    .map(|(path, language, source)| {
+        let facts = acdd_index::ast::extract(path, language, source).unwrap();
+        assert!(facts.errors.is_empty(), "{path}: {:?}", facts.errors);
+        (path.to_owned(), facts)
+    })
+    .collect();
+    let graph = crate::common::link_facts(&files);
+
+    let name_of = |id: &str| {
+        files
+            .values()
+            .flat_map(|facts| &facts.nodes)
+            .find(|node| node.id == id)
+            .map_or_else(|| id.to_owned(), |node| node.name.clone())
+    };
+    let possible: BTreeSet<(String, String)> = graph
+        .edges
+        .iter()
+        .filter(|edge| edge.kind == "possible_calls")
+        .map(|edge| (name_of(&edge.src), name_of(&edge.dst)))
+        .collect();
+    let expected: BTreeSet<(String, String)> = [
+        ("__init__", "work"),
+        ("route", "provider"),
+        ("route", "check"),
+        ("main", "work"),
+        ("main", "check"),
+        ("run", "transform"),
+        ("run", "$handler"),
+    ]
+    .into_iter()
+    .map(|(src, dst)| (src.to_owned(), dst.to_owned()))
+    .collect();
+    assert_eq!(possible, expected);
+
+    // Metadata names and plain data arguments leave no coverage behind.
+    let noise: Vec<_> = graph
+        .coverage
+        .iter()
+        .filter(|row| matches!(row.expression.as_str(), "callback" | "help" | "data"))
+        .collect();
+    assert!(noise.is_empty(), "{noise:#?}");
 }
