@@ -6,7 +6,7 @@ use super::common::{
 };
 use crate::db::{
     paging::{self, QueryBudget},
-    reader::selectors::path_bounds,
+    reader::{selectors::path_bounds, sql::UNRESOLVED_DEPENDENCIES_SQL},
 };
 use crate::models::tags::{CoverageStatus, EdgeKind};
 use acdd_core::response::QueryOptions;
@@ -102,7 +102,7 @@ pub(super) fn analyze_boundary(
         CoverageStatus::Ambiguous.as_str(),
     );
     let mut dep_stmt = conn.prepare(&format!(
-        "SELECT d.symbol,d.kind,d.resolution FROM dependencies d JOIN path_dictionary p ON p.path_id=d.owner_id \
+        "SELECT d.symbol,d.kind,d.resolution FROM {UNRESOLVED_DEPENDENCIES_SQL} d JOIN path_dictionary p ON p.path_id=d.owner_id \
          WHERE (?1='' OR p.path=?1 OR (p.path>=?2 AND p.path<?3)) AND d.resolution IN('{ext_res}','{unres_res}','{ambig_res}')"
     ))?;
     for row in dep_stmt.query_map(params, |r| {

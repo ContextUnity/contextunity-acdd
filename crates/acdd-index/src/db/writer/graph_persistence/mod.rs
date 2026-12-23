@@ -24,7 +24,7 @@ pub(super) struct PreparedGraph<'a> {
 #[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
 pub(crate) struct PreparedDependency<'a> {
     pub(crate) owner: &'a str,
-    pub(crate) target_hash: Option<i64>,
+    pub(crate) target_hash: i64,
     pub(crate) kind: &'a str,
     pub(crate) symbol: &'a str,
     pub(crate) resolution: &'a str,
@@ -193,26 +193,17 @@ pub(crate) fn prepare_dependencies<'a>(
         .iter()
         .map(|(src, dst)| usize::from(src.is_some()) + usize::from(dst.is_some()))
         .sum::<usize>();
-    let mut dependencies = Vec::with_capacity(cross_file_targets + graph.coverage.len());
+    // Unresolved and external references live only in `resolution_coverage`; readers use
+    // `UNRESOLVED_DEPENDENCIES_SQL`.
+    let mut dependencies = Vec::with_capacity(cross_file_targets);
     for (edge, (src, dst)) in graph.edges.iter().zip(resolved_edge_paths) {
         for target in [src, dst].into_iter().flatten() {
             dependencies.push(PreparedDependency {
                 owner: edge.path.as_ref(),
-                target_hash: Some(*target),
+                target_hash: *target,
                 kind: edge.kind.as_str(),
                 symbol: edge.evidence.as_str(),
                 resolution: "resolved",
-            });
-        }
-    }
-    for row in &graph.coverage {
-        if row.status != "resolved" {
-            dependencies.push(PreparedDependency {
-                owner: row.path.as_ref(),
-                target_hash: None,
-                kind: "unresolved",
-                symbol: &row.expression,
-                resolution: row.status.as_str(),
             });
         }
     }
@@ -237,7 +228,7 @@ pub(crate) fn prepare_dependencies<'a>(
                 {
                     dependencies.push(PreparedDependency {
                         owner: path,
-                        target_hash: Some(stable_hash64(target)),
+                        target_hash: stable_hash64(target),
                         kind: "renders",
                         symbol: &context.target,
                         resolution: "resolved",
@@ -279,8 +270,7 @@ fn persist_dependencies(
                 BorrowedSqlValue::Integer(
                     i64::try_from(ordinal).context("dependency ordinal overflow")?,
                 ),
-                row.target_hash
-                    .map_or(BorrowedSqlValue::Null, BorrowedSqlValue::Integer),
+                BorrowedSqlValue::Integer(row.target_hash),
                 BorrowedSqlValue::Text(row.kind),
                 BorrowedSqlValue::Text(row.symbol),
                 BorrowedSqlValue::Text(row.resolution),

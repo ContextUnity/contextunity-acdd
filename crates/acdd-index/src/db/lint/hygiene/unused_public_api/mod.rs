@@ -6,6 +6,7 @@ mod signatures;
 
 use crate::db::commitments::{read_metadata_optional, MetadataKey};
 use crate::db::lint::types::{LintScope, LintViolation};
+use crate::db::reader::sql::UNRESOLVED_DEPENDENCIES_SQL;
 use crate::db::traversal::dead_tails::{unreachable_hashes, DeadTailsNode};
 use crate::languages::dependency_registry::DependencyRegistry;
 use crate::languages::types::{last_any, syntax_for_file, RelativeRoot, TypeSyntax};
@@ -372,11 +373,11 @@ fn apply_unresolved_dependencies(
     mixed_prod_refs: &HashMap<String, HashSet<String>>,
     consumer_imported_names: &HashMap<(String, i64), HashSet<String>>,
     state: &mut LiveExportState,
-    (live_nodes, consumers): (&mut HashSet<i64>, &mut HashMap<i64, HashSet<String>>),
+    live_nodes: &mut HashSet<i64>,
 ) -> Result<()> {
     let mut stmt = conn.prepare(&format!(
-        "SELECT p.path, d.target_hash, d.symbol
-         FROM dependencies d
+        "SELECT p.path, d.symbol
+         FROM {UNRESOLVED_DEPENDENCIES_SQL} d
          JOIN path_dictionary p ON p.path_id = d.owner_id
          LEFT JOIN files f ON f.path = p.path
          WHERE COALESCE(f.is_test, 0) = 0
@@ -387,23 +388,11 @@ fn apply_unresolved_dependencies(
     let mut rows = stmt.query([])?;
     let mut unresolved_by_pair: HashMap<(String, String), Vec<String>> = HashMap::new();
     while let Some(row) = rows.next()? {
-        let (path, target_hash, symbol): (String, Option<i64>, String) =
-            (row.get(0)?, row.get(1)?, row.get(2)?);
+        let (path, symbol): (String, String) = (row.get(0)?, row.get(1)?);
         if mixed_prod_refs
             .get(&path)
             .is_some_and(|allowed_syms| !allowed_syms.contains(&symbol))
         {
-            continue;
-        }
-        if let Some(th) = target_hash {
-            if ctx
-                .nodes
-                .get(&th)
-                .is_some_and(|dst| dst.path != path && !dst.is_test_ctx)
-            {
-                live_nodes.insert(th);
-                consumers.entry(th).or_default().insert(path);
-            }
             continue;
         }
         if symbol.contains('\n') || symbol.contains('(') {
@@ -726,7 +715,7 @@ pub(super) fn collect_public_surface_violations(
         &local_facts_data.mixed_prod_refs,
         &ev.consumer_imported_names,
         &mut state,
-        (&mut ev.live_nodes, &mut ev.consumers),
+        &mut ev.live_nodes,
     )?;
     mark_deferred_public_seams(
         &ctx,

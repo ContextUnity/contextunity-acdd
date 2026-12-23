@@ -480,7 +480,7 @@ fn cross_layer_seams_endpoint_vue_alpine() {
     // Verify Nuxt builtin resolution (navigateTo -> external)
     let navigate_coverage: String = conn
         .query_row(
-            "SELECT resolution FROM dependencies WHERE symbol='navigateTo'",
+            "SELECT c.status FROM resolution_coverage c JOIN coverage_expressions x ON x.expression_id=c.expression_id WHERE x.expression='navigateTo'",
             [],
             |row| row.get(0),
         )

@@ -193,7 +193,7 @@ pub fn overview_for_path(
     let counts = rows(
         conn,
         &format!(
-            "SELECT (SELECT count(*) FROM files WHERE {fcond}) files,(SELECT count(*) FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE {cond}) nodes,(SELECT count(*) FROM edges e JOIN path_dictionary p ON p.path_id=e.path_id WHERE {cond}) edges,(SELECT count(*) FROM doc_sections WHERE {fcond}) doc_sections,(SELECT count(*) FROM errors WHERE {fcond}) parse_errors,(SELECT count(*) FROM resolution_coverage rc JOIN path_dictionary p ON p.path_id=rc.path_id WHERE ({cond}) AND rc.status IN('{}','{}')) unresolved,(SELECT count(*) FROM resolution_coverage rc JOIN path_dictionary p ON p.path_id=rc.path_id WHERE ({cond}) AND rc.status='{}') external_imports",
+            "SELECT (SELECT count(*) FROM files WHERE {fcond}) files,(SELECT count(*) FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE {cond}) nodes,(SELECT count(*) FROM edges e JOIN path_dictionary p ON p.path_id=e.path_id WHERE {cond}) edges,(SELECT count(*) FROM doc_sections WHERE {fcond}) doc_sections,(SELECT count(*) FROM errors WHERE {fcond}) parse_errors,(SELECT count(*) FROM resolution_coverage rc JOIN path_dictionary p ON p.path_id=rc.path_id WHERE ({cond}) AND rc.status IN('{}','{}')) unresolved,(SELECT coalesce(sum(c.records),0) FROM coverage_language_counts c JOIN path_dictionary p ON p.path_id=c.path_id WHERE ({cond}) AND c.status='{}') external_imports",
             CoverageStatus::Unresolved.as_str(), CoverageStatus::Ambiguous.as_str(), CoverageStatus::External.as_str(),
         ),
         &[&norm, &start, &end],
@@ -362,7 +362,7 @@ fn indexed_counts(conn: &Connection, scope: Option<(&str, &str)>) -> Result<Valu
         )
     });
     let sql = format!(
-        "SELECT (SELECT count(*) FROM files p{by_path}) files,(SELECT count(*) FROM nodes{by_id}) nodes,(SELECT count(*) FROM edges{by_id}) edges,(SELECT count(*) FROM doc_sections p{by_path}) doc_sections,(SELECT count(*) FROM errors p{by_path}) parse_errors,(SELECT count(*) FROM resolution_coverage WHERE status IN('{unresolved}','{ambiguous}'){and_id}) unresolved,(SELECT count(*) FROM resolution_coverage WHERE status='{external}'{and_id}) external_imports",
+        "SELECT (SELECT count(*) FROM files p{by_path}) files,(SELECT count(*) FROM nodes{by_id}) nodes,(SELECT count(*) FROM edges{by_id}) edges,(SELECT count(*) FROM doc_sections p{by_path}) doc_sections,(SELECT count(*) FROM errors p{by_path}) parse_errors,(SELECT count(*) FROM resolution_coverage WHERE status IN('{unresolved}','{ambiguous}'){and_id}) unresolved,(SELECT coalesce(sum(records),0) FROM coverage_language_counts WHERE status='{external}'{and_id}) external_imports",
         unresolved = CoverageStatus::Unresolved.as_str(), ambiguous = CoverageStatus::Ambiguous.as_str(), external = CoverageStatus::External.as_str(),
     );
     let params: Vec<&dyn rusqlite::ToSql> = scope

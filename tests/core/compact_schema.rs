@@ -33,6 +33,43 @@ fn canonical_graph_tables_store_numeric_keys_and_first_class_owners() -> Result<
     )?;
     assert_eq!(virtual_shims, 0);
 
+    // Bulk writers insert in primary-key order; secondary uniqueness is a deferred index, never an inline
+    // `UNIQUE` (`pragma_index_list` origin `u`).
+    for (table, key, without_rowid) in [
+        ("edges", "src_hash,kind,dst_hash", true),
+        ("edge_occurrences", "owner_id,ordinal", true),
+        ("dependencies", "owner_id,ordinal", true),
+        ("shared_keys", "key_hash", true),
+        ("shared_owners", "owner_id,kind_id,key_hash,ordinal", true),
+        (
+            "resolution_coverage",
+            "path_id,line,span,expression_id,status,evidence_id,reason_id",
+            true,
+        ),
+        (
+            "coverage_owner_language",
+            "path_id,line,span,expression_id,status,evidence_id",
+            true,
+        ),
+        ("coverage_language_counts", "path_id,language,status", true),
+        ("coverage_expressions", "expression_id", false),
+        ("coverage_evidence", "evidence_id", false),
+    ] {
+        let declared: String = conn.query_row(
+            "SELECT group_concat(name) FROM (SELECT name FROM pragma_table_info(?1) WHERE pk>0 ORDER BY pk)",
+            [table],
+            |row| row.get(0),
+        )?;
+        assert_eq!(declared, key, "{table} primary key");
+        let (rowid_free, inline_unique): (bool, i64) = conn.query_row(
+            "SELECT (SELECT wr FROM pragma_table_list WHERE name=?1),(SELECT count(*) FROM pragma_index_list(?1) WHERE origin='u')",
+            [table],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        assert_eq!(rowid_free, without_rowid, "{table} WITHOUT ROWID");
+        assert_eq!(inline_unique, 0, "{table} inline UNIQUE");
+    }
+
     for path in ["src/a.rs", "src/b.rs", "src"] {
         conn.execute("INSERT INTO path_dictionary(path) VALUES(?1)", [path])?;
     }
@@ -361,5 +398,75 @@ fn cold_build_populates_node_owner_paths() -> Result<()> {
         assert_eq!(delta["output_root"], fresh["output_root"]);
     }
     commitments::verify(&conn)?;
+    Ok(())
+}
+
+#[cfg(feature = "lang-python")]
+#[test]
+fn unresolved_references_live_only_in_coverage_and_stale_overlays_are_ignored() -> Result<()> {
+    let workspace = Workspace::with_files(&[
+        ("src/lib.py", "def helper():\n    return 1\n"),
+        (
+            "src/app.py",
+            "import os\nfrom src.lib import helper\n\ndef run():\n    helper()\n    os.getcwd()\n    os.getcwd()\n    missing_thing()\n",
+        ),
+        ("other/tool.py", "import sys\n\ndef tool():\n    sys.exit()\n"),
+    ]);
+    workspace.build();
+    let conn = workspace.open();
+    let count = |sql: &str| conn.query_row(sql, [], |row| row.get::<_, i64>(0));
+    assert_eq!(
+        count("SELECT count(*) FROM dependencies WHERE target_hash IS NULL")?,
+        0
+    );
+    assert!(count("SELECT count(*) FROM dependencies")? > 0);
+
+    let external = "SELECT count(*) FROM resolution_coverage c JOIN path_dictionary p ON p.path_id=c.path_id WHERE c.status='external'";
+    let workspace_external = count(external)?;
+    let scoped_external = count(&format!("{external} AND p.path>='src/' AND p.path<'src0'"))?;
+    assert!(scoped_external > 0 && workspace_external > scoped_external);
+    let page = acdd_core::response::QueryOptions {
+        limit: 10,
+        offset: 0,
+        detail: acdd_core::response::Detail::Compact,
+        generation: None,
+    };
+    let overview = reader::overview_with_options(
+        &conn,
+        &reader::OverviewOptions {
+            aspects: None,
+            lint: None,
+            page: &page,
+        },
+    )?;
+    assert_eq!(overview["counts"]["external_imports"], workspace_external);
+    let scoped = reader::overview_for_path(&conn, "src", &page, None)?;
+    assert_eq!(scoped["counts"]["external_imports"], scoped_external);
+
+    // An overlay written by the previous schema is never composed, even when its anchor still matches.
+    let output_root: String = conn.query_row(
+        "SELECT value FROM metadata WHERE key='output_root'",
+        [],
+        |row| row.get(0),
+    )?;
+    let overlay = workspace.path(".acdd/previous-overlay.sqlite");
+    let seeded = Connection::open(&overlay)?;
+    seeded
+        .execute_batch("CREATE TABLE overlay_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")?;
+    for (key, value) in [
+        ("base_tree_oid", output_root.as_str()),
+        ("worktree_path", "linked"),
+        ("schema_version", "20"),
+    ] {
+        seeded.execute("INSERT INTO overlay_meta VALUES(?1,?2)", [key, value])?;
+    }
+    drop(seeded);
+    assert!(
+        acdd_index::db::facade::overlay::overlay_inventory_if_anchored_locked(
+            &workspace.db(),
+            &overlay
+        )?
+        .is_none()
+    );
     Ok(())
 }
