@@ -719,6 +719,7 @@ impl ValueFlowLinker for TypeScriptLinker {
         callee: &str,
     ) -> Option<TypeTarget<'a>> {
         crate::linker::javascript::value_flow::platform_member_return(eval.owner, receiver, callee)
+            .or_else(|| crate::linker::value_flow::third_party_origin(eval.owner, receiver))
     }
     fn stable_immutable_capture(&self, writes: &[crate::linker::value_flow::Binding<'_>]) -> bool {
         crate::linker::javascript::value_flow::stable_immutable_capture(writes)

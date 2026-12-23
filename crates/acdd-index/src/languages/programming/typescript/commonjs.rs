@@ -51,7 +51,44 @@ pub(crate) fn commonjs_default_callable(node: Syntax<'_>, source: &str) -> bool 
             })
 }
 
+/// `module.exports = new Client()` for a `const`-required package exports a value whose surface
+/// stays outside the workspace. The `#instance` suffix never resolves to an indexed module, so its
+/// members cannot bind to same-named workspace exports.
+fn exported_instance_module(value: Syntax<'_>, source: &str) -> Option<String> {
+    let assignment = value.parent()?;
+    let left = assignment.child_by_field_name("left")?;
+    if text(left, source) != "module.exports" {
+        return None;
+    }
+    let mut constructor = value.child_by_field_name("constructor")?;
+    while let Some(object) = constructor.child_by_field_name("object") {
+        constructor = object;
+    }
+    let constructor = text(constructor, source);
+    let program = assignment.parent()?.parent()?;
+    let mut cursor = program.walk();
+    let found = program.named_children(&mut cursor).find_map(|statement| {
+        let mut cursor = statement.walk();
+        let module = statement.named_children(&mut cursor).find_map(|item| {
+            let module = required_module(item.child_by_field_name("value")?, source)?;
+            let mut locals = Vec::new();
+            collect_require_bindings(item.child_by_field_name("name")?, source, &mut locals);
+            let bound = locals
+                .iter()
+                .any(|(_, local)| local.as_deref() == Some(constructor));
+            (bound && stable_module_binding(item, source)).then_some(module)
+        });
+        module
+    });
+    found
+        .filter(|module| !module.starts_with(['.', '/']))
+        .map(|module| format!("{module}#instance"))
+}
+
 pub(super) fn required_module(value: Syntax<'_>, source: &str) -> Option<String> {
+    if value.kind() == "new_expression" {
+        return exported_instance_module(value, source);
+    }
     if value.kind() != "call_expression" {
         return None;
     }
@@ -247,6 +284,8 @@ fn receiver_is_called(mut node: Node<'_>, source: &str) -> bool {
             }
             "call_expression" => return parent.child_by_field_name("function") == Some(node),
             "new_expression" => return parent.child_by_field_name("constructor") == Some(node),
+            // Extending a base reads the binding without exposing it to mutation.
+            "class_heritage" | "extends_clause" => return true,
             "unary_expression" => {
                 return parent
                     .child_by_field_name("operator")
@@ -508,6 +547,7 @@ fn safe_alias_use(node: Node<'_>, source: &str, declaration_ids: &[usize]) -> bo
                 "member_expression" | "subscript_expression" => receiver_is_called(node, source),
                 "call_expression" => parent.child_by_field_name("function") == Some(node),
                 "new_expression" => parent.child_by_field_name("constructor") == Some(node),
+                "class_heritage" | "extends_clause" => true,
                 "unary_expression" => parent
                     .child_by_field_name("operator")
                     .is_some_and(|operator| text(operator, source) == "typeof"),

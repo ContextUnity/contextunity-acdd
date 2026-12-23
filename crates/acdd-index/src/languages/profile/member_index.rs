@@ -107,6 +107,8 @@ pub(crate) enum LanguageMemberResult<'a> {
             &'a crate::languages::manifests::ClassHierarchyReceiverRule,
         )>,
     },
+    /// An unindexed base may declare the member; no provider is claimed.
+    Open,
     Ambiguous,
     Unknown,
 }

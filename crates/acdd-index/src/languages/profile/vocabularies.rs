@@ -156,6 +156,17 @@ pub(crate) fn has_member(vocab: MemberVocab, receiver: &str, member: &str) -> bo
     }
 }
 
+/// Reports whether the Python vocabulary enumerates the members of class `receiver`.
+pub(crate) fn has_python_members(receiver: &str) -> bool {
+    #[cfg(feature = "lang-python")]
+    let table = generated::PYTHON_MEMBERS;
+    #[cfg(not(feature = "lang-python"))]
+    let table: &[(&str, &[&str])] = &[];
+    table
+        .binary_search_by_key(&receiver, |(key, _)| key)
+        .is_ok()
+}
+
 /// Resolves a canonical class name for `(module, name)` in `vocab`.
 pub(crate) fn resolve_class(vocab: ClassVocab, module: &str, name: &str) -> Option<&'static str> {
     #[cfg(feature = "lang-python")]

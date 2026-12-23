@@ -119,6 +119,7 @@ const TYPESCRIPT_TYPE_SYNTAX: crate::languages::types::TypeSyntax =
             "index.cjs",
             "index.d.ts",
         ],
+        qualifiers: &["Readonly"],
         ..crate::languages::types::DOTTED
     };
 
@@ -422,8 +423,9 @@ impl LanguageProfile for TypeScript {
                 });
                 if let Some(module) = node
                     .child_by_field_name("right")
+                    // An exported instance is not an import of its own.
+                    .filter(|right| reexport && right.kind() != "new_expression")
                     .and_then(|right| required_module(right, source))
-                    .filter(|_| reexport)
                 {
                     ctx.import(facts, module.clone(), None, Some(module));
                 }

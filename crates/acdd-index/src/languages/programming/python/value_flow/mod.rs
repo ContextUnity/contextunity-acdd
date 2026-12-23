@@ -1,17 +1,16 @@
 mod annotations;
+mod assignments;
 mod branches;
 mod expr;
 mod signature;
 mod type_imports;
 
 use annotations::{annotation, record_python_lambda_callback_params};
+use assignments::{as_pattern_binding, assignment_binding, Binding};
 use branches::{branch_blocks, direct_assignment, direct_branch_end};
+use expr::literal_value;
 pub(super) use expr::{call_value_depth, value_depth};
-use expr::{literal_value, receiver_call};
-use signature::{
-    is_classmethod_only_decorated, parameter_name, populate_callable_signature,
-    push_collection_element_if_list,
-};
+use signature::{is_classmethod_only_decorated, parameter_name, populate_callable_signature};
 use type_imports::type_only_imports;
 pub(crate) use type_imports::AliasWrites;
 
@@ -171,6 +170,12 @@ impl<'a, 'tree> PythonValueFlowCollector<'a, 'tree> {
         }
     }
 
+    fn bind_fact(&mut self, fact: Option<Binding<'tree>>) {
+        if let Some((target, value, at, conditional)) = fact {
+            self.bind(target, value, at, conditional);
+        }
+    }
+
     fn bind_if_join(&mut self, node: Node<'_>, inherited_conditional: bool) {
         let Some((branches, has_else)) = branch_blocks(node) else {
             return;
@@ -298,96 +303,6 @@ impl<'a, 'tree> PythonValueFlowCollector<'a, 'tree> {
         }
     }
 
-    fn collect_assignment_fact(&mut self, node: Node<'tree>, conditional: bool) {
-        let Some(left) = node.child_by_field_name("left") else {
-            return;
-        };
-        let right = node.child_by_field_name("right");
-        let type_node = node.child_by_field_name("type");
-        if !conditional && left.kind() == "identifier" {
-            if let Some(parsed) = type_node.map(|ty| annotation(ty, self.source)) {
-                push_collection_element_if_list(
-                    &mut self.core,
-                    text(left, self.source),
-                    source_end(node),
-                    &parsed,
-                );
-            }
-        }
-        let literal = right.and_then(|right| literal_value(right, self.source));
-        // A declared class field type (`rows: list[Row] = []`) outranks its initializer literal.
-        let annotated = |ty| ValueExpr::Annotated {
-            type_expr: annotation(ty, self.source),
-        };
-        let assigned = match (self.class_scope, type_node, literal, right) {
-            (true, Some(ty), ..) => annotated(ty),
-            (_, _, Some(literal), _) => literal,
-            (_, Some(ty), None, Some(_)) => annotated(ty),
-            (_, None, None, Some(right)) => value_depth(right, self.source, 0),
-            (.., None) => ValueExpr::Unknown,
-        };
-        let branch_end = conditional.then(|| direct_branch_end(node)).flatten();
-        let assigned = if let Some(body_end) = branch_end {
-            ValueExpr::Scoped {
-                value: Box::new(assigned),
-                body_end,
-            }
-        } else {
-            assigned
-        };
-        self.bind(left, assigned, source_end(node), conditional);
-    }
-
-    fn collect_as_pattern_fact(&mut self, node: Node<'tree>, conditional: bool) {
-        let Some(alias) = node.child_by_field_name("alias") else {
-            return;
-        };
-        let name = if alias.kind() == "identifier" {
-            alias
-        } else {
-            alias
-                .named_child(0)
-                .filter(|child| child.kind() == "identifier")
-                .unwrap_or(alias)
-        };
-        // `with expr as name` binds name to expr. __enter__ that
-        // returns self is that value; except-as stays unknown.
-        let in_with = node
-            .parent()
-            .is_some_and(|parent| parent.kind() == "with_item");
-        let async_with = in_with && {
-            let mut cur = node.parent();
-            let mut is_async = false;
-            for _ in 0..3 {
-                let Some(parent) = cur else { break };
-                if parent.kind() == "with_statement" {
-                    is_async = text(parent, self.source).trim_start().starts_with("async ");
-                    break;
-                }
-                cur = parent.parent();
-            }
-            is_async
-        };
-        let bound = if in_with {
-            node.named_child(0)
-                .filter(|child| child.id() != alias.id())
-                .map_or(ValueExpr::Unknown, |expr| {
-                    receiver_call(
-                        value_depth(expr, self.source, 0),
-                        if async_with {
-                            "__aenter__"
-                        } else {
-                            "__enter__"
-                        },
-                        expr,
-                    )
-                })
-        } else {
-            ValueExpr::Unknown
-        };
-        self.bind(name, bound, source_end(name), !in_with || conditional);
-    }
-
     fn collect_node_facts(&mut self, node: Node<'tree>, kind: &str, conditional: bool) {
         match kind {
             "call" => {
@@ -397,7 +312,16 @@ impl<'a, 'tree> PythonValueFlowCollector<'a, 'tree> {
                     self.core.facts_mut().push(context);
                 }
             }
-            "assignment" => self.collect_assignment_fact(node, conditional),
+            "assignment" => {
+                let binding = assignment_binding(
+                    node,
+                    self.source,
+                    self.class_scope,
+                    conditional,
+                    &mut self.core,
+                );
+                self.bind_fact(binding);
+            }
             "augmented_assignment" => {
                 if let Some(left) = node.child_by_field_name("left") {
                     self.bind(left, ValueExpr::Unknown, source_end(node), conditional);
@@ -436,7 +360,7 @@ impl<'a, 'tree> PythonValueFlowCollector<'a, 'tree> {
                     self.bind(left, value, source_end(left), !bounded);
                 }
             }
-            "as_pattern" => self.collect_as_pattern_fact(node, conditional),
+            "as_pattern" => self.bind_fact(as_pattern_binding(node, self.source, conditional)),
             "delete_statement" => {
                 let mut cursor = node.walk();
                 for child in node.named_children(&mut cursor) {

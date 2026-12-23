@@ -26,6 +26,8 @@ pub struct TypeSyntax {
     pub slice: bool,
     /// Delimiter of a union annotation (`A | B`), read as `Union` of its members.
     pub union: Option<char>,
+    /// Generic field qualifiers (`ClassVar[T]`, `Readonly<T>`) that wrap a type without changing it.
+    pub qualifiers: &'static [&'static str],
     /// Tokens that root a path at the requester (`crate`, `self`, `super`; `.` for leading dots).
     pub relative_roots: &'static [(&'static str, RelativeRoot)],
     /// File names that make their directory a module (`mod.rs`, `__init__.py`, `index.ts`).
@@ -43,6 +45,7 @@ pub(crate) const DOTTED: TypeSyntax = TypeSyntax {
     references: false,
     slice: false,
     union: None,
+    qualifiers: &[],
     relative_roots: &[],
     module_root_files: &[],
     package_root_files: &[],
@@ -56,6 +59,18 @@ pub(crate) const NO_PATH: TypeSyntax = TypeSyntax {
 };
 
 impl TypeSyntax {
+    /// `(qualifier, T)` when `expression` applies a qualifier to `T`; a bare qualifier names no type.
+    pub(crate) fn unqualified<'a>(&self, expression: &'a TypeExpr) -> Option<(&'a str, TypeExpr)> {
+        let (name, inner) = match expression {
+            TypeExpr::Named { name } => (name, TypeExpr::Unknown),
+            TypeExpr::Applied { base, args } if args.len() == 1 => (base, args[0].clone()),
+            _ => return None,
+        };
+        self.qualifiers
+            .contains(&self.last(name))
+            .then_some((name.as_str(), inner))
+    }
+
     /// Normalises `annotation`; [`TypeExpr::Unknown`] when it is not a plain (generic) type path.
     pub(crate) fn type_ref(&self, annotation: &str) -> TypeExpr {
         self.parse(annotation, 0)

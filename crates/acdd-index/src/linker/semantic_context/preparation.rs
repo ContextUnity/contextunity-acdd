@@ -339,6 +339,10 @@ impl<'a> Context<'a> {
                 Some((providers[0], binding, position)),
             );
         }
+        // An exported instance is not a module namespace: propagate its package instead.
+        if matches!(providers.as_slice(), [provider] if instance_export(provider).is_some()) {
+            candidates.clear();
+        }
         let empty_candidates = candidates.is_empty();
         let target = if unproven_guard {
             Imported::Unknown
@@ -389,6 +393,42 @@ impl<'a> Context<'a> {
         pending
     }
 
+    /// The imported package whose instance `module` exports as its whole surface.
+    pub(in crate::linker) fn external_export_surface(&self, module: &'a Node) -> Option<String> {
+        let provider = instance_export(module)?;
+        let imports = self
+            .imports
+            .get(&self.interner.lookup_symbol(&module.id)?)?;
+        imports
+            .values()
+            .any(|import| matches!(import, Imported::External(name, ..) if name == provider))
+            .then(|| provider.to_owned())
+    }
+
+    /// The external origin `item` inherits from its provider module, and whether factory calls
+    /// on it stay safe.
+    fn provider_origin(&self, item: &PendingExternalImport<'a>) -> Option<(String, bool)> {
+        let provider = item.provider_module;
+        let Some(Imported::External(origin, _, original, parent_safe)) =
+            self.imported_alias(provider, item.symbol_name)
+        else {
+            return self
+                .external_export_surface(provider)
+                .map(|origin| (origin, false));
+        };
+        let visible = self
+            .import_state(provider.language.as_str())
+            .is_none_or(|state| {
+                state.external_binding_visible(
+                    provider,
+                    item.symbol_name,
+                    item.owner_qual,
+                    original.source == provider.id,
+                )
+            });
+        visible.then(|| (origin.clone(), *parent_safe))
+    }
+
     fn propagate_cross_module_external_imports(&mut self, pending: &[PendingExternalImport<'a>]) {
         if pending.is_empty() {
             return;
@@ -404,29 +444,14 @@ impl<'a> Context<'a> {
                 ) {
                     continue;
                 }
-                let Some(Imported::External(origin, _, original, parent_safe)) =
-                    self.imported_alias(item.provider_module, item.symbol_name)
-                else {
+                let Some((origin, parent_safe)) = self.provider_origin(item) else {
                     continue;
                 };
-                if self
-                    .import_state(item.provider_module.language.as_str())
-                    .is_some_and(|state| {
-                        !state.external_binding_visible(
-                            item.provider_module,
-                            item.symbol_name,
-                            item.owner_qual,
-                            original.source == item.provider_module.id,
-                        )
-                    })
-                {
-                    continue;
-                }
                 let propagated = Imported::External(
-                    origin.clone(),
+                    origin,
                     item.reference.position(),
                     item.reference,
-                    item.factory_safe && *parent_safe,
+                    item.factory_safe && parent_safe,
                 );
                 if let Some(slot) = self
                     .imports
@@ -760,6 +785,15 @@ impl<'a> Context<'a> {
             scope = parent;
         }
     }
+}
+
+/// The package named by `module.exports = new Client()` (see the CommonJS extractor).
+fn instance_export(module: &Node) -> Option<&str> {
+    let exports = module.detail_entry(crate::models::details::NodeDetailKey::EXPORTS);
+    let [export] = exports.as_array()?.as_slice() else {
+        return None;
+    };
+    export["module"].as_str()?.strip_suffix("#instance")
 }
 
 fn collect_receiver_type_and_factory_rules(

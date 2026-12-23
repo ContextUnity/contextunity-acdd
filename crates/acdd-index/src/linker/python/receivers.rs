@@ -34,6 +34,8 @@ pub(crate) enum PythonReceiverMember<'a> {
             &'a crate::languages::manifests::ClassHierarchyReceiverRule,
         )>,
     ),
+    /// An unindexed base may declare the member.
+    Open,
     Ambiguous,
     Unknown,
 }
@@ -50,6 +52,7 @@ impl<'a> From<PythonReceiverMember<'a>> for LanguageMemberResult<'a> {
                     hierarchy,
                 }
             }
+            PythonReceiverMember::Open => Self::Open,
             PythonReceiverMember::Ambiguous => Self::Ambiguous,
             PythonReceiverMember::Unknown => Self::Unknown,
         }
@@ -66,7 +69,8 @@ fn is_python_stub_or_overload(node: &Node) -> bool {
             .unwrap_or(false)
 }
 
-type ExternalBase<'a> = (String, &'a str, usize);
+/// Canonical key, origin module, import line, and whether its member surface is unenumerated.
+type ExternalBase<'a> = (String, &'a str, usize, bool);
 
 /// Marker and structural Python bases whose runtime MRO entries do not shadow concrete mixin methods.
 fn is_non_shadowing_marker_base(key: &str) -> bool {
@@ -209,7 +213,7 @@ fn insert_python_class_node_member<'a>(
             );
         }
         Some(PythonReceiverMember::Ambiguous | PythonReceiverMember::Unknown)
-        | Some(PythonReceiverMember::External(..)) => {}
+        | Some(PythonReceiverMember::External(..) | PythonReceiverMember::Open) => {}
     }
 }
 
@@ -370,7 +374,8 @@ impl<'a> PythonMembers<'a> {
     ) {
         let mut inherited = HashMap::new();
         let mut external_bases = Vec::new();
-        for base in order.iter().skip(usize::from(super_call)) {
+        let mut remaining = order.iter().skip(usize::from(super_call));
+        for base in remaining.by_ref() {
             match base {
                 Base::Local(base_id) => {
                     if let Some(members) = own.get(base_id) {
@@ -383,7 +388,11 @@ impl<'a> PythonMembers<'a> {
                     if is_non_shadowing_marker_base(key) {
                         continue;
                     }
-                    if let Some((provider, pack, rule)) = framework_receiver(class_path, key) {
+                    let configured = framework_receiver(class_path, key);
+                    // Only a configured rule or a member vocabulary enumerates an unindexed base.
+                    let open = configured.is_none()
+                        && !crate::languages::profile::vocabularies::has_python_members(key);
+                    if let Some((provider, pack, rule)) = configured {
                         Self::insert_framework_receiver_members(
                             &mut inherited,
                             origin,
@@ -393,14 +402,39 @@ impl<'a> PythonMembers<'a> {
                             rule,
                         );
                     }
-                    external_bases.push((key.clone(), *origin, *line));
+                    external_bases.push((key.clone(), *origin, *line, open));
                     // An unindexed base can override any later base's members.
                     break;
                 }
                 Base::Unknown => break,
             }
         }
+        if let Some((.., open)) = external_bases.last() {
+            Self::shadow_later_members(&mut inherited, remaining, own, *open);
+        }
         (inherited, external_bases)
+    }
+
+    /// A later workspace declaration may be overridden by the unindexed base: claim neither.
+    fn shadow_later_members<'b>(
+        inherited: &mut HashMap<&'a str, PythonReceiverMember<'a>>,
+        later: impl Iterator<Item = &'b Base<'a>>,
+        own: &HashMap<&'a str, HashMap<&'a str, PythonReceiverMember<'a>>>,
+        open: bool,
+    ) where
+        'a: 'b,
+    {
+        let shadowed = later.filter_map(|base| match base {
+            Base::Local(base_id) => own.get(base_id),
+            _ => None,
+        });
+        for name in shadowed.flat_map(|members| members.keys()) {
+            inherited.entry(*name).or_insert(if open {
+                PythonReceiverMember::Open
+            } else {
+                PythonReceiverMember::Unknown
+            });
+        }
     }
 
     fn insert_framework_receiver_members(
@@ -538,16 +572,21 @@ impl<'a> PythonMembers<'a> {
         } else {
             &self.external_bases
         };
-        if let Some(bases) = ext_map.get(class.id.as_str()) {
-            if let Some(profile) = crate::languages::by_id("python") {
-                for (key, origin, line) in bases {
-                    if profile.builtin_member(key, member) {
-                        return PythonReceiverMember::External(origin, *line, Some(origin), None);
-                    }
+        let Some(bases) = ext_map.get(class.id.as_str()) else {
+            return PythonReceiverMember::Unknown;
+        };
+        if let Some(profile) = crate::languages::by_id("python") {
+            for (key, origin, line, _) in bases {
+                if profile.builtin_member(key, member) {
+                    return PythonReceiverMember::External(origin, *line, Some(origin), None);
                 }
             }
         }
-        PythonReceiverMember::Unknown
+        if bases.iter().any(|(.., open)| *open) {
+            PythonReceiverMember::Open
+        } else {
+            PythonReceiverMember::Unknown
+        }
     }
 
     pub(crate) fn return_policy(

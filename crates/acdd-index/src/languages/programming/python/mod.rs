@@ -100,6 +100,7 @@ const PYTHON_TYPE_SYNTAX: crate::languages::types::TypeSyntax =
     crate::languages::types::TypeSyntax {
         generics: &[('[', ']')],
         union: Some('|'),
+        qualifiers: &["ClassVar", "Final"],
         relative_roots: &[(".", crate::languages::types::RelativeRoot::Current)],
         module_root_files: &["__init__.py"],
         ..crate::languages::types::DOTTED

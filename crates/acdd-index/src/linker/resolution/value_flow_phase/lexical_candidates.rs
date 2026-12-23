@@ -47,6 +47,7 @@ where
             LanguageMemberResult::Unknown
                 | LanguageMemberResult::Ambiguous
                 | LanguageMemberResult::External { .. }
+                | LanguageMemberResult::Open
         )
     ) {
         candidates.clear();
