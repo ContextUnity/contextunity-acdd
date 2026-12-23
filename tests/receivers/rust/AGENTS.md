@@ -36,7 +36,8 @@ cargo test --test linker rust::module_paths::
 
 ## Rules and Invariants
 
-- Exact `calls` edges require proving concrete callee target identity.
+- Prove concrete callee target identity for every exact `calls` edge.
 - Verify that module-qualified cross-file calls do not regress to `callers: 0` or single-file filtering.
 - Group test modules strictly by semantic dispatch domain (field chains,
-  trait dispatch, deref pointers, module paths). Keep coherent contract cases intact.
+  trait dispatch, deref pointers, module paths).
+- Keep coherent contract cases intact.

@@ -4,10 +4,17 @@ Read [root instructions](../../AGENTS.md), [source router](../../src/AGENTS.md),
 
 ## Local Rules & Ownership
 
-- Enforce `INV-CORE-LEAF`: keep `crates/acdd-core` a strict leaf crate with zero workspace or heavy runtime dependencies (`acdd-index`, `acdd-state`, `rusqlite`, `tree-sitter`, `chrono`, `rayon`, `zstd`, `hashbrown`, `clap`, `rmcp`, `tokio`).
-- Route shared workspace primitives through their single owners here: `config/`, `errors` (sole `AcddError` + `ErrorCode`), `path_policy`, `file_roles` (sole file-role classifier: test, bench, archive, generated, documentation), `ports`, `contracts/{ids,model,schema,swarm}`, `subsystems` (`SubsystemId`, `SubsystemPreset`), `response`, `fs`, `platform/{lock,sys,telemetry,failpoint}`, `git` (sole permitted `Command::new("git")` owner), and `format`.
-- Keep thin generic wrappers (`impl AsRef<Path>`, `impl Serialize`) delegating immediately to non-generic inner functions, derive `schemars::JsonSchema` on wire DTOs, and preserve public signatures (`INV-SURFACE-COMPATIBILITY`).
-- Escalate via `acdd_blackboard` (`topic: decisions` / `--action escalate`) before adding new subsystems, expanding public `acdd-core` surfaces, or exceeding `~80-100` net production LOC for a defect fix.
+- Enforce `INV-CORE-LEAF`: keep `crates/acdd-core` a strict leaf crate. Add zero workspace or heavy runtime dependencies (`acdd-index`, `acdd-state`, `rusqlite`, `tree-sitter`, `chrono`, `rayon`, `zstd`, `hashbrown`, `clap`, `rmcp`, `tokio`).
+- Route shared workspace primitives through their single owners here:
+  - `config/`, `path_policy`, `ports`, `contracts/{ids,model,schema,swarm}`, `response`, `fs`, `platform/{lock,sys,telemetry,failpoint}`, and `format`.
+  - `errors`: sole `AcddError` + `ErrorCode`.
+  - `file_roles`: sole file-role classifier (test, bench, archive, generated, documentation).
+  - `subsystems`: `SubsystemId`, `SubsystemPreset`.
+  - `git`: sole permitted `Command::new("git")` owner.
+- Keep thin generic wrappers (`impl AsRef<Path>`, `impl Serialize`) that delegate immediately to non-generic inner functions.
+- Derive `schemars::JsonSchema` on wire DTOs.
+- Preserve public signatures (`INV-SURFACE-COMPATIBILITY`).
+- Escalate via `acdd_blackboard` (`topic: decisions` / `--action escalate`) before you add new subsystems, expand public `acdd-core` surfaces, or exceed `~80-100` net production LOC for a defect fix.
 
 ## Verification
 

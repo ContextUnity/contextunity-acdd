@@ -4,9 +4,13 @@ Read [root instructions](../../AGENTS.md), [source router](../../src/AGENTS.md),
 
 ## Local Rules & Ownership
 
-- Enforce `INV-SPEC-CRATE-BOUNDARY` (rule `INV-SPEC-CRATE-BOUNDARY`): depend strictly on `acdd-core` within the workspace and strictly on workspace-inherited `serde`, `serde_json`, `serde_yaml`, and `schemars` externally. Never import `acdd-index`, `acdd-state`, `src/`, `rusqlite`, `tree-sitter`, `tokio`, `rmcp`, `clap`, `regex`, or spawn `git` subprocesses directly.
+- Enforce `INV-SPEC-CRATE-BOUNDARY` (rule `INV-SPEC-CRATE-BOUNDARY`):
+  - Depend strictly on `acdd-core` within the workspace.
+  - Depend strictly on workspace-inherited `serde`, `serde_json`, `serde_yaml`, and `schemars` externally.
+  - Never import `acdd-index`, `acdd-state`, `src/`, `rusqlite`, `tree-sitter`, `tokio`, `rmcp`, `clap`, or `regex`.
+  - Never spawn `git` subprocesses directly.
 - Enforce `ARCH-INDEX-SPEC-ENTRY`: keep frontmatter metadata splitting isolated in `src/frontmatter.rs` as the sole `acdd-index` import boundary.
-- Enforce `INV-SPEC-RUNTIME-OVERLAY`: keep spec discovery, parsing, drafting, static dependency validation, and static roadmap DAG construction over `&dyn SpecRuntimeOverlay` (`NoopRuntimeOverlay` for stateless callers) without SQLite dependencies.
+- Enforce `INV-SPEC-RUNTIME-OVERLAY`: keep spec discovery, parsing, drafting, static dependency validation, and static roadmap DAG construction over `&dyn SpecRuntimeOverlay`. Use `NoopRuntimeOverlay` for stateless callers. Do not add SQLite dependencies.
 
 ## Verification
 

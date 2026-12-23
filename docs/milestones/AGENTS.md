@@ -38,12 +38,12 @@ linked_to: []
 
 ### Frontmatter Invariants
 
-1. **`id`**: Must match `<TAG>-<NNN>-<slug>` conforming to the Domain Taxonomy (`AC`, `LS`, `PF`, `AR`, `UX`, `IN`, `LN` for lint rules and lint engine) or numeric legacy format.
-2. **`spec: contract`** (per [ADR 0014](../adr/0014-declarative-spec-schemas-and-items.md)): Milestones are execution contracts (defaults to `contract` when omitted under `specs.milestones`; `spec: memory` or custom collections override the owning directory).
+1. **`id`**: Must match `<TAG>-<NNN>-<slug>`. It conforms to the Domain Taxonomy (`AC`, `LS`, `PF`, `AR`, `UX`, `IN`, `LN` for lint rules and lint engine, `SC` for security and sandboxing) or numeric legacy format.
+2. **`spec: contract`** (per [ADR 0014](../adr/0014-declarative-spec-schemas-and-items.md)): Milestones are execution contracts. The value defaults to `contract` when omitted under `specs.milestones`. `spec: memory` or custom collections override the owning directory.
 3. **`workflow`**: Optional workflow selector (`base | code | documentation | <path>`). When omitted, spec defaults apply (`specs.milestones.workflow` -> `code`).
-4. **`status`**: One of `planned`, `active`, `completed`, or `cancelled` (cancelled manifests require a non-empty `cancellation_reason`).
+4. **`status`**: One of `planned`, `active`, `completed`, or `cancelled`. Cancelled manifests require a non-empty `cancellation_reason`.
 5. **`guidance: { slot: tier }`**: Binds parameterized guidance slots (`hitl.pro`, etc.).
-6. **`invariants:`**: Prefixed with `INV-<NAME>` in single quotes; every invariant must be verifiable by automated tests.
+6. **`invariants:`**: Prefix each entry with `INV-<NAME>` in single quotes. Automated tests must be able to verify every invariant.
 7. **`#[serde(deny_unknown_fields)]`**: Unknown or removed frontmatter keys fail `acdd validate`.
 
 ---
@@ -84,22 +84,28 @@ subtasks:
 
 - **`target`**: States what is built, what invariants are proved, and what budgets/boundaries apply.
 - **`depends_on:` (Topological Waves DAG)**:
-  - Waves are formed strictly by topological dependencies in `depends_on: [...]`.
+  - Topological dependencies in `depends_on: [...]` strictly determine the waves.
   - Tasks with `depends_on: []` execute in Wave 0 (Bootstrap).
-  - Tasks depending only on Wave 0 can run concurrently in Wave 1 under `git.isolation: worktree` when their `scope:` sets are disjoint.
+  - Tasks that depend only on Wave 0 can run concurrently in Wave 1 under `git.isolation: worktree` when their `scope:` sets are disjoint.
 - **`scope:` (Physical Write Perimeter)**:
   - Declare every workspace-relative path or glob the worker may write (`is_agent_writable`).
-  - **Disjoint Scopes**: Concurrent tasks in the same wave MUST have disjoint `scope:` declarations to avoid Git integration conflicts and `TASK_SCOPE_CONFLICT`.
-  - **Co-Evolution of Documentation**: Include affected `docs/` files directly in `scope:` when modifying public interfaces, CLI/MCP surfaces, or runtime contracts.
-  - Workers may expand admitted scope at runtime via `acdd extend-scope <node> --path <glob> --reason "..."` (or `acdd_state(action: "extend_scope")`), which increments `contract_revision` in `.acdd/state.sqlite`; it admits only paths inside the spec `owners` roots (`OUT_OF_SCOPE_CHANGES`) and raises `TASK_SCOPE_CONFLICT` for paths that overlap the `scope:` or `extended_scope` of any other non-terminal task, pending tasks and distinct worktrees included.
-- **`tags:`**: Defaults to `["default"]`. Must match declared `tags:` in the active `WorkflowDef` (`acdd validate` fails closed on unknown tags).
+  - **Disjoint Scopes**: Concurrent tasks in the same wave MUST have disjoint `scope:` declarations. This rule avoids Git integration conflicts and `TASK_SCOPE_CONFLICT`.
+  - **Co-Evolution of Documentation**: Include affected `docs/` files directly in `scope:` when you modify public interfaces, CLI/MCP surfaces, or runtime contracts.
+  - **Runtime extension**: Workers may expand admitted scope via `acdd extend-scope <node> --path <glob> --reason "..."` (or `acdd_state(action: "extend_scope")`).
+    - The command increments `contract_revision` in `.acdd/state.sqlite`.
+    - It admits only paths inside the spec `owners` roots (`OUT_OF_SCOPE_CHANGES`).
+    - It raises `TASK_SCOPE_CONFLICT` for paths that overlap the `scope:` or `extended_scope` of any other non-terminal task. This check includes pending tasks and distinct worktrees.
+- **`tags:`**: Defaults to `["default"]`. Must match declared `tags:` in the active `WorkflowDef`. `acdd validate` fails closed on unknown tags.
 - **No per-task workflow overrides**: Unknown or removed per-task fields fail `acdd validate` via `#[serde(deny_unknown_fields)]`.
 
 ---
 
 ## 3. Wave 0 Bootstrap Task Template & Contract Quality Checklist
 
-For non-trivial multi-wave milestones, declare an initial **Wave 0 Bootstrap Task** (`Task 0`) to register test modules inside canonical binaries (`tests/acdd.rs`, `tests/core.rs`, `tests/mcp.rs`, etc.), and confirm disjoint Wave 1 scopes before parallel builders begin.
+For non-trivial multi-wave milestones, declare an initial **Wave 0 Bootstrap Task** (`Task 0`). The task has two purposes:
+
+- Register test modules inside canonical binaries (`tests/acdd.rs`, `tests/core.rs`, `tests/mcp.rs`, etc.).
+- Confirm disjoint Wave 1 scopes before parallel builders begin.
 
 ### Canonical Wave 0 (Task 0) Template
 
@@ -135,14 +141,16 @@ subtasks:
 
 ### Contract Quality Checklist
 
-1. **Zero-Collision Test Registration**: Register new seam modules in canonical domain test binaries (`tests/acdd.rs`, `tests/core.rs`, `tests/mcp.rs`, `tests/query_context.rs`, `tests/linker.rs`, `tests/languages.rs`, `tests/commitment_integrity.rs`) in Task 0; downstream wave tasks edit only their own seam modules.
+1. **Zero-Collision Test Registration**: Register new seam modules in canonical domain test binaries (`tests/acdd.rs`, `tests/core.rs`, `tests/mcp.rs`, `tests/query_context.rs`, `tests/linker.rs`, `tests/languages.rs`, `tests/commitment_integrity.rs`) in Task 0. Downstream wave tasks edit only their own seam modules.
 2. **Disjoint File Scopes**: Concurrent tasks in the same wave must have disjoint `scope:` declarations.
 3. **Closed DAG & Valid Tags**: All `depends_on` references, `tags`, and `profile` references must pass `acdd validate <manifest>` before `acdd start <manifest>`.
-4. **Build Seam Proof (`proof: command`)**: Author compiling, passing scoped tests directly in `build` (`exit_code == 0`, respecting `max_net_loc` budgets; embedded `code` and opt-in workflows additionally verify `code.seam` AST reachability `<= 8` hops from the `--test` target to production symbols in `admitted_scope`, while this repository's `.acdd/workflows/default.yaml` enforces `lint.lint` + `rust-check-and-test`).
-5. **Replace, Don't Stack**: Whenever an AC introduces a new enum, type, or facade, explicitly name the retired symbol/wrapper to delete and the live production call sites to migrate; never specify production enum variants or predicates with zero production callers.
-6. **Non-Fallback Fast-Path Proof**: Whenever an AC introduces an optimization with a silent fallback (`Ok(None) => slow_path`), require a production-seam test asserting the fast path actually executes on realistic production-generated data (e.g. `pipeline::build` with full-range hashes) rather than only synthetic fixtures.
-7. **Bounded Milestone Scope**: Keep each milestone to a cohesive 2–4 task slice; do not bolt unrelated architectural refactor waves onto a mid-flight performance or feature milestone.
-8. **Roadmap Alignment**: Update [the roadmap](../../ROADMAP.md) in the same change whenever adding a new milestone or refining milestone commitments, dependencies, or release targets with the user.
+4. **Build Seam Proof (`proof: command`)**: Author compiling, passing scoped tests directly in `build` (`exit_code == 0`, respecting `max_net_loc` budgets).
+   - Embedded `code` and opt-in workflows additionally verify `code.seam` AST reachability. The limit is `<= 8` hops from the `--test` target to production symbols in `admitted_scope`.
+   - This repository's `.acdd/workflows/default.yaml` enforces `lint.lint` + `rust-check-and-test`.
+5. **Replace, Don't Stack**: When an AC introduces a new enum, type, or facade, explicitly name the retired symbol/wrapper to delete and the live production call sites to migrate. Never specify production enum variants or predicates with zero production callers.
+6. **Non-Fallback Fast-Path Proof**: When an AC introduces an optimization with a silent fallback (`Ok(None) => slow_path`), require a production-seam test. The test asserts that the fast path actually executes on realistic production-generated data (e.g. `pipeline::build` with full-range hashes). Synthetic fixtures alone are not sufficient.
+7. **Bounded Milestone Scope**: Keep each milestone to a cohesive 2–4 task slice. Do not bolt unrelated architectural refactor waves onto a mid-flight performance or feature milestone.
+8. **Roadmap Alignment**: When you add a milestone or refine milestone commitments, dependencies, or release targets with the user, update [the roadmap](../../ROADMAP.md) in the same change.
 
 ---
 
@@ -156,11 +164,14 @@ blueprint_synthesis.synthesize -> blueprint_synthesis.review
   -> run_tests (or `verify` in base `code`) -> (fail -> polish -> run_tests) -> integration_review -> handoff
 ```
 
-- **Rejection routing**: `acdd submit <node> --action reject --findings <json>` records structured `RejectionFindings` (`summary`, optional `blackboard_message_id`, and `items` with `{ severity, path?, message, remediation }`) and transitions to `gate.fail` (e.g. `build` or `polish`) up to `max_attempts` (escalating to `escalated` when exhausted); `acdd reopen` resets the attempt counter.
+- **Rejection routing**: `acdd submit <node> --action reject --findings <json>` records structured `RejectionFindings`.
+  - Fields: `summary`, optional `blackboard_message_id`, and `items` with `{ severity, path?, message, remediation }`.
+  - The node transitions to `gate.fail` (e.g. `build` or `polish`) up to `max_attempts`. When attempts are exhausted, it transitions to `escalated`.
+  - `acdd reopen` resets the attempt counter.
 - **HITL Governance Tiers (`guidance.hitl`)**:
   - `careless`: Escalate only on DAG deadlocks or environment failures.
-  - `curious`: Surface interface evolution on `acdd_blackboard`; escalate breaking public APIs or schema migrations.
-  - `pro` (*default*): Approve internal helpers; escalate public library APIs, CLI/MCP surfaces, and DB migrations.
+  - `curious`: Surface interface evolution on `acdd_blackboard`. Escalate breaking public APIs or schema migrations.
+  - `pro` (*default*): Approve internal helpers. Escalate public library APIs, CLI/MCP surfaces, and DB migrations.
   - `paranoic`: Require explicit human approval for every interface deviation.
 
 ---
@@ -171,5 +182,10 @@ Before terminal `handoff` (`archive: true, prune: true`):
 
 1. Ensure all non-cancelled tasks are `completed` and integrated (`TASK_NOT_INTEGRATED` check passes).
 2. Run the documentation scan agent against the final diff and reconcile affected `docs/` pages.
-3. Run required repository gates in `TESTS.md` (via `acdd verify run_tests` / `./scripts/test-macos-ssh.sh`, covering `commitment_integrity`, strict Clippy, `cargo test --workspace --all-targets`, `acdd docs check`, `acdd validate`, `/tmp/contextunity-test-*` leak check, and remote macOS SSH verification).
-4. Execute `run_tests` -> `integration_review` -> `handoff` (or `acdd run`) to archive the completed specification (`closure:` + per-task `receipt:` rollups) into `docs/milestones/archive/` and prune active run rows into `run_tombstones`.
+3. Run required repository gates in `TESTS.md` via `acdd verify run_tests` / `./scripts/test-macos-ssh.sh`. The gates cover:
+   - `commitment_integrity`, strict Clippy, and `cargo test --workspace --all-targets`.
+   - `acdd docs check` and `acdd validate`.
+   - The `/tmp/contextunity-test-*` leak check and remote macOS SSH verification.
+4. Execute `run_tests` -> `integration_review` -> `handoff` (or `acdd run`).
+   - This sequence archives the completed specification (`closure:` + per-task `receipt:` rollups) into `docs/milestones/archive/`.
+   - It prunes active run rows into `run_tombstones`.
