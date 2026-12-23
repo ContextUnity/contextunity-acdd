@@ -31,3 +31,4 @@ __pycache__/
 website/public/
 website/content/docs/
 .acdd/extraction-cache/
+.acdd/overlays/
