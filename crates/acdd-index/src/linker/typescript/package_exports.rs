@@ -201,6 +201,29 @@ struct PackageExportBuildState<'a> {
     stars: Vec<(&'a str, &'a Node)>,
 }
 
+/// Whether writes can replace what `local` exports. A `const` value namespace keeps its
+/// binding, so only a member write replaces what it owns.
+fn export_replaced<'a>(
+    module: &'a Node,
+    local: &str,
+    by_module: &HashMap<&'a str, Vec<&'a Node>>,
+) -> bool {
+    let mut rebound = false;
+    let mut member_written = false;
+    for name in module.rebinding_names() {
+        rebound |= name == local;
+        member_written |= name
+            .strip_prefix(local)
+            .is_some_and(|member| member.starts_with('.'));
+    }
+    if !rebound && !member_written {
+        return false;
+    }
+    resolve_local_export_node(module, local, false, by_module)
+        .filter(|node| node.kind == crate::models::tags::NodeKind::Object)
+        .map_or(rebound, |_| member_written)
+}
+
 fn process_export_binding<'a>(
     state: &mut PackageExportBuildState<'a>,
     file: &'a Facts,
@@ -223,7 +246,7 @@ fn process_export_binding<'a>(
         return;
     };
     let local = binding["local"].as_str();
-    if local.is_some_and(|local| module.rebinding_names().any(|candidate| candidate == local)) {
+    if local.is_some_and(|local| export_replaced(module, local, by_module)) {
         return;
     }
     if !state.seen.insert((path, name)) {

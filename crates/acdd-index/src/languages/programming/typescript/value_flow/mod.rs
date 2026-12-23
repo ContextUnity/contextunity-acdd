@@ -1,4 +1,6 @@
 pub(super) mod expressions;
+pub(super) mod namespaces;
+mod returns;
 pub(super) mod setup_summaries;
 use super::types::kind;
 use crate::ast::syntax::{text, Syntax};
@@ -7,6 +9,8 @@ use crate::semantic::types::{
     model::{ValueExpr, ValueFlowFacts},
     primitives::TypeExpr,
 };
+pub(super) use returns::final_return;
+use returns::{nested_scope, predicate_narrowing, ReturnSummary};
 use std::collections::HashSet;
 
 pub(super) mod module_exports;
@@ -157,7 +161,7 @@ impl<'source, 'tree> TypeScriptValueFlowCollector<'source, 'tree> {
                 // Unsupported binding targets can rewrite a captured callable.
                 // This guard affects configured summaries only, including while
                 // the outer collector is suspended for a nested closure.
-                _ => self.returned.setup_invalid = true,
+                _ => self.returned.reject_setup(),
             }
         }
         if node.kind() == "unary_expression"
@@ -165,7 +169,7 @@ impl<'source, 'tree> TypeScriptValueFlowCollector<'source, 'tree> {
                 .child_by_field_name("operator")
                 .is_some_and(|operator| text(operator, self.source) == "delete")
         {
-            self.returned.setup_invalid = true;
+            self.returned.reject_setup();
         }
     }
 
@@ -290,6 +294,26 @@ impl<'source, 'tree> TypeScriptValueFlowCollector<'source, 'tree> {
                 .facts_mut()
                 .immutable_initializers
                 .push(crate::languages::types::source_end(node));
+        }
+    }
+
+    /// Records the types a declaration or a guard states about a name.
+    fn record_declared_type_flow(&mut self, node: Syntax<'tree>) {
+        let source = self.source;
+        // A generic alias names its own parameters, which would resolve to same-named symbols.
+        if node == self.root
+            && node.kind() == "type_alias_declaration"
+            && node.child_by_field_name("type_parameters").is_none()
+        {
+            let alias = node
+                .child_by_field_name("value")
+                .map(|value| named_type(value, source));
+            self.core.facts_mut().set_alias_type_if_none(alias);
+        }
+        if node.kind() == "if_statement" {
+            if let Some((name, at, value)) = predicate_narrowing(node, source) {
+                self.core.push_binding(name, at, value, false);
+            }
         }
     }
 
@@ -502,6 +526,7 @@ impl<'source, 'tree> TypeScriptValueFlowCollector<'source, 'tree> {
                 }
             }
         }
+        self.record_declared_type_flow(node);
         if node.kind() == "variable_declarator" {
             self.record_variable_declarator_flow(node, branch_conditional, try_conditional);
         }
@@ -581,100 +606,6 @@ fn record_inferred_return_facts(
         core.facts_mut().return_value = Some(returned);
         core.facts_mut()
             .set_return_position(crate::languages::types::source_start(expression));
-    }
-}
-
-fn nested_scope(node: Syntax<'_>) -> bool {
-    matches!(
-        node.kind(),
-        "function_declaration"
-            | "function_expression"
-            | "generator_function_declaration"
-            | "generator_function"
-            | "generator_function_expression"
-            | "arrow_function"
-            | "method_definition"
-            | "class_declaration"
-            | "class"
-    )
-}
-
-struct ReturnSummary<'tree> {
-    root: Syntax<'tree>,
-    body: Option<Syntax<'tree>>,
-    last: Option<Syntax<'tree>>,
-    returns: Vec<usize>,
-    invalid: bool,
-    setup_invalid: bool,
-}
-impl<'tree> ReturnSummary<'tree> {
-    fn new(root: Syntax<'tree>) -> Self {
-        Self {
-            root,
-            body: root.child_by_field_name("body"),
-            last: None,
-            returns: Vec::new(),
-            invalid: false,
-            setup_invalid: false,
-        }
-    }
-    fn enter(&mut self, node: Syntax<'tree>, active: bool) {
-        if !active {
-            return;
-        }
-        if node.kind() != "comment" && node.parent() == self.body {
-            self.last = Some(node);
-        }
-        if matches!(
-            node.kind(),
-            "if_statement"
-                | "switch_statement"
-                | "for_statement"
-                | "for_in_statement"
-                | "while_statement"
-                | "do_statement"
-                | "try_statement"
-                | "throw_statement"
-                | "ternary_expression"
-        ) {
-            self.invalid = true;
-            if !matches!(node.kind(), "if_statement" | "try_statement") {
-                self.setup_invalid = true;
-            }
-        }
-        if matches!(node.kind(), "break_statement" | "continue_statement") {
-            self.setup_invalid = true;
-        }
-        if node.kind() == "return_statement" {
-            self.returns.push(node.id());
-        }
-    }
-    fn expression(&self, configured_setup: bool) -> Option<Syntax<'tree>> {
-        if !matches!(
-            self.root.kind(),
-            "function_declaration" | "function_expression" | "arrow_function" | "method_definition"
-        ) {
-            return None;
-        }
-        let body = self.body?;
-        if body.kind() != "statement_block" {
-            return Some(body);
-        }
-        let last = self.last?;
-        // Initialization branches may precede a configured setup's sole final
-        // return. Ordinary return inference retains its existing strict policy.
-        let invalid = if configured_setup {
-            self.setup_invalid
-        } else {
-            self.invalid
-        };
-        if invalid
-            || last.kind() != "return_statement"
-            || self.returns.iter().any(|id| *id != last.id())
-        {
-            return None;
-        }
-        last.named_child(0)
     }
 }
 
@@ -796,21 +727,4 @@ fn callback_call_expr(call: Syntax<'_>, source: &str) -> Option<ValueExpr> {
     }
     let expr = call_value(call, source, 0);
     (!matches!(expr, ValueExpr::Unknown)).then_some(expr)
-}
-
-// Occurrence-local lexical proof used by framework handlers, never a scope-exit collector.
-pub(super) fn final_return(root: Syntax<'_>) -> Option<Syntax<'_>> {
-    let mut summary = ReturnSummary::new(root);
-    let mut active = Vec::new();
-    crate::ast::walk::walk_in_order(root, false, &mut |node, entering| {
-        if entering {
-            let included =
-                node == root || (active.last().copied().unwrap_or(false) && !nested_scope(node));
-            active.push(included);
-            summary.enter(node, included);
-        } else {
-            active.pop();
-        }
-    });
-    summary.expression(false)
 }

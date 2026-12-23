@@ -383,6 +383,8 @@ pub struct TypeScriptFileState {
     pub dom_listener_parameter_bindings: Arc<HashMap<usize, HashSet<String>>>,
     /// Function scopes and names whose parameters are reassigned or rebound.
     pub rebound_function_parameters: Arc<HashMap<usize, HashSet<String>>>,
+    /// Object literals that own the callables they declare, by syntax node.
+    pub value_namespaces: Arc<HashSet<usize>>,
 }
 
 /// Typed per-file extraction state for Rust profiles.

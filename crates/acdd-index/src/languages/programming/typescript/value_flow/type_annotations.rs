@@ -1,5 +1,5 @@
-use crate::ast::syntax::{text, Syntax};
-use crate::semantic::types::primitives::TypeExpr;
+use crate::ast::syntax::{field, text, Syntax};
+use crate::semantic::types::primitives::{TypeExpr, TypeMarker};
 use std::collections::{BTreeMap, HashSet};
 
 pub(in super::super) fn single_non_null_union_member<'t>(
@@ -25,6 +25,9 @@ pub(crate) fn named_type(node: Syntax<'_>, source: &str) -> TypeExpr {
 fn type_expr(node: Syntax<'_>, source: &str, depth: usize) -> TypeExpr {
     if depth >= crate::languages::types::MAX_VALUE_FLOW_TYPE_DEPTH {
         return TypeExpr::Unknown;
+    }
+    if node.kind() == "type_predicate_annotation" {
+        return guard_type(node, source, depth);
     }
     if node.kind() == "type_annotation" {
         let mut cursor = node.walk();
@@ -82,6 +85,62 @@ fn type_expr(node: Syntax<'_>, source: &str, depth: usize) -> TypeExpr {
     } else {
         TypeExpr::Unknown
     }
+}
+
+/// `x is T` guards only its first parameter, the argument a narrowing call passes.
+fn guard_type(annotation: Syntax<'_>, source: &str, depth: usize) -> TypeExpr {
+    let guarded = annotation.named_child(0).and_then(|predicate| {
+        let first = annotation
+            .parent()?
+            .child_by_field_name("parameters")?
+            .named_child(0)?
+            .child_by_field_name("pattern")?;
+        let name = predicate.child_by_field_name("name")?;
+        (text(name, source) == text(first, source))
+            .then(|| predicate.child_by_field_name("type"))?
+    });
+    guarded.map_or(TypeExpr::Unknown, |guarded| {
+        TypeExpr::mark(TypeMarker::Narrows, type_expr(guarded, source, depth + 1))
+    })
+}
+
+/// The declared type parameter a synchronous function returns.
+fn returned_type_variable<'a>(root: Syntax<'_>, source: &'a str) -> Option<&'a str> {
+    let mut cursor = root.walk();
+    if root.kind() == "generator_function_declaration"
+        || root
+            .children(&mut cursor)
+            .any(|child| child.kind() == "async")
+    {
+        return None;
+    }
+    let name = text(
+        root.child_by_field_name("return_type")?.named_child(0)?,
+        source,
+    );
+    let parameters = root.child_by_field_name("type_parameters")?;
+    let mut cursor = parameters.walk();
+    let declared = parameters
+        .named_children(&mut cursor)
+        .filter_map(|parameter| parameter.child_by_field_name("name"))
+        .any(|parameter| text(parameter, source) == name);
+    declared.then_some(name)
+}
+
+/// `x: T` receives a value of `variable`; `cls: new () => T` receives its class.
+fn declared_variable_parameter(
+    parameter: Syntax<'_>,
+    source: &str,
+    variable: &str,
+) -> Option<TypeExpr> {
+    let annotated = parameter.child_by_field_name("type")?.named_child(0)?;
+    let single = parameter
+        .child_by_field_name("pattern")
+        .is_some_and(|pattern| pattern.kind() == "identifier");
+    let constructed = (annotated.kind() == "constructor_type")
+        .then(|| field(annotated, source, "type"))
+        .flatten();
+    TypeExpr::mark_parameter(variable, text(annotated, source), constructed, single)
 }
 
 fn is_identifier(value: &str) -> bool {
@@ -210,11 +269,22 @@ pub(super) fn extract_ts_callable_signature(
     let has_receiver = matches!(root.kind(), "method_definition" | "method_signature");
     let mut params = Vec::new();
     let mut has_callback_param = false;
+    let mut variable = returned_type_variable(root, source);
     if let Some(parameters) = root.child_by_field_name("parameters") {
         let mut cursor = parameters.walk();
         for parameter in parameters.named_children(&mut cursor) {
             if params.len() >= 128 {
                 break;
+            }
+            // `this: T` types the receiver and takes no argument position.
+            if parameter
+                .child_by_field_name("pattern")
+                .is_some_and(|pattern| pattern.kind() == "this")
+            {
+                variable = variable.filter(|variable| {
+                    declared_variable_parameter(parameter, source, variable).is_none()
+                });
+                continue;
             }
             let name = parameter
                 .child_by_field_name("pattern")
@@ -235,18 +305,22 @@ pub(super) fn extract_ts_callable_signature(
                 .unwrap_or(TypeExpr::Unknown);
             params.push(crate::semantic::types::model::CallableParameter {
                 name,
-                type_expr: param_ty,
+                type_expr: variable
+                    .and_then(|variable| declared_variable_parameter(parameter, source, variable))
+                    .unwrap_or(param_ty),
                 callback_params,
             });
         }
     }
-    if !has_callback_param {
+    if !has_callback_param && variable.is_none() {
         return None;
     }
     let sig = crate::semantic::types::model::CallableSignature {
         has_receiver,
         params,
-        return_type,
+        return_type: variable
+            .map(|variable| TypeExpr::mark_name(TypeMarker::Variable, variable))
+            .or(return_type),
     };
     sig.valid().then_some(sig)
 }

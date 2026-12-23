@@ -1,7 +1,7 @@
 //! Python value-expression lowering (literals, calls, attributes, subscripts, and `super()`).
 
 use crate::ast::syntax::{field, text};
-use crate::semantic::types::model::ValueExpr;
+use crate::semantic::types::model::{CallSiteEvidence, StaticArgument, ValueExpr};
 use tree_sitter::Node;
 
 pub(super) fn static_name(node: Node<'_>) -> bool {
@@ -77,12 +77,50 @@ pub(super) fn receiver_call(
     }
     ValueExpr::Call {
         callee: callee.into(),
-        site: Some(crate::semantic::types::model::CallSiteEvidence {
+        site: Some(CallSiteEvidence {
             position: crate::languages::types::source_start(node),
             receiver: Some(Box::new(receiver)),
             arguments: Vec::new(),
         }),
     }
+}
+
+/// Positional argument identities of a plain call; keywords and splats hide the positions.
+fn identity_call_site(call: Node<'_>, source: &str) -> Option<CallSiteEvidence> {
+    let values = call.child_by_field_name("arguments")?;
+    let mut arguments = Vec::new();
+    let mut useful = false;
+    for argument in values.named_children(&mut values.walk()) {
+        let value = match argument.kind() {
+            "comment" => continue,
+            "keyword_argument" | "list_splat" | "dictionary_splat" => return None,
+            "identifier" => Some(ValueExpr::Alias {
+                name: text(argument, source).to_owned(),
+            }),
+            "call" => argument
+                .child_by_field_name("function")
+                .filter(|function| function.kind() == "identifier")
+                .map(|function| ValueExpr::Call {
+                    callee: text(function, source).to_owned(),
+                    site: None,
+                }),
+            _ => None,
+        };
+        if arguments.len() == 4 {
+            return None;
+        }
+        useful |= value.is_some();
+        arguments.push(
+            value.map_or(StaticArgument::Unknown, |value| StaticArgument::Value {
+                value: Box::new(value),
+            }),
+        );
+    }
+    useful.then(|| CallSiteEvidence {
+        position: crate::languages::types::source_start(call),
+        receiver: None,
+        arguments,
+    })
 }
 
 pub(in crate::languages::programming::python) fn call_value_depth(
@@ -107,7 +145,9 @@ pub(in crate::languages::programming::python) fn call_value_depth(
         }
         return ValueExpr::Call {
             callee: name.to_owned(),
-            site: None,
+            site: (name != "super")
+                .then(|| identity_call_site(node, source))
+                .flatten(),
         };
     }
     if callee.kind() == "call" {
@@ -150,6 +190,16 @@ pub(in crate::languages::programming::python) fn value_depth(
                 value: Box::new(value_depth(expression, source, depth + 1)),
             }),
         "call" => call_value_depth(node, source, depth + 1),
+        "conditional_expression" => ValueExpr::BranchJoin {
+            alternatives: [node.named_child(0), node.named_child(2)]
+                .into_iter()
+                .map(|branch| {
+                    branch.map_or(ValueExpr::Unknown, |branch| {
+                        value_depth(branch, source, depth + 1)
+                    })
+                })
+                .collect(),
+        },
         "binary_operator" => {
             let Some(op) = node.child_by_field_name("operator") else {
                 return ValueExpr::Unknown;

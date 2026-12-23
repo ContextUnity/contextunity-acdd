@@ -7,8 +7,7 @@ mod type_imports;
 
 use annotations::{annotation, record_python_lambda_callback_params};
 use assignments::{as_pattern_binding, assignment_binding, Binding};
-use branches::{branch_blocks, direct_assignment, direct_branch_end};
-use expr::literal_value;
+use branches::guarded_condition;
 pub(super) use expr::{call_value_depth, value_depth};
 use signature::{is_classmethod_only_decorated, parameter_name, populate_callable_signature};
 use type_imports::type_only_imports;
@@ -176,103 +175,6 @@ impl<'a, 'tree> PythonValueFlowCollector<'a, 'tree> {
         }
     }
 
-    fn bind_if_join(&mut self, node: Node<'_>, inherited_conditional: bool) {
-        let Some((branches, has_else)) = branch_blocks(node) else {
-            return;
-        };
-        let mut branch_assignments = Vec::with_capacity(branches.len());
-        let mut joined_name: Option<String> = None;
-        for branch in branches {
-            let assignment = match direct_assignment(branch, self.source) {
-                Ok(assignment) => assignment,
-                Err(()) => return,
-            };
-            if let Some((name, _)) = &assignment {
-                if joined_name.as_ref().is_some_and(|joined| joined != name) {
-                    return;
-                }
-                joined_name.get_or_insert_with(|| name.clone());
-            }
-            branch_assignments.push(assignment);
-        }
-        let Some(name) = joined_name else {
-            return;
-        };
-
-        let start = node.start_position();
-        let prior_binding = self
-            .core
-            .facts()
-            .bindings
-            .iter()
-            .filter(|binding| {
-                binding.name == name
-                    && !binding.conditional
-                    && (binding.position.line, binding.position.column)
-                        < (start.row + 1, start.column)
-            })
-            .map(|binding| (binding.position, &binding.value));
-        let prior_join = self
-            .core
-            .facts()
-            .branch_joins
-            .iter()
-            .filter(|join| {
-                join.name == name
-                    && !join.conditional
-                    && (join.position.line, join.position.column) < (start.row + 1, start.column)
-            })
-            .map(|join| (join.position, &join.value));
-        let incoming = prior_binding
-            .into_iter()
-            .chain(prior_join)
-            .max_by_key(|(position, _)| (position.line, position.column))
-            .map(|(_, value)| value.clone())
-            .unwrap_or(ValueExpr::Unknown);
-        let mut alternatives = branch_assignments
-            .into_iter()
-            .map(|assignment| match assignment {
-                Some((_, statement)) => {
-                    let right = statement.child_by_field_name("right");
-                    let literal = right.and_then(|right| literal_value(right, self.source));
-                    if let Some(literal) = literal {
-                        literal
-                    } else {
-                        right.map_or(ValueExpr::Unknown, |right| {
-                            value_depth(right, self.source, 0)
-                        })
-                    }
-                }
-                None => incoming.clone(),
-            })
-            .collect::<Vec<_>>();
-        if !has_else {
-            alternatives.push(incoming);
-        }
-
-        let mut joined = ValueExpr::BranchJoin { alternatives };
-        if inherited_conditional {
-            let Some(body_end) = direct_branch_end(node) else {
-                return;
-            };
-            joined = ValueExpr::Scoped {
-                value: Box::new(joined),
-                body_end,
-            };
-        }
-        let mut at = source_end(node);
-        at.column = at.column.saturating_add(1);
-        self.core
-            .facts_mut()
-            .branch_joins
-            .push(crate::semantic::types::model::BranchJoinFact {
-                name,
-                value: joined,
-                position: at,
-                conditional: inherited_conditional,
-            });
-    }
-
     fn record_enter_summary(&mut self, node: Node<'tree>, lexical_scope: bool) {
         if self.collect_return_summary
             && matches!(
@@ -321,6 +223,11 @@ impl<'a, 'tree> PythonValueFlowCollector<'a, 'tree> {
                     &mut self.core,
                 );
                 self.bind_fact(binding);
+            }
+            "if_statement" | "elif_clause" if !self.class_scope => {
+                if let Some((name, at, value)) = guarded_condition(node, self.source) {
+                    self.core.push_binding(name, at, value, false);
+                }
             }
             "augmented_assignment" => {
                 if let Some(left) = node.child_by_field_name("left") {
@@ -682,7 +589,7 @@ impl<'a, 'tree> PythonValueFlowCollector<'a, 'tree> {
         } else if !self.uncertain_callable {
             let return_type = node
                 .child_by_field_name("return_type")
-                .map(|ty| annotation(ty, source));
+                .map(|ty| annotation(ty, source).declaring_guard(&["TypeGuard", "TypeIs"]));
             self.core.facts_mut().set_return_type_if_none(return_type);
         }
         if !self.uncertain_callable

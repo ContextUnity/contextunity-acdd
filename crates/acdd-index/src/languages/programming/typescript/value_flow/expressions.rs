@@ -140,6 +140,30 @@ pub(in crate::languages::programming::typescript) fn object_value(
     }
 }
 
+/// Parentheses are transparent; a conditional joins its two arms.
+fn grouped_value(node: Syntax<'_>, source: &str, depth: usize) -> ValueExpr {
+    if depth >= crate::languages::types::MAX_VALUE_FLOW_TYPE_DEPTH {
+        return ValueExpr::Unknown;
+    }
+    let inner = |node: Option<Syntax<'_>>| {
+        node.map_or(ValueExpr::Unknown, |node| match node.kind() {
+            "ternary_expression" | "parenthesized_expression" => {
+                grouped_value(node, source, depth + 1)
+            }
+            _ => value(node, source),
+        })
+    };
+    if node.kind() == "parenthesized_expression" {
+        return inner(node.named_child(0));
+    }
+    ValueExpr::BranchJoin {
+        alternatives: ["consequence", "alternative"]
+            .into_iter()
+            .map(|branch| inner(node.child_by_field_name(branch)))
+            .collect(),
+    }
+}
+
 pub(super) fn value(node: Syntax<'_>, source: &str) -> ValueExpr {
     match node.kind() {
         "await_expression" => node
@@ -201,6 +225,7 @@ pub(super) fn value(node: Syntax<'_>, source: &str) -> ValueExpr {
         }
         "member_expression" => member_value(node, source, 0),
         "object" => object_value(node, source, None),
+        "ternary_expression" | "parenthesized_expression" => grouped_value(node, source, 0),
         _ => ValueExpr::Unknown,
     }
 }
@@ -282,6 +307,24 @@ fn static_string_literal<'a>(argument: Syntax<'_>, source: &'a str) -> Option<&'
         .then_some(inner)
 }
 
+/// A plain name, constructor or direct call, which can bind a callee's type variable.
+fn argument_identity(argument: Syntax<'_>, source: &str) -> Option<ValueExpr> {
+    let named = |field: &str| {
+        argument
+            .child_by_field_name(field)
+            .filter(|name| name.kind() == "identifier")
+            .map(|name| text(name, source).to_owned())
+    };
+    match argument.kind() {
+        "identifier" => Some(ValueExpr::Alias {
+            name: text(argument, source).to_owned(),
+        }),
+        "new_expression" => named("constructor").map(|callee| ValueExpr::Construct { callee }),
+        "call_expression" => named("function").map(|callee| ValueExpr::Call { callee, site: None }),
+        _ => None,
+    }
+}
+
 fn collect_static_call_arguments(
     values: Syntax<'_>,
     source: &str,
@@ -299,14 +342,21 @@ fn collect_static_call_arguments(
         if slots == 4 || argument.kind() == "spread_element" {
             return None;
         }
-        if argument.kind() == "string" {
+        let evidence = if argument.kind() == "string" {
             let literal = static_string_literal(argument, source)?;
             bytes += literal.len();
+            Some(StaticArgument::String {
+                value: literal.to_owned(),
+            })
+        } else {
+            argument_identity(argument, source).map(|value| StaticArgument::Value {
+                value: Box::new(value),
+            })
+        };
+        if let Some(evidence) = evidence {
             useful = true;
             arguments.resize(slots, StaticArgument::Unknown);
-            arguments.push(StaticArgument::String {
-                value: literal.to_owned(),
-            });
+            arguments.push(evidence);
         } else if useful {
             arguments.push(StaticArgument::Unknown);
         }

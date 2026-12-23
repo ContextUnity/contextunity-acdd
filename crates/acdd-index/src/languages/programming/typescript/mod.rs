@@ -372,7 +372,7 @@ impl LanguageProfile for TypeScript {
     }
     fn symbol_name<'a>(&self, node: Syntax<'_>, source: &'a str) -> Option<&'a str> {
         if node.kind() == "object" {
-            return Some("object");
+            return Some(value_flow::namespaces::namespace_name(node, source).unwrap_or("object"));
         }
         if self.javascript {
             if let Some((_, member)) = prototype_assignment(node, source) {
@@ -524,6 +524,7 @@ impl LanguageProfile for TypeScript {
         runner_detection::imported_test_runners(root, source, &mut file);
         collect_prepare_scope_facts(root, source, self.javascript, &mut file);
         collect_default_exports(root, source, &mut file);
+        value_flow::namespaces::collect(root, source, &mut file);
         file
     }
 
@@ -571,6 +572,7 @@ impl LanguageProfile for TypeScript {
         exports: &[crate::semantic::types::model::ExportBinding],
     ) {
         visibility::finalize_file_visibility(root, source, facts, exports);
+        value_flow::namespaces::record_member_writes(root, source, facts);
     }
 
     fn value_flow(

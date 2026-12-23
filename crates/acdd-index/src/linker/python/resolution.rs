@@ -316,7 +316,13 @@ where
     let Some(
         ReceiverHint::CallResult { callee, member }
         | ReceiverHint::TypedCallResult {
-            value: crate::semantic::types::model::ValueExpr::Call { callee, site: None },
+            value:
+                crate::semantic::types::model::ValueExpr::Call {
+                    callee,
+                    site:
+                        None
+                        | Some(crate::semantic::types::model::CallSiteEvidence { receiver: None, .. }),
+                },
             member,
         },
     ) = reference.receiver_hint.as_ref()

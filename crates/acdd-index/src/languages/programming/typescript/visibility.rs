@@ -41,7 +41,8 @@ fn collect_module_declaration<'tree>(
                     if matches!(
                         value.kind(),
                         "function_expression" | "arrow_function" | "class"
-                    ) {
+                    ) || super::value_flow::namespaces::namespace_name(value, source).is_some()
+                    {
                         declarations.push((name, value));
                     }
                 }
@@ -78,6 +79,23 @@ fn module_declarations<'tree>(root: Syntax<'tree>, source: &str) -> Vec<(String,
         }
     }
     declarations
+}
+
+/// Namespace callables are reachable through the exported binding.
+fn export_namespace_members(
+    declaration: Syntax<'_>,
+    line_offset: usize,
+    exported_declarations: &mut HashSet<(usize, usize)>,
+    exported_class_members: &mut HashSet<(usize, usize)>,
+) {
+    if declaration.kind() != "object" {
+        return;
+    }
+    for member in declaration.named_children(&mut declaration.walk()) {
+        let callable = member.child_by_field_name("value").unwrap_or(member);
+        exported_declarations.insert(source_key(callable, line_offset));
+        exported_class_members.insert(source_key(callable, line_offset));
+    }
 }
 
 pub(super) fn finalize_file_visibility(
@@ -118,6 +136,12 @@ pub(super) fn finalize_file_visibility(
             continue;
         }
         exported_declarations.insert(source_key(declaration, line_offset));
+        export_namespace_members(
+            declaration,
+            line_offset,
+            &mut exported_declarations,
+            &mut exported_class_members,
+        );
         if matches!(declaration.kind(), "class_declaration" | "class") {
             // The class declaration's actual members carry its owner identity, even when a
             // block-local class happens to share its name and qualified name.
