@@ -327,3 +327,53 @@ fn read_only_query_only_verification_uses_temporary_logical_fts_views() {
         "a new snapshot sees the unsealed mutation"
     );
 }
+
+#[cfg(feature = "lang-rust")]
+#[test]
+fn delta_appended_dictionary_entries_keep_cold_output_root_parity() {
+    let workspace = crate::common::Workspace::new();
+    let source = workspace.path("source");
+    workspace.write("source/lib.rs", "pub fn caller() { zeta_missing(); }\n");
+    let delta_db = workspace.path("delta.sqlite");
+    acdd_index::pipeline::build(&source, &delta_db, None).unwrap();
+    // `alpha_missing` sorts before the stored entry, so delta ids diverge from a sorted cold build.
+    workspace.write(
+        "source/lib.rs",
+        "pub fn caller() { zeta_missing(); alpha_missing(); }\n",
+    );
+    acdd_index::pipeline::delta_with_selection(
+        &source,
+        &delta_db,
+        &["lib.rs".into()],
+        None,
+        Some(&workspace.path("cache")),
+    )
+    .unwrap();
+    let cold_db = workspace.path("cold.sqlite");
+    acdd_index::pipeline::build(&source, &cold_db, None).unwrap();
+
+    let read = |path: &std::path::Path| -> (String, Vec<String>) {
+        let conn = rusqlite::Connection::open(path).unwrap();
+        commitments::verify(&conn).unwrap();
+        let root = conn
+            .query_row(
+                "SELECT value FROM metadata WHERE key='output_root'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let expressions = conn
+            .prepare("SELECT expression FROM coverage_expressions WHERE expression LIKE '%_missing' ORDER BY expression_id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        (root, expressions)
+    };
+    let (delta_root, delta_ids) = read(&delta_db);
+    let (cold_root, cold_ids) = read(&cold_db);
+    assert_eq!(cold_ids, ["alpha_missing", "zeta_missing"]);
+    assert_eq!(delta_ids, ["zeta_missing", "alpha_missing"]);
+    assert_eq!(delta_root, cold_root, "output_root ignores dictionary ids");
+}

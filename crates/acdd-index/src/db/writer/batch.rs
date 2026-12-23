@@ -266,7 +266,9 @@ mod tests {
         let cold = open_dict_db(true);
         let mut expressions = CoverageDictionaryTestCache::expressions(&old).unwrap();
         let mut evidence = CoverageDictionaryTestCache::evidence(&old).unwrap();
-        for value in &values {
+        let mut sorted = values.clone();
+        sorted.sort_unstable();
+        for value in &sorted {
             expressions.get_or_insert(value).unwrap();
             evidence.get_or_insert(value).unwrap();
         }

@@ -38,3 +38,29 @@ fn clean_delta_preserves_node_fts_data_and_commitment() {
     );
     commitments::verify(&conn).unwrap();
 }
+
+#[cfg(feature = "lang-rust")]
+#[test]
+fn cold_node_fts_is_one_segment_sealed_without_vocab_fallback() {
+    let workspace = crate::common::Workspace::new();
+    let source = workspace.path("source");
+    // More symbols than one multi-value insert batch holds (500 rows).
+    let code: String = (0..1_200)
+        .map(|i| format!("pub fn segmented_symbol_{i}() {{}}\n"))
+        .collect();
+    workspace.write("source/lib.rs", &code);
+    let path = workspace.path("pipeline.sqlite");
+    acdd_index::pipeline::build(&source, &path, None).unwrap();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let count = |sql: &str| -> i64 { conn.query_row(sql, [], |row| row.get(0)).unwrap() };
+    assert_eq!(
+        count("SELECT count(DISTINCT segid) FROM node_search_idx"),
+        1
+    );
+    commitments::verify(&conn).unwrap();
+    assert_eq!(
+        count("SELECT count(*) FROM sqlite_temp_master WHERE name='node_search_commit_vocab'"),
+        0,
+        "single-segment node_search must digest through the FTS5 fast path"
+    );
+}

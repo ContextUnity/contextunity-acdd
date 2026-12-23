@@ -413,10 +413,18 @@ pub fn populate_owned(conn: &mut Connection, params: PopulateOwnedParams<'_>) ->
             .node_row_insert_ms
             .context("cold file persistence must report node row insertion time")?;
         let docs_count = file_timings.docs_count;
-        let fts_insert_ms = file_timings.fts_insert_ms;
+        let mut fts_insert_ms = file_timings.fts_insert_ms;
         let encode_facts_ms = file_timings.encode_facts_ms;
         let local_facts_batch_rows = file_timings.local_facts_batch_rows;
         let persist_files_ms = t_files.elapsed().as_secs_f64() * 1000. - fts_insert_ms;
+        // `node_hash` rowids are unordered across batches, so each batch leaves its own
+        // segment; one segment keeps sealing on the dedup-free FTS5 fast path.
+        let t_optimize = Instant::now();
+        tx.execute(
+            "INSERT INTO node_search(node_search) VALUES('optimize')",
+            [],
+        )?;
+        fts_insert_ms += t_optimize.elapsed().as_secs_f64() * 1000.;
         let t_doc_fts = Instant::now();
         if docs_count > 0 {
             tx.execute(
