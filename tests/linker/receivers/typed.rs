@@ -274,6 +274,114 @@ fn tier2_java_inheritance_resolves_parent_method_with_inferred_confidence() {
     assert_inferred(&facts, &graph, "client.get", "get");
 }
 
+#[cfg(all(feature = "lang-python", feature = "lang-typescript"))]
+#[test]
+fn value_namespaces_aliases_guards_and_converging_branches_resolve_without_guessing() {
+    type Case<'a> = (
+        &'a [(&'a str, &'a str, &'a str)],
+        &'a [&'a str],
+        &'a [&'a str],
+    );
+    let cases: [Case; 9] = [
+        (
+            &[
+                ("api.ts", "typescript", "export const api = { load() {}, save: () => {}, inner: { deep() {} } };\n"),
+                ("use.ts", "typescript", "import { api } from './api';\nexport function call() { api.load(); api.save(); api.deep(); }\n"),
+            ],
+            &["api.load", "api.save"],
+            &["api.deep"],
+        ),
+        (
+            &[
+                ("ns.ts", "typescript", "declare const other: any;\nexport const spread = { load() {}, ...other };\nexport const after = { ...other, keep() {} };\nexport const written = { send() {} };\nwritten.send = other;\nexport const twice = { open() {}, open: other };\nexport const one = 1, second = { pull() {} };\nsecond.pull = other;\nexport const nested = { sub: { dip() {} } };\nexport const hidden = { veiled: { low() {} }, veiled: other };\nfunction bare() { veiled.low(); }\n"),
+                ("use.ts", "typescript", "import { spread, after, written, twice, second, nested, hidden } from './ns';\nexport function call() { spread.load(); after.keep(); written.send(); twice.open(); second.pull(); nested.sub.dip(); hidden.veiled.low(); }\n"),
+            ],
+            &["after.keep", "nested.sub.dip"],
+            &["spread.load", "written.send", "twice.open", "second.pull", "hidden.veiled.low", "veiled.low"],
+        ),
+        (
+            &[(
+                "narrow.ts",
+                "typescript",
+                "class Foo { run() {} }\nclass Bar { stop() {} halt() {} }\nfunction isFoo(v: unknown): v is Foo { return true; }\nconst h = new Bar();\nfunction outside() { h.halt(); if (isFoo(h)) { h.run(); } h.stop(); }\nfunction rebound(z: unknown) { if (isFoo(z)) { z = other(); z.run(); } }\nfunction parens(c: boolean) { const same = (c ? (new Foo()) : new Foo()); same.run(); }\n",
+            )],
+            &["h.halt", "h.run", "h.stop", "same.run"],
+            &["z.run"],
+        ),
+        (
+            &[(
+                "generic.py",
+                "python",
+                "from typing import TypeGuard, TypeVar\nT = TypeVar('T')\nclass Foo:\n    def run(self): pass\n    def a(self): pass\n    def b(self): pass\nclass Bar:\n    def stop(self): pass\ndef is_foo(v) -> TypeGuard[Foo]: return True\nh = Bar()\ndef outside():\n    if is_foo(h):\n        h.run()\n    h.stop()\ndef create(cls: type[T]) -> T: return cls()\ndef ident(x: T) -> T: return x\ndef pair(x: T, y: T) -> T: return x\ndef rest(x: T, *more: T) -> T: return x\ndef pick(x: T, items: list[T]) -> T: return x\ndef orelse(x: T, y: T | None) -> T: return x\ndef count(x: T, n: int) -> T: return x\ndef use():\n    create(Foo).a()\n    made = ident(Foo())\n    made.b()\n    pair(Foo(), Bar()).run()\n    create(missing).run()\n    rest(Foo(), Bar()).run()\n    pick(Foo(), missing).run()\n    orelse(Foo(), Bar()).run()\n    count(Foo(), 1).a()\n",
+            )],
+            &["h.run", "h.stop", "create(Foo).a", "made.b", "count(Foo(), 1).a"],
+            &["pair(Foo(), Bar()).run", "create(missing).run", "rest(Foo(), Bar()).run", "pick(Foo(), missing).run", "orelse(Foo(), Bar()).run"],
+        ),
+        (
+            &[(
+                "generic.ts",
+                "typescript",
+                "class Foo { a() {} b() {} c() {} }\nclass Bar {}\nfunction create<T>(make: new () => T): T { return new make(); }\nfunction ident<T>(x: T): T { return x; }\nfunction pair<T>(x: T, y: T): T { return x; }\nfunction rest<T>(x: T, ...more: T[]): T { return x; }\nfunction orelse<T>(x: T, y: T | null): T { return x; }\nfunction use() {\n  create(Foo).a();\n  const value = new Foo();\n  ident(value).b();\n  const made = create(Foo);\n  made.c();\n  pair(new Foo(), new Bar()).a();\n  rest(new Foo(), new Bar()).a();\n  orelse(new Foo(), new Bar()).a();\n}\n",
+            )],
+            &["create(Foo).a", "ident(value).b", "made.c"],
+            &["pair(new Foo(), new Bar()).a", "rest(new Foo(), new Bar()).a", "orelse(new Foo(), new Bar()).a"],
+        ),
+        (
+            &[(
+                "guards.ts",
+                "typescript",
+                "class Foo { run() {} stop() {} }\nclass Bar { stop() {} }\ntype Handle = Foo;\nfunction isFoo(v: unknown): v is Foo { return true; }\nfunction alias(h: Handle) { h.run(); }\nfunction narrow(x: unknown) { if (isFoo(x)) { x.run(); } x.stop(); }\nfunction pick(c: boolean) { const same = c ? new Foo() : new Foo(); same.run(); const mixed = c ? new Foo() : new Bar(); mixed.stop(); }\n",
+            )],
+            &["h.run", "x.run", "same.run"],
+            &["x.stop", "mixed.stop"],
+        ),
+        (
+            &[(
+                "guards.py",
+                "python",
+                "from typing import TypeAlias, TypeGuard\nclass Foo:\n    def run(self): pass\n    def stop(self): pass\n    def keep(self): pass\nclass Bar:\n    def stop(self): pass\nHandle: TypeAlias = Foo\ndef is_foo(v) -> TypeGuard[Foo]: return True\ndef plain(v) -> bool: return True\ndef alias(h: Handle):\n    h.run()\ndef narrow(x):\n    if is_foo(x):\n        x.run()\n    x.stop()\ndef fallback(w: Foo):\n    if plain(w):\n        w.keep()\ndef pick(c):\n    same = Foo() if c else Foo()\n    same.run()\n    mixed = Foo() if c else Bar()\n    mixed.stop()\n",
+            )],
+            &["h.run", "x.run", "w.keep", "same.run"],
+            &["x.stop", "mixed.stop"],
+        ),
+        (
+            &[
+                ("lib/impl.js", "javascript", "export function hello() {}\n"),
+                ("lib/index.js", "javascript", "export { hello as hi } from './impl';\n"),
+                ("use.js", "javascript", "import { hi } from './lib';\nexport function call() { hi(); }\n"),
+            ],
+            &["hi"],
+            &[],
+        ),
+        (
+            &[(
+                "alias.py",
+                "python",
+                "class Foo:\n    def run(self): pass\ndef make(): return Foo()\ndef call():\n    build = make\n    build().run()\n",
+            )],
+            &["build().run"],
+            &[],
+        ),
+    ];
+    for (files, resolved, open) in cases {
+        let (_, graph) = linked(files);
+        for expression in resolved {
+            assert_eq!(
+                call(&graph, expression).status,
+                "resolved",
+                "{expression}: {graph:#?}"
+            );
+        }
+        for expression in open {
+            assert_ne!(
+                call(&graph, expression).status,
+                "resolved",
+                "{expression}: {graph:#?}"
+            );
+        }
+    }
+}
+
 #[cfg(feature = "lang-python")]
 #[path = "../../receivers/python/mod.rs"]
 mod python;

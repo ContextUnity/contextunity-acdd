@@ -1,7 +1,13 @@
+mod generics;
+mod joins;
+mod objects;
+use joins::join_branch_targets;
+use objects::evaluate_object;
+
 use super::lookup::{resolve_type, ValueFlowIndex};
 use super::types::{
-    node_position, same_target, symbol_type, Definitions, ReadTrace, SemanticResolver, Symbol,
-    SymbolRole, TypeTarget,
+    node_position, symbol_type, Definitions, ReadTrace, SemanticResolver, Symbol, SymbolRole,
+    TypeTarget,
 };
 use crate::languages::profile::ProfileLinker;
 use crate::models::Node;
@@ -9,8 +15,7 @@ use crate::semantic::types::{
     model::{ValueExpr, ValueFlowFacts},
     primitives::SourcePosition,
 };
-use hashbrown::HashMap;
-use std::{borrow::Cow, sync::Arc};
+use std::borrow::Cow;
 
 /// Shared inputs for one value-expression evaluation.
 pub(super) struct EvalEnv<'e, 'a, 't, R> {
@@ -133,7 +138,7 @@ impl<'a> ValueFlowIndex<'a> {
             ValueExpr::Object {
                 members,
                 builtin_guard,
-            } => Self::evaluate_object(owner, members, *builtin_guard, at, resolver, definitions),
+            } => evaluate_object(owner, members, *builtin_guard, at, resolver, definitions),
             ValueExpr::CallbackParam {
                 callee,
                 arg_index,
@@ -204,6 +209,14 @@ impl<'a> ValueFlowIndex<'a> {
         let at = site.map_or(at, |site| site.position);
         if let Some(receiver_expr) = site.and_then(|site| site.receiver.as_deref()) {
             return self.evaluate_member_call(owner, callee, receiver_expr, at, env);
+        }
+        let evaluate = |value: &ValueExpr| {
+            self.evaluate_tracked(owner, value, at, resolver, env.definitions, trace)
+        };
+        if let Some(target) = site.and_then(|site| {
+            self.evaluate_generic_call(owner, callee, site, at, (resolver, trace), &evaluate)
+        }) {
+            return target;
         }
         if let Some(target) = resolver.resolve_factory_result(owner, callee, at) {
             return target;
@@ -530,43 +543,6 @@ impl<'a> ValueFlowIndex<'a> {
         )
     }
 
-    fn evaluate_object(
-        owner: &'a Node,
-        members: &[crate::semantic::types::primitives::ObjectMember],
-        builtin_guard: bool,
-        at: SourcePosition,
-        resolver: &impl SemanticResolver<'a>,
-        definitions: Option<&Definitions<'a>>,
-    ) -> TypeTarget<'a> {
-        if builtin_guard
-            && !matches!(
-                resolver.resolve_symbol(owner, "Object", at, SymbolRole::Type),
-                Symbol::Type(TypeTarget::Builtin(name)) if name == "Object"
-            )
-        {
-            return TypeTarget::Unknown;
-        }
-        let Some(definitions) = definitions else {
-            return TypeTarget::Unknown;
-        };
-        let mut resolved = HashMap::new();
-        for member in members {
-            let Some([node]) = definitions
-                .get(&(owner.path.as_str(), member.position))
-                .map(Vec::as_slice)
-            else {
-                return TypeTarget::Unknown;
-            };
-            if !matches!(node.kind.as_str(), "function" | "method" | "field")
-                || resolved.contains_key(&member.name)
-            {
-                return TypeTarget::Unknown;
-            }
-            resolved.insert(member.name.clone(), *node);
-        }
-        TypeTarget::Object(Arc::new(resolved))
-    }
-
     fn evaluate_callback_param<R: SemanticResolver<'a>>(
         &self,
         owner: &'a Node,
@@ -771,70 +747,6 @@ impl<'a> ValueFlowIndex<'a> {
         }
         None
     }
-}
-
-fn join_tuple_elements<'a>(
-    targets: &[TypeTarget<'a>],
-    linker: Option<&dyn crate::languages::profile::LanguageLinker>,
-) -> Option<TypeTarget<'a>> {
-    let TypeTarget::Tuple(first) = targets.first()? else {
-        return None;
-    };
-    let arity = first.len();
-    if !targets
-        .iter()
-        .all(|t| matches!(t, TypeTarget::Tuple(items) if items.len() == arity))
-    {
-        return None;
-    }
-    let joined = (0..arity)
-        .map(|i| {
-            join_branch_targets(
-                targets
-                    .iter()
-                    .filter_map(|t| match t {
-                        TypeTarget::Tuple(items) => Some(items[i].clone()),
-                        _ => None,
-                    })
-                    .collect(),
-                true,
-                linker,
-            )
-        })
-        .collect();
-    Some(TypeTarget::Tuple(joined))
-}
-
-fn join_branch_targets<'a>(
-    targets: Vec<TypeTarget<'a>>,
-    collapse_identical_local: bool,
-    linker: Option<&dyn crate::languages::profile::LanguageLinker>,
-) -> TypeTarget<'a> {
-    if targets.is_empty() || targets.iter().all(|t| matches!(t, TypeTarget::Unknown)) {
-        return TypeTarget::Unknown;
-    }
-    if targets.len() == 1 {
-        return targets.into_iter().next().unwrap();
-    }
-    if let Some(special) = linker.and_then(|linker| {
-        linker.join_language_targets(&targets, &|targets| {
-            join_branch_targets(targets, true, Some(linker))
-        })
-    }) {
-        return special;
-    }
-    if let Some(tuple) = join_tuple_elements(&targets, linker) {
-        return tuple;
-    }
-    let first = &targets[0];
-    let allow_collapse = !matches!(
-        first,
-        TypeTarget::Unknown | TypeTarget::Ambiguous | TypeTarget::Candidates { .. }
-    ) && (collapse_identical_local || !matches!(first, TypeTarget::Local(_)));
-    if allow_collapse && targets[1..].iter().all(|other| same_target(first, other)) {
-        return targets.into_iter().next().unwrap();
-    }
-    TypeTarget::join(targets)
 }
 
 /// What a third-party dependency returns or passes back still originates outside the workspace.

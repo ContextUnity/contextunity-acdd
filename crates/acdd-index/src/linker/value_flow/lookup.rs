@@ -6,6 +6,7 @@ use super::types::{
 };
 use crate::languages::profile::ProfileLinker;
 use crate::models::{Node, Reference};
+use crate::semantic::types::primitives::TypeMarker;
 use crate::semantic::types::primitives::{SourcePosition, TypeExpr};
 use hashbrown::HashMap;
 use std::borrow::Cow;
@@ -25,6 +26,16 @@ pub struct ValueFlowIndex<'a> {
     pub(super) unknown: TypeTarget<'a>,
     pub(super) ambiguous: TypeTarget<'a>,
     pub(super) limits: SemanticLimits,
+    /// Guard narrowings per scope. They declare nothing: outside their range, and after a
+    /// write to the name, lookups behave as if they were absent.
+    pub(super) proofs: HashMap<&'a str, HashMap<&'a str, Vec<GuardProof<'a>>>>,
+}
+
+/// The type a guard call proves for a name between `position` and `until`.
+pub(super) struct GuardProof<'a> {
+    pub(super) position: SourcePosition,
+    pub(super) until: SourcePosition,
+    pub(super) target: TypeTarget<'a>,
 }
 
 impl<'a> ValueFlowIndex<'a> {
@@ -44,6 +55,7 @@ impl<'a> ValueFlowIndex<'a> {
             unknown: TypeTarget::Unknown,
             ambiguous: TypeTarget::Ambiguous,
             limits,
+            proofs: HashMap::new(),
         }
     }
 
@@ -75,6 +87,52 @@ impl<'a> ValueFlowIndex<'a> {
         at: SourcePosition,
         trace: Option<&ReadTrace<'a, '_>>,
     ) -> Option<&TypeTarget<'a>> {
+        self.lookup_in(owner, name, at, trace, true)
+    }
+
+    /// [`Self::lookup`] without guard proofs: the type a later write rebinds.
+    pub(super) fn lookup_declared(
+        &self,
+        owner: &Node,
+        name: &str,
+        at: SourcePosition,
+        trace: Option<&ReadTrace<'a, '_>>,
+    ) -> Option<&TypeTarget<'a>> {
+        self.lookup_in(owner, name, at, trace, false)
+    }
+
+    /// The latest guard proof of `name` in scope `id` that no later write has ended. A captured
+    /// proof ends with any later write, since the closure may run after it.
+    fn proven(
+        &self,
+        id: &str,
+        name: &str,
+        at: SourcePosition,
+        is_parent: bool,
+    ) -> Option<&TypeTarget<'a>> {
+        let proof = self
+            .proofs
+            .get(id)?
+            .get(name)?
+            .iter()
+            .rev()
+            .find(|proof| proof.position < at && at < proof.until)?;
+        let ended = self.scopes[id].bindings.get(name).is_some_and(|writes| {
+            writes
+                .iter()
+                .any(|write| write.position > proof.position && (is_parent || write.position < at))
+        });
+        (!ended).then_some(&proof.target)
+    }
+
+    fn lookup_in(
+        &self,
+        owner: &Node,
+        name: &str,
+        at: SourcePosition,
+        trace: Option<&ReadTrace<'a, '_>>,
+        with_proofs: bool,
+    ) -> Option<&TypeTarget<'a>> {
         let (id, scope) = self.scopes.get_key_value(owner.id.as_str())?;
         for (is_parent, id) in
             std::iter::once((false, *id)).chain(scope.parents.iter().map(|id| (true, *id)))
@@ -83,30 +141,49 @@ impl<'a> ValueFlowIndex<'a> {
             if scope.invalid {
                 return Some(&self.unknown);
             }
-            if let Some(writes) = scope.bindings.get(name) {
-                let (setup_complete, ambiguous) = if is_parent {
-                    parent_capture(owner, scope.module, writes)
-                } else {
-                    (false, false)
-                };
-                if ambiguous {
-                    return Some(&self.unknown);
-                }
+            let proof = self.proven(id, name, at, is_parent);
+            if let Some(target) = proof.filter(|_| with_proofs) {
                 if let Some(trace) = trace {
                     trace.scope(id);
                 }
-                let position = if is_parent && setup_complete {
-                    SourcePosition {
-                        line: usize::MAX,
-                        column: usize::MAX,
-                    }
-                } else {
-                    at
-                };
-                return Some(reaching(writes, position).unwrap_or(&self.unknown));
+                return Some(target);
+            }
+            if let Some(writes) = scope.bindings.get(name) {
+                return Some(self.captured(owner, (id, is_parent), writes, at, trace));
             }
         }
         None
+    }
+
+    /// The value `owner` reads from the writes of scope `id`, its own or an enclosing one.
+    fn captured<'s>(
+        &'s self,
+        owner: &Node,
+        (id, is_parent): (&'a str, bool),
+        writes: &'s BindingList<'a>,
+        at: SourcePosition,
+        trace: Option<&ReadTrace<'a, '_>>,
+    ) -> &'s TypeTarget<'a> {
+        let (setup_complete, ambiguous) = if is_parent {
+            parent_capture(owner, self.scopes[id].module, writes)
+        } else {
+            (false, false)
+        };
+        if ambiguous {
+            return &self.unknown;
+        }
+        if let Some(trace) = trace {
+            trace.scope(id);
+        }
+        let position = if is_parent && setup_complete {
+            SourcePosition {
+                line: usize::MAX,
+                column: usize::MAX,
+            }
+        } else {
+            at
+        };
+        reaching(writes, position).unwrap_or(&self.unknown)
     }
 
     pub(super) fn collection_element(
@@ -414,9 +491,10 @@ pub(in crate::linker) fn resolve_type<'a>(
     use crate::semantic::types::primitives::TypeExpr;
     use std::borrow::Cow;
 
-    let mut scope = scope;
-    let mut expression = Cow::Borrowed(expression);
-    let mut at = at;
+    let Some((mut scope, mut expression, mut at)) = guard_proven(scope, expression, at, resolver)
+    else {
+        return TypeTarget::Unknown;
+    };
     let mut visited = Vec::new();
     for _ in 0..limits.alias_depth {
         let linker = crate::languages::by_id(scope.language.as_str()).map(|p| p.linker());
@@ -470,6 +548,40 @@ pub(in crate::linker) fn resolve_type<'a>(
         at = node_position(node);
     }
     TypeTarget::Unknown
+}
+
+type TypeQuery<'a, 'e> = (
+    &'a Node,
+    std::borrow::Cow<'e, crate::semantic::types::primitives::TypeExpr>,
+    SourcePosition,
+);
+
+/// The query to resolve: a guard proof asks for the type its guard declares to narrow to,
+/// read in the guard's own scope.
+fn guard_proven<'a, 'e>(
+    scope: &'a Node,
+    expression: &'e crate::semantic::types::primitives::TypeExpr,
+    at: SourcePosition,
+    resolver: &dyn SemanticResolver<'a>,
+) -> Option<TypeQuery<'a, 'e>> {
+    use std::borrow::Cow;
+    let Some(callee) = expression.marked_name(TypeMarker::GuardProof) else {
+        return Some((scope, Cow::Borrowed(expression), at));
+    };
+    let Symbol::Callable(guard) = resolver.resolve_symbol(scope, callee, at, SymbolRole::Callable)
+    else {
+        return None;
+    };
+    let proven = resolver
+        .value_flow(guard)?
+        .return_type
+        .as_ref()?
+        .marked(TypeMarker::Narrows)?;
+    Some((
+        guard,
+        Cow::Owned(proven.clone()),
+        super::types::node_position(guard),
+    ))
 }
 
 /// The argument of a field qualifier, unless the workspace declares that name itself.

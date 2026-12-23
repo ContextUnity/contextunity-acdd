@@ -6,6 +6,7 @@ use super::projections::{
 };
 use super::prototypes::prototype_assignment;
 use super::types::kind;
+use super::value_flow::namespaces::is_value_namespace;
 use crate::ast::syntax::Syntax;
 use crate::languages::context::FileContext;
 use crate::languages::types::{
@@ -94,6 +95,9 @@ pub(super) fn ts_symbol_with_parent(
     }
     if javascript && prototype_assignment(node, source).is_some() {
         return Some("method");
+    }
+    if is_value_namespace(node, source, file) {
+        return Some("object");
     }
     let parent_node = || parent.unwrap_or_else(|| node.parent());
     if !javascript {

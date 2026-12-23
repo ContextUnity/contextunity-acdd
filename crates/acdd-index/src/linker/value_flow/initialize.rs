@@ -1,4 +1,10 @@
-use super::lookup::{finalize_binding_target, resolve_type, ValueFlowIndex};
+mod events;
+use events::{
+    build_definitions, collect_binding_events, collect_inferred_returns, collect_replay_events,
+    converged, guard_range_end, index_nodes_by_name, initializer_arms, sort_owners,
+};
+
+use super::lookup::{finalize_binding_target, resolve_type, GuardProof, ValueFlowIndex};
 use super::scope_init::{field_owner, initialize_scope};
 use super::types::{
     duplicate_position, flow_dependent, node_position, same_fields, same_target, Binding,
@@ -288,6 +294,18 @@ impl<'a> ValueFlowIndex<'a> {
                     continue;
                 }
                 let target = self.evaluate_single_binding(owner, binding, resolver, definitions);
+                if let Some(until) = guard_range_end(binding.value) {
+                    // A call that proves no type leaves the argument's reaching type in force.
+                    if !matches!(target, TypeTarget::Unknown) {
+                        let proofs = self.proofs.entry(owner.id.as_str()).or_default();
+                        proofs.entry(binding.name).or_default().push(GuardProof {
+                            position: binding.position,
+                            until,
+                            target,
+                        });
+                    }
+                    continue;
+                }
                 self.record_collection_return(owner, binding, &target, resolver);
                 let write = Binding {
                     position: binding.position,
@@ -329,7 +347,7 @@ impl<'a> ValueFlowIndex<'a> {
         let conditional_rebind = binding.conditional && !loop_element && !lexical_scoped;
         let prev_target = conditional_rebind
             .then(|| {
-                self.lookup(owner, binding.name, binding.position, trace)
+                self.lookup_declared(owner, binding.name, binding.position, trace)
                     .cloned()
             })
             .flatten()
@@ -348,14 +366,26 @@ impl<'a> ValueFlowIndex<'a> {
         if self.scopes[owner.id.as_str()].invalid || missing_prior {
             return TypeTarget::Unknown;
         }
-        let evaluated = self.evaluate(
-            owner,
-            binding.value,
-            binding.position,
-            resolver,
-            Some(definitions),
-        );
+        let evaluated = self.evaluate_binding(owner, binding, resolver, definitions, None);
         finalize_binding_target(owner, prev_target, evaluated)
+    }
+
+    /// Evaluates a bound value; a conditional initializer takes the type all its arms share.
+    fn evaluate_binding(
+        &self,
+        owner: &'a Node,
+        binding: BindingEvent<'_, 'a>,
+        resolver: &impl SemanticResolver<'a>,
+        definitions: &Definitions<'a>,
+        trace: Option<&ReadTrace<'a, '_>>,
+    ) -> TypeTarget<'a> {
+        let evaluate = |value: &ValueExpr| {
+            let definitions = Some(definitions);
+            self.evaluate_tracked(owner, value, binding.position, resolver, definitions, trace)
+        };
+        initializer_arms(owner, binding, resolver)
+            .and_then(|arms| converged(arms, evaluate))
+            .unwrap_or_else(|| evaluate(binding.value))
     }
 
     fn record_collection_return(
@@ -479,13 +509,8 @@ impl<'a> ValueFlowIndex<'a> {
                 let updated = if duplicate_position(writes, *event_index) || missing_prior {
                     TypeTarget::Unknown
                 } else if flow_dependent(binding.value) {
-                    let evaluated = self.evaluate(
-                        owner,
-                        binding.value,
-                        binding.position,
-                        resolver,
-                        Some(definitions),
-                    );
+                    let evaluated =
+                        self.evaluate_binding(owner, *binding, resolver, definitions, None);
                     finalize_binding_target(owner, prev_target, evaluated)
                 } else {
                     continue;
@@ -621,14 +646,9 @@ impl<'a> ValueFlowIndex<'a> {
                 if missing_prior {
                     TypeTarget::Unknown
                 } else {
-                    let evaluated = self.evaluate_tracked(
-                        owner,
-                        binding.value,
-                        binding.position,
-                        resolver,
-                        Some(definitions),
-                        Some(&trace),
-                    );
+                    let trace_ref = Some(&trace);
+                    let evaluated =
+                        self.evaluate_binding(owner, *binding, resolver, definitions, trace_ref);
                     finalize_binding_target(owner, prev_target, evaluated)
                 }
             };
@@ -703,138 +723,4 @@ impl<'a> ValueFlowIndex<'a> {
         }
         self.fields = fields;
     }
-}
-
-fn index_nodes_by_name<'a>(nodes: &[&'a Node]) -> NamedNodes<'a> {
-    let mut by_name: NamedNodes<'a> = HashMap::with_capacity(nodes.len());
-    for node in nodes {
-        by_name
-            .entry((&node.path, &node.qualname))
-            .or_default()
-            .push(node);
-    }
-    by_name
-}
-
-fn sort_owners(mut nodes: Vec<&Node>) -> Vec<&Node> {
-    nodes.sort_by_cached_key(|node| {
-        (
-            node.path.as_str(),
-            node.qualname.matches('.').count(),
-            node.line,
-            node.id.as_str(),
-        )
-    });
-    nodes
-}
-
-fn build_definitions<'a>(owners: &[&'a Node]) -> Definitions<'a> {
-    owners
-        .iter()
-        .fold(HashMap::with_capacity(owners.len()), |mut map, node| {
-            map.entry((node.path.as_str(), node_position(node)))
-                .or_default()
-                .push(*node);
-            map
-        })
-}
-
-fn collect_binding_events<'a, 'raw>(
-    owner: &'a Node,
-    facts: &'raw ScopeFacts<'a>,
-    typed: Option<&'a ValueFlowFacts>,
-) -> Vec<BindingEvent<'raw, 'a>> {
-    facts
-        .bindings
-        .iter()
-        .enumerate()
-        .map(|(event_index, binding)| BindingEvent {
-            name: typed.map_or_else(
-                || {
-                    owner.detail_entry(crate::models::details::NodeDetailKey::VALUE_FLOW)
-                        ["bindings"][event_index]["name"]
-                        .as_str()
-                        .expect("decoded binding name remains in arena")
-                },
-                |facts| facts.bindings[event_index].name.as_str(),
-            ),
-            position: binding.position,
-            value: &binding.value,
-            conditional: binding.conditional,
-            immutable_initializer: facts
-                .immutable_initializers
-                .binary_search(&binding.position)
-                .is_ok(),
-        })
-        .chain(
-            facts
-                .branch_joins
-                .iter()
-                .enumerate()
-                .map(|(event_index, join)| BindingEvent {
-                    name: typed.map_or_else(
-                        || {
-                            owner.detail_entry(crate::models::details::NodeDetailKey::VALUE_FLOW)
-                                ["branch_joins"][event_index]["name"]
-                                .as_str()
-                                .expect("decoded branch-join name remains in arena")
-                        },
-                        |facts| facts.branch_joins[event_index].name.as_str(),
-                    ),
-                    position: join.position,
-                    value: &join.value,
-                    conditional: join.conditional,
-                    immutable_initializer: false,
-                }),
-        )
-        .collect()
-}
-
-fn collect_inferred_returns<'a, 'raw>(
-    owners: &[&'a Node],
-    raw: &'raw HashMap<&'a str, ScopeFacts<'a>>,
-    scopes: &HashMap<&'a str, Scope<'a>>,
-) -> Vec<(&'a Node, &'raw ValueExpr, SourcePosition)> {
-    owners
-        .iter()
-        .filter_map(|owner| {
-            let facts = &raw[owner.id.as_str()];
-            if facts.return_type.is_some() || scopes[owner.id.as_str()].invalid {
-                return None;
-            }
-            facts
-                .return_value
-                .as_ref()
-                .zip(facts.return_position)
-                .map(|(value, position)| (*owner, value, position))
-        })
-        .collect()
-}
-
-fn collect_replay_events<'a, 'raw>(
-    owners: &[&'a Node],
-    ordered: &HashMap<&'a str, Vec<(BindingEvent<'raw, 'a>, usize)>>,
-    scopes: &HashMap<&'a str, Scope<'a>>,
-) -> Vec<(&'a Node, BindingEvent<'raw, 'a>, usize)> {
-    owners
-        .iter()
-        .filter(|owner| !scopes[owner.id.as_str()].invalid)
-        .flat_map(|owner| {
-            let scope_bindings = &scopes[owner.id.as_str()].bindings;
-            ordered[owner.id.as_str()]
-                .iter()
-                .filter(move |(binding, _)| {
-                    flow_dependent(binding.value)
-                        || (binding.conditional
-                            && !matches!(
-                                binding.value,
-                                ValueExpr::LoopElement { .. } | ValueExpr::Scoped { .. }
-                            )
-                            && scope_bindings
-                                .get(binding.name)
-                                .is_some_and(|writes| writes.len() > 1))
-                })
-                .map(move |(binding, event_index)| (*owner, *binding, *event_index))
-        })
-        .collect()
 }

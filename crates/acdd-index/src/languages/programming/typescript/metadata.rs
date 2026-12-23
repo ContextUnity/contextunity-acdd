@@ -11,6 +11,7 @@ use super::prototypes::{
     prototype_assignment,
 };
 use super::value_flow;
+use super::value_flow::namespaces::is_value_namespace;
 use crate::ast::syntax::{text, Syntax};
 use crate::languages::context::FileContext;
 use crate::languages::manifests;
@@ -174,12 +175,17 @@ fn resolve_receiver_and_static(
     prototype_method: Option<(&str, &str)>,
     lexical_this: Option<(Syntax<'_>, Syntax<'_>)>,
     lexical_prototype: Option<&str>,
+    file: &FileContext,
 ) -> (Option<String>, Option<bool>, Option<bool>) {
     if is_method_node {
         let receiver_type = method_owner(node)
             .and_then(|o| o.child_by_field_name("name"))
             .map(|n| text(n, source).trim().to_owned());
-        let is_static = has_static_child(node)
+        // A value namespace is called through its own binding, like a static member.
+        let is_static = node
+            .parent()
+            .is_some_and(|object| is_value_namespace(object, source, Some(file)))
+            || has_static_child(node)
             || (0..node.child_count()).any(|i| {
                 node.child(i)
                     .is_some_and(|c| text(c, source).trim() == "static")
@@ -313,6 +319,7 @@ pub(super) fn metadata_with_documented(
         prototype_method,
         lexical_this,
         lexical_prototype,
+        file,
     );
     let is_ts_without_body = matches!(
         node.kind(),

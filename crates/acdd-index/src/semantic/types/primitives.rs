@@ -212,3 +212,95 @@ impl SourcePosition {
         self.line = self.line.saturating_add(offset);
     }
 }
+
+/// Neutral facts carried in a type position; no source language can spell their bases.
+#[derive(Clone, Copy)]
+pub(crate) enum TypeMarker {
+    /// A value narrowed by the guard call it names.
+    GuardProof,
+    /// The declared "this call proves its argument is `T`" return type.
+    Narrows,
+    /// A value of a callable's type variable.
+    Variable,
+    /// The class object that constructs a callable's type variable.
+    ClassOfVariable,
+}
+
+impl TypeMarker {
+    const fn base(self) -> &'static str {
+        match self {
+            Self::GuardProof => "?guard",
+            Self::Narrows => "?narrows",
+            Self::Variable => "?var",
+            Self::ClassOfVariable => "?class",
+        }
+    }
+}
+
+impl TypeExpr {
+    pub(crate) fn mark(marker: TypeMarker, inner: Self) -> Self {
+        Self::Applied {
+            base: marker.base().to_owned(),
+            args: vec![inner],
+        }
+    }
+
+    /// [`Self::mark`] of a plain name.
+    pub(crate) fn mark_name(marker: TypeMarker, name: &str) -> Self {
+        Self::mark(
+            marker,
+            Self::Named {
+                name: name.to_owned(),
+            },
+        )
+    }
+
+    /// The type carried under `marker`.
+    pub(crate) fn marked(&self, marker: TypeMarker) -> Option<&Self> {
+        match self {
+            Self::Applied { base, args } if base == marker.base() => args.first(),
+            _ => None,
+        }
+    }
+
+    /// [`Self::marked`] when the carried type is a plain name.
+    pub(crate) fn marked_name(&self, marker: TypeMarker) -> Option<&str> {
+        match self.marked(marker)? {
+            Self::Named { name } => Some(name),
+            _ => None,
+        }
+    }
+
+    /// Marks a parameter `written` as `variable`, or as the class `constructing` it. Any other
+    /// mention, or one that is not a `single` argument, is a nameless variable: unprovable.
+    pub(crate) fn mark_parameter(
+        variable: &str,
+        written: &str,
+        constructing: Option<&str>,
+        single: bool,
+    ) -> Option<Self> {
+        if single && written == variable {
+            return Some(Self::mark_name(TypeMarker::Variable, variable));
+        }
+        if single && constructing == Some(variable) {
+            return Some(Self::mark_name(TypeMarker::ClassOfVariable, variable));
+        }
+        written
+            .split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
+            .any(|word| word == variable)
+            .then(|| Self::mark(TypeMarker::Variable, Self::Unknown))
+    }
+
+    /// Replaces a language's guard wrapper (`Wrapper[T]`) with [`TypeMarker::Narrows`].
+    pub(crate) fn declaring_guard(self, wrappers: &[&str]) -> Self {
+        match self {
+            Self::Applied { base, mut args }
+                if args.len() == 1
+                    && wrappers.contains(&base.rsplit('.').next().unwrap_or(&base)) =>
+            {
+                Self::mark(TypeMarker::Narrows, args.remove(0))
+            }
+            other => other,
+        }
+    }
+}

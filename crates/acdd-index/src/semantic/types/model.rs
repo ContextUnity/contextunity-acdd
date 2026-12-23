@@ -1,11 +1,13 @@
 use serde::{Deserialize, Serialize};
 
+pub use super::callable_signature::{CallableParameter, CallableSignature};
 use super::framework_facts::{
     AnnotationReferenceFact, ComponentConfigurationFact, ComponentMacroFact, EndpointRequestFact,
     ExtractionRuleOrigin, FactoryResultFact, NamedBindingFact, ObjectOwnershipFact,
     SymbolAttachmentFact, TemplateContextFact, TypeOnlyImportFact, VueSlotFact,
 };
 use super::primitives::{is_false, ObjectMember, SourcePosition, TypeExpr};
+pub use super::rust_projection::RustProjection;
 
 fn deserialize_call_site<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
@@ -36,17 +38,11 @@ impl ValueExpr {
             } => {
                 site.position.line > 0
                     && site.arguments.len() <= 4
-                    && site.arguments.iter().all(|argument| match argument {
-                        StaticArgument::String { value } => value.len() <= 256,
-                        StaticArgument::Unknown => true,
-                    })
+                    && site.arguments.iter().all(StaticArgument::bounded)
                     && site
                         .arguments
                         .iter()
-                        .map(|argument| match argument {
-                            StaticArgument::String { value } => value.len(),
-                            StaticArgument::Unknown => 0,
-                        })
+                        .map(StaticArgument::text_len)
                         .sum::<usize>()
                         <= 1024
                     && site
@@ -68,6 +64,32 @@ impl ValueExpr {
     }
 }
 
+impl StaticArgument {
+    fn text_len(&self) -> usize {
+        match self {
+            Self::String { value } => value.len(),
+            Self::Unknown => 0,
+            Self::Value { value } => value.identity_name().map_or(0, str::len),
+        }
+    }
+
+    fn bounded(&self) -> bool {
+        (!matches!(self, Self::Value { value } if value.identity_name().is_none()))
+            && self.text_len() <= 256
+    }
+}
+
+impl ValueExpr {
+    /// The name carried by an argument identity; `None` for any other shape.
+    fn identity_name(&self) -> Option<&str> {
+        match self {
+            Self::Alias { name } => Some(name),
+            Self::Construct { callee } | Self::Call { callee, site: None } => Some(callee),
+            _ => None,
+        }
+    }
+}
+
 /// Bounded positional evidence for a canonical call.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -81,7 +103,7 @@ pub struct CallSiteEvidence {
     pub arguments: Vec<StaticArgument>,
 }
 
-/// Literal argument evidence; all other syntax remains unknown.
+/// Literal or identity argument evidence; all other syntax remains unknown.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum StaticArgument {
@@ -92,94 +114,10 @@ pub enum StaticArgument {
     },
     /// No static literal proof.
     Unknown,
-}
-
-/// Closed Rust-only structural value projections.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum RustProjection {
-    /// A generic deserializer call.
-    GenericCall,
-    /// An array literal.
-    Array,
-    /// A tuple literal.
-    Tuple,
-    /// A complete branch join.
-    BranchJoin,
-    /// Dereference a Rust value.
-    Dereference,
-    /// Construct a vector from a known element.
-    Vector,
-    /// Wrap a value in Some.
-    Some,
-    /// Wrap a value in Ok.
-    Ok,
-    /// Apply a closure through map.
-    ClosureMap,
-    /// Apply a closure through and_then.
-    ClosureAndThen,
-    /// Apply a closure through filter_map.
-    ClosureFilterMap,
-    /// Apply a closure through flat_map.
-    ClosureFlatMap,
-    /// Select an item from a flat-mapped value.
-    FlatMapItem,
-    /// Apply a closure with a fallback.
-    ClosureMapOr,
-    /// The row supplied to a database query closure.
-    ClosureRow,
-    /// An entry supplied to a filter_entry closure.
-    FilterEntryItem,
-    /// The element yielded to a Rust iteration or closure.
-    IteratorItem,
-    /// The value supplied by a thread-local key.
-    LocalKey,
-    /// The error payload of a Result value.
-    ErrorPayload,
-    /// Index using a string key or an unknown index expression.
-    Index,
-    /// Index a sequence by element.
-    ElementIndex,
-    /// Index a sequence by a range.
-    RangeSlice,
-    /// A checked range lookup on a string or sequence.
-    GetRange,
-    /// Map a string trimming function over a Rust value.
-    MapTrim,
-    /// Map conversion to an owned string over a Rust value.
-    MapString,
-    /// Unwrap with a string literal fallback.
-    UnwrapOrStr,
-    /// Map with a string literal fallback.
-    MapOrStr,
-    /// Map a value's string accessor.
-    MapAsStr,
-    /// Map a value's unsigned integer accessor.
-    MapU64,
-    /// Map a value's signed integer accessor.
-    MapI64,
-    /// Map a value's boolean accessor.
-    MapBool,
-    /// Map a path or OS-string accessor to a string slice.
-    MapPathStr,
-    /// Map conversion to an owned path.
-    MapPathBuf,
-    /// Map cloning over an iterator or wrapper.
-    MapCloned,
-    /// Filter an iterator by successful Result payloads.
-    FilterMapOk,
-    /// Map a JSON array accessor.
-    MapArray,
-    /// Map a JSON object accessor.
-    MapObject,
-    /// Map a TOML table accessor.
-    MapTomlTable,
-    /// An and_then closure that returns its argument through unshadowed Some.
-    IdentitySome,
-    /// A reference expression.
-    Reference {
-        /// Whether the reference is mutable.
-        mutable: bool,
+    /// A plain name, constructor or direct call, for binding a callee's type variable.
+    Value {
+        /// `Alias`, `Construct`, or a `Call` without call-site evidence.
+        value: Box<ValueExpr>,
     },
 }
 
@@ -377,63 +315,6 @@ pub struct ValueFlowFacts {
     pub fields: Vec<FieldFact>,
 }
 
-fn default_unknown_type() -> TypeExpr {
-    TypeExpr::Unknown
-}
-
-fn is_unknown_type(ty: &TypeExpr) -> bool {
-    matches!(ty, TypeExpr::Unknown)
-}
-
-/// Typed positional parameter in a [`CallableSignature`].
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct CallableParameter {
-    /// Parameter identifier when statically named.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    /// Annotated parameter type (`TypeExpr::Unknown` when unannotated).
-    #[serde(
-        default = "default_unknown_type",
-        skip_serializing_if = "is_unknown_type"
-    )]
-    pub type_expr: TypeExpr,
-    /// Typed callback argument types when this parameter accepts a higher-order callable.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub callback_params: Vec<TypeExpr>,
-}
-
-/// Language-agnostic typed signature metadata for a callable declaration.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct CallableSignature {
-    /// Whether the callable declares a receiver parameter (`self`, `cls`, `this`).
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub has_receiver: bool,
-    /// Non-receiver positional parameters in declaration order.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub params: Vec<CallableParameter>,
-    /// Declared return type, when explicitly annotated.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub return_type: Option<TypeExpr>,
-}
-
-impl CallableSignature {
-    /// Returns `true` when the signature carries no receiver, parameter, or return metadata.
-    pub fn is_empty(&self) -> bool {
-        !self.has_receiver && self.params.is_empty() && self.return_type.is_none()
-    }
-
-    /// Returns `true` when parameter and callback arity stay within cache safety bounds.
-    pub fn valid(&self) -> bool {
-        self.params.len() <= 128
-            && self
-                .params
-                .iter()
-                .all(|param| param.callback_params.len() <= 32)
-    }
-}
-
 #[derive(Clone, Debug, Default)]
 /// Less common scope facts, stored only when a scope needs them.
 pub struct FrameworkScopeFacts {
@@ -527,51 +408,6 @@ pub fn encoded_scope_fact_count(encoded: &serde_json::Value) -> usize {
         .fold(0usize, usize::saturating_add)
 }
 
-impl ValueFlowFacts {
-    pub fn push_binding(&mut self, binding: BindingFact) {
-        self.bindings.push(binding);
-    }
-
-    pub fn push_field(&mut self, field: FieldFact) {
-        self.fields.push(field);
-    }
-
-    /// Replaces the bindings receiving a component macro's result with its declared annotation.
-    pub fn annotate_macro_bindings(&mut self, fact: &ComponentMacroFact) {
-        let (Some(binding), Some(annotation)) = (&fact.binding, &fact.annotation) else {
-            return;
-        };
-        for value in &mut self.bindings {
-            if value.name == *binding
-                && matches!(&value.value, ValueExpr::Call { callee, .. } if *callee == fact.callee)
-            {
-                value.annotate(annotation.clone());
-            }
-        }
-    }
-
-    /// Records the declared return type unless one is already recorded.
-    pub fn set_return_type_if_none(&mut self, return_type: Option<TypeExpr>) {
-        if self.return_type.is_none() {
-            self.return_type = return_type;
-        }
-    }
-
-    /// Orders bindings and fields deterministically by position, then name.
-    pub fn sort_facts(&mut self) {
-        self.bindings.sort_by(|left, right| {
-            left.position
-                .cmp(&right.position)
-                .then_with(|| left.name.cmp(&right.name))
-        });
-        self.fields.sort_by(|left, right| {
-            left.position
-                .cmp(&right.position)
-                .then_with(|| left.name.cmp(&right.name))
-        });
-    }
-}
-
 fn deserialize_framework_facts<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<Box<FrameworkScopeFacts>>, D::Error> {
@@ -643,67 +479,6 @@ impl ValueFlowFacts {
             && self.immutable_initializers.is_empty()
             && self.return_type.is_none()
             && self.fields.is_empty()
-    }
-
-    /// Performs offset lines.
-    pub fn offset_lines(&mut self, offset: usize) {
-        if let Some(framework) = self.framework.as_mut() {
-            framework.offset_fact_positions(offset);
-        }
-        for position in self
-            .bindings
-            .iter_mut()
-            .map(|fact| &mut fact.position)
-            .chain(self.branch_joins.iter_mut().map(|fact| &mut fact.position))
-            .chain(self.immutable_initializers.iter_mut())
-            .chain(self.fields.iter_mut().map(|fact| &mut fact.position))
-        {
-            position.line = position.line.saturating_add(offset);
-        }
-        fn offset_members(value: &mut ValueExpr, offset: usize) {
-            match value {
-                ValueExpr::Call {
-                    site: Some(site), ..
-                } => {
-                    site.position.line = site.position.line.saturating_add(offset);
-                    if let Some(receiver) = site.receiver.as_deref_mut() {
-                        offset_members(receiver, offset);
-                    }
-                }
-                ValueExpr::Object { members, .. } => {
-                    for member in members {
-                        member.position.line = member.position.line.saturating_add(offset);
-                    }
-                }
-                ValueExpr::Scoped { value, .. }
-                | ValueExpr::Project { value, .. }
-                | ValueExpr::CallbackParam { callee: value, .. } => {
-                    offset_members(value, offset);
-                }
-                ValueExpr::BranchJoin { alternatives } => {
-                    for alternative in alternatives {
-                        offset_members(alternative, offset);
-                    }
-                }
-                _ => {}
-            }
-        }
-        for value in self
-            .bindings
-            .iter_mut()
-            .map(|fact| &mut fact.value)
-            .chain(self.branch_joins.iter_mut().map(|fact| &mut fact.value))
-            .chain(self.fields.iter_mut().map(|fact| &mut fact.value))
-        {
-            offset_members(value, offset);
-        }
-        if let Some(value) = self
-            .framework
-            .as_mut()
-            .and_then(|framework| framework.return_value.as_mut())
-        {
-            offset_members(value, offset);
-        }
     }
 }
 

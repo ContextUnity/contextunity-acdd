@@ -222,6 +222,7 @@ scope:
   - tests/linker/receivers/persistence.rs
   - tests/linker/receivers/typed.rs
   - tests/linker/value_flow.rs
+  - tests/languages/profiles/baseline.rs
 invariants:
   - 'INV-TYPE-SLOT-CONFINED: Value-expression metadata arguments never emit phantom type-reference diagnostics while preserving callable value edges, rule prose never enters `coverage_expressions`, and resolved spans suppress duplicate phantom `unresolved` rows.'
 acceptance_criteria:
