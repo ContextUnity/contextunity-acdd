@@ -4,7 +4,7 @@ use super::leaf_store::{batch_insert_commitments, root};
 use super::metadata::{write_metadata, MetadataKey};
 use crate::commitments::{aggregate_domain_digest, ALGORITHM, DOMAINS};
 use anyhow::{Context, Result};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, TransactionBehavior};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Instant;
@@ -15,55 +15,81 @@ pub(crate) struct SnapshotTimings {
     pub(crate) install_ms: f64,
 }
 
-/// Computes the FTS commitment digests independently from the logical table leaves.
-pub(crate) fn fts_commitment_digests(conn: &Connection) -> Result<BTreeMap<&'static str, String>> {
+/// Runs `write` in one transaction while computing the FTS commitment digests,
+/// independently from the logical table leaves. `write` must not touch FTS tables.
+///
+/// Large on-disk candidates digest on private readers concurrently with `write`.
+/// `cache_spill=OFF` keeps the writer from needing an exclusive lock before the
+/// readers have joined, which is also when the transaction commits.
+pub(crate) fn fts_commitment_digests(
+    conn: &mut Connection,
+    write: impl FnOnce(&Connection) -> Result<()>,
+) -> Result<BTreeMap<&'static str, String>> {
     anyhow::ensure!(
         conn.is_autocommit(),
-        "FTS sealing requires committed indexes"
+        "FTS sealing requires committed ingestion"
     );
     let workers = rayon::current_num_threads().min(FTS.len()).min(4);
-    let candidate = conn.path().filter(|path| !path.is_empty());
+    let candidate = conn
+        .path()
+        .filter(|path| !path.is_empty())
+        .map(str::to_owned);
     let large: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM nodes LIMIT 1 OFFSET 8191)",
         [],
         |row| row.get(0),
     )?;
     if let Some(candidate) = candidate.filter(|_| workers >= 2 && large) {
-        // The cold writer owns this private candidate and keeps it unchanged
-        // until the entire scope has joined, before installing or publishing.
-        let results = std::thread::scope(|scope| {
+        conn.execute_batch("PRAGMA cache_spill=OFF;")?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // The cold writer owns this private candidate: readers see its committed
+        // FTS tables until the scope has joined and `write` is committed.
+        let (written, results) = std::thread::scope(|scope| {
+            let candidate = Path::new(&candidate);
             let handles: Vec<_> = (0..workers)
                 .map(|worker| {
                     scope.spawn(move || -> Result<Vec<_>> {
-                        let reader =
-                            crate::db::reader::open_raw_confined_readonly(Path::new(candidate))?;
+                        // Opens with `busy_timeout`; one deferred snapshot spans its domains.
+                        let reader = crate::db::reader::open_raw_confined_readonly(candidate)?;
+                        let snapshot = reader.unchecked_transaction()?;
                         // Keep adjacent posting/config pairs together with two
                         // workers, so the two posting streams run independently.
-                        FTS[worker * FTS.len() / workers..(worker + 1) * FTS.len() / workers]
+                        let digests = FTS
+                            [worker * FTS.len() / workers..(worker + 1) * FTS.len() / workers]
                             .iter()
                             .map(|&(table, order_by)| {
-                                Ok((table, fts_digest(&reader, table, order_by)?))
+                                Ok((table, fts_digest(&snapshot, table, order_by)?))
                             })
-                            .collect()
+                            .collect::<Result<Vec<_>>>()?;
+                        snapshot.commit()?;
+                        Ok(digests)
                     })
                 })
                 .collect();
+            let written = write(&tx);
             // Join every worker even if an earlier worker fails or panics.
-            handles
+            let results = handles
                 .into_iter()
                 .map(|handle| {
                     handle
                         .join()
                         .map_err(|_| anyhow::anyhow!("FTS digest worker panicked"))?
                 })
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            (written, results)
         });
+        written?;
         let mut digests = BTreeMap::new();
         for result in results {
             digests.extend(result?);
         }
+        tx.commit()?;
+        conn.execute_batch("PRAGMA cache_spill=ON;")?;
         return Ok(digests);
     }
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    write(&tx)?;
+    tx.commit()?;
     let mut digests = BTreeMap::new();
     for &(table, order_by) in FTS {
         digests.insert(table, fts_digest(conn, table, order_by)?);

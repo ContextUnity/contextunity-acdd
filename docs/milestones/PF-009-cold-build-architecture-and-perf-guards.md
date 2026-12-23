@@ -186,6 +186,8 @@ depends_on:
 tags:
   - default
 scope:
+  - crates/acdd-index/src/db/schema.rs
+  - crates/acdd-index/src/db/writer/mod.rs
   - crates/acdd-index/src/db/writer/dictionary.rs
   - crates/acdd-index/src/db/writer/seal.rs
   - crates/acdd-index/src/db/writer/batch.rs
@@ -266,6 +268,7 @@ scope:
   - crates/acdd-index/src/linker/rust/receiver_fallback.rs
   - crates/acdd-index/src/linker/rust/trait_object_calls.rs
   - crates/acdd-index/src/linker/semantic_context/context.rs
+  - crates/acdd-index/src/linker/semantic_context/preparation.rs
   - crates/acdd-index/src/linker/semantic_context/symbol_resolution.rs
   - crates/acdd-index/src/linker/value_flow/call_result_hints.rs
   - crates/acdd-index/src/linker/value_flow/initialize.rs

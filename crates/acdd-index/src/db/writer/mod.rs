@@ -85,7 +85,7 @@ pub(crate) fn prepare_pipeline_schema(
 
 pub(crate) fn sqlite_cache_size_kib(memory_budget: u64) -> usize {
     let raw = memory_budget / 8 / 1024;
-    raw.clamp(4_096, 32_768) as usize
+    raw.clamp(4_096, 262_144) as usize
 }
 
 /// Inputs and mutable staging state for [`populate_owned`].
@@ -431,8 +431,20 @@ pub fn populate_owned(conn: &mut Connection, params: PopulateOwnedParams<'_>) ->
                 prune_facts_for_stage(file_facts, false);
             }
         }
-        let coverage = graph_persistence::PreparedCoverage::new(graph, &facts, Some(entries));
-        let prepared = graph_persistence::PreparedGraph::new(graph, &facts)?;
+        let ((coverage, prepare_coverage_ms), (prepared, prepare_graph_ms)) = rayon::join(
+            || {
+                let started = Instant::now();
+                let coverage =
+                    graph_persistence::PreparedCoverage::new(graph, &facts, Some(entries));
+                (coverage, started.elapsed().as_secs_f64() * 1000.)
+            },
+            || {
+                let started = Instant::now();
+                let prepared = graph_persistence::PreparedGraph::new(graph, &facts);
+                (prepared, started.elapsed().as_secs_f64() * 1000.)
+            },
+        );
+        let prepared = prepared?;
         let (mut domains, graph_timings, persist_graph_ms, graph_projection_ms) =
             std::thread::scope(|scope| -> Result<_> {
                 let projection = scope.spawn(|| {
@@ -499,20 +511,18 @@ pub fn populate_owned(conn: &mut Connection, params: PopulateOwnedParams<'_>) ->
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         let index_and_seal = Instant::now();
         let index_sql = format!("CREATE INDEX{indexes}");
-        let index_candidate = |conn: &mut Connection| -> Result<f64> {
+        conn.execute_batch(&format!(
+            "PRAGMA cache_size=-{cache_kb}; PRAGMA temp_store=MEMORY;"
+        ))?;
+        let mut indexes_ms = 0.0;
+        let fts_digests = commitments::fts_commitment_digests(conn, |tx| {
             let started = Instant::now();
-            conn.execute_batch(&format!(
-                "PRAGMA cache_size=-{cache_kb}; PRAGMA temp_store=MEMORY;"
-            ))?;
-            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             tx.execute_batch(&index_sql)?;
-            tx.commit()?;
-            Ok(started.elapsed().as_secs_f64() * 1000.)
-        };
-        let indexes_ms = index_candidate(conn)?;
-        let t_fts = Instant::now();
-        let fts_digests = commitments::fts_commitment_digests(conn)?;
-        let seal_fts_ms = t_fts.elapsed().as_secs_f64() * 1000.;
+            indexes_ms = started.elapsed().as_secs_f64() * 1000.;
+            Ok(())
+        })?;
+        // The overlapped digest reports only its wall time beyond index creation.
+        let seal_fts_ms = index_and_seal.elapsed().as_secs_f64() * 1000. - indexes_ms;
         logical_commitments.insert("local_facts", file_timings.local_facts_leaves);
         let seal_started = Instant::now();
         let snapshot_started = Instant::now();
@@ -520,7 +530,11 @@ pub fn populate_owned(conn: &mut Connection, params: PopulateOwnedParams<'_>) ->
             commitments::seal_snapshot_from_projection(conn, logical_commitments, fts_digests)?;
         let seal_snapshot_ms = snapshot_started.elapsed().as_secs_f64() * 1000.;
         let seal_ms = seal_started.elapsed().as_secs_f64() * 1000.;
-        conn.execute_batch(&format!("PRAGMA cache_size=-{cache_kb};"))?;
+        // Release the enlarged cold cache before the caller keeps using `conn`.
+        conn.execute_batch(&format!(
+            "PRAGMA cache_size=-{}; PRAGMA shrink_memory;",
+            cache_kb.min(32_768)
+        ))?;
         let index_and_seal_ms = index_and_seal.elapsed().as_secs_f64() * 1000.;
         let persist_ms = writing.elapsed().as_secs_f64() * 1000.;
         conn.execute_batch("PRAGMA synchronous=NORMAL;")?;
@@ -529,7 +543,7 @@ pub fn populate_owned(conn: &mut Connection, params: PopulateOwnedParams<'_>) ->
             .as_object_mut()
             .expect("report is an object")
             .extend(projection_timings.report());
-        report["graph_phases_ms"] = json!({"edge_occurrences":graph_timings.occurrences,"unique_edges":graph_timings.edges,"coverage_dictionaries":graph_timings.dictionaries,"coverage_and_unresolved":graph_timings.coverage});
+        report["graph_phases_ms"] = json!({"prepare_coverage":prepare_coverage_ms,"prepare_graph":prepare_graph_ms,"edge_occurrences":graph_timings.occurrences,"unique_edges":graph_timings.edges,"coverage_dictionaries":graph_timings.dictionaries,"coverage_and_unresolved":graph_timings.coverage});
         report["index_and_seal_ms"] = json!(index_and_seal_ms);
         report["restore_payload_ms"] = json!(restore_payload_ms);
         report["commitment_seal_mode"] = json!("in-memory-projection");
@@ -582,7 +596,7 @@ fn cached(conn: &Connection, sql: &str, params: impl rusqlite::Params) -> rusqli
 mod tests {
     #[test]
     fn sqlite_cache_size_is_clamped_in_kibibytes() {
-        for (budget, expected) in [(0, 4_096), (64 * 1024 * 1024, 8_192), (u64::MAX, 32_768)] {
+        for (budget, expected) in [(0, 4_096), (64 * 1024 * 1024, 8_192), (u64::MAX, 262_144)] {
             assert_eq!(super::sqlite_cache_size_kib(budget), expected);
         }
     }

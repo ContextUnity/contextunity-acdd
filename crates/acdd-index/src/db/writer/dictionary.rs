@@ -1,6 +1,7 @@
 use super::batch::{BorrowedSqlValue, MultiValueBatch};
 use crate::models::{compact_graph::CompactGraph, stable_hash64};
 use anyhow::{bail, Context, Result};
+use rayon::prelude::*;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::sync::Arc;
 
@@ -78,11 +79,12 @@ impl PathDictionaryCache {
 }
 
 pub(crate) struct SharedKeyCache<'conn> {
-    cache: hashbrown::HashMap<Arc<str>, i64>,
     pub(super) hash_to_key: hashbrown::HashMap<i64, Arc<str>>,
     stmt_insert: rusqlite::Statement<'conn>,
     stmt_select: Option<rusqlite::Statement<'conn>>,
     pending: Option<MultiValueBatch<'conn, 2, BorrowedSqlValue<'static>>>,
+    /// `(key_hash, node_id)` rows the batched writer inserts in primary-key order on flush.
+    queued: Vec<(i64, Option<i64>)>,
 }
 
 impl<'conn> SharedKeyCache<'conn> {
@@ -94,11 +96,11 @@ impl<'conn> SharedKeyCache<'conn> {
             None
         };
         Ok(Self {
-            cache: hashbrown::HashMap::new(),
             hash_to_key: hashbrown::HashMap::new(),
             stmt_insert,
             stmt_select,
             pending: None,
+            queued: Vec::new(),
         })
     }
 
@@ -122,21 +124,28 @@ impl<'conn> SharedKeyCache<'conn> {
 
     pub(super) fn flush(&mut self) -> Result<()> {
         if let Some(batch) = self.pending.as_mut() {
+            self.queued.par_sort_unstable();
+            debug_assert!(self.queued.windows(2).all(|pair| pair[0].0 < pair[1].0));
+            for (hash, node_id) in self.queued.drain(..) {
+                batch.push([
+                    BorrowedSqlValue::Integer(hash),
+                    node_id.map_or_else(
+                        || BorrowedSqlValue::SharedText(Arc::clone(&self.hash_to_key[&hash])),
+                        BorrowedSqlValue::Integer,
+                    ),
+                ])?;
+            }
             batch.flush()?;
         }
         Ok(())
     }
 
     pub(super) fn get_or_insert_value(&mut self, key: &str, node_id: Option<i64>) -> Result<i64> {
-        if let Some(&hash) = self.cache.get(key) {
-            return Ok(hash);
-        }
         let hash = stable_hash64(key);
         if let Some(existing) = self.hash_to_key.get(&hash) {
             if existing.as_ref() != key {
                 bail!("shared key hash collision detected");
             }
-            self.cache.insert(Arc::clone(existing), hash);
             return Ok(hash);
         }
         if let Some(existing) = self
@@ -152,27 +161,17 @@ impl<'conn> SharedKeyCache<'conn> {
             if existing != key {
                 bail!("shared key hash collision detected");
             }
-            let shared_key: Arc<str> = Arc::from(existing);
-            self.hash_to_key.insert(hash, Arc::clone(&shared_key));
-            self.cache.insert(shared_key, hash);
+            self.hash_to_key.insert(hash, Arc::from(existing));
             return Ok(hash);
         }
-        let shared_key: Arc<str> = Arc::from(key);
-        if let Some(batch) = self.pending.as_mut() {
-            batch.push([
-                BorrowedSqlValue::Integer(hash),
-                node_id.map_or_else(
-                    || BorrowedSqlValue::SharedText(Arc::clone(&shared_key)),
-                    BorrowedSqlValue::Integer,
-                ),
-            ])?;
+        if self.pending.is_some() {
+            self.queued.push((hash, node_id));
         } else if let Some(node_id) = node_id {
             self.stmt_insert.execute(params![hash, node_id])?;
         } else {
             self.stmt_insert.execute(params![hash, key])?;
         }
-        self.cache.insert(Arc::clone(&shared_key), hash);
-        self.hash_to_key.insert(hash, shared_key);
+        self.hash_to_key.insert(hash, Arc::from(key));
         Ok(hash)
     }
 }

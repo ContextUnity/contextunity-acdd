@@ -294,6 +294,16 @@ fn cold_build_preserves_extracted_storage_across_full_and_remainder_batches() ->
     }
 
     assert!(shared_keys.len() >= item_count);
+    // WITHOUT ROWID tables hide insertion order, so the PK order of the cold bulk inserts is
+    // enforced by the writer's `debug_assert!`s. Prove this build gives those guards real work:
+    // several rows per table, and owners that interleave when ordered by key hash.
+    let owners_by_key: Vec<i64> = conn
+        .prepare("SELECT owner_id FROM shared_owners ORDER BY kind_id,key_hash,owner_id")?
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    assert!(!owners_by_key.is_sorted());
+    let edge_count: usize = conn.query_row("SELECT count(*) FROM edges", [], |row| row.get(0))?;
+    assert!(edge_count >= item_count);
     let keys_by_text: BTreeMap<_, _> = shared_keys
         .iter()
         .map(|(hash, key)| (key.as_str(), *hash))

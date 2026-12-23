@@ -214,7 +214,16 @@ fn encode_chunk_local_facts(
     Ok(encoded)
 }
 
-type PreparedNodeDetails = Vec<(usize, Vec<u8>)>;
+/// One file's node rows in persisted order, plus its `nodes` commitment leaf.
+type PreparedNodeDetails = (
+    Vec<(usize, Vec<u8>)>,
+    std::collections::BTreeMap<String, String>,
+);
+
+/// The persisted `nodes.is_test`: syntax evidence or the owning file's role.
+fn persisted_is_test(file: &FileEntry, node: &crate::models::Node) -> bool {
+    node.is_test || (node.path == file.path && file.role.is_test())
+}
 
 fn prepare_chunk_node_details(
     file_chunk: &[FileEntry],
@@ -244,7 +253,8 @@ fn prepare_chunk_node_details(
                     .cmp(&detail_facts.nodes[right].id)
                     .then_with(|| left.cmp(&right))
             });
-            node_order
+            let mut domain = NodeDomain::new();
+            let rows = node_order
                 .into_iter()
                 .map(|node_index| -> Result<(usize, Vec<u8>)> {
                     let navigation_node = &detail_facts.nodes[node_index];
@@ -297,9 +307,13 @@ fn prepare_chunk_node_details(
                         category,
                         clear_entrypoint,
                     );
-                    Ok((node_index, serde_json::to_vec(&navigation)?))
+                    let details = serde_json::to_vec(&navigation)?;
+                    let is_test = persisted_is_test(file, navigation_node);
+                    domain.push(&file.path, navigation_node, is_test, &details)?;
+                    Ok((node_index, details))
                 })
-                .collect::<Result<Vec<_>>>()
+                .collect::<Result<Vec<_>>>()?;
+            Ok((rows, domain.finish()))
         })
         .collect::<Result<Vec<_>>>()
 }
@@ -370,7 +384,6 @@ fn persist_file_owners(
     prepared_references: Option<&Vec<String>>,
     shared_key_cache: &mut SharedKeyCache<'_>,
     shared_owner_rows: &mut Vec<[i64; 4]>,
-    shared_owner_batch: &mut MultiValueBatch<'_, 4>,
 ) -> Result<()> {
     let keys = prepared_references.map_or_else(
         || f.reference_keys(),
@@ -395,14 +408,6 @@ fn persist_file_owners(
                 0,
             ]);
         }
-    }
-    if shared_owner_rows.len() >= 8192 {
-        shared_owner_rows.par_sort_unstable();
-    } else {
-        shared_owner_rows.sort_unstable();
-    }
-    for row in shared_owner_rows.drain(..) {
-        shared_owner_batch.push(row.map(SqlValue::Integer))?;
     }
     Ok(())
 }
@@ -482,7 +487,6 @@ fn persist_file_record<'data, 'tx>(
 
 struct FileNodeSink<'tx> {
     tx: &'tx Connection,
-    node_domain: NodeDomain<'tx>,
     node_row_insert_ms: Option<f64>,
     update_node_search: bool,
     owned_search_batch: Vec<SearchRow>,
@@ -519,9 +523,7 @@ impl<'tx> FileNodeSink<'tx> {
             } else {
                 path_cache.get_or_insert(self.tx, &n.path)?
             };
-            let is_test = n.is_test || (n.path == file.path && file.role.is_test());
-            self.node_domain
-                .push(&file.path, n, is_test, &details_bytes)?;
+            let is_test = persisted_is_test(file, n);
             let started = Instant::now();
             node_batch.push([
                 BorrowedSqlValue::Integer(row_node_id),
@@ -598,10 +600,7 @@ fn persist_files_impl<'data>(
     let mut encode_facts_ms = 0.0;
     let mut local_facts_leaves = std::collections::BTreeMap::new();
 
-    let mut shared_owner_batch = MultiValueBatch::<4>::new(
-        tx,
-        "INSERT OR IGNORE INTO shared_owners(kind_id,key_hash,owner_id,ordinal) VALUES",
-    )?;
+    let mut node_leaves = std::collections::BTreeMap::new();
     let shared_key_cache = if bulk_search {
         SharedKeyCache::new_batched(tx)?
     } else {
@@ -645,7 +644,6 @@ fn persist_files_impl<'data>(
     )?;
     let mut nodes = FileNodeSink {
         tx,
-        node_domain: NodeDomain::new(),
         node_row_insert_ms: bulk_search.then_some(0.0),
         update_node_search: dirty_fts.as_ref().is_none_or(|d| d.node_search),
         owned_search_batch: Vec::new(),
@@ -702,11 +700,13 @@ fn persist_files_impl<'data>(
                 &mut replace_local_facts_writer,
                 &mut skeletons_writer,
             )?;
+            let (node_rows, mut leaf) = std::mem::take(&mut prepared_node_details[chunk_index]);
+            node_leaves.append(&mut leaf);
             nodes.persist_file_nodes(
                 path_cache,
                 &mut node_batch,
                 (file, f, owner_id),
-                std::mem::take(&mut prepared_node_details[chunk_index]),
+                node_rows,
                 search_texts,
             )?;
             persist_file_owners(
@@ -715,7 +715,6 @@ fn persist_files_impl<'data>(
                 prepared_references,
                 &mut nodes.shared_key_cache,
                 &mut nodes.shared_owner_rows,
-                &mut shared_owner_batch,
             )?;
             persist_file_docs_and_errors(
                 file,
@@ -743,7 +742,6 @@ fn persist_files_impl<'data>(
         writer.flush()?;
     }
     doc_sections_batch.flush()?;
-    let node_leaves = nodes.node_domain.finish();
     file_batch.flush()?;
     nodes.fts_insert_ms += flush_owned_search_batch(
         tx,
@@ -755,6 +753,24 @@ fn persist_files_impl<'data>(
     }
 
     nodes.shared_key_cache.flush()?;
+    // One workspace-wide sort: owner IDs interleave across chunks.
+    // Rows are `[kind_id, key_hash, owner_id, ordinal]`; the WITHOUT ROWID key leads with `owner_id`.
+    let primary_key = |row: &[i64; 4]| (row[2], row[0], row[1], row[3]);
+    nodes
+        .shared_owner_rows
+        .par_sort_unstable_by_key(primary_key);
+    nodes.shared_owner_rows.dedup();
+    debug_assert!(nodes
+        .shared_owner_rows
+        .windows(2)
+        .all(|pair| primary_key(&pair[0]) < primary_key(&pair[1])));
+    let mut shared_owner_batch = MultiValueBatch::<4>::new(
+        tx,
+        "INSERT OR IGNORE INTO shared_owners(kind_id,key_hash,owner_id,ordinal) VALUES",
+    )?;
+    for row in &nodes.shared_owner_rows {
+        shared_owner_batch.push(row.map(SqlValue::Integer))?;
+    }
     shared_owner_batch.flush()?;
     Ok(FilePersistenceTimings {
         node_id: nodes.node_id,
