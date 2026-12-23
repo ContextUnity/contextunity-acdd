@@ -523,13 +523,13 @@ pub fn populate_owned(conn: &mut Connection, params: PopulateOwnedParams<'_>) ->
         conn.execute_batch(&format!("PRAGMA cache_size=-{cache_kb};"))?;
         let index_and_seal_ms = index_and_seal.elapsed().as_secs_f64() * 1000.;
         let persist_ms = writing.elapsed().as_secs_f64() * 1000.;
-        conn.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=NORMAL;")?;
+        conn.execute_batch("PRAGMA synchronous=NORMAL;")?;
         let mut report = json!({"files":entries.len(),"nodes":node_id,"node_row_count":node_row_count,"node_row_insert_ms":node_row_insert_ms,"edges":graph.edges.len(),"doc_sections":docs_count,"output_root":seal,"schema_version":config::ENGINE_SCHEMA_VERSION,"link_ms":0.0,"persist_ms":persist_ms,"rows_ms":rows_ms,"bulk_paths_ms":bulk_paths_ms,"persist_files_ms":persist_files_ms,"fts_insert_ms":fts_insert_ms,"doc_fts_insert_ms":doc_fts_insert_ms,"persist_graph_ms":persist_graph_ms,"indexes_ms":indexes_ms,"seal_ms":seal_ms,"seal_projection_ms":seal_projection_ms,"seal_fts_ms":seal_fts_ms,"seal_snapshot_ms":seal_snapshot_ms,"seal_snapshot_logical_domains_ms":snapshot_timings.logical_domains_ms,"seal_snapshot_install_ms":snapshot_timings.install_ms,"encode_facts_ms":encode_facts_ms,"sqlite_ingestion":{"mode":"deferred-index-batched","secondary_indexes_deferred":true,"batch_rows":local_facts_batch_rows}});
         report
             .as_object_mut()
             .expect("report is an object")
             .extend(projection_timings.report());
-        report["graph_phases_ms"] = json!({"occurrences_and_dependencies":graph_timings.occurrences,"unique_edges":graph_timings.edges,"coverage_dictionaries":graph_timings.dictionaries,"coverage_and_unresolved":graph_timings.coverage});
+        report["graph_phases_ms"] = json!({"edge_occurrences":graph_timings.occurrences,"unique_edges":graph_timings.edges,"coverage_dictionaries":graph_timings.dictionaries,"coverage_and_unresolved":graph_timings.coverage});
         report["index_and_seal_ms"] = json!(index_and_seal_ms);
         report["restore_payload_ms"] = json!(restore_payload_ms);
         report["commitment_seal_mode"] = json!("in-memory-projection");
