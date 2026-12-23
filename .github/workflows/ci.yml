@@ -92,7 +92,7 @@ jobs:
           ')
           for rid in $completed_ids; do
             passed_count=$(gh api "repos/$GH_REPO/actions/runs/$rid/jobs" --jq '
-              [.jobs[] | select((.name == "test (ubuntu-24.04)" or .name == "test (macos-15)") and .conclusion == "success")] | length
+              [.jobs[] | select((.name == "test (ubuntu-24.04)" or .name == "test (macos-latest)") and .conclusion == "success")] | length
             ' 2>/dev/null || echo 0)
             if [ "$passed_count" -ge 2 ]; then
               tests_passed=true
@@ -121,7 +121,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15]
+        os: [ubuntu-24.04, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -142,7 +142,7 @@ jobs:
           tmp_root="${TMPDIR:-/tmp}"
           tmp_root="${tmp_root%/}"
           before=$(find "$tmp_root" -maxdepth 1 -name 'contextunity-test-*' 2>/dev/null | wc -l)
-          if [ "${{ matrix.os }}" = "macos-15" ]; then
+          if [ "${{ matrix.os }}" = "macos-latest" ]; then
             cargo test --workspace --all-targets -- \
               --skip cache_isolation::selected_git_worktrees_keep_the_explicit_session_cache \
               --skip context::worktree_claims::mcp_worktree_selectors_preserve_primary_aliases_and_ignore_claims \
@@ -283,7 +283,7 @@ jobs:
             target: aarch64-unknown-linux-gnu
           - os: macos-15-intel
             target: x86_64-apple-darwin
-          - os: macos-15
+          - os: macos-latest
             target: aarch64-apple-darwin
     runs-on: ${{ matrix.os }}
     env:

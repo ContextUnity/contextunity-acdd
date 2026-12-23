@@ -92,7 +92,7 @@ Measured on this repository (`schema 22`, release build: **1,623 files · 46,586
 
 | Metric | Value | Notes |
 | --- | --- | --- |
-| **Cold build** | **7.01 s** (`6.36 s` worktree) | Down from `9.58 s` pre-`PF-009` |
+| **Cold build** | **7.01 s** (`6.36 s` worktree) | Full parse, link, SQLite & FTS5 seal |
 | **Repeat / cached build** | **~4.97 s** | Same-workspace `local_facts` reuse |
 | **FTS5 seal** | **11.4 ms** | Single-segment `'optimize'` |
 | **Resolution coverage** | **85.3%** overall (**88.5%** prod) | `110,210 / 129,163` non-external (`176,483` external excluded) |
