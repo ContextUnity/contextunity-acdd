@@ -226,18 +226,29 @@ fn atomic_build(
         )?;
         let extract_wall_start = Instant::now();
         let extract_cpu_start = acdd_core::platform::sys::process_cpu_time_ms();
-        let linked_facts = Arc::new(db_reader::LinkedLocalFactsIndex::load(
+        let mut linked_facts = db_reader::LinkedLocalFactsIndex::load(
             &adapter.linked_workspaces,
             candidates.iter().map(|c| c.path.as_str()),
             &dependency_manifests,
             memory_budget / 4,
-        ));
+        );
+        linked_facts.load_same_workspace(
+            &output,
+            db_reader::ExpectedIdentity {
+                canonical_root: root,
+                adapter_digest: &adapter.digest,
+                manifest_digest: dependencies.digest(),
+            },
+            candidates.iter().map(|c| c.path.as_str()),
+            memory_budget / 4,
+        );
+        let linked_facts = Arc::new(linked_facts);
         let (mut streamed, pipeline_metrics) = run_cold_pipeline(ColdPipelineInputs {
             root,
             payload_spool_path: &payload_spool_path,
             adapter,
             dependencies: Arc::clone(&dependencies),
-            linked_facts,
+            linked_facts: Arc::clone(&linked_facts),
             session,
             budget_bytes: memory_budget,
             candidates,
@@ -245,6 +256,9 @@ fn atomic_build(
             scan_ms,
             test_hooks: test_hooks.clone(),
         })?;
+        // Release hydrated `local_facts` blobs before linking and graph persistence.
+        let local_facts_hits = linked_facts.reused_count();
+        drop(linked_facts);
         let extract_wall_ms = extract_wall_start.elapsed().as_secs_f64() * 1000.;
         let extract_cpu_ms = extract_cpu_start
             .zip(acdd_core::platform::sys::process_cpu_time_ms())
@@ -323,6 +337,7 @@ fn atomic_build(
             "extracted_files": pipeline_metrics.extracted_files,
             "ingested_files": pipeline_metrics.ingested_files,
             "linked_facts_hits": pipeline_metrics.linked_facts_hits,
+            "local_facts_hits": local_facts_hits,
         });
         report["sqlite_ingest_ms"] = json!(pipeline_metrics.sqlite_ingest_ms);
         report["framework_rule_diagnostics"] = json!(dependencies.framework_rule_diagnostics(

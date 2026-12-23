@@ -26,7 +26,7 @@ pub use governance::{
     Headroom, LintCounts, PreloadedGovernance,
 };
 pub use inspect::inspect_paged_with_path;
-pub(crate) use linked_facts::LinkedLocalFactsIndex;
+pub(crate) use linked_facts::{ExpectedIdentity, LinkedLocalFactsIndex};
 pub use open::{
     check_rebuild_needed, ensure_workspace_identity, inventory_snapshot, open, open_locked,
     open_raw_confined_readonly, open_strict_readonly_snapshot, open_with_diagnostics, read_policy,

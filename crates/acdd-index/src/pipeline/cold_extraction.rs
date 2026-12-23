@@ -52,8 +52,8 @@ fn extract_candidate(
     let source_digest = acdd_core::format::hash::sha256_hex(source.as_bytes());
     let role = classifier.classify(&candidate.path);
     let file = candidate.into_entry(source_digest, role);
-    if let Some(facts) = worker.linked_facts.hydrate_for_file(&file) {
-        return Ok((file, facts, true));
+    if let Some((facts, linked_hit)) = worker.linked_facts.hydrate_for_file(&file) {
+        return Ok((file, facts, linked_hit));
     }
     let spec_paths = adapter.spec_paths();
     let zones = adapter.index_zones.keys().cloned().collect();
