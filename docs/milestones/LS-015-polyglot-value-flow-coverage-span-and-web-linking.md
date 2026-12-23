@@ -8,12 +8,19 @@ depends_on:
 guidance:
   hitl: pro
 owners:
+  - crates/acdd-core/src/config/constants.rs
   - crates/acdd-index/src/ast/
   - crates/acdd-index/src/db/
   - crates/acdd-index/src/languages/
   - crates/acdd-index/src/linker/
+  - crates/acdd-index/src/models/
   - crates/acdd-index/src/pipeline/
+  - tests/commitment_integrity/disk_index.rs
+  - tests/core/
+  - tests/incremental/
+  - tests/languages/python/frameworks/import_provenance.rs
   - tests/linker/
+  - tests/mcp/tool_evolution/mcp_boundaries/sql_and_analyze/surface_and_state.rs
   - tests/receivers/
   - docs/architecture/
   - docs/milestones/LS-015-polyglot-value-flow-coverage-span-and-web-linking.md
@@ -49,15 +56,34 @@ Extracted from former `LS-013` (`AC-4..AC-8`) during the 3-auditor synthesis (`n
 ```yaml
 task_ref: occurrence-identity-and-coverage-span-seam
 target: "Persist an occurrence `span` column in `resolution_coverage` (schema, writer, reader) so downstream same-span deduplication never hides distinct unresolved expressions on the same line"
-contract_revision: 1
+contract_revision: 3
 depends_on: []
 tags:
   - default
 scope:
+  - crates/acdd-core/src/config/constants.rs
+  - crates/acdd-index/src/db/schema.rs
   - crates/acdd-index/src/db/writer/
   - crates/acdd-index/src/db/reader/
+  - crates/acdd-index/src/db/commitments/
+  - crates/acdd-index/src/db/facade/overlay.rs
+  - crates/acdd-index/src/db/lint/eval.rs
+  - crates/acdd-index/src/db/lint/edit_pulse/rules.rs
+  - crates/acdd-index/src/models/
+  - crates/acdd-index/src/linker/model/compact.rs
+  - crates/acdd-index/src/linker/resolution/
+  - crates/acdd-index/src/linker/framework/framework_relations.rs
+  - crates/acdd-index/src/linker/facts/projections.rs
+  - crates/acdd-index/src/linker/facts/semantic.rs
+  - crates/acdd-index/src/linker/html/relations.rs
+  - crates/acdd-index/src/linker/rust/resolution.rs
+  - crates/acdd-index/src/linker/rust/trait_object_calls.rs
   - crates/acdd-index/src/pipeline/
+  - tests/commitment_integrity/disk_index.rs
   - tests/core/
+  - tests/incremental/resolution_identity.rs
+  - tests/languages/python/frameworks/import_provenance.rs
+  - tests/mcp/tool_evolution/mcp_boundaries/sql_and_analyze/surface_and_state.rs
 invariants:
   - 'INV-TYPE-SLOT-CONFINED: Deduplication keys strictly on `(path_id, line, span, expression_id)` backed by persisted occurrence identity.'
 acceptance_criteria:
@@ -75,18 +101,27 @@ subtasks:
 ```yaml
 task_ref: external-provenance-qualifiers-and-open-mro
 target: "Propagate `TypeOrigin::External` across CommonJS `require(...)`/constructors/`await`/method chains/callbacks, unwrap `LanguageProfile` generic field qualifiers (`ClassVar[T]`/`Final[T]`/`Readonly<T>`, including `objects: ClassVar` under `TYPE_CHECKING`), and apply open-MRO external base classification"
-contract_revision: 1
+contract_revision: 2
 depends_on:
   - occurrence-identity-and-coverage-span-seam
 tags:
   - default
 scope:
   - crates/acdd-index/src/languages/profile/
+  - crates/acdd-index/src/languages/types/type_syntax.rs
+  - crates/acdd-index/src/languages/programming/python/mod.rs
+  - crates/acdd-index/src/languages/programming/python/value_flow/
   - crates/acdd-index/src/languages/programming/typescript/commonjs.rs
+  - crates/acdd-index/src/languages/programming/typescript/mod.rs
   - crates/acdd-index/src/linker/value_flow/
+  - crates/acdd-index/src/linker/resolution/context.rs
   - crates/acdd-index/src/linker/resolution/value_flow_phase/
+  - crates/acdd-index/src/linker/rust/cli_dispatch.rs
   - crates/acdd-index/src/linker/semantic_context/
   - crates/acdd-index/src/linker/python/
+  - crates/acdd-index/src/linker/typescript/members.rs
+  - crates/acdd-index/src/linker/typescript/profile_linker.rs
+  - tests/linker/receivers/inherited.rs
   - tests/receivers/
 invariants:
   - 'INV-EXTERNAL-PROVENANCE-FAIL-CLOSED: External provenance propagation, qualifier unwrapping, and open-MRO fallback reserve `no_verified_method` strictly for closed workspace hierarchies.'
@@ -105,21 +140,35 @@ subtasks:
 ```yaml
 task_ref: value-namespaces-type-aliases-and-narrowing
 target: "Extract module-level `const`/object-literal value-namespace nodes owning member callables, persist structured `aliased_type` `TypeExpr` (including PEP 604 unions), propagate `TypeGuard`/`x is T` narrowing, resolve generic `Type[T](...)` constructors, wrapper passthrough, callable aliases/re-exports, and convergent ternary initializers"
-contract_revision: 1
+contract_revision: 2
 depends_on:
   - external-provenance-qualifiers-and-open-mro
 tags:
   - default
 scope:
   - crates/acdd-index/src/ast/
-  - crates/acdd-index/src/languages/programming/typescript/
-  - crates/acdd-index/src/languages/programming/python/value_flow/
+  - crates/acdd-index/src/languages/programming/typescript/dom/
+  - crates/acdd-index/src/languages/programming/typescript/projections/
+  - crates/acdd-index/src/languages/programming/typescript/value_flow/
+  - crates/acdd-index/src/linker/typescript/imports.rs
+  - crates/acdd-index/src/linker/typescript/package_exports.rs
+  - crates/acdd-index/src/linker/typescript/required_facts.rs
+  - crates/acdd-index/src/linker/typescript/resolution.rs
+  - crates/acdd-index/src/linker/typescript/semantic_context.rs
   - crates/acdd-index/src/linker/value_flow/
   - crates/acdd-index/src/linker/resolution/value_flow_phase/
   - crates/acdd-index/src/linker/python/
-  - crates/acdd-index/src/linker/typescript/
   - tests/receivers/
-  - tests/linker/
+  - tests/linker/callback_contracts.rs
+  - tests/linker/early_interning_and_compact_facts.rs
+  - tests/linker/method_semantics/
+  - tests/linker/method_semantics.rs
+  - tests/linker/optimizations.rs
+  - tests/linker/overload_disambiguation.rs
+  - tests/linker/public_output.rs
+  - tests/linker/receivers/persistence.rs
+  - tests/linker/receivers/typed.rs
+  - tests/linker/value_flow.rs
 invariants:
   - 'INV-NO-HEURISTIC-FALSE-LINKS: Namespace bindings, alias unwrapping, narrowing, generic constructors, and ternaries resolve only when statically proven.'
 acceptance_criteria:
@@ -149,7 +198,16 @@ scope:
   - crates/acdd-index/src/linker/framework/
   - crates/acdd-index/src/linker/resolution/value_flow_phase/
   - tests/receivers/
-  - tests/linker/
+  - tests/linker/callback_contracts.rs
+  - tests/linker/early_interning_and_compact_facts.rs
+  - tests/linker/method_semantics/
+  - tests/linker/method_semantics.rs
+  - tests/linker/optimizations.rs
+  - tests/linker/overload_disambiguation.rs
+  - tests/linker/public_output.rs
+  - tests/linker/receivers/persistence.rs
+  - tests/linker/receivers/typed.rs
+  - tests/linker/value_flow.rs
 invariants:
   - 'INV-TYPE-SLOT-CONFINED: Value-expression metadata arguments never emit phantom type-reference diagnostics while preserving callable value edges, rule prose never enters `coverage_expressions`, and resolved spans suppress duplicate phantom `unresolved` rows.'
 acceptance_criteria:
@@ -167,7 +225,7 @@ subtasks:
 ```yaml
 task_ref: type-only-scoping-css-templates-and-js-scripts
 target: "Shadow `type_only_import` in runtime `else:`/inner scopes, exclude `TYPE_CHECKING`/local imports from `cycles.scc`, validate PEP 563/TS `import type` positions, wire PEP 562 `lazy_exports`, resolve rooted document pointers (`#/$defs/*`, `#/components/*`), cross-stylesheet CSS `:root`/`@import` `var(--*)`, relative template loaders, dynamic HTMX URLs, JS object-literal `this.<prop>`, IIFEs, and non-module JS globals/inline event handlers"
-contract_revision: 1
+contract_revision: 2
 depends_on:
   - higher-order-callable-args-and-type-slot-confinement
 tags:
@@ -175,14 +233,23 @@ tags:
 scope:
   - crates/acdd-index/src/languages/markup/
   - crates/acdd-index/src/languages/programming/python/lazy_exports.rs
+  - crates/acdd-index/src/languages/programming/python/template_loaders.rs
+  - crates/acdd-index/src/languages/programming/python/value_flow/type_imports.rs
   - crates/acdd-index/src/languages/programming/typescript/
-  - crates/acdd-index/src/linker/html/
+  - crates/acdd-index/src/linker/html/expression_registry.rs
+  - crates/acdd-index/src/linker/html/mod.rs
+  - crates/acdd-index/src/linker/html/reference_phase.rs
+  - crates/acdd-index/src/linker/html/reference_state.rs
+  - crates/acdd-index/src/linker/html/render_context.rs
+  - crates/acdd-index/src/linker/html/scripts.rs
+  - crates/acdd-index/src/linker/html/template_roots.rs
+  - crates/acdd-index/src/linker/html/templates.rs
   - crates/acdd-index/src/linker/javascript/
   - crates/acdd-index/src/linker/python/
   - crates/acdd-index/src/linker/typescript/
   - crates/acdd-index/src/linker/resolution/context.rs
   - crates/acdd-index/src/linker/resolution/imports.rs
-  - crates/acdd-index/src/db/traversal/cycles/
+  - crates/acdd-index/src/db/traversal/cycles.rs
   - tests/linker/
   - tests/receivers/
 invariants:

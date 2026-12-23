@@ -67,7 +67,7 @@ pub(crate) fn coverage(alias: &str, detail: Detail) -> String {
     );
     if detail == Detail::Full {
         format!(
-            "(SELECT path FROM path_dictionary WHERE path_id={alias}.path_id) AS path,{alias}.line,{expression},{alias}.status,(SELECT evidence FROM coverage_evidence WHERE evidence_id={alias}.evidence_id) AS evidence"
+            "(SELECT path FROM path_dictionary WHERE path_id={alias}.path_id) AS path,{alias}.line,{alias}.span,{expression},{alias}.status,(SELECT evidence FROM coverage_evidence WHERE evidence_id={alias}.evidence_id) AS evidence"
         )
     } else {
         format!("{alias}.line,{expression},{alias}.status")

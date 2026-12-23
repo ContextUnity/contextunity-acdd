@@ -77,6 +77,7 @@ struct GraphProjection<'a> {
 
 struct OwnerLanguageLeafRow<'a> {
     line: i64,
+    span: i64,
     expression: &'a str,
     status: &'a str,
     evidence: &'a str,
@@ -525,11 +526,12 @@ fn project_coverage_domains<'a>(
     for &coverage in &prepared.rows {
         let owner = coverage.path.as_ref();
         let line = i64::try_from(coverage.line).context("coverage line exceeds SQLite range")?;
+        let span = i64::try_from(coverage.span).context("coverage span exceeds SQLite range")?;
         let expression = coverage.expression.as_str();
         let status = coverage.status.as_str();
         let evidence = coverage.evidence.as_ref();
         let hasher = row_hasher(&mut coverage_hashers, "resolution_coverage", owner);
-        encode_coverage_fields(hasher, owner, line, [expression, status, evidence]);
+        encode_coverage_fields(hasher, owner, [line, span], [expression, status, evidence]);
         hasher.encode_int(coverage.reason.id());
 
         let html_language = prepared.owner_language(coverage);
@@ -539,6 +541,7 @@ fn project_coverage_domains<'a>(
                 .or_default()
                 .push(OwnerLanguageLeafRow {
                     line,
+                    span,
                     expression,
                     status,
                     evidence,
@@ -562,6 +565,7 @@ fn project_coverage_domains<'a>(
         rows.sort_unstable_by(|left, right| {
             left.line
                 .cmp(&right.line)
+                .then_with(|| left.span.cmp(&right.span))
                 .then_with(|| left.expression.as_bytes().cmp(right.expression.as_bytes()))
                 .then_with(|| left.status.as_bytes().cmp(right.status.as_bytes()))
                 .then_with(|| left.evidence.as_bytes().cmp(right.evidence.as_bytes()))
@@ -572,6 +576,7 @@ fn project_coverage_domains<'a>(
             hasher.update([0xff]);
             hasher.encode_text(owner);
             hasher.encode_int(row.line);
+            hasher.encode_int(row.span);
             hasher.encode_text(row.expression);
             hasher.encode_text(row.status);
             hasher.encode_text(row.evidence);

@@ -22,13 +22,13 @@ pub(super) fn assert_cold_equivalent(workspace: &Workspace) {
         "SELECT id||'|'||kind||'|'||qualname||'|'||line||'|'||end_line||'|'||details FROM nodes ORDER BY id",
         "SELECT (SELECT id FROM nodes WHERE node_hash=src_hash)||'|'||(SELECT id FROM nodes WHERE node_hash=dst_hash)||'|'||kind||'|'||(SELECT path FROM path_dictionary WHERE path_id=edges.path_id)||'|'||line||'|'||occurrence_count||'|'||(SELECT evidence FROM coverage_evidence WHERE evidence_id=edges.evidence_id)||'|'||(SELECT evidence FROM coverage_evidence WHERE evidence_id=edges.confidence_id) FROM edges ORDER BY (SELECT id FROM nodes WHERE node_hash=src_hash),(SELECT id FROM nodes WHERE node_hash=dst_hash),kind",
         "SELECT (SELECT path FROM path_dictionary WHERE path_id=owner_id)||'|'||(SELECT id FROM nodes WHERE node_hash=src_hash)||'|'||(SELECT id FROM nodes WHERE node_hash=dst_hash)||'|'||kind||'|'||line||'|'||(SELECT evidence FROM coverage_evidence WHERE evidence_id=edge_occurrences.evidence_id)||'|'||(SELECT evidence FROM coverage_evidence WHERE evidence_id=edge_occurrences.confidence_id) FROM edge_occurrences ORDER BY owner_id,ordinal",
-        "SELECT (SELECT path FROM path_dictionary WHERE path_id=resolution_coverage.path_id)||'|'||line||'|'||(SELECT expression FROM coverage_expressions WHERE expression_id=resolution_coverage.expression_id)||'|'||status||'|'||(SELECT evidence FROM coverage_evidence WHERE evidence_id=resolution_coverage.evidence_id) FROM resolution_coverage ORDER BY (SELECT path FROM path_dictionary WHERE path_id=resolution_coverage.path_id),line,(SELECT expression FROM coverage_expressions WHERE expression_id=resolution_coverage.expression_id),status,(SELECT evidence FROM coverage_evidence WHERE evidence_id=resolution_coverage.evidence_id)",
-        r#"SELECT json_array(p.path, c.line, e.expression, c.status, v.evidence, c.language)
+        "SELECT (SELECT path FROM path_dictionary WHERE path_id=resolution_coverage.path_id)||'|'||line||'|'||span||'|'||(SELECT expression FROM coverage_expressions WHERE expression_id=resolution_coverage.expression_id)||'|'||status||'|'||(SELECT evidence FROM coverage_evidence WHERE evidence_id=resolution_coverage.evidence_id) FROM resolution_coverage ORDER BY (SELECT path FROM path_dictionary WHERE path_id=resolution_coverage.path_id),line,span,(SELECT expression FROM coverage_expressions WHERE expression_id=resolution_coverage.expression_id),status,(SELECT evidence FROM coverage_evidence WHERE evidence_id=resolution_coverage.evidence_id)",
+        r#"SELECT json_array(p.path, c.line, c.span, e.expression, c.status, v.evidence, c.language)
            FROM coverage_owner_language c
            JOIN path_dictionary p ON p.path_id=c.path_id
            JOIN coverage_expressions e ON e.expression_id=c.expression_id
            JOIN coverage_evidence v ON v.evidence_id=c.evidence_id
-           ORDER BY p.path, c.line, e.expression, c.status, v.evidence, c.language"#,
+           ORDER BY p.path, c.line, c.span, e.expression, c.status, v.evidence, c.language"#,
         r#"SELECT json_array(p.path, c.language, c.status, c.records)
            FROM coverage_language_counts c
            JOIN path_dictionary p ON p.path_id=c.path_id
@@ -305,5 +305,24 @@ fn python_branch_join_alternative_edits_and_deletions_match_cold_graphs() {
     // Overflow emits no truncated target set: the subject is empty.
     assert!(overflow_diagnostic[0].ends_with(':'));
     drop(overflow_conn);
+    assert_cold_equivalent(&w);
+}
+
+#[test]
+fn same_line_occurrences_keep_separate_coverage_rows_across_cold_and_delta_builds() {
+    let occurrences = |w: &Workspace| {
+        rows(
+            &w.open(),
+            "SELECT c.line||':'||c.span||':'||x.expression FROM resolution_coverage c JOIN coverage_expressions x ON x.expression_id=c.expression_id WHERE c.path_id=(SELECT path_id FROM path_dictionary WHERE path='calls.py') ORDER BY c.line,c.span",
+        )
+    };
+    let w = Workspace::new();
+    w.write("calls.py", "def run():\n    gone(); gone(); lost()\n");
+    w.build();
+    assert_eq!(occurrences(&w), ["2:4:gone", "2:12:gone", "2:20:lost"]);
+
+    w.write("calls.py", "def run():\n    lost(); gone(); gone()\n");
+    w.delta(&["calls.py"]);
+    assert_eq!(occurrences(&w), ["2:4:lost", "2:12:gone", "2:20:gone"]);
     assert_cold_equivalent(&w);
 }

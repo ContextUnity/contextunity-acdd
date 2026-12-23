@@ -37,7 +37,7 @@ pub(super) fn is_query_budget_exhaustion(error: &anyhow::Error) -> bool {
 fn sql_schema_hint(error: anyhow::Error) -> anyhow::Error {
     let message = error.to_string();
     if message.contains("no such column") || message.contains("no such table") {
-        error.context(format!("{message}; Schema hint: nodes(node_id, id, kind, name, qualname, path_id, line, end_line, is_test, language, generated, details, node_hash, owner_path_id) joins path_dictionary(path_id, path) on path_id; edges(src_hash, kind, dst_hash, path_id, line, evidence_id, confidence_id, occurrence_count) joins nodes on src_hash=node_hash and dst_hash=node_hash; resolution_coverage(path_id, line, expression_id, status, evidence_id, reason_id) joins coverage_reasons(reason_id, name) on reason_id and coverage_expressions(expression_id, expression) on expression_id; files(path, status, digest, size, language, is_test, generated, path_hash, file_role); doc_sections(doc_id, path, section_title, doc_type, content, invariants, referenced_symbols, is_invariant)."))
+        error.context(format!("{message}; Schema hint: nodes(node_id, id, kind, name, qualname, path_id, line, end_line, is_test, language, generated, details, node_hash, owner_path_id) joins path_dictionary(path_id, path) on path_id; edges(src_hash, kind, dst_hash, path_id, line, evidence_id, confidence_id, occurrence_count) joins nodes on src_hash=node_hash and dst_hash=node_hash; resolution_coverage(path_id, line, span, expression_id, status, evidence_id, reason_id) joins coverage_reasons(reason_id, name) on reason_id and coverage_expressions(expression_id, expression) on expression_id; files(path, status, digest, size, language, is_test, generated, path_hash, file_role); doc_sections(doc_id, path, section_title, doc_type, content, invariants, referenced_symbols, is_invariant)."))
     } else {
         error
     }
@@ -148,12 +148,12 @@ fn populate_exact_file_diagnostics(
         options,
     )?;
     let resolution_sql = if options.detail == Detail::Full {
-        format!("SELECT {},{} cause,cov.reason_id AS __reason FROM resolution_coverage cov WHERE cov.status IN('{unresolved}','{ambiguous}') AND cov.path_id=(SELECT path_id FROM path_dictionary WHERE path=?1) ORDER BY cov.line,cov.expression_id,cov.status,cov.evidence_id", projection::coverage("cov", Detail::Full), resolution_cause_sql())
+        format!("SELECT {},{} cause,cov.reason_id AS __reason FROM resolution_coverage cov WHERE cov.status IN('{unresolved}','{ambiguous}') AND cov.path_id=(SELECT path_id FROM path_dictionary WHERE path=?1) ORDER BY cov.line,cov.span,cov.expression_id,cov.status,cov.evidence_id", projection::coverage("cov", Detail::Full), resolution_cause_sql())
     } else {
-        format!("SELECT cov.line,(SELECT expression FROM coverage_expressions WHERE expression_id=cov.expression_id) AS expression,cov.status,{} cause,cov.reason_id AS __reason FROM resolution_coverage cov WHERE cov.status IN('{unresolved}','{ambiguous}') AND cov.path_id=(SELECT path_id FROM path_dictionary WHERE path=?1) ORDER BY cov.line,cov.expression_id,cov.status,cov.evidence_id", resolution_cause_sql())
+        format!("SELECT cov.line,(SELECT expression FROM coverage_expressions WHERE expression_id=cov.expression_id) AS expression,cov.status,{} cause,cov.reason_id AS __reason FROM resolution_coverage cov WHERE cov.status IN('{unresolved}','{ambiguous}') AND cov.path_id=(SELECT path_id FROM path_dictionary WHERE path=?1) ORDER BY cov.line,cov.span,cov.expression_id,cov.status,cov.evidence_id", resolution_cause_sql())
     };
     let mut resolution = paging::query(conn, &resolution_sql, &[&path], options)?;
-    let external_sql = format!("SELECT {},cov.reason_id AS __reason FROM resolution_coverage cov WHERE cov.status='{external}' AND cov.path_id=(SELECT path_id FROM path_dictionary WHERE path=?1) ORDER BY cov.line,cov.expression_id,cov.evidence_id", projection::coverage("cov", options.detail));
+    let external_sql = format!("SELECT {},cov.reason_id AS __reason FROM resolution_coverage cov WHERE cov.status='{external}' AND cov.path_id=(SELECT path_id FROM path_dictionary WHERE path=?1) ORDER BY cov.line,cov.span,cov.expression_id,cov.evidence_id", projection::coverage("cov", options.detail));
     let mut external_imports = paging::query(conn, &external_sql, &[&path], options)?;
     let workspace_root = read_metadata(conn, MetadataKey::WorkspaceRoot)?;
     let source = source::verified_source(conn, Path::new(&workspace_root), path)?;

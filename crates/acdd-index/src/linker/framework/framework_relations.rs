@@ -238,7 +238,7 @@ fn emit_file_endpoint_and_route_relations(
             RouteSite {
                 path,
                 src: &reference.source,
-                line: reference.line,
+                at: reference.position(),
                 expression: &reference.expression,
             },
             ENDPOINT_ROUTE_PRIMITIVE,
@@ -274,7 +274,7 @@ fn emit_file_endpoint_and_route_relations(
             RouteSite {
                 path,
                 src: &reference.source,
-                line: reference.line,
+                at: reference.position(),
                 expression: &reference.expression,
             },
             NAMED_ROUTE_PRIMITIVE,
@@ -421,6 +421,7 @@ pub(in crate::linker) fn compose<'a>(
                 graph.coverage.push(Coverage {
                     path: std::sync::Arc::clone(&path_arc),
                     line: *line,
+                    span: 0,
                     expression: expression.clone(),
                     status: "unresolved".into(),
                     reason: Default::default(),

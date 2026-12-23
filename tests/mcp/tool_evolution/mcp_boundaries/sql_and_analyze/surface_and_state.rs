@@ -795,7 +795,7 @@ fn pf007_worktree_diff_conflict_slice_and_readonly_confinement_contract() {
     for setup_sql in [
         "CREATE TABLE unrelated (k TEXT);",
         "CREATE TABLE overlay_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); \
-         INSERT INTO overlay_meta VALUES ('base_tree_oid', 'deadbeef'), ('schema_version', '19');",
+         INSERT INTO overlay_meta VALUES ('base_tree_oid', 'deadbeef'), ('schema_version', '20');",
     ] {
         fs::remove_file(&wt_a_overlay).expect("remove previous wt_a overlay");
         let conn = rusqlite::Connection::open(&wt_a_overlay).expect("create malformed overlay");

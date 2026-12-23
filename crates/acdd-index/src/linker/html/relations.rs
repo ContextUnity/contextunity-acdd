@@ -4,6 +4,7 @@ use super::templates::Match;
 use crate::languages;
 use crate::models::{compact_graph::CompactGraph as Graph, Facts, Node};
 use crate::semantic::types::model::ValueFlowFacts;
+use crate::semantic::types::primitives::SourcePosition;
 use crate::typed_facts::FlowState;
 use acdd_core::contracts::facts::UnresolvedReason;
 use hashbrown::HashMap;
@@ -151,10 +152,14 @@ pub(in crate::linker) fn emit_request_routes(
             .detail_entry(crate::models::details::NodeDetailKey::URL_STATUS)
             .as_str()
             .unwrap_or("");
+        let at = SourcePosition {
+            line: node.line,
+            column: node.column(),
+        };
         match status {
             "remote" => graph.push_coverage_reason(
                 path,
-                node.line,
+                at,
                 node.name.clone(),
                 "external",
                 UnresolvedReason::RemoteEndpoint,
@@ -162,7 +167,7 @@ pub(in crate::linker) fn emit_request_routes(
             ),
             "current_page" => graph.push_coverage(
                 path,
-                node.line,
+                at,
                 node.name.clone(),
                 "resolved",
                 "current page form/action",
@@ -174,7 +179,7 @@ pub(in crate::linker) fn emit_request_routes(
                     crate::linker::facts::semantic::RouteSite {
                         path,
                         src: &node.id,
-                        line: node.line,
+                        at,
                         expression: &node.name,
                     },
                     crate::linker::facts::semantic::ENDPOINT_ROUTE_PRIMITIVE,
@@ -185,7 +190,7 @@ pub(in crate::linker) fn emit_request_routes(
             }
             _ => graph.push_coverage_reason(
                 path,
-                node.line,
+                at,
                 node.name.clone(),
                 "unresolved",
                 UnresolvedReason::AnalysisGap,

@@ -90,6 +90,7 @@ impl GraphPart {
                     write_string(&mut bytes, value);
                 }
                 bytes.extend_from_slice(&(row.line as u64).to_le_bytes());
+                bytes.extend_from_slice(&(row.span as u64).to_le_bytes());
                 bytes.extend_from_slice(&row.reason.id().cast_unsigned().to_le_bytes());
             }
             LOCAL_GRAPH_COMPRESSOR.with(|slot| {
@@ -181,12 +182,14 @@ impl GraphPart {
                         let status = read_str(&mut cursor).into();
                         let evidence = shared_from_pool(&mut evidence_pool, read_str(&mut cursor));
                         let line = read_number(&mut cursor);
+                        let span = read_number(&mut cursor);
                         let reason = UnresolvedReason::from_id(
                             i64::try_from(read_number(&mut cursor)).unwrap_or(0),
                         );
                         Coverage {
                             path,
                             line,
+                            span,
                             expression,
                             status,
                             reason,
@@ -233,6 +236,7 @@ fn read_str<'a>(bytes: &mut &'a [u8]) -> &'a str {
 mod tests {
     use super::GraphPart;
     use crate::models::compact_graph::CompactGraph as Graph;
+    use crate::semantic::types::primitives::SourcePosition;
     use std::sync::Arc;
 
     #[test]
@@ -260,14 +264,20 @@ mod tests {
         );
         first.push_coverage(
             "src/a.rs",
-            10,
+            SourcePosition {
+                line: 10,
+                column: 0,
+            },
             "b()",
             "resolved",
             "1 lexically justified candidates; implementor resolved=true, heuristic=false",
         );
         first.push_coverage(
             "src/a.rs",
-            14,
+            SourcePosition {
+                line: 14,
+                column: 4,
+            },
             "c()",
             "resolved",
             "1 lexically justified candidates; implementor resolved=true, heuristic=false",
@@ -303,7 +313,10 @@ mod tests {
         );
         second.push_coverage_reason(
             "src/a.rs",
-            22,
+            SourcePosition {
+                line: 22,
+                column: 0,
+            },
             "d()",
             "unresolved",
             acdd_core::contracts::facts::UnresolvedReason::NoLexicalCandidate,
@@ -311,7 +324,10 @@ mod tests {
         );
         second.push_coverage(
             "src/a.rs",
-            24,
+            SourcePosition {
+                line: 24,
+                column: 0,
+            },
             "e()",
             "resolved",
             "1 lexically justified candidates; implementor resolved=true, heuristic=false",
@@ -328,6 +344,7 @@ mod tests {
             &merged.coverage[0].evidence,
             &merged.coverage[3].evidence
         ));
+        assert_eq!(merged.coverage[1].span, 4);
         assert_eq!(merged.coverage[2].evidence.as_ref(), "d");
         assert_eq!(
             merged.coverage[2].reason,
