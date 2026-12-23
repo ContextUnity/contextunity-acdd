@@ -29,6 +29,7 @@ specs:
       - LS
       - UX
       - LN
+      - SC
     digits: 3
   plans:
     path: docs/plans
