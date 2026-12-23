@@ -6,6 +6,7 @@ use crate::languages::{
 use crate::models::{Facts, Node};
 use crate::semantic::types::primitives::TypeExpr;
 use hashbrown::{HashMap, HashSet};
+use rayon::prelude::*;
 
 use super::forwarding::RustForwarding;
 
@@ -191,15 +192,25 @@ fn collect_trait_decl_tables<'a>(
     }
 }
 
+/// The impl receivers one file declares and its effects on the trait-wide tables.
+struct FileImpls<'a> {
+    receivers: ImplReceiverMap<'a>,
+    builtin_receivers: BuiltinImplReceiverMap<'a>,
+    /// Trait of each impl, and whether its receiver lands in a member bucket.
+    dyn_impls: Vec<(&'a str, bool)>,
+    display_receivers: Vec<&'a str>,
+}
+
 fn collect_file_impl_receivers<'a>(
     facts: &'a Facts,
     tables: &RustMemberBuildTables<'a>,
     forwarding: &RustForwarding<'a>,
     dependencies: &DependencyRegistry,
-    index: &mut RustMembers<'a>,
-) -> (ImplReceiverMap<'a>, BuiltinImplReceiverMap<'a>) {
+) -> FileImpls<'a> {
     let mut impl_receivers = HashMap::new();
     let mut builtin_impl_receivers = HashMap::new();
+    let mut dyn_impls = Vec::new();
+    let mut display_receivers = Vec::new();
     for owner in facts
         .nodes
         .iter()
@@ -261,14 +272,8 @@ fn collect_file_impl_receivers<'a>(
             .as_ref()
             .and_then(|annotation| builtin_receiver_key(&annotation.expr));
         if let Some(trait_node) = trait_node {
-            // `None` once any impl of the trait has a receiver outside the member buckets.
-            let count = index
-                .dyn_trait_impls
-                .entry(trait_node.id.as_str())
-                .or_insert(Some(0));
-            *count = count
-                .filter(|_| local_receiver.is_some() || builtin_key.is_some())
-                .map(|count| count + 1);
+            let enumerable = local_receiver.is_some() || builtin_key.is_some();
+            dyn_impls.push((trait_node.id.as_str(), enumerable));
         }
         let Some(receiver) = local_receiver else {
             if let (Some(builtin_key), Some(trait_node)) = (builtin_key, trait_node) {
@@ -280,7 +285,7 @@ fn collect_file_impl_receivers<'a>(
             .as_deref()
             .is_some_and(|path| matches!(path.last(), Some(&("Display" | "ToString"))))
         {
-            index.display_impls.insert(receiver.id.as_str());
+            display_receivers.push(receiver.id.as_str());
         }
         let prelude_default = matches!(
             trait_path.as_deref(),
@@ -289,7 +294,12 @@ fn collect_file_impl_receivers<'a>(
         let has_impl_trait = impl_trait.is_some() && !prelude_default;
         impl_receivers.insert(owner.id.as_str(), (receiver, has_impl_trait, trait_node));
     }
-    (impl_receivers, builtin_impl_receivers)
+    FileImpls {
+        receivers: impl_receivers,
+        builtin_receivers: builtin_impl_receivers,
+        dyn_impls,
+        display_receivers,
+    }
 }
 
 fn is_rust_member_pair(owner: &Node, method: &Node) -> bool {
@@ -532,7 +542,7 @@ fn populate_visible_trait_members<'a>(
 
 impl<'a> RustMembers<'a> {
     pub(crate) fn build(
-        all: &'a dyn crate::models::FactsLookup,
+        all: &'a (dyn crate::models::FactsLookup + Sync),
         interner: &LinkerInterner<'a>,
         flows: Option<&HashMap<SymbolId, &crate::typed_facts::FlowState>>,
         forwarding: &RustForwarding<'a>,
@@ -572,27 +582,42 @@ impl<'a> RustMembers<'a> {
             dependencies,
         };
         index.deref_targets = resolve_deref_targets(all, &env);
-        for facts in all.values_facts() {
-            let Some(module) = facts.nodes.iter().find(|node| {
-                node.kind == crate::models::tags::NodeKind::Module
-                    && node.language == crate::models::tags::LanguageId::Rust
-            }) else {
-                continue;
-            };
-            collect_file_visible_traits(
-                facts,
-                module,
-                &tables,
-                forwarding,
-                dependencies,
-                &mut visible_traits,
-            );
-            let receivers =
-                collect_file_impl_receivers(facts, &tables, forwarding, dependencies, &mut index);
+        // Each file resolves independently; effects are applied in file order below.
+        let files: Vec<&Facts> = all.values_facts().collect();
+        let scans: Vec<_> = files
+            .par_iter()
+            .map(|&facts| {
+                let module = facts.nodes.iter().find(|node| {
+                    node.kind == crate::models::tags::NodeKind::Module
+                        && node.language == crate::models::tags::LanguageId::Rust
+                })?;
+                let mut visible = HashMap::new();
+                collect_file_visible_traits(
+                    facts,
+                    module,
+                    &tables,
+                    forwarding,
+                    dependencies,
+                    &mut visible,
+                );
+                let impls = collect_file_impl_receivers(facts, &tables, forwarding, dependencies);
+                Some((facts, visible, impls))
+            })
+            .collect();
+        for (facts, visible, impls) in scans.into_iter().flatten() {
+            for (path, trait_ids) in visible {
+                visible_traits.entry(path).or_default().extend(trait_ids);
+            }
+            for (trait_id, enumerable) in impls.dyn_impls {
+                // `None` once any impl of the trait has a receiver outside the member buckets.
+                let count = index.dyn_trait_impls.entry(trait_id).or_insert(Some(0));
+                *count = count.filter(|_| enumerable).map(|count| count + 1);
+            }
+            index.display_impls.extend(impls.display_receivers);
             unproven_deref_members.extend(collect_file_impl_members(
                 facts,
                 &tables,
-                (&receivers.0, &receivers.1),
+                (&impls.receivers, &impls.builtin_receivers),
                 &trait_defaults,
                 &mut index,
                 &mut traits,

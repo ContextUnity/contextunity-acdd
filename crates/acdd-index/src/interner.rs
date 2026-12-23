@@ -7,6 +7,7 @@
 use crate::models::{Facts, Node, NodeDetailKey};
 use acdd_core::format::hash::stable_hash64;
 use hashbrown::{HashMap, HashSet};
+use rayon::prelude::*;
 use std::{
     borrow::Borrow,
     hash::{BuildHasher, Hash, Hasher},
@@ -365,23 +366,45 @@ impl<'a> LinkerInterner<'a> {
     /// Pre-interns catalog paths, node identities and semantic occurrence owners.
     /// An interned occurrence owner is not proof that its declaration exists.
     pub fn from_catalog(all: &'a dyn crate::FactsLookup) -> Self {
-        let num_paths = all.len();
-        let num_nodes: usize = all.values_facts().map(|f| f.nodes.len()).sum();
-        let estimated_symbols = num_nodes.saturating_mul(3);
-        let mut interner = Self::with_capacity(estimated_symbols, num_paths.saturating_mul(3));
-        let mut suffixed_paths = HashSet::<&'a str>::with_capacity(num_paths);
-
-        for (file_path, facts) in all.iter_facts() {
-            let path_id = interner.intern_path(file_path);
-            if suffixed_paths.insert(file_path) {
-                intern_module_path_suffixes(&mut interner, file_path);
-            }
-            interner.set_file_import_mask(path_id, Self::file_import_mask(facts));
-            interner.intern_file_node_symbols(file_path, facts, &mut suffixed_paths);
-            interner.intern_file_relations(facts);
+        let files: Vec<(&'a str, &'a Facts)> = all.iter_facts().collect();
+        // Files are interned independently, then merged in file order, so ids stay dense and
+        // first-seen exactly as a single sequential pass would assign them.
+        let parts: Vec<Self> = files
+            .par_iter()
+            .map(|&(file_path, facts)| Self::from_file(file_path, facts))
+            .collect();
+        let symbols = parts.iter().map(|part| part.id_to_symbol.len()).sum();
+        let paths = parts.iter().map(|part| part.id_to_path.len()).sum();
+        let mut interner = Self::with_capacity(symbols, paths);
+        for part in parts {
+            interner.absorb(&part);
         }
-
         interner
+    }
+
+    fn from_file(file_path: &'a str, facts: &'a Facts) -> Self {
+        let mut interner = Self::default();
+        let mut suffixed_paths = HashSet::<&'a str>::new();
+        let path_id = interner.intern_path(file_path);
+        suffixed_paths.insert(file_path);
+        intern_module_path_suffixes(&mut interner, file_path);
+        interner.set_file_import_mask(path_id, Self::file_import_mask(facts));
+        interner.intern_file_node_symbols(file_path, facts, &mut suffixed_paths);
+        interner.intern_file_relations(facts);
+        interner
+    }
+
+    /// Appends the entries of `part` that this interner has not seen, in their order.
+    fn absorb(&mut self, part: &Self) {
+        for symbol in &part.id_to_symbol {
+            self.intern_symbol_with(symbol.as_str(), || symbol.clone());
+        }
+        for (&path, &mask) in part.id_to_path.iter().zip(&part.file_import_masks) {
+            let id = self.intern_path(path);
+            if mask != 0 {
+                self.set_file_import_mask(id, mask);
+            }
+        }
     }
 
     /// Interns the edge tags, reference spellings, and semantic owners of one file.

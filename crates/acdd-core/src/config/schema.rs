@@ -622,8 +622,8 @@ pub struct ScannerLimits {
     /// Whether broad root paths (e.g. `.`) are permitted without error.
     pub allow_broad_root: bool,
     #[serde(default, skip_serializing)]
-    /// Optional transient memory budget in MiB; YAML takes precedence over the environment.
-    pub memory_budget_mb: Option<u64>,
+    /// Transient memory budget in MiB (`-1` = unlimited); YAML overrides the environment.
+    pub memory_budget_mb: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     /// Optional maximum snapshot/commit blob size in bytes (`None` disables the ceiling).
     pub max_snapshot_file_bytes: Option<u64>,

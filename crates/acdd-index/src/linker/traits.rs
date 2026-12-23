@@ -194,7 +194,7 @@ pub(crate) struct ImportScopeState<'a, 'b, 'file> {
 
 /// Borrowed workspace inputs passed to language-owned semantic context preparation hooks.
 pub(crate) struct SemanticContextPrep<'a> {
-    pub(in crate::linker) all: &'a dyn crate::FactsLookup,
+    pub(in crate::linker) all: &'a (dyn crate::FactsLookup + Sync),
     pub(in crate::linker) by_id:
         &'a hashbrown::HashMap<crate::interner::SymbolId, &'a crate::models::Node>,
     pub(in crate::linker) normalized_imports:

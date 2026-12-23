@@ -196,9 +196,9 @@ limits:
   memory_budget_mb: 200
 ```
 
-- **`limits.memory_budget_mb`**: positive integer in MiB controlling extraction batch size and SQLite cache without changing indexed graph facts.
-- **`ACDD_MEMORY_BUDGET_MB`**: environment fallback used when YAML omits `memory_budget_mb` (does not alter `adapter.digest`).
-- **Default**: when both are omitted, the builder selects an adaptive budget from available system RAM.
+- **`limits.memory_budget_mb`**: positive integer in MiB controlling extraction batch size, SQLite cache, and when the linker trims the allocator and compresses intermediate graph parts, without changing indexed graph facts. `-1` means unlimited: no intermediate trimming or compression. `0` and values below `-1` are rejected.
+- **`ACDD_MEMORY_BUDGET_MB`**: environment fallback used when YAML omits `memory_budget_mb`, with the same values including `-1` (does not alter `adapter.digest`).
+- **Default**: when both are omitted, the builder uses one third of the available system RAM, between 64 MiB and 1.5 GiB.
 
 ## Snapshot and commit binary/size limits
 

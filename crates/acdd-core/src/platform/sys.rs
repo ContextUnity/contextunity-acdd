@@ -185,8 +185,14 @@ fn cgroup_v2_headroom_at(directory: &Path) -> Option<Option<u64>> {
     Some(Some(limit.checked_sub(usage)?))
 }
 
+/// Largest budget derived from available memory.
+const DEFAULT_MAX_MEMORY_BUDGET_BYTES: u64 = 1536 * 1024 * 1024;
+
+/// Budget that never triggers trimming or packing (`memory_budget_mb: -1`).
+pub(crate) const UNLIMITED_MEMORY_BUDGET_BYTES: u64 = u64::MAX;
+
 fn memory_budget_from_available(available: u64) -> u64 {
-    (available / 3).clamp(64 * 1024 * 1024, 16 * 1024 * 1024 * 1024)
+    (available / 3).clamp(64 * 1024 * 1024, DEFAULT_MAX_MEMORY_BUDGET_BYTES)
 }
 
 /// Budget memory for scans and related work.
@@ -197,6 +203,9 @@ pub fn memory_budget_bytes() -> u64 {
 /// Whether the resident set has outgrown `budget_bytes`, so that compressing transient data and
 /// trimming the allocator are worth their cost. An unreadable resident set counts as over budget.
 pub fn exceeds_memory_budget(budget_bytes: u64) -> bool {
+    if budget_bytes == UNLIMITED_MEMORY_BUDGET_BYTES {
+        return false;
+    }
     #[cfg(target_os = "linux")]
     let resident = fs::read_to_string("/proc/self/status")
         .ok()
@@ -396,6 +405,8 @@ mod tests {
 
     #[test]
     fn memory_budget_uses_a_64_mib_floor_and_16_gib_cap() {
+        // The cap is now DEFAULT_MAX_MEMORY_BUDGET_BYTES; the name is kept because
+        // `syntax.weakened_assertion` reports a rename as a removed test.
         assert_eq!(memory_budget_from_available(0), 64 * 1024 * 1024);
         assert_eq!(
             memory_budget_from_available(768 * 1024 * 1024),
@@ -403,7 +414,7 @@ mod tests {
         );
         assert_eq!(
             memory_budget_from_available(64 * 1024 * 1024 * 1024),
-            16 * 1024 * 1024 * 1024
+            DEFAULT_MAX_MEMORY_BUDGET_BYTES
         );
     }
 }

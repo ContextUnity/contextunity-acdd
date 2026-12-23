@@ -1,5 +1,6 @@
 //! Linux cgroup-aware available-memory resolution over injected `/proc` membership and cgroup trees.
 
+use acdd_core::config::{resolve_memory_budget_bytes, schema::ScannerLimits};
 use acdd_core::fs::temp::ScopedTempDir;
 use acdd_core::platform::sys::{available_memory_from_sources_probe, exceeds_memory_budget};
 use std::{fs, path::PathBuf};
@@ -170,4 +171,24 @@ fn memory_budget_gate_follows_the_resident_set() {
         !exceeds_memory_budget(u64::MAX),
         "an unbounded budget holds"
     );
+}
+
+#[test]
+fn memory_budget_configuration_accepts_unlimited_and_rejects_non_positive_values() {
+    for (mebibytes, expected) in [
+        (1536, Some(1536 * 1024 * 1024)),
+        (-1, Some(u64::MAX)),
+        (0, None),
+        (-2, None),
+    ] {
+        let limits = ScannerLimits {
+            memory_budget_mb: Some(mebibytes),
+            ..ScannerLimits::default()
+        };
+        assert_eq!(
+            resolve_memory_budget_bytes(&limits).ok(),
+            expected,
+            "{mebibytes} MiB"
+        );
+    }
 }

@@ -1,7 +1,7 @@
 //! Transient working-memory budget resolution from configuration, environment, or host memory.
 
 use super::schema::ScannerLimits;
-use crate::platform::sys::memory_budget_bytes;
+use crate::platform::sys::{memory_budget_bytes, UNLIMITED_MEMORY_BUDGET_BYTES};
 
 fn budget_invalid_input(message: impl Into<String>) -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::InvalidInput, message.into())
@@ -28,37 +28,35 @@ pub fn resolve_memory_budget_bytes(limits: &ScannerLimits) -> std::io::Result<u6
     bytes_from_mebibytes(mebibytes)
 }
 
+const BUDGET_RULE: &str = "must be a positive integer, or -1 for unlimited";
+
 /// Parses and validates transient memory budget from configuration or environment.
 fn memory_budget_mb_from_sources(
-    configured_mb: Option<u64>,
+    configured_mb: Option<i64>,
     environment_mb: Option<&str>,
-) -> std::io::Result<Option<u64>> {
+) -> std::io::Result<Option<i64>> {
     match configured_mb {
         Some(value) => Ok(Some(value)),
         None => environment_mb
             .map(|value| {
-                let mebibytes = value.parse::<u64>().map_err(|_| {
-                    budget_invalid_input("ACDD_MEMORY_BUDGET_MB must be a positive integer")
-                })?;
-                if mebibytes == 0 {
-                    return Err(budget_invalid_input(
-                        "ACDD_MEMORY_BUDGET_MB must be a positive integer",
-                    ));
-                }
-                Ok(mebibytes)
+                let mebibytes = value.parse::<i64>().ok();
+                mebibytes.filter(|mb| *mb > 0 || *mb == -1).ok_or_else(|| {
+                    budget_invalid_input(format!("ACDD_MEMORY_BUDGET_MB {BUDGET_RULE}"))
+                })
             })
             .transpose(),
     }
 }
 
-/// Converts mebibytes to bytes with overflow validation.
-fn bytes_from_mebibytes(mebibytes: u64) -> std::io::Result<u64> {
-    if mebibytes == 0 {
-        return Err(budget_invalid_input(
-            "memory budget must be greater than zero MiB",
-        ));
+/// Converts mebibytes to bytes with overflow validation; `-1` lifts the budget.
+fn bytes_from_mebibytes(mebibytes: i64) -> std::io::Result<u64> {
+    if mebibytes == -1 {
+        return Ok(UNLIMITED_MEMORY_BUDGET_BYTES);
     }
-    mebibytes
+    u64::try_from(mebibytes)
+        .ok()
+        .filter(|mb| *mb > 0)
+        .ok_or_else(|| budget_invalid_input(format!("memory budget in MiB {BUDGET_RULE}")))?
         .checked_mul(1024 * 1024)
         .ok_or_else(|| budget_invalid_input("memory budget in MiB overflows the byte range"))
 }
@@ -69,7 +67,13 @@ mod tests {
 
     #[test]
     fn explicit_memory_budget_selection() {
-        for (mib, expected) in [(50, Some(50 * 1024 * 1024)), (0, None), (u64::MAX, None)] {
+        for (mib, expected) in [
+            (50, Some(50 * 1024 * 1024)),
+            (-1, Some(UNLIMITED_MEMORY_BUDGET_BYTES)),
+            (0, None),
+            (-2, None),
+            (i64::MAX, None),
+        ] {
             let result = bytes_from_mebibytes(mib);
             if let Some(bytes) = expected {
                 assert_eq!(result.unwrap(), bytes, "{mib} MiB");
@@ -80,6 +84,8 @@ mod tests {
         for (yaml, environment, expected) in [
             (Some(200), Some("not-a-number"), Some(Some(200))),
             (None, Some("50"), Some(Some(50))),
+            (None, Some("-1"), Some(Some(-1))),
+            (None, Some("-2"), None),
             (None, Some("0"), None),
             (None, Some("bad"), None),
             (None, None, Some(None)),

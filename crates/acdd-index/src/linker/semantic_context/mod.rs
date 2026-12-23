@@ -8,6 +8,7 @@ mod callable_scopes;
 mod components;
 pub(crate) mod context;
 mod factories;
+mod file_imports;
 mod preparation;
 mod return_projection;
 mod shadowing;

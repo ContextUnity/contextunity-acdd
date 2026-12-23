@@ -271,6 +271,30 @@ fn interned_extraction_and_linker_preserve_exact_graph_parity() {
             .unwrap(),
         );
     }
+    // Multi-level `use super::*` inherits parent bindings lazily; a local item still wins.
+    let globs = "pub fn shared() {}\npub fn shadowed() {}\npub mod outer {\n    use super::*;\n    pub fn shadowed() {}\n    pub mod inner {\n        use super::*;\n        pub fn run() {\n            shared();\n            shadowed();\n        }\n    }\n}\n";
+    workspace.write("source/src/globs.rs", globs);
+    let glob_facts = ast::extract_typed_with_registry(
+        "src/globs.rs",
+        "rust",
+        globs,
+        Default::default(),
+        &registry,
+    )
+    .unwrap();
+    let id_of = |suffix: &str| {
+        let node = glob_facts
+            .facts
+            .nodes
+            .iter()
+            .find(|node| node.qualname.ends_with(suffix));
+        node.unwrap_or_else(|| panic!("missing {suffix}"))
+            .id
+            .clone()
+    };
+    let run = id_of("outer.inner.run");
+    let inherited = [id_of("globs.shared"), id_of("globs.outer.shadowed")];
+    large.insert("src/globs.rs".into(), glob_facts);
     let path = "guide.md";
     let sections = acdd_index::docs::extract_with_details_with_zones(
         path,
@@ -382,6 +406,17 @@ fn interned_extraction_and_linker_preserve_exact_graph_parity() {
             "missing {kind}"
         );
     }
+
+    for target in &inherited {
+        assert!(
+            edges.iter().any(|edge| edge["src"] == run.as_str()
+                && edge["dst"] == target.as_str()
+                && edge["kind"] == "calls"),
+            "`use super::*` must bind {target} from the nearest declaring module"
+        );
+    }
+    // Degenerate inputs take the same parallel paths.
+    assert!(LinkerInterner::from_catalog(&BTreeMap::<String, TypedFacts>::new()).is_empty());
 
     // Legacy un-tabled Facts::encode compatibility check.
     let mut legacy_raw = Vec::new();

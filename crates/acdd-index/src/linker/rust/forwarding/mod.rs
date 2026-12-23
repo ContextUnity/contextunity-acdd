@@ -10,13 +10,14 @@ use crate::languages::types::{self, ImportPath, LanguageFamily};
 use crate::linker::model::types::{insert_package_export, ModulesByNamespace, PackageExports};
 use crate::models::{Facts, Node};
 use hashbrown::{HashMap, HashSet};
+use rayon::prelude::*;
 
 mod alias_resolver;
 mod cfg;
 mod crate_paths;
 mod module_files;
 mod visibility;
-use alias_resolver::AliasResolver;
+use alias_resolver::{AliasResolver, ForwardingIndex};
 pub(in crate::linker::rust) use cfg::disambiguate_rust_cfg_siblings;
 use crate_paths::normalize_module_import;
 pub(crate) use crate_paths::{
@@ -67,6 +68,15 @@ pub(crate) struct RustForwarding<'a> {
     file_modules: HashMap<&'a str, &'a Node>,
     /// The module whose `mod` declaration includes each declared file; `None` when two do.
     declared_by: HashMap<&'a str, Option<&'a Node>>,
+    /// Inline modules whose only glob is a private `use super::*`: names they do not declare are
+    /// read from the parent's private bindings instead of being copied into the child.
+    inherits: HashMap<&'a str, SuperGlob<'a>>,
+}
+
+/// The lexical parent an inline module inherits from, and the names it declares itself.
+struct SuperGlob<'a> {
+    parent: &'a str,
+    own: HashSet<&'a str>,
 }
 
 impl crate::languages::import_context::LanguageImportState for RustForwarding<'_> {
@@ -119,7 +129,7 @@ impl crate::languages::import_context::LanguageImportState for RustForwarding<'_
 
 impl<'a> RustForwarding<'a> {
     pub(crate) fn build(
-        all: &'a dyn crate::FactsLookup,
+        all: &'a (dyn crate::FactsLookup + Sync),
         modules_by_namespace: &ModulesByNamespace<'a>,
         normalized_imports: &HashMap<(&'a str, &'a str), Option<ImportPath>>,
         interner: &mut LinkerInterner<'a>,
@@ -145,42 +155,58 @@ impl<'a> RustForwarding<'a> {
             .map(|node| (node.path.as_str(), *node))
             .collect();
         let declared_by = declaring_modules(all, &file_modules);
-        let mut resolver = AliasResolver {
-            all,
-            modules_by_namespace,
-            normalized_imports,
-            memo: HashMap::new(),
-            visiting: HashSet::new(),
-            module_visibility: &module_visibility,
-            declared_by: &declared_by,
-        };
-        let mut private: HashMap<&'a str, HashMap<&'a str, Vec<&'a Node>>> = HashMap::new();
-        let mut public: HashMap<&'a str, HashMap<&'a str, Vec<&'a Node>>> = HashMap::new();
-        let mut exports = PackageExports::new();
-        let mut restricted_bindings: HashMap<&str, HashMap<&str, AliasTargets<'a>>> =
-            HashMap::new();
-        let names_by_module = visible_names_by_module(
+        let index = ForwardingIndex::build(all);
+        let (names_by_module, inherits) = visible_names_by_module(
             all,
             &modules,
             modules_by_namespace,
             normalized_imports,
             &module_visibility,
         );
-        for &module in &modules {
-            for name in names_by_module
-                .get(module.id.as_str())
-                .into_iter()
-                .flatten()
-                .copied()
-            {
-                let private_result = resolver.resolve(module, name, false, 0);
+        // Each module resolves with a private memo over sorted names, so results do not depend on
+        // thread scheduling.
+        let resolved: Vec<Vec<_>> = modules
+            .par_iter()
+            .map(|&module| {
+                let mut resolver = AliasResolver {
+                    all,
+                    index: &index,
+                    modules_by_namespace,
+                    normalized_imports,
+                    memo: HashMap::new(),
+                    visiting: HashSet::new(),
+                    module_visibility: &module_visibility,
+                    declared_by: &declared_by,
+                };
+                let own = inherits.get(module.id.as_str()).map(|glob| &glob.own);
+                let mut names: Vec<_> = names_by_module
+                    .get(module.id.as_str())
+                    .into_iter()
+                    .flatten()
+                    .copied()
+                    .filter(|name| own.is_none_or(|own| own.contains(name)))
+                    .collect();
+                names.sort_unstable();
+                names
+                    .into_iter()
+                    .map(|name| (name, resolver.resolve_views(module, name)))
+                    .collect()
+            })
+            .collect();
+        let mut private: HashMap<&'a str, HashMap<&'a str, Vec<&'a Node>>> = HashMap::new();
+        let mut public: HashMap<&'a str, HashMap<&'a str, Vec<&'a Node>>> = HashMap::new();
+        let mut exports = PackageExports::new();
+        let mut restricted_bindings: HashMap<&str, HashMap<&str, AliasTargets<'a>>> =
+            HashMap::new();
+        for (&module, bindings) in modules.iter().zip(resolved) {
+            for (name, (private_result, public_result)) in bindings {
                 if !matches!(&private_result, Some(targets) if targets.nodes.is_empty()) {
                     private.entry(module.id.as_str()).or_default().insert(
                         name,
                         private_result.map_or_else(Vec::new, |targets| targets.nodes),
                     );
                 }
-                match resolver.resolve(module, name, true, 0) {
+                match public_result {
                     Some(targets) if targets.nodes.is_empty() => {}
                     Some(targets) if targets.scope.is_some() => {
                         restricted_bindings
@@ -227,6 +253,7 @@ impl<'a> RustForwarding<'a> {
             lib_modules,
             file_modules,
             declared_by,
+            inherits,
         }
     }
 
@@ -323,13 +350,38 @@ impl<'a> RustForwarding<'a> {
         }
         if requester == module.qualname || is_descendant_module(requester, module) {
             return self
-                .private
-                .get(module.id.as_str())
-                .and_then(|aliases| aliases.get(name))
-                .map(Vec::as_slice)
+                .private_targets(module.id.as_str(), name)
                 .unwrap_or_default();
         }
         &[]
+    }
+
+    /// The private binding of `name` in `module_id`, falling back through `use super::*`.
+    fn private_targets(&self, module_id: &str, name: &str) -> Option<&[&'a Node]> {
+        if let Some(targets) = self
+            .private
+            .get(module_id)
+            .and_then(|names| names.get(name))
+        {
+            return Some(targets);
+        }
+        let glob = self.inherits.get(module_id)?;
+        if glob.own.contains(name) {
+            return None;
+        }
+        self.private_targets(glob.parent, name)
+    }
+
+    /// Every private binding of `module_id`, including the inherited ones it does not shadow.
+    fn private_bindings<'s>(&'s self, module_id: &str) -> Vec<(&'a str, &'s [&'a Node])> {
+        let mut bindings: Vec<_> = (self.private.get(module_id).into_iter().flatten())
+            .map(|(name, targets)| (*name, targets.as_slice()))
+            .collect();
+        if let Some(glob) = self.inherits.get(module_id) {
+            let inherited = self.private_bindings(glob.parent).into_iter();
+            bindings.extend(inherited.filter(|(name, _)| !glob.own.contains(name)));
+        }
+        bindings
     }
 
     /// The items `segment` names under each of `current`: module bindings, then (past the first
@@ -455,20 +507,18 @@ impl<'a> RustForwarding<'a> {
         requester: &str,
     ) -> impl Iterator<Item = (&'a str, &'s [&'a Node])> + 's {
         let visible = self.module_visibility.visible(&module.qualname, requester);
+        let module_id = module.id.as_str();
         let bindings = if requester == module.qualname || is_descendant_module(requester, module) {
-            &self.private
+            self.private_bindings(module_id)
         } else {
-            &self.public
+            (self.public.get(module_id).into_iter().flatten())
+                .map(|(name, targets)| (*name, targets.as_slice()))
+                .collect()
         };
-        let restricted = self.restricted.get(module.id.as_str());
-        let ordinary = bindings
-            .get(module.id.as_str())
-            .into_iter()
-            .flat_map(|bindings| bindings.iter())
-            .filter(move |(name, _)| {
-                !restricted.is_some_and(|bindings| bindings.contains_key(**name))
-            })
-            .map(|(name, targets)| (*name, targets.as_slice()));
+        let restricted = self.restricted.get(module_id);
+        let ordinary = bindings.into_iter().filter(move |(name, _)| {
+            !restricted.is_some_and(|bindings| bindings.contains_key(name))
+        });
         let requester = requester.to_owned();
         ordinary
             .chain(
@@ -487,14 +537,20 @@ impl<'a> RustForwarding<'a> {
     }
 }
 
+/// The names visible in each module, plus the inline modules that read their inherited names
+/// from the parent ([`SuperGlob`]) instead of resolving them again.
 fn visible_names_by_module<'a>(
     all: &'a dyn crate::FactsLookup,
     modules: &[&'a Node],
     modules_by_namespace: &ModulesByNamespace<'a>,
     normalized_imports: &HashMap<(&'a str, &'a str), Option<ImportPath>>,
     module_visibility: &ModuleVisibility,
-) -> HashMap<&'a str, HashSet<&'a str>> {
+) -> (
+    HashMap<&'a str, HashSet<&'a str>>,
+    HashMap<&'a str, SuperGlob<'a>>,
+) {
     let mut names_by_module = HashMap::<&str, HashSet<&str>>::new();
+    let mut inherits = HashMap::new();
     let mut glob_sources = Vec::new();
     for module in modules {
         let Some(facts) = all.get_facts(module.path.as_str()) else {
@@ -523,7 +579,10 @@ fn visible_names_by_module<'a>(
                 .filter_map(|reference| reference.alias.as_deref())
                 .filter(|name| *name != "*"),
         );
-        for reference in imports.filter(|reference| reference.alias.as_deref() == Some("*")) {
+        let globs: Vec<_> = imports
+            .filter(|reference| reference.alias.as_deref() == Some("*"))
+            .collect();
+        for reference in &globs {
             let raw = reference.module.as_deref().unwrap_or(&reference.expression);
             let Some(normalized) = normalize_module_import(module, raw, normalized_imports) else {
                 continue;
@@ -535,10 +594,26 @@ fn visible_names_by_module<'a>(
                 types::workspace_path(&module.path).0,
                 |namespace| module_visibility.visible(namespace, &module.qualname),
             );
-            if let [(target, tail)] = targets.as_slice() {
-                if matches!(tail.as_str(), "" | "*") {
-                    glob_sources.push((module.id.as_str(), target.id.as_str()));
-                }
+            let [(target, tail)] = targets.as_slice() else {
+                continue;
+            };
+            if !matches!(tail.as_str(), "" | "*") {
+                continue;
+            }
+            glob_sources.push((module.id.as_str(), target.id.as_str()));
+            let lexical_parent = module.qualname.rsplit_once('.').map(|(parent, _)| parent);
+            if globs.len() == 1
+                && target.path == module.path
+                && lexical_parent == Some(target.qualname.as_str())
+                && is_inline_module_declaration(module)
+                && !has_any_public_glob(module)
+                && RestrictedExport::of_module(module).is_empty()
+            {
+                let glob = SuperGlob {
+                    parent: target.id.as_str(),
+                    own: names.clone(),
+                };
+                inherits.insert(module.id.as_str(), glob);
             }
         }
     }
@@ -561,7 +636,7 @@ fn visible_names_by_module<'a>(
             break;
         }
     }
-    names_by_module
+    (names_by_module, inherits)
 }
 
 pub(super) fn declared_exports<'a>(

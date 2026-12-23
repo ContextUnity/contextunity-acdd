@@ -15,19 +15,80 @@ use crate::languages::programming::rust::visibility::{
     declared_restricted_scope, module_namespace, within, RestrictedExport,
 };
 
-fn direct_members<'a>(
-    all: &'a dyn crate::FactsLookup,
-    module: &'a Node,
-    name: &str,
-) -> Vec<&'a Node> {
-    let qualified = format!("{}.{}", module.qualname, name);
-    all.get_facts(module.path.as_str())
-        .into_iter()
-        .flat_map(|facts| facts.nodes.iter())
-        .filter(|node| {
-            node.qualname == qualified && !matches!(node.kind.as_str(), "module" | "impl")
-        })
-        .collect()
+/// Member and import lookups built once per link, so resolution never rescans a file.
+pub(super) struct ForwardingIndex<'a> {
+    /// Items by file and qualified name, without modules and impls.
+    members: HashMap<&'a str, HashMap<&'a str, Vec<&'a Node>>>,
+    /// Import references by the module node that declares them.
+    imports: HashMap<&'a str, Vec<&'a crate::models::Reference>>,
+}
+
+impl<'a> ForwardingIndex<'a> {
+    pub(super) fn build(all: &'a dyn crate::FactsLookup) -> Self {
+        let mut members = HashMap::<&str, HashMap<&str, Vec<&Node>>>::new();
+        let mut imports = HashMap::<&str, Vec<&crate::models::Reference>>::new();
+        for (path, facts) in all.iter_facts() {
+            let items = facts.nodes.iter();
+            for node in items.filter(|node| !matches!(node.kind.as_str(), "module" | "impl")) {
+                let by_name = members.entry(path).or_default();
+                by_name
+                    .entry(node.qualname.as_str())
+                    .or_default()
+                    .push(node);
+            }
+            for reference in facts.references.iter().filter(|r| r.kind == "imports") {
+                imports
+                    .entry(reference.source.as_str())
+                    .or_default()
+                    .push(reference);
+            }
+        }
+        Self { members, imports }
+    }
+
+    fn direct_members(&self, module: &Node, name: &str) -> Vec<&'a Node> {
+        let qualified = format!("{}.{}", module.qualname, name);
+        (self.members.get(module.path.as_str()))
+            .and_then(|items| items.get(qualified.as_str()))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// The imports `module` binds as `alias` (`*` for its globs).
+    fn imports_as<'s>(
+        &'s self,
+        module: &'s Node,
+        alias: &'s str,
+    ) -> impl Iterator<Item = &'a crate::models::Reference> + 's {
+        (self.imports.get(module.id.as_str()).into_iter().flatten())
+            .copied()
+            .filter(move |reference| reference.alias.as_deref() == Some(alias))
+    }
+}
+
+/// The view of the items `module` declares under one name, restricted as their privacy requires.
+fn direct_targets<'a>(
+    module: &Node,
+    mut nodes: Vec<&'a Node>,
+    public_only: bool,
+) -> AliasTargets<'a> {
+    if public_only {
+        nodes.retain(|node| is_crate_visible(node, &module.qualname));
+    }
+    let mut scopes = Vec::new();
+    for node in &nodes {
+        if node.detail_entry(crate::models::details::NodeDetailKey::IS_PUBLIC) != true {
+            scopes.push(
+                declared_restricted_scope(node, &module.qualname)
+                    .unwrap_or_else(|| module_namespace(&module.qualname).to_owned()),
+            );
+        }
+    }
+    let mut result = AliasTargets { nodes, scope: None };
+    for scope in scopes {
+        result.restrict(Some(&scope));
+    }
+    result
 }
 
 /// An out-of-line `mod` declaration names no item: its `mod` reference binds the declared file.
@@ -37,14 +98,14 @@ fn is_file_binding(node: &Node) -> bool {
 }
 
 fn extend_visible_members<'a>(
-    all: &'a dyn crate::FactsLookup,
+    index: &ForwardingIndex<'a>,
     module: &'a Node,
     name: &str,
     requester: &Node,
     public_only: bool,
     candidates: &mut Vec<&'a Node>,
 ) -> bool {
-    let mut direct: Vec<_> = (direct_members(all, module, name).into_iter())
+    let mut direct: Vec<_> = (index.direct_members(module, name).into_iter())
         .filter(|node| !is_file_binding(node))
         .collect();
     if public_only {
@@ -68,6 +129,7 @@ fn is_public_glob(module: &Node, target: &str) -> bool {
 
 pub(super) struct AliasResolver<'a, 'lookup> {
     pub(super) all: &'a dyn crate::FactsLookup,
+    pub(super) index: &'lookup ForwardingIndex<'a>,
     pub(super) modules_by_namespace: &'lookup ModulesByNamespace<'a>,
     pub(super) normalized_imports: &'lookup HashMap<(&'a str, &'a str), Option<ImportPath>>,
     pub(super) memo: HashMap<(AliasKey<'a>, usize), AliasTargets<'a>>,
@@ -116,27 +178,34 @@ impl<'a, 'lookup> AliasResolver<'a, 'lookup> {
         name: &str,
         public_only: bool,
     ) -> (Option<AliasTargets<'a>>, bool) {
-        let mut direct = direct_members(self.all, module, name);
+        let mut direct = self.index.direct_members(module, name);
         let module_declaration = direct.iter().any(|node| is_file_binding(node));
         direct.retain(|node| !is_file_binding(node));
         if direct.is_empty() {
             return (None, module_declaration);
         }
-        if public_only {
-            direct.retain(|node| is_crate_visible(node, &module.qualname));
+        (
+            Some(direct_targets(module, direct, public_only)),
+            module_declaration,
+        )
+    }
+
+    /// The private and public views of `name`, sharing one member lookup for declared items.
+    pub(super) fn resolve_views(
+        &mut self,
+        module: &'a Node,
+        name: &str,
+    ) -> (Option<AliasTargets<'a>>, Option<AliasTargets<'a>>) {
+        let mut direct = self.index.direct_members(module, name);
+        direct.retain(|node| !is_file_binding(node));
+        if direct.is_empty() {
+            let private = self.resolve(module, name, false, 0);
+            return (private, self.resolve(module, name, true, 0));
         }
-        let mut result = AliasTargets {
-            nodes: direct,
-            scope: None,
-        };
-        for node in result.nodes.clone() {
-            if node.detail_entry(crate::models::details::NodeDetailKey::IS_PUBLIC) != true {
-                let scope = declared_restricted_scope(node, &module.qualname)
-                    .unwrap_or_else(|| module_namespace(&module.qualname).to_owned());
-                result.restrict(Some(&scope));
-            }
-        }
-        (Some(result), module_declaration)
+        (
+            Some(direct_targets(module, direct.clone(), false)),
+            Some(direct_targets(module, direct, true)),
+        )
     }
 
     fn resolve_target_module_alias(
@@ -176,7 +245,7 @@ impl<'a, 'lookup> AliasResolver<'a, 'lookup> {
             true
         } else if tail.contains('.') {
             if extend_visible_members(
-                self.all,
+                self.index,
                 target_module,
                 tail,
                 step.module,
@@ -299,7 +368,7 @@ impl<'a, 'lookup> AliasResolver<'a, 'lookup> {
         candidates: &mut Vec<&'a Node>,
     ) -> bool {
         if !is_module_scope(mid) {
-            let mut direct = direct_members(self.all, mid, rest);
+            let mut direct = self.index.direct_members(mid, rest);
             if step.public_only {
                 direct.retain(|node| is_crate_visible(node, &step.module.qualname));
             }
@@ -313,7 +382,7 @@ impl<'a, 'lookup> AliasResolver<'a, 'lookup> {
             || (step.module.qualname != mid.qualname
                 && !is_descendant_module(&step.module.qualname, mid));
         if rest.contains('.') {
-            if extend_visible_members(self.all, mid, rest, step.module, mid_public, candidates) {
+            if extend_visible_members(self.index, mid, rest, step.module, mid_public, candidates) {
                 return true;
             }
             let next_step = ResolvedImportStep {
@@ -363,10 +432,8 @@ impl<'a, 'lookup> AliasResolver<'a, 'lookup> {
             return Some(result);
         }
         let facts = self.all.get_facts(module.path.as_str())?;
-        let named = facts.references.iter().any(|reference| {
-            reference_imports_alias(reference, &module.id, name)
-                && (!public_only || !is_private_mod_decl(facts, module, reference))
-        });
+        let named = (self.index.imports_as(module, name))
+            .any(|reference| !public_only || !is_private_mod_decl(facts, module, reference));
         if module_declaration && !named {
             return None;
         }
@@ -438,19 +505,19 @@ impl<'a, 'lookup> AliasResolver<'a, 'lookup> {
         let workspace = types::workspace_path(&module.path).0;
         let target_alias = if named { step.name } else { "*" };
         let mut complete = true;
-        for reference in facts.references.iter().filter(|reference| {
-            reference_imports_alias(reference, &module.id, target_alias)
-                && (!step.public_only
-                    || (!is_private_mod_decl(facts, module, reference)
-                        && (named
-                            || is_public_glob(
-                                module,
-                                reference.module.as_deref().unwrap_or(&reference.expression),
-                            )
-                            || step
-                                .restricted
-                                .iter()
-                                .any(|e| e.module.as_deref() == reference.module.as_deref()))))
+        let index = self.index;
+        for reference in index.imports_as(module, target_alias).filter(|reference| {
+            !step.public_only
+                || (!is_private_mod_decl(facts, module, reference)
+                    && (named
+                        || is_public_glob(
+                            module,
+                            reference.module.as_deref().unwrap_or(&reference.expression),
+                        )
+                        || step
+                            .restricted
+                            .iter()
+                            .any(|e| e.module.as_deref() == reference.module.as_deref())))
         }) {
             // A `mod` declaration, also inside an inline module, binds exactly the file it names.
             let all = self.all;
@@ -546,16 +613,6 @@ impl<'a, 'lookup> AliasResolver<'a, 'lookup> {
                 .iter()
                 .all(|candidate| local.nodes.iter().any(|node| node.id == candidate.id))
     }
-}
-
-fn reference_imports_alias(
-    reference: &crate::models::Reference,
-    source: &str,
-    alias: &str,
-) -> bool {
-    reference.kind == "imports"
-        && reference.source == source
-        && reference.alias.as_deref() == Some(alias)
 }
 
 fn is_private_mod_decl(

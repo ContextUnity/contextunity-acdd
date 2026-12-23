@@ -8,6 +8,7 @@ use crate::linker::traits::ModulesByNamespace;
 use crate::models::{Facts, Node, Reference};
 #[cfg(feature = "lang-rust")]
 use hashbrown::HashMap;
+use rayon::prelude::*;
 
 #[cfg(feature = "lang-rust")]
 fn rust_crate_root_prefix(path: &str) -> Option<&str> {
@@ -347,7 +348,7 @@ fn apply_registered_cargo_aliases<'a>(context: &mut Context<'a>, all: &'a dyn cr
 #[cfg(feature = "lang-rust")]
 pub(in crate::linker) fn import_globs<'a>(
     context: &mut Context<'a>,
-    all: &'a dyn crate::FactsLookup,
+    all: &'a (dyn crate::FactsLookup + Sync),
     by_id: &'a HashMap<crate::interner::SymbolId, &'a Node>,
     normalized_imports: &'a HashMap<(&'a str, &'a str), Option<ImportPath>>,
     modules: &'a ModulesByNamespace<'a>,
@@ -391,7 +392,7 @@ pub(in crate::linker) fn import_globs<'a>(
 
 #[cfg(feature = "lang-rust")]
 struct RustGlobImports<'a, 'b> {
-    all: &'a dyn crate::FactsLookup,
+    all: &'a (dyn crate::FactsLookup + Sync),
     by_id: &'a HashMap<crate::interner::SymbolId, &'a Node>,
     normalized_imports: &'a HashMap<(&'a str, &'a str), Option<ImportPath>>,
     modules: &'a ModulesByNamespace<'a>,
@@ -519,89 +520,102 @@ fn collect_super_glob_additions<'a>(
     imports: &RustGlobImports<'a, '_>,
     additions: &mut Vec<ExternalImportAddition<'a>>,
 ) {
-    for facts in imports.all.values_facts() {
-        for reference in facts.references.iter().filter(|reference| {
-            reference.kind == "imports"
-                && reference.alias.as_deref() == Some("*")
-                && reference
-                    .module
-                    .as_deref()
-                    .unwrap_or(&reference.expression)
-                    .trim_end_matches("::*")
-                    == "super"
-        }) {
-            let Some(owner_id) = context.lookup_symbol(&reference.source) else {
+    let files: Vec<_> = imports.all.values_facts().collect();
+    additions.par_extend(files.par_iter().flat_map_iter(|&facts| {
+        let mut found = Vec::new();
+        super_glob_additions(context, imports, facts, &mut found);
+        found
+    }));
+}
+
+#[cfg(feature = "lang-rust")]
+fn super_glob_additions<'a>(
+    context: &Context<'a>,
+    imports: &RustGlobImports<'a, '_>,
+    facts: &'a Facts,
+    additions: &mut Vec<ExternalImportAddition<'a>>,
+) {
+    for reference in facts.references.iter().filter(|reference| {
+        reference.kind == "imports"
+            && reference.alias.as_deref() == Some("*")
+            && reference
+                .module
+                .as_deref()
+                .unwrap_or(&reference.expression)
+                .trim_end_matches("::*")
+                == "super"
+    }) {
+        let Some(owner_id) = context.lookup_symbol(&reference.source) else {
+            continue;
+        };
+        let Some(owner) = imports.by_id.get(&owner_id) else {
+            continue;
+        };
+        let Some(module) = find_owner_module(context, owner) else {
+            continue;
+        };
+        let namespace = if module.kind == crate::models::tags::NodeKind::Module {
+            module
+                .qualname
+                .strip_suffix(".lib")
+                .or_else(|| module.qualname.strip_suffix(".main"))
+                .or_else(|| module.qualname.strip_suffix(".mod"))
+                .unwrap_or(&module.qualname)
+        } else {
+            &module.qualname
+        };
+        let Some((parent, _)) = namespace.rsplit_once('.') else {
+            continue;
+        };
+        let parent_lib = format!("{parent}.lib");
+        let parent_main = format!("{parent}.main");
+        let parent_mod = format!("{parent}.mod");
+        let mut providers: Vec<_> = [
+            parent,
+            parent_lib.as_str(),
+            parent_main.as_str(),
+            parent_mod.as_str(),
+        ]
+        .into_iter()
+        .flat_map(|scope| {
+            context.nodes_in_path(scope, &owner.path).chain(
+                imports
+                    .modules
+                    .get(&languages::LanguageFamily("rust"))
+                    .and_then(|modules| modules.get(scope))
+                    .into_iter()
+                    .flatten()
+                    .copied(),
+            )
+        })
+        .filter(|node| matches!(node.kind.as_str(), "module" | "module_declaration"))
+        .collect();
+        providers.sort_by_key(|node| node.id.as_str());
+        providers.dedup_by_key(|node| node.id.as_str());
+        let [provider] = providers.as_slice() else {
+            continue;
+        };
+        let Some(provider_id) = context.lookup_symbol(&provider.id) else {
+            continue;
+        };
+        for (&name, imported) in context.imports.get(&provider_id).into_iter().flatten() {
+            let Imported::External(origin, _, original, _) = imported else {
                 continue;
             };
-            let Some(owner) = imports.by_id.get(&owner_id) else {
-                continue;
-            };
-            let Some(module) = find_owner_module(context, owner) else {
-                continue;
-            };
-            let namespace = if module.kind == crate::models::tags::NodeKind::Module {
-                module
-                    .qualname
-                    .strip_suffix(".lib")
-                    .or_else(|| module.qualname.strip_suffix(".main"))
-                    .or_else(|| module.qualname.strip_suffix(".mod"))
-                    .unwrap_or(&module.qualname)
-            } else {
-                &module.qualname
-            };
-            let Some((parent, _)) = namespace.rsplit_once('.') else {
-                continue;
-            };
-            let parent_lib = format!("{parent}.lib");
-            let parent_main = format!("{parent}.main");
-            let parent_mod = format!("{parent}.mod");
-            let mut providers: Vec<_> = [
-                parent,
-                parent_lib.as_str(),
-                parent_main.as_str(),
-                parent_mod.as_str(),
-            ]
-            .into_iter()
-            .flat_map(|scope| {
-                context.nodes_in_path(scope, &owner.path).chain(
-                    imports
-                        .modules
-                        .get(&languages::LanguageFamily("rust"))
-                        .and_then(|modules| modules.get(scope))
-                        .into_iter()
-                        .flatten()
-                        .copied(),
-                )
-            })
-            .filter(|node| matches!(node.kind.as_str(), "module" | "module_declaration"))
-            .collect();
-            providers.sort_by_key(|node| node.id.as_str());
-            providers.dedup_by_key(|node| node.id.as_str());
-            let [provider] = providers.as_slice() else {
-                continue;
-            };
-            let Some(provider_id) = context.lookup_symbol(&provider.id) else {
-                continue;
-            };
-            for (&name, imported) in context.imports.get(&provider_id).into_iter().flatten() {
-                let Imported::External(origin, _, original, _) = imported else {
-                    continue;
-                };
-                if original.alias.as_deref() == Some("*")
-                    && origin.trim_end_matches("::*") == "rayon::prelude"
-                    && !context
-                        .imports
-                        .get(&owner_id)
-                        .is_some_and(|aliases| aliases.contains_key(&name))
-                {
-                    additions.push((
-                        owner_id,
-                        name,
-                        origin.clone(),
-                        reference.position(),
-                        *original,
-                    ));
-                }
+            if original.alias.as_deref() == Some("*")
+                && origin.trim_end_matches("::*") == "rayon::prelude"
+                && !context
+                    .imports
+                    .get(&owner_id)
+                    .is_some_and(|aliases| aliases.contains_key(&name))
+            {
+                additions.push((
+                    owner_id,
+                    name,
+                    origin.clone(),
+                    reference.position(),
+                    *original,
+                ));
             }
         }
     }
@@ -614,39 +628,57 @@ fn collect_scoped_reexport_additions<'a>(
     conflicts: &hashbrown::HashSet<(crate::interner::SymbolId, crate::interner::SymbolId)>,
     additions: &mut Vec<ExternalImportAddition<'a>>,
 ) {
-    for (facts, module) in imports.rust_modules {
-        for (reference, alias) in facts.references.iter().filter_map(|reference| {
-            let alias = reference.alias.as_deref()?;
-            (reference.kind == "imports").then_some((reference, alias))
-        }) {
-            let glob = alias == "*";
-            let Some((provider, tail)) = resolve_single_glob_provider(imports, module, reference)
-            else {
-                continue;
-            };
-            let whole_module = matches!(tail.as_str(), "" | "*");
-            if glob != whole_module || tail.contains('.') {
-                continue;
-            }
-            let (Some(owner_id), Some(provider_id)) = (
-                context.lookup_symbol(&reference.source),
-                context.lookup_symbol(&provider.id),
-            ) else {
-                continue;
-            };
-            let requester_qual = imports
-                .by_id
-                .get(&owner_id)
-                .map_or(module.qualname.as_str(), |owner| owner.qualname.as_str());
-            collect_provider_reexport_additions(
-                context,
-                imports,
-                (facts, module, reference, alias, glob),
-                (owner_id, provider_id, provider, requester_qual, &tail),
-                conflicts,
-                additions,
-            );
+    additions.par_extend(
+        imports
+            .rust_modules
+            .par_iter()
+            .flat_map_iter(|&(facts, module)| {
+                let mut found = Vec::new();
+                module_reexport_additions(context, imports, (facts, module), conflicts, &mut found);
+                found
+            }),
+    );
+}
+
+#[cfg(feature = "lang-rust")]
+fn module_reexport_additions<'a>(
+    context: &Context<'a>,
+    imports: &RustGlobImports<'a, '_>,
+    (facts, module): (&'a Facts, &'a Node),
+    conflicts: &hashbrown::HashSet<(crate::interner::SymbolId, crate::interner::SymbolId)>,
+    additions: &mut Vec<ExternalImportAddition<'a>>,
+) {
+    for (reference, alias) in facts.references.iter().filter_map(|reference| {
+        let alias = reference.alias.as_deref()?;
+        (reference.kind == "imports").then_some((reference, alias))
+    }) {
+        let glob = alias == "*";
+        let Some((provider, tail)) = resolve_single_glob_provider(imports, module, reference)
+        else {
+            continue;
+        };
+        let whole_module = matches!(tail.as_str(), "" | "*");
+        if glob != whole_module || tail.contains('.') {
+            continue;
         }
+        let (Some(owner_id), Some(provider_id)) = (
+            context.lookup_symbol(&reference.source),
+            context.lookup_symbol(&provider.id),
+        ) else {
+            continue;
+        };
+        let requester_qual = imports
+            .by_id
+            .get(&owner_id)
+            .map_or(module.qualname.as_str(), |owner| owner.qualname.as_str());
+        collect_provider_reexport_additions(
+            context,
+            imports,
+            (facts, module, reference, alias, glob),
+            (owner_id, provider_id, provider, requester_qual, &tail),
+            conflicts,
+            additions,
+        );
     }
 }
 
