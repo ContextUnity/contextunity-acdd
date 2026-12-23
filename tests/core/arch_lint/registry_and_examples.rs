@@ -531,6 +531,31 @@ fn repository_lint_files_declare_passing_examples_for_homonym_and_shallow_module
             "{rule}: {eval}"
         );
     }
+    // PF-009: every performance guard ships fixtures and they all pass through the real eval seam.
+    let guards: Vec<_> = arch
+        .rules
+        .iter()
+        .filter(|rule| rule.id.starts_with("PERF-") && rule.examples.is_some())
+        .map(|rule| rule.id.clone())
+        .collect();
+    assert!(
+        guards
+            .iter()
+            .any(|id| id == "PERF-TABLE-SINGLE-WRITER-EDGES"),
+        "{guards:?}"
+    );
+    let eval = acdd_index::db::lint::eval_rules(&acdd_index::db::lint::RuleEvalRequest {
+        reader: None,
+        architecture: Some(&arch),
+        rule_ids: Some(&guards),
+        link_fn: acdd_index::linker::link_compact_with_typed_registry,
+    })
+    .unwrap();
+    assert_eq!(eval["summary"]["errors"], 0, "{eval}");
+    assert_eq!(
+        eval["summary"]["fixtures_passed"], eval["summary"]["fixtures_total"],
+        "{eval}"
+    );
 }
 
 /// Persisted `doc_integrity` rules claim a document finding only when their selector matches: a function-only

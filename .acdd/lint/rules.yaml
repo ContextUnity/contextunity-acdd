@@ -1109,3 +1109,444 @@ rules:
           path: "src/cli/sample.ts"
           code: |
             export interface ItemDto { run_id: string }
+
+  - id: PERF-NO-DUPLICATE-THEN-WITH
+    severity: error
+    kind: ast_pattern
+    from:
+      paths: ["src/**", "crates/**"]
+      languages: ["rust"]
+    ast_pattern: "$CHAIN.then_with($CMP).then_with($CMP)"
+    message: "A comparator chain repeats the same .then_with step; the second one can never change the order"
+    fix: "Delete the repeated .then_with, or compare the field that was meant instead."
+    examples:
+      fail:
+        - path: "src/cli/sample.rs"
+          code: |
+            pub fn bad(a: &(u8, u8), b: &(u8, u8)) -> std::cmp::Ordering {
+                a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)).then_with(|| a.1.cmp(&b.1))
+            }
+      pass:
+        - path: "src/cli/sample.rs"
+          code: |
+            pub fn good(a: &(u8, u8), b: &(u8, u8)) -> std::cmp::Ordering {
+                a.0.cmp(&b.0).then_with(|| a.0.cmp(&b.0)).then_with(|| a.1.cmp(&b.1))
+            }
+      skip:
+        - path: "tests/sample.rs"
+          code: |
+            fn outside(a: &u8, b: &u8) { let _ = a.cmp(b).then_with(|| a.cmp(b)).then_with(|| a.cmp(b)); }
+
+  - id: PERF-NO-SERDE-JSON-HOT-PATH
+    invariant: INV-PERF-BINARY-CATALOG-STORAGE
+    severity: error
+    kind: forbid_dependency
+    from:
+      paths:
+        - "crates/acdd-index/src/linker/**"
+        - "crates/acdd-index/src/languages/programming/**"
+      languages: ["rust"]
+    to:
+      external_symbols: ["serde_json::from_str", "serde_json::to_string", "serde_json::from_slice", "serde_json::to_vec"]
+    message: "Linker and programming-language extractors pass typed facts; they never round-trip them through serde_json"
+    fix: "Carry a typed value on TypedFacts/ValueFlowFacts, or use the binary codecs in typed_facts."
+    examples:
+      fail:
+        - name: linker_from_str
+          path: "crates/acdd-index/src/linker/sample.rs"
+          code: |
+            pub fn bad(s: &str) -> Option<u8> { serde_json::from_str::<u8>(s).ok() }
+        - name: extractor_to_string
+          path: "crates/acdd-index/src/languages/programming/rust/sample.rs"
+          code: |
+            pub fn bad(v: u8) -> Option<String> { serde_json::to_string(&v).ok() }
+        - name: linker_from_slice
+          path: "crates/acdd-index/src/linker/sample.rs"
+          code: |
+            pub fn bad(s: &[u8]) -> Option<u8> { serde_json::from_slice(s).ok() }
+        - name: extractor_to_vec
+          path: "crates/acdd-index/src/languages/programming/python/sample.rs"
+          code: |
+            pub fn bad(v: u8) -> Option<Vec<u8>> { serde_json::to_vec(&v).ok() }
+      pass:
+        - path: "crates/acdd-index/src/linker/sample.rs"
+          code: |
+            pub fn good(s: &str) -> usize { s.len() }
+      skip:
+        - path: "crates/acdd-index/src/db/sample.rs"
+          code: |
+            pub fn codec(v: u8) -> Option<String> { serde_json::to_string(&v).ok() }
+
+  - id: PERF-NO-ENCODED-RECEIVER-SENTINEL
+    severity: error
+    kind: ast_pattern
+    from:
+      paths:
+        - "crates/acdd-index/src/linker/**"
+        - "crates/acdd-index/src/languages/programming/**"
+      languages: ["rust"]
+    ast_pattern:
+      any_of:
+        - "$CALLEE.strip_prefix(\"value:\")"
+        - "$CALLEE.starts_with(\"value:\")"
+        - "\"value:{serialized}\""
+        - "\"value:{json}\""
+        - "\"value:{}\""
+    message: "Call-result receivers are typed ReceiverHint variants, never a \"value:{json}\" string sentinel"
+    fix: "Emit and match ReceiverHint::TypedCallResult instead of encoding a payload into the callee name."
+    examples:
+      fail:
+        - name: strip
+          path: "crates/acdd-index/src/linker/sample.rs"
+          code: |
+            pub fn bad(callee: &str) -> Option<&str> { callee.strip_prefix("value:") }
+        - name: encode
+          path: "crates/acdd-index/src/languages/programming/rust/sample.rs"
+          code: |
+            pub fn bad(serialized: &str) -> String { format!("value:{serialized}") }
+      pass:
+        - path: "crates/acdd-index/src/linker/sample.rs"
+          code: |
+            pub fn good(callee: &str) -> Option<&str> { callee.strip_prefix("fn:") }
+      skip:
+        - path: "crates/acdd-index/src/db/sample.rs"
+          code: |
+            pub fn config(raw: &str) -> Option<&str> { raw.strip_prefix("value:") }
+
+  - id: PERF-AST-RUST-NO-ANCESTOR-REWALK
+    invariant: INV-PERF-FLAT-TREE-CURSOR-WALK
+    severity: error
+    kind: ast_pattern
+    from:
+      paths:
+        - "crates/acdd-index/src/languages/programming/rust/mod.rs"
+        - "crates/acdd-index/src/languages/programming/rust/value_flow/collector.rs"
+        - "crates/acdd-index/src/languages/programming/rust/value_flow/macros.rs"
+      languages: ["rust"]
+    ast_pattern:
+      any_of:
+        - pattern: "$IDS.push($NODE.id())"
+          inside: "while let Some($NODE) = $CURSOR { $$$ }"
+        - pattern: "while let Some($PARENT) = $NODE.parent() { $$$ }"
+          has: "$FACTS.get(&$PARENT.id())"
+    message: "Do not re-walk tree-sitter ancestors per node to find enclosing scopes; each parent() call restarts from the root"
+    fix: "Read the visitor ancestors stack, or key scope facts by byte range and test them with macros::encloses."
+    examples:
+      fail:
+        - name: ancestor_ids
+          path: "crates/acdd-index/src/languages/programming/rust/value_flow/collector.rs"
+          code: |
+            fn bad(node: Node<'_>, ids: &mut Vec<usize>) {
+                let mut anc = node.parent();
+                while let Some(curr) = anc {
+                    ids.push(curr.id());
+                    anc = curr.parent();
+                }
+            }
+        - name: scope_lookup
+          path: "crates/acdd-index/src/languages/programming/rust/value_flow/macros.rs"
+          code: |
+            fn bad(mut curr: Node<'_>, blocks: &Map) {
+                while let Some(parent) = curr.parent() {
+                    let _ = blocks.get(&parent.id());
+                    curr = parent;
+                }
+            }
+      pass:
+        - path: "crates/acdd-index/src/languages/programming/rust/value_flow/macros.rs"
+          code: |
+            fn good(mut node: Node<'_>) -> Node<'_> {
+                while let Some(parent) = node.parent() {
+                    node = parent;
+                }
+                node
+            }
+      skip:
+        - path: "crates/acdd-index/src/languages/programming/rust/items.rs"
+          code: |
+            fn elsewhere(node: Node<'_>, ids: &mut Vec<usize>) {
+                let mut anc = node.parent();
+                while let Some(curr) = anc {
+                    ids.push(curr.id());
+                    anc = curr.parent();
+                }
+            }
+
+  - id: PERF-TABLE-SINGLE-WRITER-SHARED-KEYS
+    severity: error
+    kind: table_single_writer
+    owner_paths:
+      - "crates/acdd-index/src/db/writer/dictionary.rs"
+      - "crates/acdd-index/src/db/writer/delta.rs"
+      - "crates/acdd-index/src/db/writer/mod.rs"
+    from:
+      paths: ["src/**", "crates/*/src/**"]
+    to:
+      paths: ["crates/acdd-index/src/db/schema.rs"]
+      symbols: ["shared_keys"]
+    message: "shared_keys rows are written in key_hash primary-key order by the dictionary and delta writers only"
+    fix: "Intern keys through db/writer/dictionary.rs instead of writing shared_keys directly."
+    examples:
+      fail:
+        - files:
+            - path: "crates/acdd-index/src/db/schema.rs"
+              code: |
+                pub const DDL: &str = "CREATE TABLE shared_keys (key_hash INTEGER)";
+            - path: "crates/acdd-index/src/db/rogue.rs"
+              code: |
+                pub fn bad(c: &Connection) { c.execute("INSERT INTO shared_keys VALUES (1)", []); }
+      pass:
+        - files:
+            - path: "crates/acdd-index/src/db/schema.rs"
+              code: |
+                pub const DDL: &str = "CREATE TABLE shared_keys (key_hash INTEGER)";
+            - path: "crates/acdd-index/src/db/writer/dictionary.rs"
+              code: |
+                pub fn owner(c: &Connection) { c.execute("INSERT INTO shared_keys VALUES (1)", []); }
+      skip:
+        - files:
+            - path: "crates/acdd-index/src/db/schema.rs"
+              code: |
+                pub const DDL: &str = "CREATE TABLE shared_keys (key_hash INTEGER)";
+            - path: "tests/sample.rs"
+              code: |
+                fn corrupt(c: &Connection) { c.execute("INSERT INTO shared_keys VALUES (1)", []); }
+
+  - id: PERF-TABLE-SINGLE-WRITER-EDGES
+    severity: error
+    kind: table_single_writer
+    owner_paths:
+      - "crates/acdd-index/src/db/writer/graph_persistence/mod.rs"
+      - "crates/acdd-index/src/db/writer/delta.rs"
+      - "crates/acdd-index/src/db/facade/overlay/graph_copy.rs"
+      - "crates/acdd-index/src/db/lint/eval.rs"
+    from:
+      paths: ["src/**", "crates/*/src/**"]
+    to:
+      paths: ["crates/acdd-index/src/db/schema.rs"]
+      symbols: ["edges"]
+    message: "edges rows are written in primary-key order by the graph persistence, delta, overlay-copy, and lint-eval writers only"
+    fix: "Persist edges through db/writer/graph_persistence or db/writer/delta.rs."
+    examples:
+      fail:
+        - files:
+            - path: "crates/acdd-index/src/db/schema.rs"
+              code: |
+                pub const DDL: &str = "CREATE TABLE edges (src_hash INTEGER)";
+            - path: "crates/acdd-index/src/db/rogue.rs"
+              code: |
+                pub fn bad(c: &Connection) { c.execute("DELETE FROM edges", []); }
+      pass:
+        - files:
+            - path: "crates/acdd-index/src/db/schema.rs"
+              code: |
+                pub const DDL: &str = "CREATE TABLE edges (src_hash INTEGER)";
+            - path: "crates/acdd-index/src/db/writer/delta.rs"
+              code: |
+                pub fn owner(c: &Connection) { c.execute("DELETE FROM edges", []); }
+      skip:
+        - files:
+            - path: "crates/acdd-index/src/db/schema.rs"
+              code: |
+                pub const DDL: &str = "CREATE TABLE edges (src_hash INTEGER)";
+            - path: "tests/sample.rs"
+              code: |
+                fn corrupt(c: &Connection) { c.execute("DELETE FROM edges", []); }
+
+  - id: PERF-TABLE-SINGLE-WRITER-COVERAGE
+    severity: error
+    kind: table_single_writer
+    owner_paths:
+      - "crates/acdd-index/src/db/writer/graph_persistence/coverage.rs"
+      - "crates/acdd-index/src/db/writer/delta.rs"
+      - "crates/acdd-index/src/db/facade/overlay/graph_copy.rs"
+      - "crates/acdd-index/src/db/lint/eval.rs"
+    from:
+      paths: ["src/**", "crates/*/src/**"]
+    to:
+      paths: ["crates/acdd-index/src/db/schema.rs"]
+      symbols: ["resolution_coverage"]
+    message: "resolution_coverage rows are written by the coverage persistence, delta, overlay-copy, and lint-eval writers only"
+    fix: "Persist coverage through db/writer/graph_persistence/coverage.rs."
+    examples:
+      fail:
+        - files:
+            - path: "crates/acdd-index/src/db/schema.rs"
+              code: |
+                pub const DDL: &str = "CREATE TABLE resolution_coverage (line INTEGER)";
+            - path: "crates/acdd-index/src/db/rogue.rs"
+              code: |
+                pub fn bad(c: &Connection) { c.execute("UPDATE resolution_coverage SET line = 1", []); }
+      pass:
+        - files:
+            - path: "crates/acdd-index/src/db/schema.rs"
+              code: |
+                pub const DDL: &str = "CREATE TABLE resolution_coverage (line INTEGER)";
+            - path: "crates/acdd-index/src/db/writer/graph_persistence/coverage.rs"
+              code: |
+                pub fn owner(c: &Connection) { c.execute("UPDATE resolution_coverage SET line = 1", []); }
+      skip:
+        - files:
+            - path: "crates/acdd-index/src/db/schema.rs"
+              code: |
+                pub const DDL: &str = "CREATE TABLE resolution_coverage (line INTEGER)";
+            - path: "tests/sample.rs"
+              code: |
+                fn corrupt(c: &Connection) { c.execute("UPDATE resolution_coverage SET line = 1", []); }
+
+  - id: PERF-TABLE-SINGLE-WRITER-DEPENDENCIES
+    severity: error
+    kind: table_single_writer
+    owner_paths:
+      - "crates/acdd-index/src/db/writer/graph_persistence/mod.rs"
+      - "crates/acdd-index/src/db/writer/delta.rs"
+      - "crates/acdd-index/src/db/facade/overlay/graph_copy.rs"
+      - "crates/acdd-index/src/db/lint/eval.rs"
+    from:
+      paths: ["src/**", "crates/*/src/**"]
+    to:
+      paths: ["crates/acdd-index/src/db/schema.rs"]
+      symbols: ["dependencies"]
+    message: "dependencies holds resolved rows only (external/unresolved ones are derived from resolution_coverage) and has fixed writers"
+    fix: "Persist dependencies through db/writer/graph_persistence; read external rows through the canonical dependency view."
+    examples:
+      fail:
+        - files:
+            - path: "crates/acdd-index/src/db/schema.rs"
+              code: |
+                pub const DDL: &str = "CREATE TABLE dependencies (owner_id INTEGER)";
+            - path: "crates/acdd-index/src/db/rogue.rs"
+              code: |
+                pub fn bad(c: &Connection) { c.execute("INSERT INTO dependencies VALUES (1)", []); }
+      pass:
+        - files:
+            - path: "crates/acdd-index/src/db/schema.rs"
+              code: |
+                pub const DDL: &str = "CREATE TABLE dependencies (owner_id INTEGER)";
+            - path: "crates/acdd-index/src/db/writer/graph_persistence/mod.rs"
+              code: |
+                pub fn owner(c: &Connection) { c.execute("INSERT INTO dependencies VALUES (1)", []); }
+      skip:
+        - files:
+            - path: "crates/acdd-index/src/db/schema.rs"
+              code: |
+                pub const DDL: &str = "CREATE TABLE dependencies (owner_id INTEGER)";
+            - path: "tests/sample.rs"
+              code: |
+                fn corrupt(c: &Connection) { c.execute("INSERT INTO dependencies VALUES (1)", []); }
+
+  - id: PERF-JOURNAL-MODE-SINGLE-OWNER
+    invariant: INV-PERF-SQLITE-INGESTION-PRAGMAS
+    severity: error
+    kind: ast_pattern
+    from:
+      paths: ["crates/acdd-index/src/**"]
+      exclude_paths:
+        - "crates/acdd-index/src/db/writer/pipeline_session.rs"
+        - "crates/acdd-index/src/db/writer/delta.rs"
+      languages: ["rust"]
+    ast_pattern:
+      any_of:
+        - "\"PRAGMA journal_mode=DELETE\""
+        - "\"PRAGMA journal_mode=DELETE;\""
+        - "\"PRAGMA journal_mode = DELETE\""
+        - "\"PRAGMA journal_mode = DELETE;\""
+        - "$CONN.pragma_update($DB, \"journal_mode\", \"DELETE\")"
+    message: "Cold publication restores journal_mode=DELETE once, in PipelineDbSession::finalize_and_close (delta keeps its own session)"
+    fix: "Leave journal mode to db/writer/pipeline_session.rs."
+    examples:
+      fail:
+        - path: "crates/acdd-index/src/db/writer/mod.rs"
+          code: |
+            pub fn bad(c: &Connection) { c.execute_batch("PRAGMA journal_mode = DELETE;"); }
+      pass:
+        - path: "crates/acdd-index/src/db/writer/mod.rs"
+          code: |
+            pub fn good(c: &Connection) { c.execute_batch("PRAGMA synchronous = NORMAL;"); }
+      skip:
+        - path: "crates/acdd-index/src/db/writer/pipeline_session.rs"
+          code: |
+            pub fn owner(c: &Connection) { c.execute_batch("PRAGMA journal_mode=DELETE;"); }
+
+  - id: PERF-RAW-TRIM-CONFINED
+    invariant: INV-PERF-BOUNDED-STAGING-AND-TRIM
+    severity: error
+    kind: ast_pattern
+    from:
+      paths: ["src/**", "crates/*/src/**"]
+      exclude_paths:
+        - "crates/acdd-core/src/platform/sys.rs"
+        - "crates/acdd-index/src/db/writer/mod.rs"
+      languages: ["rust"]
+    ast_pattern:
+      any_of:
+        - "trim_allocator()"
+        - "sys::trim_allocator()"
+        - "platform::sys::trim_allocator()"
+        - "acdd_core::platform::sys::trim_allocator()"
+    message: "Intermediate trims are budget-gated; only sys.rs and the final post-build trim in db/writer/mod.rs call trim_allocator() directly"
+    fix: "Call acdd_core::platform::sys::trim_allocator_over_budget(budget_bytes)."
+    examples:
+      fail:
+        - name: qualified
+          path: "crates/acdd-index/src/linker/sample.rs"
+          code: |
+            pub fn bad() { acdd_core::platform::sys::trim_allocator(); }
+        - name: imported
+          path: "src/cli/sample.rs"
+          code: |
+            pub fn bad() { trim_allocator(); }
+      pass:
+        - path: "crates/acdd-index/src/linker/sample.rs"
+          code: |
+            pub fn good(budget: u64) { acdd_core::platform::sys::trim_allocator_over_budget(budget); }
+      skip:
+        - path: "crates/acdd-index/src/db/writer/mod.rs"
+          code: |
+            pub fn owner() { acdd_core::platform::sys::trim_allocator(); }
+
+  - id: PERF-NO-RSS-PROBE-IN-RESOLUTION
+    invariant: INV-PERF-BOUNDED-STAGING-AND-TRIM
+    severity: error
+    kind: ast_pattern
+    from:
+      paths: ["crates/acdd-index/src/linker/resolution/**"]
+      languages: ["rust"]
+    ast_pattern:
+      any_of:
+        - "\"/proc/self/status\""
+        - "trim_allocator_over_budget($$$)"
+        - "$PATH::trim_allocator_over_budget($$$)"
+        - pattern: "$PATH::exceeds_memory_budget($$$)"
+          not:
+            pattern: "$PATH::exceeds_memory_budget($$$)"
+            inside:
+              pattern: "$GATE && $PROBE"
+              has: "$FILE % RSS_SAMPLE_FILES == 0"
+    message: "Per-file resolution runs for every file; a resident-set probe (/proc/self/status) must be sampled, never per file"
+    fix: "Gate exceeds_memory_budget behind index % RSS_SAMPLE_FILES == 0, or check the budget once per linker phase in linker/mod.rs."
+    examples:
+      fail:
+        - name: proc_status
+          path: "crates/acdd-index/src/linker/resolution/sample.rs"
+          code: |
+            pub fn bad() { let _ = std::fs::read_to_string("/proc/self/status"); }
+        - name: budget_gate
+          path: "crates/acdd-index/src/linker/resolution/sample.rs"
+          code: |
+            pub fn bad(b: u64) { acdd_core::platform::sys::trim_allocator_over_budget(b); }
+        - name: unsampled_probe
+          path: "crates/acdd-index/src/linker/resolution/sample.rs"
+          code: |
+            pub fn bad(pack: bool, b: u64) -> bool { pack && acdd_core::platform::sys::exceeds_memory_budget(b) }
+      pass:
+        - name: sampled_probe
+          path: "crates/acdd-index/src/linker/resolution/sample.rs"
+          code: |
+            pub fn good(pack: bool, index: usize, b: u64) -> bool {
+                pack && index % RSS_SAMPLE_FILES == 0 && acdd_core::platform::sys::exceeds_memory_budget(b)
+            }
+      skip:
+        - path: "crates/acdd-index/src/linker/sample.rs"
+          code: |
+            pub fn phase(b: u64) { acdd_core::platform::sys::trim_allocator_over_budget(b); }
