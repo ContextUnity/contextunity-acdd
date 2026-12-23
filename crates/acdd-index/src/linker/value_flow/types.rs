@@ -210,7 +210,7 @@ pub enum RustWrapperKind {
     Result,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 /// Role distinguishing how a referenced symbol identifier is used.
 pub enum SymbolRole {
     /// Static type annotation or nominal type position.
@@ -234,7 +234,7 @@ pub enum Symbol<'a> {
 }
 
 /// Defines semantic resolver behavior.
-pub trait SemanticResolver<'a> {
+pub trait SemanticResolver<'a>: Sync {
     /// Whether a language global remains unshadowed at this source position.
     fn unshadowed_global(&self, _scope: &'a Node, _name: &str, _at: SourcePosition) -> bool {
         false

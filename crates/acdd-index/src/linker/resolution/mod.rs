@@ -15,7 +15,7 @@ mod value_flow_phase;
 use context::{FileResolver, LinkerContext};
 pub(super) use input::ResolutionInput;
 
-pub(super) fn resolve<'a>(input: ResolutionInput<'a>) -> Vec<GraphPart> {
+pub(super) fn resolve<'a>(input: ResolutionInput<'a>, memory_budget: u64) -> Vec<GraphPart> {
     let ResolutionInput {
         all,
         owners,
@@ -117,7 +117,12 @@ pub(super) fn resolve<'a>(input: ResolutionInput<'a>) -> Vec<GraphPart> {
             debug_assert_eq!(file_resolver.path_arc.as_ref(), path);
             std::mem::take(&mut file_resolver.graph)
         })
-        .map(|graph| GraphPart::new(graph, occurrences.is_some()))
+        .map(|graph| {
+            // Packing trades CPU for memory, so it pays only once the budget is exceeded.
+            let pack = occurrences.is_some()
+                && acdd_core::platform::sys::exceeds_memory_budget(memory_budget);
+            GraphPart::new(graph, pack)
+        })
         .collect();
     parts
 }

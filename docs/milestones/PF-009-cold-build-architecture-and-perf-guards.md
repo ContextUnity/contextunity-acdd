@@ -25,7 +25,9 @@ owners:
   - tests/framework_manifests/
   - tests/languages/
   - tests/linker/
+  - tests/query_context/
   - docs/architecture/performance.md
+  - docs/reference/configuration.md
   - docs/milestones/PF-009-cold-build-architecture-and-perf-guards.md
   - ROADMAP.md
   - CHANGELOG.md
@@ -232,9 +234,12 @@ scope:
   - crates/acdd-index/src/db/traversal/dead_tails/reachability.rs
   - crates/acdd-index/src/db/traversal/duplicates/provenance.rs
   - tests/core/compact_schema.rs
+  - tests/core/arch_lint/registry_and_examples.rs
   - tests/languages/features.rs
   - tests/languages/profiles/forwarding/mod.rs
   - tests/framework_manifests/finite_operations/support.rs
+  - tests/query_context/diagnostics_and_source/overview_and_pagerank.rs
+  - tests/query_context/impact_context.rs
   - CHANGELOG.md
 invariants:
   - 'INV-SINGLE-OWNER: If `P4` passes blueprint derivability verification, external/unresolved dependency reads across all 5 consumers share one canonical view/reader seam backed by `resolution_coverage ⨝ coverage_expressions`.'
@@ -303,12 +308,17 @@ depends_on:
 tags:
   - default
 scope:
+  - crates/acdd-core/src/config/memory_budget.rs
+  - crates/acdd-core/src/config/schema.rs
+  - crates/acdd-core/src/platform/sys.rs
   - crates/acdd-index/src/interner.rs
   - crates/acdd-index/src/linker/mod.rs
   - crates/acdd-index/src/linker/model/
   - crates/acdd-index/src/linker/resolution/mod.rs
   - crates/acdd-index/src/linker/rust/
   - crates/acdd-index/src/linker/semantic_context/
+  - docs/reference/configuration.md
+  - tests/core/platform_memory.rs
   - tests/linker/early_interning_and_compact_facts.rs
 invariants:
   - 'INV-DETERMINISTIC-INDEX-PARITY: `RustForwarding` dedup (`L2`) and parallel `RustForwarding`/`RustMembers`/`LinkerInterner`/`semantic_context::Context` (`B-L2`) preserve dense first-seen file-order `SymbolId` sort keys and bit-for-bit `output_root` parity.'

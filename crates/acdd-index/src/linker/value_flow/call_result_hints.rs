@@ -7,6 +7,7 @@ use crate::languages::profile::ProfileLinker;
 use crate::models::{Node, ReceiverHint, Reference};
 use crate::semantic::types::{model::ValueExpr, primitives::SourcePosition};
 use hashbrown::HashMap;
+use rayon::prelude::*;
 
 impl<'a> ValueFlowIndex<'a> {
     pub(super) fn compute_call_result_hints(
@@ -17,29 +18,46 @@ impl<'a> ValueFlowIndex<'a> {
         resolver: &impl SemanticResolver<'a>,
         limits: SemanticLimits,
     ) {
-        for reference in all.values_facts().flat_map(|facts| &facts.references) {
-            if !matches!(
-                reference.receiver_hint,
-                Some(
-                    ReceiverHint::ConstructorResult { .. }
-                        | ReceiverHint::CallResult { .. }
-                        | ReceiverHint::TypedCallResult { .. }
+        let hinted: Vec<(&'a Node, &'a Reference)> = all
+            .values_facts()
+            .flat_map(|facts| &facts.references)
+            .filter(|reference| {
+                matches!(
+                    reference.receiver_hint,
+                    Some(
+                        ReceiverHint::ConstructorResult { .. }
+                            | ReceiverHint::CallResult { .. }
+                            | ReceiverHint::TypedCallResult { .. }
+                    )
                 )
-            ) {
-                continue;
-            }
-            let Some(owner) = interner.lookup_node(by_id, reference.source.as_str()) else {
-                continue;
-            };
-            let at = reference.position();
-            let target = self.evaluate_reference_hint(owner, reference, at, resolver, limits);
+            })
+            .filter_map(|reference| {
+                let owner = interner.lookup_node(by_id, reference.source.as_str())?;
+                Some((owner, reference))
+            })
+            .collect();
+        // Evaluation never reads `computed`, so hints resolve in any order and merge in file order.
+        let index = &*self;
+        let targets: Vec<_> = hinted
+            .par_iter()
+            .map(|&(owner, reference)| {
+                index.evaluate_reference_hint(
+                    owner,
+                    reference,
+                    reference.position(),
+                    resolver,
+                    limits,
+                )
+            })
+            .collect();
+        for ((owner, reference), target) in hinted.into_iter().zip(targets) {
             let Some(target) = target else {
                 continue;
             };
             self.computed
                 .entry((
                     owner.id.as_str(),
-                    at,
+                    reference.position(),
                     reference.expression.as_str(),
                     reference.kind.as_str(),
                 ))
@@ -58,7 +76,7 @@ impl<'a> ValueFlowIndex<'a> {
     ) -> Option<TypeTarget<'a>> {
         let target = match reference.receiver_hint.as_ref() {
             Some(ReceiverHint::TypedCallResult { value, .. }) => {
-                if matches!(value, ValueExpr::Call { .. }) && valid_value(value, limits, 0) {
+                if valid_value(value, limits, 0) {
                     self.evaluate(owner, value, at, resolver, None)
                 } else {
                     TypeTarget::Unknown
@@ -87,18 +105,6 @@ impl<'a> ValueFlowIndex<'a> {
         resolver: &impl SemanticResolver<'a>,
         limits: SemanticLimits,
     ) -> TypeTarget<'a> {
-        if let Some(rest) = callee.strip_prefix("value:") {
-            let rest = rest.trim();
-            if !(rest.starts_with('{') && rest.ends_with('}')) {
-                return TypeTarget::Unknown;
-            }
-            return serde_json::from_str::<ValueExpr>(rest)
-                .ok()
-                .filter(|value| valid_value(value, limits, 0))
-                .map_or(TypeTarget::Unknown, |value| {
-                    self.evaluate(owner, &value, at, resolver, None)
-                });
-        }
         if callee.len() > limits.name_bytes || callee.matches('.').count() > limits.alias_depth {
             return TypeTarget::Unknown;
         }

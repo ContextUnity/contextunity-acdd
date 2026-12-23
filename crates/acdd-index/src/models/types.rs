@@ -26,7 +26,7 @@ impl std::error::Error for SourceSnapshotMismatch {}
 
 /// Current index semantics version combining the contract epoch and language profile digest.
 pub const INDEX_SEMANTICS_VERSION: &str = concat!(
-    "20:specs-contract-v1:",
+    "21:typed-receiver-hints-v1:",
     env!("ACDD_LANGUAGE_PROFILE_DIGEST")
 );
 

@@ -82,11 +82,23 @@ fn intern_flow_inputs<'a>(
     (flows, uncertainties, faults)
 }
 
-/// Links compact catalog symbols using dependency registry.
+/// Links compact catalog symbols under the host-derived memory budget (test seam).
+#[cfg(any(test, feature = "test-support"))]
 pub fn link_compact_catalog_with_registry(
     catalog: &crate::typed_facts::SymbolCatalog,
     root: Option<&Path>,
     dependencies: &languages::dependency_registry::DependencyRegistry,
+) -> Graph {
+    let memory_budget = acdd_core::platform::sys::memory_budget_bytes();
+    link_compact_catalog_within_budget(catalog, root, dependencies, memory_budget)
+}
+
+/// Links compact catalog symbols under a configured transient memory budget.
+pub(crate) fn link_compact_catalog_within_budget(
+    catalog: &crate::typed_facts::SymbolCatalog,
+    root: Option<&Path>,
+    dependencies: &languages::dependency_registry::DependencyRegistry,
+    memory_budget: u64,
 ) -> Graph {
     let started = std::time::Instant::now();
     let mut interner = interner::LinkerInterner::from_catalog(&catalog.files);
@@ -108,6 +120,7 @@ pub fn link_compact_catalog_with_registry(
             flows: Some(&flows),
             uncertainties: Some(&uncertainties),
             faults: Some(&faults),
+            memory_budget: Some(memory_budget),
         },
         Some(&catalog.occurrences),
     )
@@ -177,6 +190,7 @@ fn link_compact_with_registry(
             flows: (!flows.is_empty()).then_some(&flows),
             uncertainties: Some(&uncertainties),
             faults: Some(&faults),
+            memory_budget: None,
         },
         None,
     )
@@ -206,6 +220,7 @@ pub fn link_compact_with_typed_registry(
             flows: Some(&flows),
             uncertainties: Some(&uncertainties),
             faults: Some(&faults),
+            memory_budget: None,
         },
         None,
     )
@@ -221,6 +236,8 @@ struct CompactLinkInputs<'maps, 'facts, 'uncertainties> {
     >,
     faults: Option<&'maps HashSet<interner::SymbolId>>,
     started: std::time::Instant,
+    /// Configured transient budget; host-derived when the caller has none.
+    memory_budget: Option<u64>,
 }
 
 fn build_node_binding_indexes(
@@ -318,6 +335,8 @@ fn merge_compact_graph_parts(
         node_id_pool: HashSet::new(),
         evidence_pool: HashSet::new(),
     };
+    // Parts never packed already share their strings per file; only unpacked ones re-intern.
+    let unpack = |part: GraphPart| (matches!(part, GraphPart::Resident(_)), part.into_graph());
     let mut remaining = parts.into_iter();
     loop {
         let mut batch = Vec::new();
@@ -334,12 +353,16 @@ fn merge_compact_graph_parts(
             break;
         }
         let graphs: Vec<_> = if occurrences.is_some() {
-            batch.into_par_iter().map(GraphPart::into_graph).collect()
+            batch.into_par_iter().map(unpack).collect()
         } else {
-            batch.into_iter().map(GraphPart::into_graph).collect()
+            batch.into_iter().map(unpack).collect()
         };
-        for graph in graphs {
-            result.merge(graph);
+        for (resident, graph) in graphs {
+            if resident {
+                result.append(graph);
+            } else {
+                result.merge(graph);
+            }
         }
     }
     model::compact::release_unpack_scratch(occurrences.is_some());
@@ -374,7 +397,9 @@ fn link_compact_impl<'a, 'maps, 'uncertainties>(
         uncertainties,
         faults,
         started,
+        memory_budget,
     } = input;
+    let memory_budget = memory_budget.unwrap_or_else(acdd_core::platform::sys::memory_budget_bytes);
     model::symbol_interning::intern_manifest_rule_symbols(all, dependency_registry, interner);
     model::symbol_interning::intern_workspace_and_flow_symbols(
         all,
@@ -520,6 +545,7 @@ fn link_compact_impl<'a, 'maps, 'uncertainties>(
             typescript::members::TypeScriptMembers::build(all, &semantic_context);
         #[cfg(feature = "lang-typescript")]
         let semantic_context = semantic_context.with_member_state(&typescript_members);
+        let semantic_context = semantic_context.with_symbol_memo();
         mark("semantic admission and members");
         // Preserve inventory order for path/suffix selection after value flow takes
         // the full inventory and sorts it by lexical ownership.
@@ -535,29 +561,32 @@ fn link_compact_impl<'a, 'maps, 'uncertainties>(
             &by_id,
             &semantic_context,
         );
-        acdd_core::platform::sys::trim_allocator();
+        acdd_core::platform::sys::trim_allocator_over_budget(memory_budget);
         mark("value flow");
         let prepared_semantic_facts = facts::semantic::PreparedSemanticFacts::build(all, interner);
-        let mut parts = resolution::resolve(resolution::ResolutionInput {
-            all,
-            interner,
-            owners,
-            dependency_registry,
-            flows,
-            sort_per_file,
-            occurrences,
-            by_name: &by_name,
-            index,
-            by_suffix: &by_suffix,
-            children_by_parent: &children_by_parent,
-            semantic_context: &semantic_context,
-            prepared_semantic_facts: &prepared_semantic_facts,
-            module_nodes: &module_nodes,
-            value_flow: &value_flow,
-        });
+        let mut parts = resolution::resolve(
+            resolution::ResolutionInput {
+                all,
+                interner,
+                owners,
+                dependency_registry,
+                flows,
+                sort_per_file,
+                occurrences,
+                by_name: &by_name,
+                index,
+                by_suffix: &by_suffix,
+                children_by_parent: &children_by_parent,
+                semantic_context: &semantic_context,
+                prepared_semantic_facts: &prepared_semantic_facts,
+                module_nodes: &module_nodes,
+                value_flow: &value_flow,
+            },
+            memory_budget,
+        );
         drop(value_flow);
         model::compact::release_pack_scratch(occurrences.is_some());
-        acdd_core::platform::sys::trim_allocator();
+        acdd_core::platform::sys::trim_allocator_over_budget(memory_budget);
         mark("reference linking");
         parts.extend(
             framework::framework_relations::compose(
@@ -579,7 +608,7 @@ fn link_compact_impl<'a, 'maps, 'uncertainties>(
         mark("framework relation composition");
         (parts, sort_per_file)
     };
-    acdd_core::platform::sys::trim_allocator();
+    acdd_core::platform::sys::trim_allocator_over_budget(memory_budget);
     let result = merge_compact_graph_parts(all, owners, parts, occurrences, sort_per_file);
     mark("graph merge and sort");
     result

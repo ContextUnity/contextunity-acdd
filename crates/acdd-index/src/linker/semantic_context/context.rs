@@ -159,6 +159,7 @@ pub(crate) struct Context<'a> {
     pub(super) import_states:
         HashMap<&'static str, &'a (dyn languages::import_context::LanguageImportState + 'a)>,
     pub(in crate::linker) shadowed_root_bindings: HashSet<(PathId, SymbolId)>,
+    pub(super) symbol_memo: Option<super::symbol_resolution::SymbolMemo>,
 }
 
 impl<'a> std::ops::Deref for Context<'a> {

@@ -18,7 +18,9 @@ pub(in crate::linker) fn dynamic_receiver_member<'a>(
     }
     let (receiver, member) = if let Some((member, receiver)) =
         reference.receiver_hint.as_ref().and_then(|hint| {
-            let ReceiverHint::CallResult { member, .. } = hint else {
+            let (ReceiverHint::CallResult { member, .. }
+            | ReceiverHint::TypedCallResult { member, .. }) = hint
+            else {
                 return None;
             };
             input

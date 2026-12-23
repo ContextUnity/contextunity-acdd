@@ -408,3 +408,86 @@ fn package_scope_preparation_is_per_file_not_per_member_reference() {
         "package-scope preparation must be per file, not per member reference: {scope_copies:?}",
     );
 }
+
+#[test]
+fn typed_receiver_hints_round_trip_and_resolve() {
+    use acdd_index::models::ReceiverHint;
+
+    let facts: BTreeMap<String, Facts> = [
+        (
+            "src/lib.rs",
+            "rust",
+            "pub struct Service;\n\
+             impl Service { pub fn create() -> Self { Service } pub fn work(&self) {} }\n\
+             pub struct Holder { pub inner: Service }\n\
+             impl Holder { pub fn new() -> Self { Holder { inner: Service } } }\n\
+             pub fn through_call() { Service::create().work(); }\n\
+             pub fn through_field() { Holder::new().inner.work(); }\n\
+             pub fn through_index(items: Vec<Service>) { items[0].work(); }\n\
+             pub fn too_deep(h: Holder) { h.a.b.c.d.e.f.g.h.i.j.k()[0].work(); }\n",
+        ),
+        (
+            "app.py",
+            "python",
+            "class Job:\n    def run(self): pass\ndef make() -> Job:\n    return Job()\ndef main():\n    make().run()\n",
+        ),
+    ]
+    .into_iter()
+    .map(|(path, language, source)| {
+        (
+            path.to_owned(),
+            ast::extract(path, language, source).unwrap(),
+        )
+    })
+    .collect();
+    let graph = crate::common::link_facts(&facts);
+    // A receiver past the persisted nesting bound must not produce an undecodable hint.
+    assert!(facts["src/lib.rs"]
+        .references
+        .iter()
+        .any(|reference| matches!(
+            reference.receiver_hint,
+            Some(ReceiverHint::TypedCallResult {
+                value: acdd_index::semantic::types::model::ValueExpr::Unknown,
+                ..
+            })
+        )));
+
+    for (path, expression, target) in [
+        ("src/lib.rs", "Service::create().work", "work"),
+        ("src/lib.rs", "Holder::new().inner.work", "work"),
+        ("src/lib.rs", "items[0].work", "work"),
+        ("app.py", "make().run", "run"),
+    ] {
+        let reference = facts[path]
+            .references
+            .iter()
+            .find(|reference| reference.expression == expression)
+            .unwrap_or_else(|| panic!("{expression}: missing reference"));
+        let hint = reference
+            .receiver_hint
+            .clone()
+            .unwrap_or_else(|| panic!("{expression}: missing hint"));
+        assert!(
+            matches!(hint, ReceiverHint::TypedCallResult { .. }),
+            "{expression}: {hint:?}"
+        );
+        let decoded: ReceiverHint =
+            serde_json::from_value(serde_json::to_value(&hint).unwrap()).unwrap();
+        assert_eq!(
+            format!("{decoded:?}"),
+            format!("{hint:?}"),
+            "{expression}: hint round trip"
+        );
+        let target = facts[path]
+            .nodes
+            .iter()
+            .find(|node| node.name == target)
+            .unwrap();
+        assert!(
+            calls(&graph).contains(&(path, target.id.as_str(), reference.line)),
+            "{expression}: unresolved: {:?}",
+            graph.coverage
+        );
+    }
+}

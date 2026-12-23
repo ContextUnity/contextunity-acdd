@@ -311,11 +311,12 @@ pub(in crate::linker) fn trait_object_call<'a>(
     let Some((receiver, member)) = reference.expression.split_once('.') else {
         return false;
     };
-    if reference
-        .receiver_hint
-        .as_ref()
-        .is_some_and(|hint| matches!(hint, ReceiverHint::CallResult { .. }))
-        || member.contains(['.', '(', ')'])
+    if reference.receiver_hint.as_ref().is_some_and(|hint| {
+        matches!(
+            hint,
+            ReceiverHint::CallResult { .. } | ReceiverHint::TypedCallResult { .. }
+        )
+    }) || member.contains(['.', '(', ')'])
     {
         return false;
     }

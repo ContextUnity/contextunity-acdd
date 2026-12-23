@@ -248,7 +248,7 @@ pub(super) fn run_cold_pipeline(
         }
     };
     // Extraction threads have exited and released their parser/source buffers.
-    acdd_core::platform::sys::trim_allocator();
+    acdd_core::platform::sys::trim_allocator_over_budget(budget_bytes);
     if let Some(failure) = control.failure() {
         bail!("{failure}");
     }
