@@ -4,7 +4,9 @@ use crate::db::{cache, writer::pipeline_session::PipelineDbSession};
 use crate::languages::dependency_registry::DependencyRegistry;
 use crate::models::FileEntry;
 use crate::scanner;
+use crate::typed_facts::{decode_facts, TypedFacts};
 use acdd_core::config::Adapter;
+use rayon::prelude::*;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
@@ -24,4 +26,16 @@ pub(in crate::pipeline) struct DeltaAdmission {
     pub(in crate::pipeline) admitted: PipelineDbSession,
     pub(in crate::pipeline) admitted_identity: cache::Identity,
     pub(in crate::pipeline) expected: String,
+}
+
+pub(in crate::pipeline) fn load_frontier_local_facts<'a>(
+    admitted: &PipelineDbSession,
+    paths: impl Iterator<Item = &'a str>,
+) -> anyhow::Result<Vec<(String, TypedFacts)>> {
+    admitted.populate_temp_frontier("delta_frontier_text", paths)?;
+    let raw_blobs = admitted.load_frontier_local_facts_blobs()?;
+    raw_blobs
+        .into_par_iter()
+        .map(|(path, blob)| Ok((path, decode_facts(&blob)?)))
+        .collect()
 }

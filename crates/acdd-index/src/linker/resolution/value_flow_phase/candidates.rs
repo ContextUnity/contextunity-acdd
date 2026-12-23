@@ -59,15 +59,7 @@ fn filter_candidates<'a, 'file, 'res>(
                 || state.explicit_address
         });
     }
-    if q.r.kind == EdgeKind::Calls.as_str()
-        && q.tail.is_empty()
-        && state.imported.is_none()
-        && state.typed_receiver.is_none()
-    {
-        if let Some(extension) = ctx.reference_extension() {
-            candidates.extend(extension.candidates(ctx.path, q.owner, q.r, q.first));
-        }
-    }
+    add_extension_candidates(ctx, q, state, candidates);
     if q.r.kind == EdgeKind::Calls.as_str()
         && q.tail.is_empty()
         && state.imported.is_none()
@@ -96,6 +88,33 @@ fn filter_candidates<'a, 'file, 'res>(
             })
         });
     }
+}
+
+/// Adds the candidates of a language reference extension, such as page or stylesheet globals.
+fn add_extension_candidates<'a, 'file, 'res>(
+    ctx: &'res PhaseContext<'a, 'file, 'res>,
+    q: &RefQuery<'a, '_>,
+    state: &ReferenceState<'res>,
+    candidates: &mut Vec<&'res Node>,
+) where
+    'a: 'file,
+    'file: 'res,
+{
+    let value_use =
+        q.r.kind == EdgeKind::Calls.as_str() || q.r.kind == EdgeKind::References.as_str();
+    if !value_use || state.imported.is_some() || state.typed_receiver.is_some() {
+        return;
+    }
+    let Some(extension) = ctx.reference_extension() else {
+        return;
+    };
+    // `ns.go` names a page global by its whole expression.
+    let name = if q.tail.is_empty() {
+        q.first
+    } else {
+        q.expression
+    };
+    candidates.extend(extension.candidates(ctx.path, q.owner, q.r, name));
 }
 
 /// Whether `n` can be the target of a `calls`/`handles` reference; a function passed as a value

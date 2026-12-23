@@ -59,11 +59,15 @@ fn collect_cycle_components_filtered(
          LEFT JOIN files dst_f ON dst_f.path = dst_p.path
          WHERE e.kind IN {kinds_sql}
            AND src_n.is_test = 0 AND dst_n.is_test = 0
+           AND NOT (e.kind = 'imports' AND (src_n.kind IN ('function', 'method') OR NOT EXISTS (\
+             SELECT 1 FROM edge_occurrences o JOIN coverage_evidence c ON c.evidence_id = o.confidence_id \
+             WHERE o.src_hash = e.src_hash AND o.dst_hash = e.dst_hash AND o.kind = e.kind AND c.evidence <> '{type_only}')))
            AND src_n.generated = 0 AND dst_n.generated = 0
            AND COALESCE(src_f.is_test, 0) = 0 AND COALESCE(dst_f.is_test, 0) = 0
            AND COALESCE(src_f.file_role, '') <> '{archive}' AND COALESCE(dst_f.file_role, '') <> '{archive}'
          LIMIT 500001",
-        archive = acdd_core::contracts::facts::FileRole::Archive
+        archive = acdd_core::contracts::facts::FileRole::Archive,
+        type_only = acdd_core::contracts::facts::EdgeConfidence::Inferred
     );
     let mut statement = conn.prepare(&sql)?;
     let edges = statement.query_map([], |r| {

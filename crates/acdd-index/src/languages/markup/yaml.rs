@@ -52,6 +52,17 @@ impl LanguageProfile for Yaml {
     fn symbol_kind(&self, kind: &str) -> Option<&'static str> {
         matches!(kind, "block_mapping_pair" | "flow_pair").then_some("variable")
     }
+    /// `$defs` entries and `components.<section>.<name>` are referenceable declarations.
+    fn symbol_with_source(&self, node: Syntax<'_>, source: &str) -> Option<&'static str> {
+        let kind = self.symbol_kind(node.kind())?;
+        let mut outer = std::iter::successors(node.parent(), |parent| parent.parent())
+            .filter(|parent| self.symbol_kind(parent.kind()).is_some())
+            .filter_map(|parent| self.symbol_name(parent, source));
+        let (parent, grandparent) = (outer.next(), outer.next());
+        let declared =
+            matches!(parent, Some("$defs" | "definitions")) || grandparent == Some("components");
+        Some(if declared { "field" } else { kind })
+    }
     fn symbol_name<'a>(&self, node: Syntax<'_>, source: &'a str) -> Option<&'a str> {
         node.child_by_field_name("key").map(|key| text(key, source))
     }
@@ -72,6 +83,7 @@ impl LanguageProfile for Yaml {
                     "block_mapping",
                     "flow_node",
                 ],
+                references: &["block_mapping_pair", "flow_pair"],
                 comments: &["comment"],
                 search_literal_kinds: &["string_scalar"],
                 string_literals: Some(&STRING_LITERALS),
@@ -85,5 +97,22 @@ impl LanguageProfile for Yaml {
     }
     fn bindings(&self, _node: Syntax<'_>, _source: &str) -> ScopeBindings {
         ScopeBindings::default()
+    }
+    #[cfg(feature = "lang-json")]
+    fn extract_calls(
+        &self,
+        ctx: &crate::languages::types::SyntaxContext<'_, '_>,
+        facts: &mut crate::models::Facts,
+    ) {
+        let field = |name| {
+            let node = ctx.node.child_by_field_name(name)?;
+            Some(text(node, ctx.source).trim().trim_matches(['"', '\'']))
+        };
+        if field("key") != Some("$ref") {
+            return;
+        }
+        if let Some(pointer) = field("value").and_then(|value| value.strip_prefix("#/")) {
+            ctx.static_reference(facts, &super::json::pointer_member_path(pointer));
+        }
     }
 }

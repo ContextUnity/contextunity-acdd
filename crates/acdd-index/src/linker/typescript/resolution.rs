@@ -196,6 +196,9 @@ pub(in crate::linker) fn lexical_this_member<'a>(
     if member_name.is_empty() || member_name.contains('.') {
         return false;
     }
+    if object_literal_this_member(input, path, reference, member_name, graph) {
+        return true;
+    }
     let Some(owner) = input
         .interner
         .lookup_node(input.by_id, reference.source.as_str())
@@ -369,4 +372,86 @@ fn resolve_lexical_this_class<'a>(
                 .detail_entry(crate::models::details::NodeDetailKey::PROTOTYPE_CONSTRUCTOR)
                 == true);
     (candidate.path == *path && candidate.name == receiver_type && valid_kind).then_some(candidate)
+}
+
+/// Whether a write recorded on `scope` can replace `object.member`; a computed key can be any.
+#[cfg(any(feature = "lang-typescript", feature = "lang-html"))]
+pub(in crate::linker) fn member_rewritten(scope: &Node, object: &str, member: &str) -> bool {
+    scope.rebinding_names().any(|name| {
+        name.split_once('.')
+            .is_some_and(|(head, key)| head == object && (key == member || key == "[]"))
+    })
+}
+
+/// `this.<name>` in a named object literal's member, or in an arrow nested in one, binds what
+/// `<object>.<name>` binds; spread, duplicate and rewritten members stay unresolved.
+#[cfg(feature = "lang-typescript")]
+fn object_literal_this_member(
+    input: &ResolutionInput<'_>,
+    path: &str,
+    reference: &Reference,
+    member_name: &str,
+    graph: &mut CompactGraph,
+) -> bool {
+    let parent_of = |node: &Node| {
+        let (parent, _) = node.qualname.rsplit_once('.')?;
+        let nodes = input.by_qual.get(parent).into_iter().flatten().copied();
+        let mut nodes = nodes.filter(|node| node.path == *path);
+        nodes.next().filter(|_| nodes.next().is_none())
+    };
+    let Some(mut owner) = input
+        .interner
+        .lookup_node(input.by_id, reference.source.as_str())
+    else {
+        return false;
+    };
+    // Arrows inherit `this`; a nested `function` rebinds it.
+    let object = loop {
+        let Some(parent) = parent_of(owner) else {
+            return false;
+        };
+        let arrow = owner
+            .detail_entry(crate::models::details::NodeDetailKey::SIGNATURE)
+            .as_str()
+            .is_some_and(|signature| signature.ends_with("=>"));
+        if arrow {
+            owner = parent;
+        } else if parent.kind == crate::models::tags::NodeKind::Object {
+            break parent;
+        } else {
+            return false;
+        }
+    };
+    // The literal as declared; later writes count only when they can replace this member.
+    let declared = crate::semantic::types::primitives::SourcePosition {
+        line: object.end_line,
+        column: usize::MAX,
+    };
+    let Some(target) = parent_of(object)
+        .filter(|scope| !member_rewritten(scope, &object.name, member_name))
+        .and_then(|scope| input.value_flow.lookup(scope, &object.name, declared, None))
+    else {
+        return false;
+    };
+    let Member::Local(member) =
+        input
+            .semantic_context
+            .lookup_member_mode(target, member_name, owner, false)
+    else {
+        return false;
+    };
+    graph.reference_edge(
+        path,
+        reference,
+        member.id.clone(),
+        crate::models::tags::EdgeKind::parse(&reference.kind),
+        crate::models::tags::EdgeConfidence::Exact,
+    );
+    graph.reference_coverage(
+        path,
+        reference,
+        "resolved",
+        format!("object literal member {}", member.qualname).into(),
+    );
+    true
 }

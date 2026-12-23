@@ -358,3 +358,6 @@ fn python_import_roots_and_external_reexport_matrix() {
         "{cycle:?}"
     );
 }
+
+#[path = "lexical_and_web_links.rs"]
+mod lexical_and_web_links;

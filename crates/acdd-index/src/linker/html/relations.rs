@@ -156,6 +156,8 @@ pub(in crate::linker) fn emit_request_routes(
             line: node.line,
             column: node.column(),
         };
+        // A URL interpolated at render time names no static route.
+        let interpolated = url.contains("{{") || url.contains("{%");
         match status {
             "remote" => graph.push_coverage_reason(
                 path,
@@ -174,6 +176,17 @@ pub(in crate::linker) fn emit_request_routes(
             ),
             "local_unverified" => {
                 let matched = match_request_route(routes, method, url);
+                if interpolated && matches!(matched, Ok(None)) {
+                    graph.push_coverage_reason(
+                        path,
+                        at,
+                        node.name.clone(),
+                        "unresolved",
+                        UnresolvedReason::DynamicCallee,
+                        url,
+                    );
+                    continue;
+                }
                 crate::linker::facts::semantic::emit_route_match(
                     graph,
                     crate::linker::facts::semantic::RouteSite {
@@ -193,7 +206,11 @@ pub(in crate::linker) fn emit_request_routes(
                 at,
                 node.name.clone(),
                 "unresolved",
-                UnresolvedReason::AnalysisGap,
+                if interpolated {
+                    UnresolvedReason::DynamicCallee
+                } else {
+                    UnresolvedReason::AnalysisGap
+                },
                 url,
             ),
         }
