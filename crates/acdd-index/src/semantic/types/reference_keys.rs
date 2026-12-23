@@ -20,76 +20,81 @@ fn visit_static_string_key<'a>(value: &'a StaticString, visit: &mut impl FnMut(&
     }
 }
 
+fn type_keys<'a>(ty: &'a TypeExpr, visit: &mut impl FnMut(&'a str), depth: usize) {
+    if depth >= 8 {
+        return;
+    }
+    match ty {
+        TypeExpr::Named { name } => visit(name),
+        TypeExpr::Applied { base, args } => {
+            if !matches!(base.as_str(), "&" | "&mut") {
+                visit(base);
+            }
+            for argument in args.iter().take(16) {
+                type_keys(argument, visit, depth + 1);
+            }
+        }
+        TypeExpr::Range { item } | TypeExpr::Array { item } => type_keys(item, visit, depth + 1),
+        TypeExpr::CallArguments { args } => {
+            for argument in args.iter().take(16) {
+                type_keys(argument, visit, depth + 1);
+            }
+        }
+        TypeExpr::Unknown | TypeExpr::Path { .. } => {}
+    }
+}
+fn value_keys<'a>(value: &'a ValueExpr, visit: &mut impl FnMut(&'a str), depth: usize) {
+    if depth >= 8 {
+        return;
+    }
+    match value {
+        ValueExpr::Annotated { type_expr } => type_keys(type_expr, visit, 0),
+        ValueExpr::Construct { callee } => {
+            if python_literal_type(callee).is_none() {
+                visit(callee);
+            }
+        }
+        ValueExpr::Call { callee, site } => {
+            visit(callee);
+            if let Some(receiver) = site.as_ref().and_then(|site| site.receiver.as_deref()) {
+                value_keys(receiver, visit, depth + 1);
+            }
+        }
+        ValueExpr::Await { value } => value_keys(value, visit, depth + 1),
+        ValueExpr::LoopElement { iterable, .. } => visit(iterable),
+        ValueExpr::Scoped { value, .. } => value_keys(value, visit, depth + 1),
+        ValueExpr::BranchJoin { alternatives } => {
+            for alternative in alternatives {
+                value_keys(alternative, visit, depth + 1);
+            }
+        }
+        ValueExpr::Alias { name } => visit(name),
+        ValueExpr::Field { receiver, member } => {
+            visit(receiver);
+            visit(member);
+        }
+        ValueExpr::Project { value, member } | ValueExpr::RustField { value, member } => {
+            value_keys(value, visit, depth + 1);
+            visit(member);
+        }
+        ValueExpr::RustProject { value, .. } => value_keys(value, visit, depth + 1),
+        ValueExpr::CallbackParam { callee, .. } => {
+            value_keys(callee, visit, depth + 1);
+        }
+        ValueExpr::Object { .. } | ValueExpr::RustClosure | ValueExpr::Unknown => {}
+    }
+}
+
+impl ValueExpr {
+    /// Visits the names this value refers to.
+    pub(crate) fn reference_keys<'a>(&'a self, mut visit: impl FnMut(&'a str)) {
+        value_keys(self, &mut visit, 0);
+    }
+}
+
 impl ValueFlowFacts {
     /// Performs reference keys.
     pub fn reference_keys<'a>(&'a self, mut visit: impl FnMut(&'a str)) {
-        fn type_keys<'a>(ty: &'a TypeExpr, visit: &mut impl FnMut(&'a str), depth: usize) {
-            if depth >= 8 {
-                return;
-            }
-            match ty {
-                TypeExpr::Named { name } => visit(name),
-                TypeExpr::Applied { base, args } => {
-                    if !matches!(base.as_str(), "&" | "&mut") {
-                        visit(base);
-                    }
-                    for argument in args.iter().take(16) {
-                        type_keys(argument, visit, depth + 1);
-                    }
-                }
-                TypeExpr::Range { item } | TypeExpr::Array { item } => {
-                    type_keys(item, visit, depth + 1)
-                }
-                TypeExpr::CallArguments { args } => {
-                    for argument in args.iter().take(16) {
-                        type_keys(argument, visit, depth + 1);
-                    }
-                }
-                TypeExpr::Unknown | TypeExpr::Path { .. } => {}
-            }
-        }
-        fn value_keys<'a>(value: &'a ValueExpr, visit: &mut impl FnMut(&'a str), depth: usize) {
-            if depth >= 8 {
-                return;
-            }
-            match value {
-                ValueExpr::Annotated { type_expr } => type_keys(type_expr, visit, 0),
-                ValueExpr::Construct { callee } => {
-                    if python_literal_type(callee).is_none() {
-                        visit(callee);
-                    }
-                }
-                ValueExpr::Call { callee, site } => {
-                    visit(callee);
-                    if let Some(receiver) = site.as_ref().and_then(|site| site.receiver.as_deref())
-                    {
-                        value_keys(receiver, visit, depth + 1);
-                    }
-                }
-                ValueExpr::Await { value } => value_keys(value, visit, depth + 1),
-                ValueExpr::LoopElement { iterable, .. } => visit(iterable),
-                ValueExpr::Scoped { value, .. } => value_keys(value, visit, depth + 1),
-                ValueExpr::BranchJoin { alternatives } => {
-                    for alternative in alternatives {
-                        value_keys(alternative, visit, depth + 1);
-                    }
-                }
-                ValueExpr::Alias { name } => visit(name),
-                ValueExpr::Field { receiver, member } => {
-                    visit(receiver);
-                    visit(member);
-                }
-                ValueExpr::Project { value, member } | ValueExpr::RustField { value, member } => {
-                    value_keys(value, visit, depth + 1);
-                    visit(member);
-                }
-                ValueExpr::RustProject { value, .. } => value_keys(value, visit, depth + 1),
-                ValueExpr::CallbackParam { callee, .. } => {
-                    value_keys(callee, visit, depth + 1);
-                }
-                ValueExpr::Object { .. } | ValueExpr::RustClosure | ValueExpr::Unknown => {}
-            }
-        }
         for ty in self
             .return_type
             .iter()

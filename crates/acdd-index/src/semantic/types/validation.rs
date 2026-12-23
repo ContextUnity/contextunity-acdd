@@ -63,13 +63,13 @@ impl ValueExpr {
 }
 
 /// Strict typed-reference ingress, shared with canonical full facts.
-pub(crate) fn deserialize_typed_call<'de, D: serde::Deserializer<'de>>(
+pub(crate) fn deserialize_typed_receiver<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<ValueExpr, D::Error> {
     let value = ValueExpr::deserialize(deserializer)?;
-    if !matches!(value, ValueExpr::Call { .. }) || !value.valid_call_sites(0) {
+    if !value.valid_call_sites(0) {
         return Err(serde::de::Error::custom(
-            "typed call hint requires bounded call",
+            "typed receiver hint requires bounded call sites",
         ));
     }
     Ok(value)

@@ -3,7 +3,7 @@ use crate::models::facts::{Facts, PublicNodesView};
 use crate::models::types::{Node, ReceiverHint, Reference};
 use crate::semantic::types::{
     framework_facts::NamedBindingRole,
-    model::{ValueExpr, ValueFlowFacts},
+    model::ValueFlowFacts,
     primitives::{SourcePosition, StaticString},
 };
 use rayon::prelude::*;
@@ -243,17 +243,7 @@ fn push_reference_key_tokens<'a>(keys: &mut Vec<&'a str>, expression: &'a str) {
 fn push_receiver_hint_keys<'a>(keys: &mut Vec<&'a str>, hint: &'a ReceiverHint) {
     match hint {
         ReceiverHint::TypedCallResult { value, .. } => {
-            let call_chain = std::iter::successors(Some(value), |current| match current {
-                ValueExpr::Call { site, .. } => {
-                    site.as_ref().and_then(|site| site.receiver.as_deref())
-                }
-                _ => None,
-            });
-            for current in call_chain.take(9) {
-                if let ValueExpr::Call { callee, .. } = current {
-                    push_reference_key_tokens(keys, callee);
-                }
-            }
+            value.reference_keys(|name| push_reference_key_tokens(keys, name));
         }
         ReceiverHint::CallResult { callee, .. }
         | ReceiverHint::ConstructorResult { callee, .. } => {

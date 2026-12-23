@@ -629,6 +629,7 @@ impl<'a> Context<'a> {
             member_states: HashMap::new(),
             import_states,
             shadowed_root_bindings: HashSet::new(),
+            symbol_memo: None,
         };
         context.build_rule_caches_for_paths(all);
         let pending_cross_module = context.populate_file_imports(all);

@@ -176,15 +176,19 @@ fn call_result_hint(node: Syntax<'_>, source: &str) -> Option<(ReceiverHint, boo
                 | crate::semantic::types::model::ValueExpr::RustProject { .. }
         );
     if non_opaque {
-        if let Ok(serialized) = serde_json::to_string(&value) {
-            return Some((
-                ReceiverHint::CallResult {
-                    callee: format!("value:{serialized}"),
-                    member: text(member, source).to_owned(),
-                },
-                clear_dynamic,
-            ));
-        }
+        // Persisted hints are bounded on decode; an over-bound receiver stays untyped.
+        let value = if value.within_nesting_bound(0) && value.valid_call_sites(0) {
+            value
+        } else {
+            crate::semantic::types::model::ValueExpr::Unknown
+        };
+        return Some((
+            ReceiverHint::TypedCallResult {
+                value,
+                member: text(member, source).to_owned(),
+            },
+            clear_dynamic,
+        ));
     }
     if receiver.kind() != "call_expression" {
         return None;

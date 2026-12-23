@@ -271,14 +271,15 @@ fn atomic_build(
         let components_ms = preparing_components.elapsed().as_secs_f64() * 1000.;
 
         let linking = Instant::now();
-        let graph = linker::link_compact_catalog_with_registry(
+        let graph = linker::link_compact_catalog_within_budget(
             &streamed.catalog,
             Some(root),
             &dependencies,
+            memory_budget,
         );
         let link_ms = linking.elapsed().as_secs_f64() * 1000.;
         // Linker worker caches have been dropped; reclaim glibc arenas before SQLite persistence.
-        acdd_core::platform::sys::trim_allocator();
+        acdd_core::platform::sys::trim_allocator_over_budget(memory_budget);
 
         let facts = streamed.catalog.into_files();
         let staged_disk_bytes = fs::metadata(&payload_spool_path)?.len();

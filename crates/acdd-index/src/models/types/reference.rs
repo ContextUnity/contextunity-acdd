@@ -43,10 +43,12 @@ pub enum ReceiverHint {
         /// Accessed member name.
         member: String,
     },
-    /// Member access on a bounded, canonical typed call result.
+    /// Member access on a bounded, canonical typed receiver expression.
     TypedCallResult {
-        /// Canonical call expression and its original source evidence.
-        #[serde(deserialize_with = "crate::semantic::types::validation::deserialize_typed_call")]
+        /// Canonical receiver expression and its original source evidence.
+        #[serde(
+            deserialize_with = "crate::semantic::types::validation::deserialize_typed_receiver"
+        )]
         value: crate::semantic::types::model::ValueExpr,
         /// Accessed member.
         member: String,

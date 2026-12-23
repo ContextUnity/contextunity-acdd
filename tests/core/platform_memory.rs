@@ -1,7 +1,7 @@
 //! Linux cgroup-aware available-memory resolution over injected `/proc` membership and cgroup trees.
 
 use acdd_core::fs::temp::ScopedTempDir;
-use acdd_core::platform::sys::available_memory_from_sources_probe;
+use acdd_core::platform::sys::{available_memory_from_sources_probe, exceeds_memory_budget};
 use std::{fs, path::PathBuf};
 
 struct CgroupFixture(ScopedTempDir);
@@ -161,4 +161,13 @@ fn cgroup_available_memory() {
             case.case_id,
         );
     }
+}
+
+#[test]
+fn memory_budget_gate_follows_the_resident_set() {
+    assert!(exceeds_memory_budget(0), "no budget is always exceeded");
+    assert!(
+        !exceeds_memory_budget(u64::MAX),
+        "an unbounded budget holds"
+    );
 }

@@ -8,9 +8,104 @@ use super::context::{
 };
 use super::shadowing::scope_nodes_shadow_value;
 use crate::languages::profile::ProfileLinker;
+use hashbrown::HashMap;
+use std::sync::RwLock;
+
+/// Owner identity (the address of its borrow), position and role of one resolution.
+type MemoSite = (usize, SourcePosition, SymbolRole);
+
+const MEMO_SHARDS: usize = 32;
+
+type MemoShard = RwLock<HashMap<MemoSite, HashMap<Box<str>, Unborrowed>>>;
+
+/// A resolution that borrows nothing from the graph. Only these are memoized: storing
+/// `Symbol<'a>` behind a lock would make `Context<'a>` invariant in `'a`.
+#[derive(Clone)]
+enum Unborrowed {
+    External { module: String, import_line: usize },
+    Ambiguous,
+    Unknown,
+}
+
+impl Unborrowed {
+    fn of(symbol: &Symbol<'_>) -> Option<Self> {
+        match symbol {
+            Symbol::Type(TypeTarget::External {
+                module,
+                import_line,
+            }) => Some(Self::External {
+                module: module.clone(),
+                import_line: *import_line,
+            }),
+            Symbol::Ambiguous => Some(Self::Ambiguous),
+            Symbol::Unknown => Some(Self::Unknown),
+            Symbol::Type(_) | Symbol::Callable(_) => None,
+        }
+    }
+
+    fn symbol<'a>(self) -> Symbol<'a> {
+        match self {
+            Self::External {
+                module,
+                import_line,
+            } => Symbol::Type(TypeTarget::External {
+                module,
+                import_line,
+            }),
+            Self::Ambiguous => Symbol::Ambiguous,
+            Self::Unknown => Symbol::Unknown,
+        }
+    }
+}
+
+/// Resolutions of a finalized context, sharded by name site so parallel linking rarely contends.
+#[derive(Default)]
+pub(super) struct SymbolMemo {
+    shards: [MemoShard; MEMO_SHARDS],
+}
 
 impl<'a> Context<'a> {
+    /// Memoizes `resolve_symbol` from here on; call only once no further state is attached.
+    pub(in crate::linker) fn with_symbol_memo(mut self) -> Self {
+        self.symbol_memo = Some(SymbolMemo::default());
+        self
+    }
+
     pub(super) fn resolve_symbol(
+        &self,
+        owner: &'a Node,
+        name: &str,
+        at: SourcePosition,
+        role: SymbolRole,
+    ) -> Symbol<'a> {
+        let Some(memo) = &self.symbol_memo else {
+            return self.resolve_symbol_uncached(owner, name, at, role);
+        };
+        let site = (std::ptr::from_ref(owner) as usize, at, role);
+        let shard = &memo.shards[at.line.wrapping_add(at.column) % MEMO_SHARDS];
+        let cached = shard
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&site)
+            .and_then(|names| names.get(name))
+            .cloned();
+        if let Some(cached) = cached {
+            return cached.symbol();
+        }
+        // Resolution recurses into this memo, so no shard lock is held while computing.
+        let symbol = self.resolve_symbol_uncached(owner, name, at, role);
+        if let Some(cacheable) = Unborrowed::of(&symbol) {
+            shard
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .entry(site)
+                .or_default()
+                .insert(name.into(), cacheable);
+        }
+        symbol
+    }
+
+    fn resolve_symbol_uncached(
         &self,
         owner: &'a Node,
         name: &str,

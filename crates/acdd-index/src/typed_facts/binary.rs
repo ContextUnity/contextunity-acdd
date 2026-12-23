@@ -593,8 +593,7 @@ tagged_state_codec!(SemanticState, buf, bytes, cursor {
 
 fn validate_receiver_hint(hint: ReceiverHint) -> Option<ReceiverHint> {
     if let ReceiverHint::TypedCallResult { value, member } = &hint {
-        if !matches!(value, crate::semantic::types::model::ValueExpr::Call { .. })
-            || !value.valid_call_sites(0)
+        if !value.valid_call_sites(0)
             || member.is_empty()
             || member.len() > 4096
             || member.chars().any(char::is_control)

@@ -194,6 +194,34 @@ pub fn memory_budget_bytes() -> u64 {
     memory_budget_from_available(available_memory_bytes())
 }
 
+/// Whether the resident set has outgrown `budget_bytes`, so that compressing transient data and
+/// trimming the allocator are worth their cost. An unreadable resident set counts as over budget.
+pub fn exceeds_memory_budget(budget_bytes: u64) -> bool {
+    #[cfg(target_os = "linux")]
+    let resident = fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|status| {
+            let line = status
+                .lines()
+                .find_map(|line| line.strip_prefix("VmRSS:"))?;
+            line.split_whitespace()
+                .next()?
+                .parse::<u64>()
+                .ok()?
+                .checked_mul(1024)
+        });
+    #[cfg(not(target_os = "linux"))]
+    let resident: Option<u64> = None;
+    resident.is_none_or(|resident| resident > budget_bytes)
+}
+
+/// Calls [`trim_allocator`] only when [`exceeds_memory_budget`] holds.
+pub fn trim_allocator_over_budget(budget_bytes: u64) {
+    if exceeds_memory_budget(budget_bytes) {
+        trim_allocator();
+    }
+}
+
 /// Attempts to return freed heap pages to the OS allocator on Linux/glibc.
 #[inline]
 pub fn trim_allocator() {

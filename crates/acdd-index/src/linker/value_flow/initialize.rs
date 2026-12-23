@@ -84,7 +84,7 @@ impl<'a> ValueFlowIndex<'a> {
         nodes: Vec<&'a Node>,
         interner: &LinkerInterner<'a>,
         by_id: &HashMap<SymbolId, &'a Node>,
-        resolver: &(impl SemanticResolver<'a> + Sync),
+        resolver: &impl SemanticResolver<'a>,
     ) -> Self {
         let limits = SemanticLimits::default();
         Self::build_initialized(

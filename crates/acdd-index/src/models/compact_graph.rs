@@ -4,6 +4,7 @@ use super::types::{
 };
 use crate::semantic::types::primitives::SourcePosition;
 use acdd_core::contracts::facts::UnresolvedReason;
+use rayon::prelude::*;
 use serde::{Serialize, Serializer};
 use std::borrow::Cow;
 use std::cmp::Ordering;
@@ -338,8 +339,8 @@ pub(crate) fn compare_coverage(a: &CompactCoverage, b: &CompactCoverage) -> std:
 impl CompactGraph {
     /// Orders edges and coverage rows canonically.
     pub fn sort(&mut self) {
-        self.edges.sort_by(compare_edges);
-        self.coverage.sort_by(compare_coverage);
+        self.edges.par_sort_by(compare_edges);
+        self.coverage.par_sort_by(compare_coverage);
     }
 
     pub fn intern_arc(pool: &mut hashbrown::HashSet<Arc<str>>, value: Arc<str>) -> Arc<str> {
@@ -377,6 +378,12 @@ impl CompactGraph {
             confidence,
         });
         Ok(())
+    }
+
+    /// Moves the rows of `other` in without re-interning their shared strings.
+    pub fn append(&mut self, mut other: CompactGraph) {
+        self.edges.append(&mut other.edges);
+        self.coverage.append(&mut other.coverage);
     }
 
     pub fn merge(&mut self, other: CompactGraph) {

@@ -84,7 +84,9 @@ pub fn profiles() -> impl Iterator<Item = &'static dyn LanguageProfile> + Clone 
 
 /// Looks up a compiled language profile by identifier.
 pub fn by_id(id: &str) -> Option<&'static dyn LanguageProfile> {
-    profiles().find(|p| p.id() == id)
+    static BY_ID: std::sync::LazyLock<hashbrown::HashMap<&str, &'static dyn LanguageProfile>> =
+        std::sync::LazyLock::new(|| profiles().map(|profile| (profile.id(), profile)).collect());
+    BY_ID.get(id).copied()
 }
 
 /// Looks up a required language profile or returns an actionable feature diagnostic.
