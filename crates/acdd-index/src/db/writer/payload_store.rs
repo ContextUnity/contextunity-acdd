@@ -323,7 +323,7 @@ mod tests {
     use crate::{
         db::writer::{self, BuildInputs, StagedFilePayload},
         models::{compact_graph::CompactGraph, FileEntry},
-        typed_facts::{encode_facts, TypedFacts},
+        typed_facts::{encode_facts, SymbolCatalog, TypedFacts},
     };
     use acdd_core::config::Adapter;
     use rusqlite::Connection;
@@ -362,8 +362,10 @@ mod tests {
                 root,
                 adapter: &Adapter::default(),
                 entries: std::slice::from_ref(&entry),
-                facts: BTreeMap::from([(entry.path.clone(), TypedFacts::default())]),
-                graph: &CompactGraph::default(),
+                catalog: SymbolCatalog {
+                    files: BTreeMap::from([(entry.path.clone(), TypedFacts::default())]),
+                    occurrences: BTreeMap::new(),
+                },
                 build_inputs: BuildInputs {
                     manifest_digest: "test",
                     memory_budget: 8 * 1024 * 1024,
@@ -372,6 +374,7 @@ mod tests {
                 staged_payloads: &mut staged_payloads,
                 payload_spool_path: Some(&spool_file),
             },
+            |_| CompactGraph::default(),
         )
         .unwrap_err();
         assert!(

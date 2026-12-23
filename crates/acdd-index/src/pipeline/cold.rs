@@ -270,28 +270,15 @@ fn atomic_build(
         }
         let components_ms = preparing_components.elapsed().as_secs_f64() * 1000.;
 
-        let linking = Instant::now();
-        let graph = linker::link_compact_catalog_within_budget(
-            &streamed.catalog,
-            Some(root),
-            &dependencies,
-            memory_budget,
-        );
-        let link_ms = linking.elapsed().as_secs_f64() * 1000.;
-        // Linker worker caches have been dropped; reclaim glibc arenas before SQLite persistence.
-        acdd_core::platform::sys::trim_allocator_over_budget(memory_budget);
-
-        let facts = streamed.catalog.into_files();
         let staged_disk_bytes = fs::metadata(&payload_spool_path)?.len();
-
+        let mut link_ms = 0.0;
         let mut report = pipeline_facade::populate_owned_session(
             &mut streamed.session,
             db_writer::PopulateOwnedParams {
                 root,
                 adapter,
                 entries: &streamed.entries,
-                facts,
-                graph: &graph,
+                catalog: streamed.catalog,
                 build_inputs: db_writer::BuildInputs {
                     manifest_digest: dependencies.digest(),
                     memory_budget,
@@ -299,6 +286,19 @@ fn atomic_build(
                 },
                 staged_payloads: &mut streamed.staged_payloads,
                 payload_spool_path: Some(&payload_spool_path),
+            },
+            |catalog| {
+                let linking = Instant::now();
+                let graph = linker::link_compact_catalog_within_budget(
+                    catalog,
+                    Some(root),
+                    &dependencies,
+                    memory_budget,
+                );
+                link_ms = linking.elapsed().as_secs_f64() * 1000.;
+                // Linker worker caches have been dropped; reclaim glibc arenas for persistence.
+                acdd_core::platform::sys::trim_allocator_over_budget(memory_budget);
+                graph
             },
         )?;
         report["link_ms"] = json!(link_ms);

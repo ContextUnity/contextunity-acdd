@@ -234,3 +234,83 @@ fn cross_module_macro_projection_keeps_delta_builds_identical_to_cold_builds() {
         assert_eq!(widget_projected, projected, "{step}");
     }
 }
+
+#[test]
+fn overlapped_cold_persistence_publishes_nothing_when_either_side_fails() {
+    use acdd_core::config::Adapter;
+    use acdd_index::{
+        db::writer::{populate_owned, BuildInputs, PopulateOwnedParams},
+        models::{compact_graph::CompactGraph, FileEntry},
+        typed_facts::{SymbolCatalog, TypedFacts},
+    };
+    use std::collections::BTreeMap;
+
+    let entry = FileEntry {
+        path: "src/unit.rs".to_owned(),
+        digest: "00".repeat(32),
+        bytes: 10,
+        mtime_ns: 1,
+        identity: [0, 0, 0],
+        language: "rust".to_owned(),
+        is_doc: false,
+        role: Default::default(),
+    };
+    // (case, entries, catalogued facts, link panics, expected error)
+    for (case, entries, catalogued, link_panics, expected) in [
+        ("empty workspace", 0, false, false, None),
+        ("linked file", 1, true, false, None),
+        ("link fails", 1, true, true, Some("linker thread panicked")),
+        ("pre-link persist fails", 1, false, false, Some("missing")),
+    ] {
+        let entries = &std::slice::from_ref(&entry)[..entries];
+        let files = entries
+            .iter()
+            .filter(|_| catalogued)
+            .map(|entry| (entry.path.clone(), TypedFacts::default()))
+            .collect();
+        let mut conn = Connection::open_in_memory().unwrap();
+        let result = populate_owned(
+            &mut conn,
+            PopulateOwnedParams {
+                root: std::path::Path::new("/__acdd_overlap__"),
+                adapter: &Adapter::default(),
+                entries,
+                catalog: SymbolCatalog {
+                    files,
+                    occurrences: BTreeMap::new(),
+                },
+                build_inputs: BuildInputs {
+                    manifest_digest: "test",
+                    memory_budget: 64 * 1024 * 1024,
+                    schema_ready: false,
+                },
+                staged_payloads: &mut BTreeMap::new(),
+                payload_spool_path: None,
+            },
+            |_| {
+                assert!(!link_panics, "injected link failure");
+                CompactGraph::default()
+            },
+        );
+        match expected {
+            Some(expected) => {
+                let error = format!("{:#}", result.unwrap_err());
+                assert!(error.contains(expected), "{case}: {error}");
+            }
+            None => assert_eq!(result.unwrap()["files"], entries.len(), "{case}"),
+        }
+        let rows: (i64, i64) = conn
+            .query_row(
+                "SELECT (SELECT count(*) FROM files), (SELECT count(*) FROM metadata)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            rows.0 > 0,
+            expected.is_none() && !entries.is_empty(),
+            "{case}"
+        );
+        assert_eq!(rows.1 > 0, expected.is_none(), "{case}");
+    }
+}
