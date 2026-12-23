@@ -14,7 +14,6 @@ fn cmp_coverage_prefix(
         .cmp(&right.0)
         .then_with(|| left.1.cmp(&right.1))
         .then_with(|| left.2.as_bytes().cmp(right.2.as_bytes()))
-        .then_with(|| left.2.as_bytes().cmp(right.2.as_bytes()))
         .then_with(|| left.3.as_bytes().cmp(right.3.as_bytes()))
         .then_with(|| left.4.as_bytes().cmp(right.4.as_bytes()))
 }

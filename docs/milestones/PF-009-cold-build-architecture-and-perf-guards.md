@@ -17,6 +17,8 @@ owners:
   - crates/acdd-index/src/linker/
   - crates/acdd-index/src/models/
   - crates/acdd-index/src/pipeline/
+  - crates/acdd-index/src/semantic/types/
+  - crates/acdd-index/src/typed_facts/
   - .acdd/lint/rules.yaml
   - tests/commitment_integrity/
   - tests/core/
@@ -259,13 +261,19 @@ scope:
   - crates/acdd-index/src/languages/mod.rs
   - crates/acdd-index/src/languages/programming/rust/mod.rs
   - crates/acdd-index/src/linker/mod.rs
+  - crates/acdd-index/src/linker/model/compact.rs
+  - crates/acdd-index/src/linker/resolution/mod.rs
   - crates/acdd-index/src/linker/rust/receiver_fallback.rs
   - crates/acdd-index/src/linker/rust/trait_object_calls.rs
+  - crates/acdd-index/src/linker/semantic_context/context.rs
   - crates/acdd-index/src/linker/semantic_context/symbol_resolution.rs
   - crates/acdd-index/src/linker/value_flow/call_result_hints.rs
+  - crates/acdd-index/src/linker/value_flow/initialize.rs
   - crates/acdd-index/src/models/
   - crates/acdd-index/src/pipeline/cold.rs
   - crates/acdd-index/src/pipeline/cold_extraction.rs
+  - crates/acdd-index/src/semantic/types/
+  - crates/acdd-index/src/typed_facts/
   - tests/linker/optimizations.rs
   - tests/core/platform_memory.rs
 invariants:
