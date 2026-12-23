@@ -2,6 +2,8 @@ use crate::db::writer::{
     pipeline_session::PipelineDbSession, populate_owned, prepare_pipeline_schema,
     PopulateOwnedParams,
 };
+use crate::models::compact_graph::CompactGraph;
+use crate::typed_facts::SymbolCatalog;
 use anyhow::Result;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
@@ -22,10 +24,11 @@ pub(crate) fn open_temporary_session(
     Ok(PipelineDbSession::from_connection(connection))
 }
 
-/// Populates owned tables on a `PipelineDbSession`.
+/// Links the catalog while populating owned tables on a `PipelineDbSession`.
 pub(crate) fn populate_owned_session(
     session: &mut PipelineDbSession,
     params: PopulateOwnedParams<'_>,
+    link: impl FnOnce(&SymbolCatalog) -> CompactGraph + Send,
 ) -> Result<Value> {
-    populate_owned(session.connection_mut(), params)
+    populate_owned(session.connection_mut(), params, link)
 }

@@ -109,8 +109,10 @@ impl VirtualWorkspace {
                 root,
                 adapter,
                 entries: &entries,
-                facts,
-                graph: &graph,
+                catalog: acdd_index::typed_facts::SymbolCatalog {
+                    files: facts,
+                    occurrences: BTreeMap::new(),
+                },
                 build_inputs: writer::BuildInputs {
                     manifest_digest: registry.digest(),
                     memory_budget: 64 * 1024 * 1024,
@@ -119,6 +121,7 @@ impl VirtualWorkspace {
                 staged_payloads: &mut BTreeMap::new(),
                 payload_spool_path: None,
             },
+            move |_| graph,
         )?;
         Ok(conn)
     }

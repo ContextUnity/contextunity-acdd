@@ -10,7 +10,13 @@ use anyhow::{Context, Result};
 use rayon::prelude::*;
 use rusqlite::Connection;
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, fs::File, path::Path, time::Instant};
+use std::{
+    borrow::Borrow,
+    collections::{BTreeMap, BTreeSet},
+    fs::File,
+    path::Path,
+    time::Instant,
+};
 
 mod batch;
 pub mod delta;
@@ -31,7 +37,10 @@ pub mod temp_table;
 
 use dictionary::PathDictionaryCache;
 use graph_persistence::CachedNodePath;
-use ingest::{persist_catalog_files, persist_files_with_ranks, LoadedCatalogFile};
+use ingest::{
+    persist_file_rows, persist_node_rows, FileRows, LoadedCatalogFile, NodeRowsParams,
+    PersistFilesParams,
+};
 
 pub(crate) mod payload_store;
 pub(crate) use node_domain::local_facts_leaf;
@@ -86,18 +95,6 @@ pub(crate) fn prepare_pipeline_schema(
 pub(crate) fn sqlite_cache_size_kib(memory_budget: u64) -> usize {
     let raw = memory_budget / 8 / 1024;
     raw.clamp(4_096, 262_144) as usize
-}
-
-/// Inputs and mutable staging state for [`populate_owned`].
-pub struct PopulateOwnedParams<'a> {
-    pub root: &'a Path,
-    pub adapter: &'a Adapter,
-    pub entries: &'a [FileEntry],
-    pub facts: BTreeMap<String, TypedFacts>,
-    pub graph: &'a CompactGraph,
-    pub build_inputs: BuildInputs<'a>,
-    pub staged_payloads: &'a mut BTreeMap<String, StagedFilePayload>,
-    pub payload_spool_path: Option<&'a Path>,
 }
 
 fn load_composed_sources(
@@ -244,29 +241,61 @@ fn reset_existing_tables(tx: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn prune_staged_facts(
-    facts: &mut BTreeMap<String, TypedFacts>,
-    staged_payloads: &BTreeMap<String, StagedFilePayload>,
-) {
+/// Releases staged payload data from `facts`; `composed` files are restored in full, so they keep it.
+fn prune_staged_facts(facts: &mut BTreeMap<String, TypedFacts>, composed: &BTreeSet<String>) {
     for (path, file_facts) in facts {
-        if staged_payloads
-            .get(path)
-            .is_some_and(|staged| staged.storage_rows.is_none())
-        {
-            continue;
+        if !composed.contains(path) {
+            prune_facts_for_stage(file_facts, true);
         }
-        prune_facts_for_stage(file_facts, true);
     }
 }
 
-/// Populates an index with staged payloads.
-pub fn populate_owned(conn: &mut Connection, params: PopulateOwnedParams<'_>) -> Result<Value> {
-    let PopulateOwnedParams {
+/// Inputs for [`populate_owned`]: the catalog the linker reads and persistence consumes, plus staging state.
+pub struct PopulateOwnedParams<'a> {
+    pub root: &'a Path,
+    pub adapter: &'a Adapter,
+    pub entries: &'a [FileEntry],
+    pub catalog: SymbolCatalog,
+    pub build_inputs: BuildInputs<'a>,
+    pub staged_payloads: &'a mut BTreeMap<String, StagedFilePayload>,
+    pub payload_spool_path: Option<&'a Path>,
+}
+
+/// Inputs of the graph-independent pass.
+struct PrelinkInputs<'a> {
+    root: &'a Path,
+    adapter: &'a Adapter,
+    entries: &'a [FileEntry],
+    build_inputs: BuildInputs<'a>,
+    staged_payloads: &'a mut BTreeMap<String, StagedFilePayload>,
+    payload_spool_path: Option<&'a Path>,
+}
+
+/// State of the graph-independent pass that the linked pass completes.
+struct Prelink {
+    path_cache: PathDictionaryCache,
+    files: FileRows,
+    /// `doc_sections` and `shared_owners` leaves of catalog-loaded files.
+    logical_commitments: BTreeMap<&'static str, BTreeMap<String, String>>,
+    /// Paths whose facts are restored from `local_facts`, so staging must not prune them.
+    composed: BTreeSet<String>,
+    streamed_payloads: bool,
+    bulk_paths_ms: f64,
+    persist_files_ms: f64,
+    doc_fts_insert_ms: f64,
+    restore_payload_ms: f64,
+}
+
+/// Writes metadata and every row that needs no linked graph, borrowing the catalog read-only.
+fn persist_prelink(
+    tx: &Connection,
+    params: PrelinkInputs<'_>,
+    facts: &BTreeMap<String, TypedFacts>,
+) -> Result<Prelink> {
+    let PrelinkInputs {
         root,
         adapter,
         entries,
-        mut facts,
-        graph,
         build_inputs,
         staged_payloads,
         payload_spool_path,
@@ -279,6 +308,324 @@ pub fn populate_owned(conn: &mut Connection, params: PopulateOwnedParams<'_>) ->
     } else {
         None
     };
+    let composed = staged_payloads
+        .iter()
+        .filter(|(_, staged)| staged.storage_rows.is_none())
+        .map(|(path, _)| path.clone())
+        .collect();
+    if !build_inputs.schema_ready {
+        reset_existing_tables(tx)?;
+    }
+    write_build_metadata(tx, root, adapter, entries, build_inputs)?;
+    let mut logical_commitments = BTreeMap::from([
+        ("doc_sections", BTreeMap::new()),
+        ("shared_owners", BTreeMap::new()),
+    ]);
+    let mut path_cache = PathDictionaryCache::new();
+    let all_paths = entries.iter().map(|e| e.path.as_str()).chain(
+        entries
+            .iter()
+            .filter_map(|entry| facts.get(&entry.path))
+            .flat_map(|file_facts| file_facts.nodes.iter().map(|node| node.path.as_str())),
+    );
+    let t_bulk = Instant::now();
+    path_cache.bulk_insert(tx, all_paths)?;
+    let bulk_paths_ms = t_bulk.elapsed().as_secs_f64() * 1000.;
+    let t_files = Instant::now();
+    let mut restore_payload_ms = 0.0;
+    let composed_sources = if streamed_payloads {
+        load_composed_sources(tx, facts)?
+    } else {
+        BTreeMap::new()
+    };
+    let mut loader =
+        |chunk_tx: &Connection, chunk: &[FileEntry], facts: &BTreeMap<String, TypedFacts>| {
+            let (loaded, elapsed_ms) = load_staged_catalog_chunk(
+                chunk_tx,
+                chunk,
+                facts,
+                staged_payloads,
+                payload_spool.as_ref(),
+                &composed_sources,
+                &mut logical_commitments,
+            )?;
+            restore_payload_ms += elapsed_ms;
+            Ok(loaded)
+        };
+    let mut files = persist_file_rows(
+        tx,
+        &mut path_cache,
+        PersistFilesParams {
+            entries,
+            facts,
+            loader: streamed_payloads.then_some(&mut loader),
+            dirty_fts: None,
+            inventory_ready: streamed_payloads && build_inputs.schema_ready,
+        },
+    )?;
+    let persist_files_ms = t_files.elapsed().as_secs_f64() * 1000. - files.timings.fts_insert_ms;
+    files.timings.optimize_node_search(tx)?;
+    let t_doc_fts = Instant::now();
+    if files.timings.docs_count > 0 {
+        tx.execute(
+            "INSERT INTO doc_search(rowid,section_title,content,invariants) SELECT rowid,section_title,content,invariants FROM doc_sections",
+            [],
+        )?;
+    }
+    Ok(Prelink {
+        path_cache,
+        files,
+        logical_commitments,
+        composed,
+        streamed_payloads,
+        bulk_paths_ms,
+        persist_files_ms,
+        doc_fts_insert_ms: t_doc_fts.elapsed().as_secs_f64() * 1000.,
+        restore_payload_ms,
+    })
+}
+
+fn write_build_metadata(
+    tx: &Connection,
+    root: &Path,
+    adapter: &Adapter,
+    entries: &[FileEntry],
+    build_inputs: BuildInputs<'_>,
+) -> Result<()> {
+    use commitments::MetadataKey;
+    for (k, v) in [
+        (
+            MetadataKey::SchemaVersion,
+            config::ENGINE_SCHEMA_VERSION.to_owned(),
+        ),
+        (
+            MetadataKey::IndexSemanticsVersion,
+            crate::models::INDEX_SEMANTICS_VERSION.to_owned(),
+        ),
+        (
+            MetadataKey::CompiledCapability,
+            commitments::compiled_capability(),
+        ),
+        (
+            MetadataKey::IndexerEngine,
+            "contextunity-acdd-rust".to_owned(),
+        ),
+        (
+            MetadataKey::WorkspaceRoot,
+            root.to_string_lossy().into_owned(),
+        ),
+        (
+            MetadataKey::Adapter,
+            config::policy(root, adapter).to_string(),
+        ),
+        (
+            MetadataKey::AdapterVersion,
+            adapter.adapter_version.clone().unwrap_or_default(),
+        ),
+        (MetadataKey::AdapterDigest, adapter.digest.clone()),
+        (
+            MetadataKey::ManifestDigest,
+            build_inputs.manifest_digest.to_owned(),
+        ),
+        (
+            MetadataKey::AdapterLinkedWorkspaces,
+            serde_json::to_string(&adapter.linked_workspaces)?,
+        ),
+        (
+            MetadataKey::InventorySnapshot,
+            serde_json::to_string(entries)?,
+        ),
+        (
+            MetadataKey::CorpusHash,
+            acdd_core::format::hash::sha256_serde_json_hex(entries)?,
+        ),
+    ] {
+        commitments::write_metadata(tx, k, &v)?;
+    }
+    Ok(())
+}
+
+/// Results of the graph-dependent pass, ready to commit and seal.
+struct LinkedRows {
+    logical_commitments: BTreeMap<&'static str, BTreeMap<String, String>>,
+    timings: ingest::FilePersistenceTimings,
+    projection_timings: seal::ProjectionTimings,
+    graph_timings: graph_persistence::GraphPersistenceTimings,
+    persist_files_ms: f64,
+    bulk_paths_ms: f64,
+    prepare_coverage_ms: f64,
+    prepare_graph_ms: f64,
+    persist_graph_ms: f64,
+    seal_projection_ms: f64,
+}
+
+/// Writes `nodes` and the graph tables once the linker has finished.
+fn persist_linked_rows(
+    tx: &Connection,
+    entries: &[FileEntry],
+    mut facts: BTreeMap<String, TypedFacts>,
+    graph: &CompactGraph,
+    prelink: Prelink,
+) -> Result<LinkedRows> {
+    let Prelink {
+        mut path_cache,
+        files,
+        mut logical_commitments,
+        composed,
+        streamed_payloads,
+        mut bulk_paths_ms,
+        mut persist_files_ms,
+        ..
+    } = prelink;
+    let FileRows {
+        mut timings,
+        first_node_id,
+        node_docs,
+    } = files;
+    let t_bulk = Instant::now();
+    path_cache.bulk_insert(
+        tx,
+        graph
+            .edges
+            .iter()
+            .map(|e| e.path.as_ref())
+            .chain(graph.coverage.iter().map(|c| c.path.as_ref())),
+    )?;
+    bulk_paths_ms += t_bulk.elapsed().as_secs_f64() * 1000.;
+    let t_nodes = Instant::now();
+    let graph_ranks = entrypoints::cold_ranks(graph, &facts);
+    if streamed_payloads {
+        prune_staged_facts(&mut facts, &composed);
+    }
+    persist_node_rows(
+        tx,
+        &mut path_cache,
+        NodeRowsParams {
+            entries,
+            facts: &facts,
+            node_docs,
+            graph_ranks: Some(&graph_ranks),
+            first_node_id,
+        },
+        &mut timings,
+    )?;
+    drop(graph_ranks);
+    persist_files_ms += t_nodes.elapsed().as_secs_f64() * 1000.;
+    logical_commitments.insert("nodes", std::mem::take(&mut timings.node_leaves));
+    if streamed_payloads {
+        for file_facts in facts.values_mut() {
+            prune_facts_for_stage(file_facts, false);
+        }
+    }
+    let ((coverage, prepare_coverage_ms), (prepared, prepare_graph_ms)) = rayon::join(
+        || {
+            let started = Instant::now();
+            let coverage = graph_persistence::PreparedCoverage::new(graph, &facts, Some(entries));
+            (coverage, started.elapsed().as_secs_f64() * 1000.)
+        },
+        || {
+            let started = Instant::now();
+            let prepared = graph_persistence::PreparedGraph::new(graph, &facts);
+            (prepared, started.elapsed().as_secs_f64() * 1000.)
+        },
+    );
+    let prepared = prepared?;
+    let mut projection_timings = seal::ProjectionTimings::default();
+    let (mut domains, graph_timings, persist_graph_ms, seal_projection_ms) =
+        std::thread::scope(|scope| -> Result<_> {
+            let projection = scope.spawn(|| {
+                let started = Instant::now();
+                let domains = seal::logical_domain_leaves(
+                    entries,
+                    &facts,
+                    graph,
+                    &coverage,
+                    &prepared,
+                    &mut projection_timings,
+                    !streamed_payloads,
+                );
+                (domains, started.elapsed().as_secs_f64() * 1000.)
+            });
+            let mut node_paths: hashbrown::HashMap<
+                std::borrow::Cow<'_, str>,
+                Option<CachedNodePath>,
+            > = hashbrown::HashMap::new();
+            let started = Instant::now();
+            let stored = graph_persistence::persist_graph_prepared(
+                tx,
+                &mut path_cache,
+                &mut node_paths,
+                graph_persistence::PersistGraphParams {
+                    graph,
+                    facts: &facts,
+                    dependency_owners: None,
+                    materialize_edges: true,
+                },
+                &coverage,
+                Some(&prepared),
+            );
+            drop(node_paths);
+            let persist_ms = started.elapsed().as_secs_f64() * 1000.;
+            let (domains, projection_ms) = projection
+                .join()
+                .map_err(|_| anyhow::anyhow!("graph commitment projection panicked"))?;
+            Ok((domains?, stored?, persist_ms, projection_ms))
+        })?;
+    drop(coverage);
+    drop(prepared);
+    if streamed_payloads {
+        domains.append(&mut logical_commitments);
+    } else {
+        domains.insert(
+            "nodes",
+            logical_commitments
+                .remove("nodes")
+                .context("missing persisted node commitments")?,
+        );
+    }
+    Ok(LinkedRows {
+        logical_commitments: domains,
+        timings,
+        projection_timings,
+        graph_timings,
+        persist_files_ms,
+        bulk_paths_ms,
+        prepare_coverage_ms,
+        prepare_graph_ms,
+        persist_graph_ms,
+        seal_projection_ms,
+    })
+}
+
+/// Stack of the link thread, matching the main thread that linked before the overlap.
+const LINK_STACK_BYTES: usize = 8 * 1024 * 1024;
+
+/// Populates an index with staged payloads while `link` runs concurrently with graph-independent persistence.
+///
+/// Both read the catalog. `nodes` and graph rows wait for the linked graph, all inside one
+/// transaction, so a failure on either side leaves no rows behind.
+pub fn populate_owned<G: Borrow<CompactGraph> + Send>(
+    conn: &mut Connection,
+    params: PopulateOwnedParams<'_>,
+    link: impl FnOnce(&SymbolCatalog) -> G + Send,
+) -> Result<Value> {
+    let PopulateOwnedParams {
+        root,
+        adapter,
+        entries,
+        catalog,
+        build_inputs,
+        staged_payloads,
+        payload_spool_path,
+    } = params;
+    let prelink_inputs = PrelinkInputs {
+        root,
+        adapter,
+        entries,
+        build_inputs,
+        staged_payloads,
+        payload_spool_path,
+    };
     let cache_kb = sqlite_cache_size_kib(build_inputs.memory_budget);
     conn.execute_batch(&format!(
         "PRAGMA journal_mode=MEMORY; PRAGMA synchronous=OFF; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-{cache_kb}; PRAGMA cache_spill=ON;"
@@ -290,275 +637,83 @@ pub fn populate_owned(conn: &mut Connection, params: PopulateOwnedParams<'_>) ->
     if !build_inputs.schema_ready {
         conn.execute_batch(tables)?;
     }
-    {
-        let mut projection_timings = seal::ProjectionTimings::default();
-        let mut logical_commitments = BTreeMap::from([
-            ("nodes", BTreeMap::new()),
-            ("doc_sections", BTreeMap::new()),
-            ("shared_owners", BTreeMap::new()),
-        ]);
-        let mut seal_projection_ms = 0.0;
-        let writing = Instant::now();
-        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        if !build_inputs.schema_ready {
-            reset_existing_tables(&tx)?;
-        }
-        use commitments::MetadataKey;
-        for (k, v) in [
-            (
-                MetadataKey::SchemaVersion,
-                config::ENGINE_SCHEMA_VERSION.to_owned(),
-            ),
-            (
-                MetadataKey::IndexSemanticsVersion,
-                crate::models::INDEX_SEMANTICS_VERSION.to_owned(),
-            ),
-            (
-                MetadataKey::CompiledCapability,
-                commitments::compiled_capability(),
-            ),
-            (
-                MetadataKey::IndexerEngine,
-                "contextunity-acdd-rust".to_owned(),
-            ),
-            (
-                MetadataKey::WorkspaceRoot,
-                root.to_string_lossy().into_owned(),
-            ),
-            (
-                MetadataKey::Adapter,
-                config::policy(root, adapter).to_string(),
-            ),
-            (
-                MetadataKey::AdapterVersion,
-                adapter.adapter_version.clone().unwrap_or_default(),
-            ),
-            (MetadataKey::AdapterDigest, adapter.digest.clone()),
-            (
-                MetadataKey::ManifestDigest,
-                build_inputs.manifest_digest.to_owned(),
-            ),
-            (
-                MetadataKey::AdapterLinkedWorkspaces,
-                serde_json::to_string(&adapter.linked_workspaces)?,
-            ),
-            (
-                MetadataKey::InventorySnapshot,
-                serde_json::to_string(entries)?,
-            ),
-            (
-                MetadataKey::CorpusHash,
-                acdd_core::format::hash::sha256_serde_json_hex(entries)?,
-            ),
-        ] {
-            commitments::write_metadata(&tx, k, &v)?;
-        }
-        let mut path_cache = PathDictionaryCache::new();
-        let all_paths = entries
-            .iter()
-            .map(|e| e.path.as_str())
-            .chain(graph.edges.iter().map(|e| e.path.as_ref()))
-            .chain(graph.coverage.iter().map(|c| c.path.as_ref()))
-            .chain(
-                entries
-                    .iter()
-                    .filter_map(|entry| facts.get(&entry.path))
-                    .flat_map(|file_facts| file_facts.nodes.iter().map(|node| node.path.as_str())),
-            );
-        let t_bulk = Instant::now();
-        path_cache.bulk_insert(&tx, all_paths)?;
-        let bulk_paths_ms = t_bulk.elapsed().as_secs_f64() * 1000.;
-        let t_files = Instant::now();
-        let mut restore_payload_ms = 0.0;
-        let composed_sources = if streamed_payloads {
-            load_composed_sources(&tx, &facts)?
-        } else {
-            BTreeMap::new()
-        };
-        let graph_ranks = entrypoints::cold_ranks(graph, &facts);
-        if streamed_payloads {
-            prune_staged_facts(&mut facts, staged_payloads);
-        }
-        let file_timings = if streamed_payloads {
-            persist_catalog_files(
-                &tx,
-                &mut path_cache,
-                entries,
-                &facts,
-                &mut |chunk_tx, chunk, facts| {
-                    let (loaded, elapsed_ms) = load_staged_catalog_chunk(
-                        chunk_tx,
-                        chunk,
-                        facts,
-                        staged_payloads,
-                        payload_spool.as_ref(),
-                        &composed_sources,
-                        &mut logical_commitments,
-                    )?;
-                    restore_payload_ms += elapsed_ms;
-                    Ok(loaded)
-                },
-                &graph_ranks,
-                build_inputs.schema_ready,
-            )?
-        } else {
-            persist_files_with_ranks(&tx, &mut path_cache, entries, &facts, Some(&graph_ranks))?
-        };
-        drop(graph_ranks);
-        logical_commitments.insert("nodes", file_timings.node_leaves);
-        drop(composed_sources);
-        let node_id = file_timings.node_id;
-        let node_row_count = file_timings.node_row_count;
-        let node_row_insert_ms = file_timings
-            .node_row_insert_ms
-            .context("cold file persistence must report node row insertion time")?;
-        let docs_count = file_timings.docs_count;
-        let mut fts_insert_ms = file_timings.fts_insert_ms;
-        let encode_facts_ms = file_timings.encode_facts_ms;
-        let local_facts_batch_rows = file_timings.local_facts_batch_rows;
-        let persist_files_ms = t_files.elapsed().as_secs_f64() * 1000. - fts_insert_ms;
-        // `node_hash` rowids are unordered across batches, so each batch leaves its own
-        // segment; one segment keeps sealing on the dedup-free FTS5 fast path.
-        let t_optimize = Instant::now();
-        tx.execute(
-            "INSERT INTO node_search(node_search) VALUES('optimize')",
-            [],
-        )?;
-        fts_insert_ms += t_optimize.elapsed().as_secs_f64() * 1000.;
-        let t_doc_fts = Instant::now();
-        if docs_count > 0 {
-            tx.execute(
-            "INSERT INTO doc_search(rowid,section_title,content,invariants) SELECT rowid,section_title,content,invariants FROM doc_sections",
-            [],
-        )?;
-        }
-        let doc_fts_insert_ms = t_doc_fts.elapsed().as_secs_f64() * 1000.;
+    let writing = Instant::now();
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let (prelink, graph, link_wait_ms) = std::thread::scope(|scope| -> Result<_> {
+        let linking = std::thread::Builder::new()
+            .name("acdd-link".into())
+            .stack_size(LINK_STACK_BYTES)
+            .spawn_scoped(scope, || link(&catalog))?;
+        let prelink = persist_prelink(&tx, prelink_inputs, &catalog.files);
+        let waiting = Instant::now();
+        let graph = linking
+            .join()
+            .map_err(|_| anyhow::anyhow!("linker thread panicked"))?;
+        Ok((prelink?, graph, waiting.elapsed().as_secs_f64() * 1000.))
+    })?;
+    let graph: &CompactGraph = graph.borrow();
+    let doc_fts_insert_ms = prelink.doc_fts_insert_ms;
+    let restore_payload_ms = prelink.restore_payload_ms;
+    let LinkedRows {
+        mut logical_commitments,
+        timings,
+        projection_timings,
+        graph_timings,
+        persist_files_ms,
+        bulk_paths_ms,
+        prepare_coverage_ms,
+        prepare_graph_ms,
+        persist_graph_ms,
+        seal_projection_ms,
+    } = persist_linked_rows(&tx, entries, catalog.into_files(), graph, prelink)?;
 
-        if streamed_payloads {
-            for file_facts in facts.values_mut() {
-                prune_facts_for_stage(file_facts, false);
-            }
-        }
-        let ((coverage, prepare_coverage_ms), (prepared, prepare_graph_ms)) = rayon::join(
-            || {
-                let started = Instant::now();
-                let coverage =
-                    graph_persistence::PreparedCoverage::new(graph, &facts, Some(entries));
-                (coverage, started.elapsed().as_secs_f64() * 1000.)
-            },
-            || {
-                let started = Instant::now();
-                let prepared = graph_persistence::PreparedGraph::new(graph, &facts);
-                (prepared, started.elapsed().as_secs_f64() * 1000.)
-            },
-        );
-        let prepared = prepared?;
-        let (mut domains, graph_timings, persist_graph_ms, graph_projection_ms) =
-            std::thread::scope(|scope| -> Result<_> {
-                let projection = scope.spawn(|| {
-                    let started = Instant::now();
-                    let domains = seal::logical_domain_leaves(
-                        entries,
-                        &facts,
-                        graph,
-                        &coverage,
-                        &prepared,
-                        &mut projection_timings,
-                        !streamed_payloads,
-                    );
-                    (domains, started.elapsed().as_secs_f64() * 1000.)
-                });
-                let mut node_paths: hashbrown::HashMap<
-                    std::borrow::Cow<'_, str>,
-                    Option<CachedNodePath>,
-                > = hashbrown::HashMap::new();
-                let started = Instant::now();
-                let stored = graph_persistence::persist_graph_prepared(
-                    &tx,
-                    &mut path_cache,
-                    &mut node_paths,
-                    graph_persistence::PersistGraphParams {
-                        graph,
-                        facts: &facts,
-                        dependency_owners: None,
-                        materialize_edges: true,
-                    },
-                    &coverage,
-                    Some(&prepared),
-                );
-                drop(node_paths);
-                let persist_ms = started.elapsed().as_secs_f64() * 1000.;
-                let (domains, projection_ms) = projection
-                    .join()
-                    .map_err(|_| anyhow::anyhow!("graph commitment projection panicked"))?;
-                Ok((domains?, stored?, persist_ms, projection_ms))
-            })?;
-        drop(coverage);
-        drop(prepared);
-        seal_projection_ms += graph_projection_ms;
-        if streamed_payloads {
-            for (domain, leaves) in logical_commitments {
-                domains.insert(domain, leaves);
-            }
-        } else {
-            domains.insert(
-                "nodes",
-                logical_commitments
-                    .remove("nodes")
-                    .context("missing persisted node commitments")?,
-            );
-        }
-        let mut logical_commitments = domains;
-
-        let rows_ms = writing.elapsed().as_secs_f64() * 1000.;
-        tx.commit()?;
-        // Rows and their logical commitment leaves are now independent of the
-        // extracted facts. Release those facts before index and FTS construction.
-        drop(facts);
-        acdd_core::platform::sys::trim_allocator();
-        conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        let index_and_seal = Instant::now();
-        let index_sql = format!("CREATE INDEX{indexes}");
-        conn.execute_batch(&format!(
-            "PRAGMA cache_size=-{cache_kb}; PRAGMA temp_store=MEMORY;"
-        ))?;
-        let mut indexes_ms = 0.0;
-        let fts_digests = commitments::fts_commitment_digests(conn, |tx| {
-            let started = Instant::now();
-            tx.execute_batch(&index_sql)?;
-            indexes_ms = started.elapsed().as_secs_f64() * 1000.;
-            Ok(())
-        })?;
-        // The overlapped digest reports only its wall time beyond index creation.
-        let seal_fts_ms = index_and_seal.elapsed().as_secs_f64() * 1000. - indexes_ms;
-        logical_commitments.insert("local_facts", file_timings.local_facts_leaves);
-        let seal_started = Instant::now();
-        let snapshot_started = Instant::now();
-        let (seal, snapshot_timings): (String, commitments::SnapshotTimings) =
-            commitments::seal_snapshot_from_projection(conn, logical_commitments, fts_digests)?;
-        let seal_snapshot_ms = snapshot_started.elapsed().as_secs_f64() * 1000.;
-        let seal_ms = seal_started.elapsed().as_secs_f64() * 1000.;
-        // Release the enlarged cold cache before the caller keeps using `conn`.
-        conn.execute_batch(&format!(
-            "PRAGMA cache_size=-{}; PRAGMA shrink_memory;",
-            cache_kb.min(32_768)
-        ))?;
-        let index_and_seal_ms = index_and_seal.elapsed().as_secs_f64() * 1000.;
-        let persist_ms = writing.elapsed().as_secs_f64() * 1000.;
-        conn.execute_batch("PRAGMA synchronous=NORMAL;")?;
-        let mut report = json!({"files":entries.len(),"nodes":node_id,"node_row_count":node_row_count,"node_row_insert_ms":node_row_insert_ms,"edges":graph.edges.len(),"doc_sections":docs_count,"output_root":seal,"schema_version":config::ENGINE_SCHEMA_VERSION,"link_ms":0.0,"persist_ms":persist_ms,"rows_ms":rows_ms,"bulk_paths_ms":bulk_paths_ms,"persist_files_ms":persist_files_ms,"fts_insert_ms":fts_insert_ms,"doc_fts_insert_ms":doc_fts_insert_ms,"persist_graph_ms":persist_graph_ms,"indexes_ms":indexes_ms,"seal_ms":seal_ms,"seal_projection_ms":seal_projection_ms,"seal_fts_ms":seal_fts_ms,"seal_snapshot_ms":seal_snapshot_ms,"seal_snapshot_logical_domains_ms":snapshot_timings.logical_domains_ms,"seal_snapshot_install_ms":snapshot_timings.install_ms,"encode_facts_ms":encode_facts_ms,"sqlite_ingestion":{"mode":"deferred-index-batched","secondary_indexes_deferred":true,"batch_rows":local_facts_batch_rows}});
-        report
-            .as_object_mut()
-            .expect("report is an object")
-            .extend(projection_timings.report());
-        report["graph_phases_ms"] = json!({"prepare_coverage":prepare_coverage_ms,"prepare_graph":prepare_graph_ms,"edge_occurrences":graph_timings.occurrences,"unique_edges":graph_timings.edges,"coverage_dictionaries":graph_timings.dictionaries,"coverage_and_unresolved":graph_timings.coverage});
-        report["index_and_seal_ms"] = json!(index_and_seal_ms);
-        report["restore_payload_ms"] = json!(restore_payload_ms);
-        report["commitment_seal_mode"] = json!("in-memory-projection");
-        Ok(report)
-    }
+    // Persistence wall time excludes the wait for a slower linker.
+    let rows_ms = writing.elapsed().as_secs_f64() * 1000. - link_wait_ms;
+    tx.commit()?;
+    // Rows and their logical commitment leaves are now independent of the extracted facts,
+    // which the linked pass released before index and FTS construction.
+    acdd_core::platform::sys::trim_allocator();
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    let index_and_seal = Instant::now();
+    let index_sql = format!("CREATE INDEX{indexes}");
+    conn.execute_batch(&format!(
+        "PRAGMA cache_size=-{cache_kb}; PRAGMA temp_store=MEMORY;"
+    ))?;
+    let mut indexes_ms = 0.0;
+    let fts_digests = commitments::fts_commitment_digests(conn, |tx| {
+        let started = Instant::now();
+        tx.execute_batch(&index_sql)?;
+        indexes_ms = started.elapsed().as_secs_f64() * 1000.;
+        Ok(())
+    })?;
+    // The overlapped digest reports only its wall time beyond index creation.
+    let seal_fts_ms = index_and_seal.elapsed().as_secs_f64() * 1000. - indexes_ms;
+    logical_commitments.insert("local_facts", timings.local_facts_leaves);
+    let seal_started = Instant::now();
+    let snapshot_started = Instant::now();
+    let (seal, snapshot_timings): (String, commitments::SnapshotTimings) =
+        commitments::seal_snapshot_from_projection(conn, logical_commitments, fts_digests)?;
+    let seal_snapshot_ms = snapshot_started.elapsed().as_secs_f64() * 1000.;
+    let seal_ms = seal_started.elapsed().as_secs_f64() * 1000.;
+    // Release the enlarged cold cache before the caller keeps using `conn`.
+    conn.execute_batch(&format!(
+        "PRAGMA cache_size=-{}; PRAGMA shrink_memory;",
+        cache_kb.min(32_768)
+    ))?;
+    let index_and_seal_ms = index_and_seal.elapsed().as_secs_f64() * 1000.;
+    let persist_ms = writing.elapsed().as_secs_f64() * 1000. - link_wait_ms;
+    conn.execute_batch("PRAGMA synchronous=NORMAL;")?;
+    let mut report = json!({"files":entries.len(),"nodes":timings.node_id,"node_row_count":timings.node_row_count,"node_row_insert_ms":timings.node_row_insert_ms.context("cold file persistence must report node row insertion time")?,"edges":graph.edges.len(),"doc_sections":timings.docs_count,"output_root":seal,"schema_version":config::ENGINE_SCHEMA_VERSION,"link_ms":0.0,"persist_ms":persist_ms,"rows_ms":rows_ms,"bulk_paths_ms":bulk_paths_ms,"persist_files_ms":persist_files_ms,"fts_insert_ms":timings.fts_insert_ms,"doc_fts_insert_ms":doc_fts_insert_ms,"persist_graph_ms":persist_graph_ms,"indexes_ms":indexes_ms,"seal_ms":seal_ms,"seal_projection_ms":seal_projection_ms,"seal_fts_ms":seal_fts_ms,"seal_snapshot_ms":seal_snapshot_ms,"seal_snapshot_logical_domains_ms":snapshot_timings.logical_domains_ms,"seal_snapshot_install_ms":snapshot_timings.install_ms,"encode_facts_ms":timings.encode_facts_ms,"sqlite_ingestion":{"mode":"deferred-index-batched","secondary_indexes_deferred":true,"batch_rows":timings.local_facts_batch_rows}});
+    report
+        .as_object_mut()
+        .expect("report is an object")
+        .extend(projection_timings.report());
+    report["graph_phases_ms"] = json!({"prepare_coverage":prepare_coverage_ms,"prepare_graph":prepare_graph_ms,"edge_occurrences":graph_timings.occurrences,"unique_edges":graph_timings.edges,"coverage_dictionaries":graph_timings.dictionaries,"coverage_and_unresolved":graph_timings.coverage});
+    report["index_and_seal_ms"] = json!(index_and_seal_ms);
+    report["restore_payload_ms"] = json!(restore_payload_ms);
+    report["commitment_seal_mode"] = json!("in-memory-projection");
+    Ok(report)
 }
-
 fn restore_catalog_file(
     file: &FileEntry,
     lean: &TypedFacts,
