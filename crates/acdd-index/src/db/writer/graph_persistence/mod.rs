@@ -37,7 +37,12 @@ pub(super) struct PreparedEdge<'a> {
     pub(super) count: i64,
 }
 
-impl PreparedEdge<'_> {
+impl<'a> PreparedEdge<'a> {
+    /// The `edges` table's `WITHOUT ROWID` primary key.
+    fn primary_key(&self) -> (i64, &'a str, i64) {
+        (self.src_hash, self.edge.kind.as_str(), self.dst_hash)
+    }
+
     /// Counts one more occurrence of the same edge.
     pub(super) fn record_occurrence(&mut self) -> Result<()> {
         self.count = self
@@ -184,7 +189,11 @@ pub(crate) fn prepare_dependencies<'a>(
         graph.edges.len() == resolved_edge_paths.len(),
         "missing resolved edge endpoint paths"
     );
-    let mut dependencies = Vec::new();
+    let cross_file_targets = resolved_edge_paths
+        .iter()
+        .map(|(src, dst)| usize::from(src.is_some()) + usize::from(dst.is_some()))
+        .sum::<usize>();
+    let mut dependencies = Vec::with_capacity(cross_file_targets + graph.coverage.len());
     for (edge, (src, dst)) in graph.edges.iter().zip(resolved_edge_paths) {
         for target in [src, dst].into_iter().flatten() {
             dependencies.push(PreparedDependency {
@@ -239,7 +248,7 @@ pub(crate) fn prepare_dependencies<'a>(
     }
     #[cfg(not(feature = "lang-html"))]
     let _ = (facts, dependency_owners);
-    dependencies.sort_unstable();
+    dependencies.par_sort_unstable();
     dependencies.dedup();
     Ok(dependencies)
 }
@@ -422,23 +431,20 @@ fn persist_unique_edges_phase<'a>(
         "INSERT INTO edges(src_hash,kind,dst_hash,path_id,line,evidence_id,confidence_id,occurrence_count) VALUES",
     )?;
     if let Some(prepared) = prepared {
-        let mut current_path: Option<&str> = None;
-        let mut current_path_id = 0i64;
-        for row in &prepared.unique_edges {
+        // Primary-key order keeps cold B-tree inserts append-only; `prepared` itself
+        // stays in graph order for the concurrent commitment projection.
+        let mut ordered: Vec<&PreparedEdge<'a>> = prepared.unique_edges.iter().collect();
+        ordered.par_sort_unstable_by_key(|row| row.primary_key());
+        debug_assert!(ordered
+            .windows(2)
+            .all(|pair| pair[0].primary_key() < pair[1].primary_key()));
+        for row in ordered {
             let edge = row.edge;
-            let path_id = if current_path == Some(edge.path.as_ref()) {
-                current_path_id
-            } else {
-                let id = path_cache.get_or_insert(tx, &edge.path)?;
-                current_path = Some(edge.path.as_ref());
-                current_path_id = id;
-                id
-            };
             edge_batch.push([
                 BorrowedSqlValue::Integer(row.src_hash),
                 BorrowedSqlValue::Text(edge.kind.as_str()),
                 BorrowedSqlValue::Integer(row.dst_hash),
-                BorrowedSqlValue::Integer(path_id),
+                BorrowedSqlValue::Integer(path_cache.get_or_insert(tx, &edge.path)?),
                 BorrowedSqlValue::Integer(i64::try_from(edge.line)?),
                 BorrowedSqlValue::Integer(
                     *evidence_ids

@@ -17,6 +17,7 @@ fn database_publication_recovery_matrix() {
         StageSidecars,
         ActiveReader,
         InvalidCache,
+        OverlappedSeal,
     }
     for case in [
         Input::PipelineFailures,
@@ -24,6 +25,7 @@ fn database_publication_recovery_matrix() {
         Input::StageSidecars,
         Input::ActiveReader,
         Input::InvalidCache,
+        Input::OverlappedSeal,
     ] {
         // Drop scenario-owned handles before this point; remove links without following them.
         crate::common::clear_dir_contents(ws.root());
@@ -334,6 +336,29 @@ fn database_publication_recovery_matrix() {
                         .unwrap();
                     assert_eq!(count, 0);
                 }
+            }
+            Input::OverlappedSeal => {
+                // Index creation shares the rollback journal with the FTS digest readers
+                // under the smallest page cache; the result must match the serial path.
+                ws.write(
+                    "acdd.yaml",
+                    "roots: [src]\nlimits:\n  memory_budget_mb: 1\n",
+                );
+                let code: String = (0..8192).map(|i| format!("fn f{i}() {{}}\n")).collect();
+                ws.write("src/unit_00.rs", &code);
+                let roots = [1, 4].map(|threads| {
+                    let pool = rayon::ThreadPoolBuilder::new().num_threads(threads);
+                    let target = ws.path(format!("seal-{threads}.sqlite"));
+                    let report = pool
+                        .build()
+                        .unwrap()
+                        .install(|| build(ws.root(), &target, None))
+                        .unwrap();
+                    let conn = rusqlite::Connection::open(&target).unwrap();
+                    acdd_index::db::commitments::verify(&conn).unwrap();
+                    report["output_root"].as_str().unwrap().to_owned()
+                });
+                assert_eq!(roots[0], roots[1]);
             }
         }
     }
