@@ -26,8 +26,9 @@ fn canonical_graph_tables_store_numeric_keys_and_first_class_owners() -> Result<
         )?;
         assert_eq!(kind, "table", "{table} is a canonical table");
     }
+    // No compatibility views or triggers, and the retired `idx_coverage_external` stays dropped.
     let virtual_shims: i64 = conn.query_row(
-        "SELECT count(*) FROM sqlite_master WHERE type IN('view','trigger')",
+        "SELECT count(*) FROM sqlite_master WHERE type IN('view','trigger') OR name='idx_coverage_external'",
         [],
         |row| row.get(0),
     )?;

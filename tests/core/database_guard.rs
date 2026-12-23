@@ -606,7 +606,7 @@ fn database_target_guard_matrix() {
                         Target::TaskSchema | Target::StateSchema | Target::IndexSchema => {
                             let connection = rusqlite::Connection::open(&target).unwrap();
                             connection.execute_batch(if state_opener {
-                                "PRAGMA journal_mode = WAL; CREATE TABLE nodes (id TEXT PRIMARY KEY, name TEXT); CREATE TABLE edges (src TEXT, dst TEXT);"
+                                "PRAGMA journal_mode = WAL; CREATE TABLE nodes (id TEXT PRIMARY KEY, name TEXT); CREATE TABLE legacy_links (src TEXT, dst TEXT);"
                             } else if matches!(input, Target::StateSchema) {
                                 "CREATE TABLE runs (run_id TEXT PRIMARY KEY); CREATE TABLE gate_nodes (run_id TEXT, node_id TEXT); CREATE TABLE gate_claims (claim_id INTEGER PRIMARY KEY); CREATE TABLE gate_traces (trace_row_id INTEGER PRIMARY KEY); CREATE TABLE run_tombstones (run_id TEXT PRIMARY KEY);"
                             } else {

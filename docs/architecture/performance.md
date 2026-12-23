@@ -110,7 +110,7 @@ Around 45 KiB per source file or 3 KiB per node are useful reference values when
 - **Index Compaction**: Use SQLite `WITHOUT ROWID` tables for junction tables (`edge_occurrences`, `dependencies`, `shared_owners`).
 - **Dictionary Storage**: `nodes` stores path and owner IDs from `path_dictionary`. File and directory filters use the dictionary's indexed text paths and join node rows through `path_id`; lexical path ranges apply to dictionary text. Graph evidence and confidence share `coverage_evidence`. `shared_keys` references node qualified names by node ID; node mutation materializes the original key before its source changes. Readers query canonical tables directly, and commitment hashers resolve dictionary IDs through preloaded maps.
 - **Commitment Storage**: `domain_commitments` stores a domain, owner path ID, and 32-byte digest. Cold builds commit imported rows, checkpoint, and create ordinary indexes before sealing. File candidates with at least 8,192 nodes and multiple available Rayon threads compute the four FTS domains on 2–4 scoped workers, bounded by the Rayon thread count. Each worker opens its own read-only connection to the committed stage-private candidate and creates only TEMP vocabulary tables. All workers join before errors propagate, commitments are installed, or publication begins; one transaction installs commitments and the root. Small, in-memory, and single-thread builds compute FTS digests serially. Delta sealing retains its transaction boundary.
-- **Phase Timing**: `indexes_ms` and `seal_ms` measure their individual wall times. `index_and_seal_ms` measures their combined wall time; `persist_ms` includes that interval.
+- **Phase Timing**: see [Cold-build phase timing and overlap](#cold-build-phase-timing-and-overlap).
 
 ### 5. Serialization and Throughput Guidance (ADR 0008)
 See [ADR 0008: Merkle Commitments and Compressed Fact Storage](../adr/0008-merkle-commitments-and-compressed-fact-storage.md):
@@ -151,7 +151,9 @@ These costs keep trimming at batch boundaries; a lower RSS alone does not prove
 better request latency.
 
 - **Glibc Arena Reclamation**: Multi-threaded Rayon workloads cause glibc thread arenas to retain fragmented memory long after transient ASTs and serialization buffers are freed.
-- **Explicit Trimming**: `trim_allocator` (`libc::malloc_trim(0)`) is invoked in `crates/acdd-index/src/pipeline/` and `crates/acdd-index/src/db/writer/` at the boundary between extraction/staging and persistence, and again after bulk row insertions. This directly drops Commerce peak RSS from `~1,503.5 MB` down to **`766–785 MB`**, consistently respecting the `< 800 MB` milestone ceiling (-48% peak memory reduction).
+- **Explicit Trimming**: `trim_allocator` (`libc::malloc_trim(0)`) is invoked at indexing batch boundaries. In milestone 031 this dropped Commerce peak RSS from `~1,503.5 MB` to `766–785 MB`.
+- **Budget-gated trimming (PF-009)**: every intermediate trim goes through [`trim_allocator_over_budget`](../../crates/acdd-core/src/platform/sys.rs), which trims only when [`exceeds_memory_budget`](../../crates/acdd-core/src/platform/sys.rs) holds. The same predicate decides whether the linker packs `GraphPart`s; [`resolve`](../../crates/acdd-index/src/linker/resolution/mod.rs) samples it every 64 files and latches the result. The single unconditional trim is the post-commit one in [`populate_owned`](../../crates/acdd-index/src/db/writer/mod.rs).
+- **Memory budget**: `memory_budget_mb` (or `ACDD_MEMORY_BUDGET_MB`) sets the budget; `-1` lifts it, so no intermediate trim or packing runs. Without a configured value the budget is one third of available memory, clamped to 64 MiB..1.5 GiB. An unreadable resident set, including every non-Linux host, counts as over budget. The 1.5 GiB value is a fallback ceiling, not a peak-RSS target.
 
 ### 4. SQLite Turbo-Ingestion Mode
 - **Isolated Staged PRAGMAs**: `prepare_pipeline_schema` (`crates/acdd-index/src/db/writer/`) configures candidate SQLite databases with:
@@ -205,6 +207,46 @@ better request latency.
 - **Bounded Owner-Group Scratch Buffer for Dependency Sealing**: `project_dependency_domain` in `crates/acdd-index/src/db/writer/seal.rs` processes contiguous owner slices from sorted dependencies using a single reusable scratch row buffer, bounding peak auxiliary RSS to $O(\text{largest owner group})$.
 - **Batch SQL Statement Shape Reuse**: `insert_multi_value_batch` in `crates/acdd-index/src/db/writer/batch.rs` uses `prepare_cached` to reuse compiled SQLite statement shapes across manual node/fact flush paths.
 
+### 11. PF-009 Cold-Build Architecture (schema 21)
+
+- **Sorted bulk inserts**: cold `edges` and `shared_keys` rows are written in `WITHOUT ROWID` primary-key order. Coverage dictionary IDs follow sorted text, their `UNIQUE` indexes are created after the load, and `node_search` is optimized to one FTS5 segment inside the ingest transaction.
+- **Storage diet**: schema 21 drops `idx_coverage_external` (counts come from `coverage_language_counts`) and stores only resolved rows in `dependencies`; external and unresolved dependencies are derived from `resolution_coverage`.
+- **Parallel linking**: typed `ReceiverHint` call results replace the encoded sentinel, forwarding resolves each visible module name once, and the linker builders run in parallel with deterministic merge order.
+- **Extraction**: Rust value-flow scope facts are keyed by byte range, so consumers do not re-walk ancestors per node.
+
+#### Cold-build phase timing and overlap
+
+Cold `populate_owned` runs the linker on its own thread while the main thread writes graph-independent rows (`files`, `shared_*`, `doc_sections`, FTS5) inside the same transaction; `nodes` and graph rows follow the linked graph. After the commit, FTS5 commitment digests run on reader connections while `CREATE INDEX` runs on the writer.
+
+| Report key | Measures |
+| :--- | :--- |
+| `link_ms` | Linker wall time; overlaps the graph-independent writes. |
+| `rows_ms` | Row transaction wall time, excluding the wait for a slower linker. |
+| `indexes_ms` | Deferred `CREATE INDEX` wall time. |
+| `seal_fts_ms` | FTS digest wall time beyond index creation (the overlapped part is not counted). |
+| `seal_ms` | Projection seal and commitment installation after the digests. |
+| `index_and_seal_ms` | Wall time from the start of index creation through sealing. |
+| `persist_ms` | Writer wall time from transaction start through sealing, excluding the link wait. |
+
+Phase values overlap, so their sum exceeds elapsed time. The pre-optimization reference is a single release cold build of this repository (schema 20, 16 threads): `elapsed_ms` 9489, `link` 3914 ms, `persist` 3785 ms (`rows` 2820 ms). Compare new measurements against the same host profile; see [benchmarks](../../benchmarks/README.md).
+
+#### Regression guards
+
+The rules live in [`.acdd/lint/rules.yaml`](../../.acdd/lint/rules.yaml) with fail/pass fixtures (`acdd lint eval`).
+
+| Rule | Guards |
+| :--- | :--- |
+| `PERF-NO-DUPLICATE-THEN-WITH` | A comparator chain never repeats a `.then_with` step. |
+| `PERF-NO-SERDE-JSON-HOT-PATH` | No `serde_json` codec calls in the linker or programming-language extractors. |
+| `PERF-NO-ENCODED-RECEIVER-SENTINEL` | No `"value:{json}"` call-receiver sentinel. |
+| `PERF-AST-RUST-NO-ANCESTOR-REWALK` | No per-node ancestor collection or fact lookup walks in the remediated Rust extractor files; complements `PERF-AST-NO-CTX-NODE-PARENT`. |
+| `PERF-TABLE-SINGLE-WRITER-{SHARED-KEYS,EDGES,COVERAGE,DEPENDENCIES}` | Each table keeps its fixed writer modules. |
+| `PERF-JOURNAL-MODE-SINGLE-OWNER` | `journal_mode=DELETE` stays in the pipeline and delta sessions. |
+| `PERF-RAW-TRIM-CONFINED` | Raw `trim_allocator()` only in `sys.rs` and `db/writer/mod.rs`. |
+| `PERF-NO-RSS-PROBE-IN-RESOLUTION` | Per-file resolution does not read `/proc/self/status` unsampled. |
+
+Contract tests cover what rules cannot read from source: `WITHOUT ROWID` keys, absent inline `UNIQUE`, absent `idx_coverage_external`, and no `dependencies` rows without a target (`tests/core/compact_schema.rs`), plus the single FTS5 segment (`tests/commitment_integrity/parallel_sealing.rs`). The table rules resolve a table by its unique SQL name, so a second indexed `CREATE TABLE` with the same name disables them; keep fixture table names distinct.
+
 ---
 
 ## Empirically Evaluated and Rejected Optimizations
@@ -240,9 +282,9 @@ Autonomous agents, builders, and language models modifying ACDD indexing or stor
 > [!IMPORTANT]
 > Invariant: Bounded Chunk Persistence and Allocator Trimming
 >
-> In `crates/acdd-index/src/db/writer/mod.rs` (`populate_owned`), keep `StagedFilePayload.storage_rows` Zstandard-compressed during staging; `prepare_catalog_storage` uses compression level -3. Ingestion must process files in bounded batches of at most 500 rows (`MAX_MULTI_VALUE_BATCH_ROWS = 500`), removing payloads from memory prior to database insertion. Agents must preserve the explicit calls to `trim_allocator` (`libc::malloc_trim(0)`) after extraction and after persistence to prevent glibc multi-arena fragmentation from exceeding the 800 MB RSS ceiling.
+> In `crates/acdd-index/src/db/writer/mod.rs` (`populate_owned`), keep `StagedFilePayload.storage_rows` Zstandard-compressed during staging; `prepare_catalog_storage` uses compression level -3. Ingestion must process files in bounded batches of at most 500 rows (`MAX_MULTI_VALUE_BATCH_ROWS = 500`), removing payloads from memory prior to database insertion. Keep the budget-gated `trim_allocator_over_budget` calls at intermediate boundaries and the unconditional `trim_allocator` after the row commit.
 
-- INV-PERF-BOUNDED-STAGING-AND-TRIM: Keep staged file rows Zstandard-compressed, drain payloads in bounded batches, and invoke `trim_allocator` at extraction and persistence boundaries to stay within the 800 MB RSS budget. [`StagedFilePayload`](../../crates/acdd-index/src/db/writer/mod.rs) [`populate_owned`](../../crates/acdd-index/src/db/writer/mod.rs).
+- INV-PERF-BOUNDED-STAGING-AND-TRIM: Keep staged file rows Zstandard-compressed, drain payloads in bounded batches, trim at intermediate boundaries only over the memory budget, and trim once unconditionally after the row commit. [`StagedFilePayload`](../../crates/acdd-index/src/db/writer/mod.rs) [`populate_owned`](../../crates/acdd-index/src/db/writer/mod.rs).
 
 > [!IMPORTANT]
 > Invariant: Tree-Sitter AST Traversal Loop Integrity
@@ -340,7 +382,7 @@ Autonomous agents, builders, and language models modifying ACDD indexing or stor
 >
 > In `crates/acdd-index/src/db/writer/mod.rs` (`prepare_catalog_rows`), file chunks are already dispatched across Rayon worker threads. Agents must never nest Rayon parallel iterators (`.par_iter()`) inside individual chunk workers. Inner loops must use standard sequential iteration (`.iter()`) to avoid thread pool starvation, thread parking, futex contention, and massive system CPU spikes.
 
-- INV-PERF-NO-NESTED-PAR-ITER: Never nest Rayon `.par_iter()` inside already parallelized pipeline chunks; use sequential `.iter()` within worker tasks. [`prepare_catalog_storage_with_facts`](../../crates/acdd-index/src/db/writer/prepare.rs) [`persist_catalog_files`](../../crates/acdd-index/src/db/writer/ingest/mod.rs).
+- INV-PERF-NO-NESTED-PAR-ITER: Never nest Rayon `.par_iter()` inside already parallelized pipeline chunks; use sequential `.iter()` within worker tasks. [`prepare_catalog_storage_with_facts`](../../crates/acdd-index/src/db/writer/prepare.rs) [`persist_files`](../../crates/acdd-index/src/db/writer/ingest/mod.rs).
 
 > [!IMPORTANT]
 > Invariant: Zero-Clone Ingestion for Navigation Details
