@@ -134,6 +134,31 @@ impl<'a> ScopeFrame<'a> {
             parent.integrity.absorb(std::mem::take(&mut self.integrity));
         }
     }
+    pub(super) fn stamp_loop_context(
+        &self,
+        node_id: usize,
+        references: &mut [crate::models::Reference],
+    ) {
+        let Some(metrics) = self.metrics.as_ref() else {
+            return;
+        };
+        let in_loop = metrics.in_loop();
+        let is_loop_callback = metrics.is_loop_callback_node(node_id);
+        if !in_loop && !is_loop_callback {
+            return;
+        }
+        for reference in references {
+            if in_loop
+                || matches!(
+                    reference.receiver_hint,
+                    Some(crate::models::ReceiverHint::CallableArg)
+                )
+            {
+                reference.in_loop = true;
+            }
+        }
+    }
+
     pub(super) fn enter_metrics(
         &mut self,
         node: Syntax<'a>,

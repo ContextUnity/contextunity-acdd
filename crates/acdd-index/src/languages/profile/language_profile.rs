@@ -521,6 +521,7 @@ pub trait LanguageProfile: Send + Sync {
                 module: None,
                 dynamic: false,
                 receiver_hint: None,
+                in_loop: false,
             });
         }
     }

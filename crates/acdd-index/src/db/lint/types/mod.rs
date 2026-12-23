@@ -406,6 +406,8 @@ pub(super) struct ExternalOccurrence {
     pub(super) module_symbol: Option<String>,
     /// The module of an import with no indexed provider, also when it equals `symbol`; `None` for other rows.
     pub(super) import_module: Option<String>,
+    /// Whether this occurrence lies inside a loop construct (`None` when sourced from summary dependencies without a site).
+    pub(super) in_loop: Option<bool>,
 }
 
 impl ExternalOccurrence {
@@ -416,6 +418,7 @@ impl ExternalOccurrence {
         symbol: String,
         reason: UnresolvedReason,
         evidence: &str,
+        in_loop: bool,
     ) -> Self {
         let module = external_module_subject(reason, evidence);
         let import_module = module
@@ -427,6 +430,7 @@ impl ExternalOccurrence {
             module_symbol: module.filter(|m| m != &symbol),
             import_module,
             symbol,
+            in_loop: Some(in_loop),
         }
     }
 
@@ -459,8 +463,8 @@ pub(super) fn external_module_subject(reason: UnresolvedReason, subject: &str) -
     (reason.subject_is_module() && !trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
-/// `(path, line)` spots per `(caller, callee)` pair.
-pub(super) type CallOccurrences = HashMap<(i64, i64), Vec<(String, usize)>>;
+/// `(path, line, in_loop)` spots per `(caller, callee)` pair.
+pub(super) type CallOccurrences = HashMap<(i64, i64), Vec<(String, usize, bool)>>;
 
 pub(super) struct LintIndexData {
     pub(super) scope: LintScope,
@@ -728,7 +732,7 @@ impl LintIndexData {
             let _budget = QueryBudget::new(conn);
             let mut map = CallOccurrences::new();
             let mut stmt = conn.prepare(&format!(
-                "SELECT o.src_hash, o.dst_hash, p.path, o.line
+                "SELECT o.src_hash, o.dst_hash, p.path, o.line, o.in_loop
                  FROM edge_occurrences o
                  JOIN path_dictionary p ON p.path_id = o.owner_id
                  WHERE o.kind IN ('{}', '{}')",
@@ -738,8 +742,9 @@ impl LintIndexData {
             let mut rows = stmt.query([])?;
             while let Some(row) = rows.next()? {
                 let line = crate::models::sql_usize(row.get::<_, i64>(3)?, 1);
+                let in_loop = row.get::<_, i64>(4)? != 0;
                 let spots = map.entry((row.get(0)?, row.get(1)?)).or_default();
-                let spot = (row.get::<_, String>(2)?, line);
+                let spot = (row.get::<_, String>(2)?, line, in_loop);
                 if !spots.contains(&spot) {
                     spots.push(spot);
                 }
@@ -758,7 +763,7 @@ impl LintIndexData {
             let external = CoverageStatus::External.as_str();
             {
                 let mut stmt = conn.prepare(&format!(
-                    "SELECT p.path, c.line, x.expression, ev.evidence, c.reason_id
+                    "SELECT p.path, c.line, x.expression, ev.evidence, c.reason_id, c.in_loop
                      FROM resolution_coverage c
                      JOIN path_dictionary p ON p.path_id = c.path_id
                      JOIN coverage_expressions x ON x.expression_id = c.expression_id
@@ -773,6 +778,7 @@ impl LintIndexData {
                     let symbol: String = row.get(2)?;
                     let evidence: String = row.get(3)?;
                     let reason = UnresolvedReason::from_id(row.get(4)?);
+                    let in_loop = row.get::<_, i64>(5)? != 0;
                     if !is_external_symbol_reason(reason) {
                         continue;
                     }
@@ -780,7 +786,7 @@ impl LintIndexData {
                     seen_in_coverage.insert((path.clone(), symbol.clone()));
                     by_path.entry(path.clone()).or_default().push(list.len());
                     list.push(ExternalOccurrence::from_coverage(
-                        path, line, symbol, reason, &evidence,
+                        path, line, symbol, reason, &evidence, in_loop,
                     ));
                 }
             }
@@ -804,6 +810,7 @@ impl LintIndexData {
                             symbol,
                             module_symbol: None,
                             import_module: None,
+                            in_loop: None,
                         });
                     }
                 }
@@ -940,6 +947,13 @@ impl IndexedNode {
         matches!(
             NodeKind::parse(&self.kind),
             Some(NodeKind::Class | NodeKind::Struct | NodeKind::Enum)
+        )
+    }
+
+    pub(super) fn is_callable(&self) -> bool {
+        matches!(
+            NodeKind::parse(&self.kind),
+            Some(NodeKind::Function | NodeKind::Method | NodeKind::Constructor)
         )
     }
 }

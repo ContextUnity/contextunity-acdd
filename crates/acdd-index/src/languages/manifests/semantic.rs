@@ -845,6 +845,7 @@ pub(crate) fn execute_class_attribute_rule(
             module: None,
             dynamic: false,
             receiver_hint: None,
+            in_loop: false,
         });
         return;
     }

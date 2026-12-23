@@ -541,6 +541,7 @@ fn register_decorated_candidate(
         line,
         evidence: "configured registration decorator".into(),
         confidence: "exact".into(),
+        in_loop: false,
     });
     facts.push_edge(Edge {
         src: id,
@@ -550,6 +551,7 @@ fn register_decorated_candidate(
         line,
         evidence: "decorated function".into(),
         confidence: "exact".into(),
+        in_loop: false,
     });
 }
 
@@ -662,6 +664,7 @@ mod tests {
                     column: 0,
                     dynamic: false,
                     receiver_hint: None,
+                    in_loop: false,
                 }],
                 Some("cmd"),
             ),
@@ -681,6 +684,7 @@ mod tests {
                     column: 0,
                     dynamic: false,
                     receiver_hint: None,
+                    in_loop: false,
                 }],
                 None,
             ),
@@ -698,6 +702,7 @@ mod tests {
                     column: 0,
                     dynamic: false,
                     receiver_hint: None,
+                    in_loop: false,
                 }],
                 Some("cli.command"),
             ),

@@ -576,8 +576,8 @@ pub(super) fn populate_eval_db(
             ],
         )?;
         tx.execute(
-            "INSERT INTO edge_occurrences(owner_id, ordinal, src_hash, dst_hash, kind, line, evidence_id, confidence_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO edge_occurrences(owner_id, ordinal, src_hash, dst_hash, kind, line, evidence_id, confidence_id, in_loop)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
                 pid,
                 ordinal,
@@ -587,6 +587,7 @@ pub(super) fn populate_eval_db(
                 edge.line,
                 ev_id,
                 conf_id,
+                i64::from(edge.in_loop),
             ],
         )?;
     }
@@ -614,9 +615,18 @@ pub(super) fn populate_eval_db(
             &cov.expression,
         )?;
         tx.execute(
-            "INSERT OR IGNORE INTO resolution_coverage(path_id, line, span, expression_id, status, evidence_id, reason_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![pid, cov.line, cov.span, expr_id, cov.status.as_str(), ev_id, cov.reason.id()],
+            "INSERT OR IGNORE INTO resolution_coverage(path_id, line, span, expression_id, status, evidence_id, reason_id, in_loop)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                pid,
+                cov.line,
+                cov.span,
+                expr_id,
+                cov.status.as_str(),
+                ev_id,
+                cov.reason.id(),
+                i64::from(cov.in_loop),
+            ],
         )?;
     }
     let endpoint = |id: &str| Some(stable_hash64(id) as i64);

@@ -252,7 +252,7 @@ pub(super) fn leaves_edge_occurrences(
         "owner_id",
         |filter| {
             format!(
-                "SELECT owner_id, ordinal, src_hash, dst_hash, kind, line, evidence_id, confidence_id FROM edge_occurrences {filter} ORDER BY owner_id, ordinal"
+                "SELECT owner_id, ordinal, src_hash, dst_hash, kind, line, evidence_id, confidence_id, in_loop FROM edge_occurrences {filter} ORDER BY owner_id, ordinal"
             )
         },
     )?;
@@ -269,6 +269,7 @@ pub(super) fn leaves_edge_occurrences(
         let line: i64 = row.get(5)?;
         let evidence = graph_evidence(row.get_ref(6)?, &evidence_map)?;
         let confidence = graph_evidence(row.get_ref(7)?, &evidence_map)?;
+        let in_loop: i64 = row.get(8)?;
 
         let owner_path = dict_entry(path_map, owner_id, "edge occurrence", "owner path")?;
         let src = dict_entry(&node_map, src_hash, "edge occurrence", "source node")?;
@@ -296,6 +297,7 @@ pub(super) fn leaves_edge_occurrences(
         current_hasher.encode_int(line);
         current_hasher.encode_text(evidence);
         current_hasher.encode_text(confidence);
+        current_hasher.encode_int(in_loop);
     }
 
     if current_owner_id.is_some() {

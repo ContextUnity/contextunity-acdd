@@ -36,7 +36,7 @@ pub(super) struct Cx<'a> {
     pub(super) docs: DocInputs<'a>,
     /// Diff-scope reuse hints collected by the duplicates evaluator.
     pub(super) reuse_hints: Vec<String>,
-    /// Rules that ran with partial coverage (reported as skipped rules with the reason).
+    /// Rules that ran with partial coverage (reported separately from skipped rules).
     pub(super) partial: Vec<super::SkippedRule>,
 }
 
@@ -122,10 +122,27 @@ impl Cx<'_> {
     fn collect_perf_io(&mut self, out: &mut Vec<LintViolation>) -> Result<()> {
         let at = (self.arch, self.sources.root());
         let unresolved = arch_rules::collect_perf_io_violations(self.conn, self.index, at, out)?;
-        if unresolved > 0 {
+        if !unresolved.is_empty() {
+            const MAX_SAMPLES: usize = 5;
+            let samples: Vec<String> = unresolved
+                .iter()
+                .take(MAX_SAMPLES)
+                .map(|site| format!("{}:{} ({})", site.path, site.line, site.reason))
+                .collect();
+            let more = unresolved.len().saturating_sub(MAX_SAMPLES);
+            let suffix = if more > 0 {
+                format!("; +{more} more")
+            } else {
+                String::new()
+            };
             self.partial.push(super::SkippedRule {
                 rule_id: BuiltinRuleId::PerfNoIoInLoop.as_str().parse()?,
-                reason: format!("partial coverage: {unresolved} call sites that reach an I/O sink have an unknown loop context"),
+                reason: format!(
+                    "partial coverage: {} call site(s) reaching an I/O sink have an unknown loop context: {}{}",
+                    unresolved.len(),
+                    samples.join(", "),
+                    suffix
+                ),
             });
         }
         Ok(())

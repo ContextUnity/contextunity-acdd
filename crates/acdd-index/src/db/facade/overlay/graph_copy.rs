@@ -19,8 +19,8 @@ INSERT OR IGNORE INTO coverage_reasons(reason_id, name) SELECT reason_id, name F
     )?;
     conn.execute(
         r#"
-INSERT OR REPLACE INTO edge_occurrences(owner_id, ordinal, src_hash, dst_hash, kind, line, evidence_id, confidence_id)
-SELECT mp.path_id, eo.ordinal, eo.src_hash, eo.dst_hash, eo.kind, eo.line, me.evidence_id, mc.evidence_id
+INSERT OR REPLACE INTO edge_occurrences(owner_id, ordinal, src_hash, dst_hash, kind, line, evidence_id, confidence_id, in_loop)
+SELECT mp.path_id, eo.ordinal, eo.src_hash, eo.dst_hash, eo.kind, eo.line, me.evidence_id, mc.evidence_id, eo.in_loop
 FROM ov.edge_occurrences eo
 JOIN ov.path_dictionary op ON op.path_id = eo.owner_id
 JOIN ov.coverage_evidence oe ON oe.evidence_id = eo.evidence_id
@@ -43,8 +43,8 @@ WHERE op.path IN (SELECT value FROM json_each(?1))"#,
     )?;
     conn.execute(
         r#"
-INSERT OR REPLACE INTO resolution_coverage(path_id, line, span, expression_id, status, evidence_id, reason_id)
-SELECT mp.path_id, rc.line, rc.span, mx.expression_id, rc.status, me.evidence_id, rc.reason_id
+INSERT OR REPLACE INTO resolution_coverage(path_id, line, span, expression_id, status, evidence_id, reason_id, in_loop)
+SELECT mp.path_id, rc.line, rc.span, mx.expression_id, rc.status, me.evidence_id, rc.reason_id, rc.in_loop
 FROM ov.resolution_coverage rc
 JOIN ov.path_dictionary op ON op.path_id = rc.path_id
 JOIN ov.coverage_expressions ox ON ox.expression_id = rc.expression_id

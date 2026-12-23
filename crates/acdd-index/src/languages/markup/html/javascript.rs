@@ -261,6 +261,7 @@ pub(super) fn extract_island(
             line,
             evidence: format!("embedded JavaScript {kind}"),
             confidence: "exact".into(),
+            in_loop: false,
         });
     }
     let errors = facts.errors.len();
@@ -414,6 +415,7 @@ fn ensure_global_scope(
         line: position.row + 1,
         evidence: "classic JavaScript environment".into(),
         confidence: "exact".into(),
+        in_loop: false,
     });
     context.set_global_scope(next);
     next

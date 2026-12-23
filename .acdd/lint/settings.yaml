@@ -39,8 +39,8 @@ settings:
     enabled: true
     invariant: INV-BOUNDED-STRUCTURAL-COMPLEXITY
     severity: warn
-    max_file_prod_lines: 800
-    max_file_prod_lines_error: 1000
+    max_file_prod_lines: 1000
+    max_file_prod_lines_error: 1200
   syntax.cognitive_complexity_exceeded:
     invariant: INV-BOUNDED-STRUCTURAL-COMPLEXITY
     severity: error

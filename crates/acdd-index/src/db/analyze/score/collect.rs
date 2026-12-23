@@ -189,6 +189,17 @@ pub(super) fn collect_signals(
             });
         collector.buckets[axis.index()].set_partial(note);
     }
+    for partial in &report.partial_rules {
+        let id = partial.rule_id.as_str();
+        let note = format!("{id}: {}", partial.reason);
+        partial_reasons.push(note.clone());
+        let axis = id
+            .parse::<BuiltinRuleId>()
+            .map_or(ScoreAxisId::AgentIntegrityErrorHygiene, |rule| {
+                rule.metadata().axis
+            });
+        collector.buckets[axis.index()].set_partial(note);
+    }
     if inputs.lint.is_none() {
         let note = "no architecture lint config provided".to_owned();
         partial_reasons.push(note.clone());

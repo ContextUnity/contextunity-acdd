@@ -89,6 +89,7 @@ fn unavailable_or_ambiguous_import_facts_expand_conservatively() {
             module: Some("provider".to_owned()),
             dynamic: false,
             receiver_hint: None,
+            in_loop: false,
         }],
         ..Facts::default()
     });
@@ -152,6 +153,7 @@ fn return_contract_and_known_private_import_bound_the_python_frontier() {
         module: Some("provider".to_owned()),
         dynamic: false,
         receiver_hint: None,
+        in_loop: false,
     };
     let public_facts = || Facts {
         nodes: vec![module.clone(), function.clone()],

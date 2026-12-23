@@ -185,3 +185,36 @@ pub(super) fn load_local_facts_bundle(conn: &Connection) -> Result<LocalFactsBun
     }
     Ok(out)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unique_site_fails_closed_on_ambiguous_unrecorded_and_truncated() {
+        let site = |callee: &str, line| CallSite {
+            callee: callee.into(),
+            line,
+            args: vec![],
+            keywords: vec![],
+        };
+        let info = CallSiteFacts {
+            truncated: false,
+            unrecorded_lines: HashSet::from([3]),
+            sites: vec![
+                site("foo", 1),
+                site("foo", 2),
+                site("foo", 2),
+                site("foo", 3),
+            ],
+        };
+        assert_eq!(info.unique_site(1, "foo").map(|s| s.line), Some(1));
+        assert!(info.unique_site(2, "foo").is_none());
+        assert!(info.unique_site(3, "foo").is_none());
+        let trunc = CallSiteFacts {
+            truncated: true,
+            ..info
+        };
+        assert!(trunc.unique_site(1, "foo").is_none());
+    }
+}

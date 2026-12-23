@@ -169,7 +169,7 @@ pub(super) fn canonical_coverage_leaves(
         }
     }
     let mut statement = conn.prepare(&format!(
-        "SELECT path_id,line,span,expression_id,status,evidence_id,reason_id FROM resolution_coverage {filter}"
+        "SELECT path_id,line,span,expression_id,status,evidence_id,reason_id,in_loop FROM resolution_coverage {filter}"
     ))?;
     let mut rows = if let Some(encoded) = encoded {
         statement.query([encoded])?
@@ -183,6 +183,7 @@ pub(super) fn canonical_coverage_leaves(
         status: &'a str,
         evidence: &'a str,
         reason: i64,
+        in_loop: i64,
     }
     let mut by_owner: HashMap<&str, Vec<CoverageRow<'_>>> = HashMap::new();
     let mut accepted = 0;
@@ -195,6 +196,7 @@ pub(super) fn canonical_coverage_leaves(
             ValueRef::Text(status),
             ValueRef::Integer(proof),
             ValueRef::Integer(reason),
+            ValueRef::Integer(in_loop),
         ) = (
             row.get_ref(0)?,
             row.get_ref(1)?,
@@ -203,6 +205,7 @@ pub(super) fn canonical_coverage_leaves(
             row.get_ref(4)?,
             row.get_ref(5)?,
             row.get_ref(6)?,
+            row.get_ref(7)?,
         )
         else {
             return Ok(None);
@@ -232,6 +235,7 @@ pub(super) fn canonical_coverage_leaves(
                 status: status.as_str(),
                 evidence: proof.as_str(),
                 reason,
+                in_loop,
             });
         accepted += 1;
     }
@@ -265,6 +269,7 @@ pub(super) fn canonical_coverage_leaves(
                 [row.expression, row.status, row.evidence],
             );
             hasher.encode_int(row.reason);
+            hasher.encode_int(row.in_loop);
         }
         (
             key("resolution_coverage", owner),

@@ -304,6 +304,7 @@ pub(super) fn relate_mod_item(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
         module: Some(module),
         dynamic: false,
         receiver_hint: None,
+        in_loop: false,
     });
 }
 

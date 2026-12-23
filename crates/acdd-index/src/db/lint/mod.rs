@@ -74,6 +74,9 @@ pub struct LintReport {
     /// Enabled diff-scoped rules that could not compare against a baseline revision, with why.
     #[serde(default)]
     pub(crate) skipped_rules: Vec<SkippedRule>,
+    /// Rules that ran but encountered undetermined sites (partial coverage), with why.
+    #[serde(default)]
+    pub(crate) partial_rules: Vec<SkippedRule>,
     pub(crate) generation: String,
 }
 
@@ -240,11 +243,8 @@ fn evaluate_lint_uncached(
             .collect(),
         violations,
         reuse_hints: diff_reuse_hints,
-        skipped_rules: [
-            registry::skipped_rules(&passes, &inputs.baseline, diff),
-            partial,
-        ]
-        .concat(),
+        skipped_rules: registry::skipped_rules(&passes, &inputs.baseline, diff),
+        partial_rules: partial,
         generation,
     })
 }
@@ -468,6 +468,14 @@ impl LintReportCache {
         if !superset.categories_cover(lookup.req_categories) {
             return Ok(None);
         }
+        if has_scope_filter(request)
+            && superset
+                .partial_rules
+                .iter()
+                .any(|p| keep_rule_note(p, lookup.req_categories, request.rule_ids))
+        {
+            return Ok(None);
+        }
         Ok(Some(Arc::new(slice_report(
             conn,
             &superset,
@@ -589,6 +597,19 @@ fn can_slice_superset(
     true
 }
 
+fn keep_rule_note(
+    note: &SkippedRule,
+    req_categories: &[LintCategory],
+    rule_ids: Option<&[String]>,
+) -> bool {
+    let cat_ok = BuiltinRuleId::ALL
+        .iter()
+        .find(|id| id.as_str() == note.rule_id.as_str())
+        .is_none_or(|id| req_categories.contains(&id.decl().category));
+    let rule_ok = rule_ids.is_none_or(|ids| ids.iter().any(|id| id == note.rule_id.as_str()));
+    cat_ok && rule_ok
+}
+
 fn slice_report(
     conn: &Connection,
     superset: &LintReport,
@@ -614,14 +635,13 @@ fn slice_report(
     let skipped_rules: Vec<SkippedRule> = superset
         .skipped_rules
         .iter()
-        .filter(|s| {
-            let cat_ok = BuiltinRuleId::ALL
-                .iter()
-                .find(|id| id.as_str() == s.rule_id.as_str())
-                .is_none_or(|id| req_categories.contains(&id.decl().category));
-            let rule_ok = rule_ids.is_none_or(|ids| ids.iter().any(|id| id == s.rule_id.as_str()));
-            cat_ok && rule_ok
-        })
+        .filter(|s| keep_rule_note(s, req_categories, rule_ids))
+        .cloned()
+        .collect();
+    let partial_rules: Vec<SkippedRule> = superset
+        .partial_rules
+        .iter()
+        .filter(|s| keep_rule_note(s, req_categories, rule_ids))
         .cloned()
         .collect();
     let reuse_hints = if req_categories.contains(&LintCategory::Duplicates) {
@@ -653,6 +673,7 @@ fn slice_report(
         violations,
         reuse_hints,
         skipped_rules,
+        partial_rules,
         generation: superset.generation.clone(),
     })
 }
@@ -760,6 +781,7 @@ fn build_lint_response(
         rules_evaluated,
         reuse_hints: diff_reuse_hints,
         skipped_rules,
+        partial_rules,
         generation,
         ..
     } = report;
@@ -819,6 +841,9 @@ fn build_lint_response(
     }
     if !skipped_rules.is_empty() {
         response["skipped_rules"] = json!(skipped_rules);
+    }
+    if !partial_rules.is_empty() {
+        response["partial_rules"] = json!(partial_rules);
     }
     if !diff_reuse_hints.is_empty() {
         response["diff_reuse_hints"] = json!(diff_reuse_hints);
@@ -976,6 +1001,7 @@ mod tests {
                 rule_id: LintViolation::static_rule_id(doc_rule),
                 reason: "baseline".to_owned(),
             }],
+            partial_rules: Vec::new(),
             generation: "gen-superset-1".to_owned(),
         });
         let req = |target, categories, rule_ids, minimum_severity| LintRequest {
@@ -1093,5 +1119,44 @@ mod tests {
         let held = cache.0.lock().unwrap().superset.clone().unwrap();
         assert_eq!(held.0, sk);
         assert!(Arc::ptr_eq(&held.1, &superset));
+
+        // Scoped requests must decline superset slicing when a matching partial_rules note is cached
+        // (so out-of-scope partial sites cannot leak), while unrelated categories still slice.
+        let mut partial_superset = LintReport::clone(&superset);
+        partial_superset.partial_rules.push(SkippedRule {
+            rule_id: LintViolation::static_rule_id(BuiltinRuleId::PerfNoIoInLoop.as_str()),
+            reason: "partial coverage: 1 call site(s): src/other.rs:9 (unrecorded call occurrence)"
+                .to_owned(),
+        });
+        let partial_cache = LintReportCache::default();
+        partial_cache.0.lock().unwrap().superset = Some((sk.clone(), Arc::new(partial_superset)));
+        let scoped_arch = req(Some("src/a.rs"), Some(&arch), None, None);
+        let scoped_arch_lookup = CacheLookup {
+            db: None,
+            key: "",
+            superset_k: Some(&sk),
+            req_categories: &arch,
+            full_superset: false,
+        };
+        assert!(
+            partial_cache
+                .try_slice_superset(&conn, &sk, &scoped_arch, &scoped_arch_lookup)
+                .unwrap()
+                .is_none(),
+            "scoped arch request must not slice a superset carrying a matching arch partial_rules note"
+        );
+        let scoped_syntax = req(Some("src/a.rs"), Some(&syntax), None, None);
+        let scoped_syntax_lookup = CacheLookup {
+            db: None,
+            key: "",
+            superset_k: Some(&sk),
+            req_categories: &syntax,
+            full_superset: false,
+        };
+        let sliced_syntax = partial_cache
+            .try_slice_superset(&conn, &sk, &scoped_syntax, &scoped_syntax_lookup)
+            .unwrap()
+            .expect("unrelated syntax category may still slice");
+        assert!(sliced_syntax.partial_rules.is_empty());
     }
 }

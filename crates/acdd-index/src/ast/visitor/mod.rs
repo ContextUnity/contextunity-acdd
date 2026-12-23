@@ -425,6 +425,7 @@ impl<'a> ScopeTraversal<'_, 'a> {
             .frames
             .last()
             .and_then(|frame| frame.receiver_name.clone());
+        let refs_start = facts.references.len();
         let places = PlaceScopes(&mut self.frames);
         emit_node_references(
             context,
@@ -435,6 +436,9 @@ impl<'a> ScopeTraversal<'_, 'a> {
             places,
             facts,
         );
+        if let Some(frame) = self.frames.last() {
+            frame.stamp_loop_context(node.id(), &mut facts.references[refs_start..]);
+        }
     }
 }
 

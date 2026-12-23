@@ -167,6 +167,7 @@ fn insert_generated_item(
         line,
         evidence: "macro_rules".into(),
         confidence: "exact".into(),
+        in_loop: false,
     });
     node
 }

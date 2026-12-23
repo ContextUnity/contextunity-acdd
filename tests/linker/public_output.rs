@@ -11,6 +11,7 @@ fn public_linker_preserves_edge_data_and_orders_edges_stably() {
         line: 17,
         evidence: "evidence-дані".into(),
         confidence: "exact".into(),
+        in_loop: false,
     };
     use acdd_index::models::compact_graph::{CompactEdge, CompactGraph};
     for invalid in [
@@ -100,6 +101,7 @@ fn public_linker_preserves_edge_data_and_orders_edges_stably() {
         line: 2,
         evidence: "direct".into(),
         confidence: "exact".into(),
+        in_loop: false,
     };
     let catalog_one = BTreeMap::from([
         (

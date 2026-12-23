@@ -228,6 +228,7 @@ fn emit_pending_from_state(
             line,
             evidence: "configured rust registration".into(),
             confidence: "exact".into(),
+            in_loop: false,
         });
         if let Some(dst) = emitted.direct_dst {
             facts.push_edge(Edge {
@@ -238,6 +239,7 @@ fn emit_pending_from_state(
                 line,
                 evidence: emitted.evidence.into(),
                 confidence: "exact".into(),
+                in_loop: false,
             });
         } else if let Some(expr) = emitted.ref_expr {
             relations::reference(facts, &emitted.id, expr, "handles", line);

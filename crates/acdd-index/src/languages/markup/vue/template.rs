@@ -235,6 +235,7 @@ impl TemplateDocument<'_, '_> {
             line: point.row + 1,
             evidence: "Vue lexical template scope".into(),
             confidence: "exact".into(),
+            in_loop: false,
         });
         id
     }
@@ -343,6 +344,7 @@ impl TemplateDocument<'_, '_> {
                     origin: origin.clone(),
                 })
                 .or_else(|| (!imported_or_registered).then_some(ReceiverHint::VueComponentTag)),
+            in_loop: false,
         });
     }
 
@@ -693,5 +695,6 @@ fn reference(node: Syntax<'_>, source: &str, owner: &str, kind: &str, facts: &mu
             .chars()
             .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '$' | '?')),
         receiver_hint: None,
+        in_loop: false,
     });
 }

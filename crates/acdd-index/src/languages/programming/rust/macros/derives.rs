@@ -259,6 +259,7 @@ pub(super) fn push_synthetic_method(
         line: owner.line,
         evidence: derive_trait.map_or_else(|| "macro_rules".to_owned(), |_| "derive".to_owned()),
         confidence: "exact".into(),
+        in_loop: false,
     });
 }
 
@@ -300,6 +301,7 @@ pub(super) fn push_synthetic_constant(
         line: owner.line,
         evidence: "macro_rules".into(),
         confidence: "exact".into(),
+        in_loop: false,
     });
 }
 

@@ -315,6 +315,7 @@ fn project_graph_domains<'a>(
         occurrence_hasher.encode_text(owner);
         occurrence_hasher.encode_int(*ordinal);
         encode_edge_core(occurrence_hasher, edge, owner)?;
+        occurrence_hasher.encode_int(i64::from(edge.in_loop));
         *ordinal = (*ordinal)
             .checked_add(1)
             .context("edge occurrence ordinal overflow")?;
@@ -533,6 +534,7 @@ fn project_coverage_domains<'a>(
         let hasher = row_hasher(&mut coverage_hashers, "resolution_coverage", owner);
         encode_coverage_fields(hasher, owner, [line, span], [expression, status, evidence]);
         hasher.encode_int(coverage.reason.id());
+        hasher.encode_int(i64::from(coverage.in_loop));
 
         let html_language = prepared.owner_language(coverage);
         if let Some(language) = html_language {

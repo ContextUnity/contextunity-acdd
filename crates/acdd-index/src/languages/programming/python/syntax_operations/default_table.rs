@@ -99,6 +99,7 @@ pub(in super::super) fn extract_default_table(
                 module: None,
                 dynamic: false,
                 receiver_hint: None,
+                in_loop: false,
             });
         }
     }
@@ -129,6 +130,7 @@ pub(in super::super) fn extract_default_table(
                 module: None,
                 dynamic: false,
                 receiver_hint: None,
+                in_loop: false,
             });
         }
     }

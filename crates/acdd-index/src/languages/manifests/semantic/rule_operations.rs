@@ -75,6 +75,7 @@ pub(crate) fn execute_named_route_rule(
             origin: ExtractionRuleOrigin::new(&rule.pack, rule.id.as_str()),
             key: name,
         }),
+        in_loop: false,
     });
 }
 

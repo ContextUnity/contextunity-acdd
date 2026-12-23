@@ -667,6 +667,7 @@ mod tests {
             module: Some("fastapi.routing".into()),
             dynamic: false,
             receiver_hint: None,
+            in_loop: false,
         });
 
         let mut facts2 = Facts::default();
@@ -765,6 +766,7 @@ mod tests {
             module: Some("django.http".into()),
             dynamic: false,
             receiver_hint: None,
+            in_loop: false,
         });
         facts.push_reference(Reference {
             source: "src2".into(),
@@ -776,6 +778,7 @@ mod tests {
             module: None,
             dynamic: false,
             receiver_hint: None,
+            in_loop: false,
         });
         // A calls reference must not affect the imports mask
         facts.push_reference(Reference {
@@ -788,6 +791,7 @@ mod tests {
             module: None,
             dynamic: false,
             receiver_hint: None,
+            in_loop: false,
         });
 
         let file_mask = LinkerInterner::file_import_mask(&facts);

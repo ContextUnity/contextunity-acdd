@@ -193,6 +193,7 @@ impl Facts {
                 module: None,
                 dynamic: false,
                 receiver_hint: None,
+                in_loop: false,
             });
         }
     }

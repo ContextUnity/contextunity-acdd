@@ -43,6 +43,14 @@ where
             &mut candidates,
             &mut lookup_key,
         );
+        if r.in_loop {
+            for edge in &mut graph.edges[edges..] {
+                edge.in_loop = true;
+            }
+            for row in &mut graph.coverage[coverage..] {
+                row.in_loop = true;
+            }
+        }
         if matches!(r.receiver_hint, Some(ReceiverHint::CallableArg)) {
             // The consumer may invoke a callable passed as a value, so it is a possible call.
             // An argument reaching no callable is plain data and reports nothing.

@@ -78,7 +78,7 @@ fn inv_host_sqlite_parser_isolation_and_workspace_services_fences() {
         "src/cli/mod.rs",
         "src/cli/validate.rs",
         "src/cli/ctx.rs",
-        "src/cli/dispatch_state.rs",
+        "src/cli/dispatch_state/context.rs",
         "src/mcp/tools/state_tools.rs",
     ] {
         let code =

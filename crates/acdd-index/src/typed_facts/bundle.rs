@@ -35,6 +35,7 @@ fn named_selector_reference(
         module: Some(domain.to_owned()),
         dynamic: false,
         receiver_hint: None,
+        in_loop: false,
     }
 }
 
@@ -102,6 +103,7 @@ impl TypedFacts {
                     receiver_hint: Some(ReceiverHint::ConfiguredReference {
                         origin: fact.origin.clone(),
                     }),
+                    in_loop: false,
                 });
             }
         }

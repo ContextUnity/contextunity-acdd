@@ -150,6 +150,7 @@ pub(super) fn emit_callable_arg(
             module: None,
             dynamic: false,
             receiver_hint: Some(ReceiverHint::CallableArg),
+            in_loop: false,
         });
     }
 }

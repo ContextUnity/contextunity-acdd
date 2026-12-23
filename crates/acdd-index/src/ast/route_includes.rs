@@ -156,6 +156,7 @@ fn apply_composed_route_addition(
         line: include.line,
         evidence: "composed configured route include".into(),
         confidence: "exact".into(),
+        in_loop: false,
     });
     for mut edge in child_edges {
         edge.src = route.id.clone();

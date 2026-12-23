@@ -260,6 +260,7 @@ impl<'a> ScopeTraversal<'_, 'a> {
             line,
             evidence: node_kind.into(),
             confidence: "exact".into(),
+            in_loop: false,
         });
         context.profile.extract_relations(
             &SyntaxContext::with_traversal(
@@ -334,6 +335,7 @@ pub(super) fn emit_node_references<'a>(
             module: None,
             dynamic: false,
             receiver_hint: None,
+            in_loop: false,
         });
     }
     if context

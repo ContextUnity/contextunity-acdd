@@ -635,6 +635,7 @@ fn push_cli_command(facts: &mut Facts, framework: &str, col: usize, dispatch: Cl
         line,
         evidence: "configured command dispatch".into(),
         confidence: "exact".into(),
+        in_loop: false,
     });
 }
 

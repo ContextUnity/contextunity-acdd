@@ -11,12 +11,11 @@ use crate::db::lint::catalog::rules::{
     LoadedRule,
 };
 use crate::db::lint::types::{
-    CallSiteFacts, ExternalOccurrence, IndexedEdge, IndexedNode, LintIndexData, LintViolation,
+    ExternalOccurrence, IndexedEdge, IndexedNode, LintIndexData, LintViolation,
 };
 use crate::models::tags::{EdgeKind, NodeKind};
 use crate::semantic::types::primitives::TypeExpr;
 use acdd_lint::{ArchRuleSpec, ArchitectureConfig};
-use rusqlite::Connection;
 use std::collections::{BTreeSet, HashMap};
 
 pub(super) fn push_edge_violation(
@@ -196,113 +195,82 @@ struct GatedEdge<'a> {
 struct LoopEdgeState {
     first_true_line: Option<usize>,
     first_false_line: Option<usize>,
-    saw_unknown_or_true: bool,
-    /// An occurrence whose call site is ambiguous, unrecorded, or truncated: whether it lies in a loop is unknown.
-    saw_unknown: bool,
+    saw_true: bool,
 }
 
-/// ADR 0017 site/occurrence join resolving `in_loop` for call edges and external calls.
-pub(super) struct InLoopIndex<'a> {
-    call_sites_by_node: &'a HashMap<i64, CallSiteFacts>,
+/// Occurrence-backed `in_loop` index built directly from `edge_occurrences.in_loop` and `resolution_coverage.in_loop`.
+pub(super) struct InLoopIndex {
     edge_state: HashMap<(i64, i64), LoopEdgeState>,
 }
 
-impl<'a> InLoopIndex<'a> {
-    /// Join preloaded `index.call_occurrences` against persisted call-site facts (fail-closed on decode errors).
-    pub(super) fn load(conn: &Connection, index: &'a LintIndexData) -> anyhow::Result<Self> {
+impl InLoopIndex {
+    /// Build `in_loop` edge state directly from preloaded `index.call_occurrences`.
+    pub(super) fn load(index: &LintIndexData) -> Self {
         let nodes = index.nodes.as_ref().expect("nodes loaded");
         let occurrences = index
             .call_occurrences
             .as_ref()
             .expect("call_occurrences loaded");
-        let call_sites_by_node = &index.local_facts(conn)?.call_sites;
         let mut edge_state: HashMap<(i64, i64), LoopEdgeState> = HashMap::new();
         for (&(src_hash, dst_hash), spots) in occurrences {
-            let (Some(src), Some(dst)) = (nodes.get(&src_hash), nodes.get(&dst_hash)) else {
+            let Some(src) = nodes.get(&src_hash) else {
                 continue;
             };
             let state = edge_state.entry((src_hash, dst_hash)).or_default();
-            for (path, line) in spots {
+            for (path, line, in_loop) in spots {
                 if path != &src.path {
                     continue;
                 }
-                let site_loop = call_sites_by_node
-                    .get(&src_hash)
-                    .and_then(|info| info.unique_site(*line, &dst.name))
-                    .map(|site| site.in_loop);
-                match site_loop {
-                    Some(true) => {
-                        state.first_true_line.get_or_insert(*line);
-                        state.saw_unknown_or_true = true;
-                    }
-                    Some(false) => {
-                        state.first_false_line.get_or_insert(*line);
-                    }
-                    None => {
-                        state.saw_unknown_or_true = true;
-                        state.saw_unknown = true;
-                    }
+                if *in_loop {
+                    state.first_true_line.get_or_insert(*line);
+                    state.saw_true = true;
+                } else {
+                    state.first_false_line.get_or_insert(*line);
                 }
             }
         }
-        Ok(Self {
-            call_sites_by_node,
-            edge_state,
-        })
+        Self { edge_state }
     }
 
     pub(super) fn matches_edge(&self, src_hash: i64, dst_hash: i64, wanted: bool) -> Option<usize> {
         let state = self.edge_state.get(&(src_hash, dst_hash))?;
         if wanted {
             state.first_true_line
-        } else if !state.saw_unknown_or_true {
+        } else if !state.saw_true {
             state.first_false_line
         } else {
             None
         }
     }
 
-    /// Whether some call site of the edge has an unknown `in_loop` (ambiguous, unrecorded, or truncated).
+    /// Whether the edge has no recorded call occurrence in the caller's file.
     pub(super) fn has_unknown_site(&self, src_hash: i64, dst_hash: i64) -> bool {
-        (self.edge_state.get(&(src_hash, dst_hash))).is_some_and(|state| state.saw_unknown)
+        self.edge_state
+            .get(&(src_hash, dst_hash))
+            .is_none_or(|state| state.first_true_line.is_none() && state.first_false_line.is_none())
     }
 
-    fn matches_external(
-        &self,
-        index: &LintIndexData,
-        ext: &ExternalOccurrence,
-        wanted: bool,
-    ) -> bool {
-        self.external_caller(index, ext, Some(wanted)).is_some()
+    fn matches_external(index: &LintIndexData, ext: &ExternalOccurrence, wanted: bool) -> bool {
+        Self::external_caller(index, ext, Some(wanted)).is_some()
     }
 
-    /// The innermost callable with call-site facts that encloses `ext`, when its recorded call site's `in_loop` equals
-    /// `wanted` (`None` admits any site).
+    /// The innermost callable enclosing `ext`, when its persisted `in_loop` flag equals `wanted` (`None` admits any).
     pub(super) fn external_caller<'i>(
-        &self,
         index: &'i LintIndexData,
         ext: &ExternalOccurrence,
         wanted: Option<bool>,
     ) -> Option<&'i IndexedNode> {
+        if let Some(w) = wanted {
+            if ext.in_loop != Some(w) {
+                return None;
+            }
+        }
         let line = ext.line?;
-        let callee = acdd_lint::normalize_external_symbol_segments(ext.display_symbol())
-            .into_iter()
-            .last()?;
         let (nodes, by_path) = (index.nodes.as_ref()?, index.nodes_by_path.as_ref()?);
-        let caller = (by_path.get(&ext.path)?.iter())
+        (by_path.get(&ext.path)?.iter())
             .filter_map(|h| nodes.get(h))
-            .filter(|n| {
-                line >= n.line
-                    && line <= n.end_line
-                    && self.call_sites_by_node.contains_key(&n.hash)
-            })
-            .min_by_key(|n| n.end_line.saturating_sub(n.line))?;
-        let site = self
-            .call_sites_by_node
-            .get(&caller.hash)?
-            .unique_site(line, callee);
-        let admitted = wanted.is_none_or(|w| site.is_some_and(|s| s.in_loop == w));
-        admitted.then_some(caller)
+            .filter(|n| n.is_callable() && line >= n.line && line <= n.end_line)
+            .min_by_key(|n| n.end_line.saturating_sub(n.line))
     }
 }
 
@@ -315,14 +283,14 @@ pub(super) struct ArchGraph<'a> {
     pairs: Vec<(&'a str, &'a str)>,
     /// In-scope, non-archive external occurrences with whether they lie outside test code.
     externals: Vec<(&'a ExternalOccurrence, bool)>,
-    /// Optional ADR 0017 `in_loop` index loaded only when at least one rule sets `in_loop`.
-    in_loop: Option<InLoopIndex<'a>>,
+    /// Optional `in_loop` index loaded only when at least one rule sets `in_loop`.
+    in_loop: Option<InLoopIndex>,
     /// Direct outgoing edges by source node hash (for 1-hop loop dependency checks).
     outgoing_by_src: HashMap<i64, Vec<(&'a IndexedEdge, &'a IndexedNode)>>,
 }
 
 impl<'a> ArchGraph<'a> {
-    pub(super) fn build(index: &'a LintIndexData, in_loop: Option<InLoopIndex<'a>>) -> Self {
+    pub(super) fn build(index: &'a LintIndexData, in_loop: Option<InLoopIndex>) -> Self {
         let nodes = index.nodes.as_ref().expect("nodes loaded");
         let edges = index.edges.as_deref().expect("edges loaded");
         let mut pair_ids: HashMap<(&str, &str), usize> = HashMap::new();
@@ -428,10 +396,7 @@ fn eval_rule_externals(
     let admitted = graph.rule_externals(spec).filter(|ext| {
         (sels.from.as_ref()).is_none_or(|from| external_matches_from_selector(index, from, ext))
             && spec.in_loop.is_none_or(|wanted| {
-                graph
-                    .in_loop
-                    .as_ref()
-                    .is_some_and(|il| il.matches_external(index, ext, wanted))
+                graph.in_loop.is_some() && InLoopIndex::matches_external(index, ext, wanted)
             })
     });
     for ext in admitted {
@@ -738,36 +703,33 @@ mod tests {
     use super::*;
     use crate::db::lint::types::LintScope;
     use crate::models::tags::EdgeConfidence;
+    use rusqlite::Connection;
 
     #[test]
     fn in_loop_sites_fail_closed_on_ambiguous_unrecorded_and_truncated() {
-        use crate::ast::fingerprints::CallSite;
-        use std::collections::HashSet;
-        let site = |callee: &str, line, in_loop| CallSite {
-            callee: callee.into(),
-            line,
-            args: vec![],
-            keywords: vec![],
-            in_loop,
-        };
-        let info = CallSiteFacts {
-            truncated: false,
-            unrecorded_lines: HashSet::from([3]),
-            sites: vec![
-                site("foo", 1, true),
-                site("foo", 2, true),
-                site("foo", 2, false),
-                site("foo", 3, true),
-            ],
-        };
-        assert_eq!(info.unique_site(1, "foo").map(|s| s.in_loop), Some(true));
-        assert!(info.unique_site(2, "foo").is_none());
-        assert!(info.unique_site(3, "foo").is_none());
-        let trunc = CallSiteFacts {
-            truncated: true,
-            ..info
-        };
-        assert!(trunc.unique_site(1, "foo").is_none());
+        let mut edge_state = HashMap::new();
+        edge_state.insert(
+            (1, 2),
+            LoopEdgeState {
+                first_true_line: Some(10),
+                first_false_line: Some(4),
+                saw_true: true,
+            },
+        );
+        edge_state.insert(
+            (1, 3),
+            LoopEdgeState {
+                first_true_line: None,
+                first_false_line: Some(6),
+                saw_true: false,
+            },
+        );
+        let idx = InLoopIndex { edge_state };
+        assert_eq!(idx.matches_edge(1, 2, true), Some(10));
+        assert_eq!(idx.matches_edge(1, 2, false), None);
+        assert_eq!(idx.matches_edge(1, 3, false), Some(6));
+        assert!(idx.has_unknown_site(1, 99));
+        assert!(!idx.has_unknown_site(1, 2));
     }
 
     #[test]

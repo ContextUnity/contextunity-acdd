@@ -293,9 +293,9 @@ pub(super) fn persist_coverage(
     evidence_ids: &hashbrown::HashMap<&str, i64>,
     expression_ids: &hashbrown::HashMap<&str, i64>,
 ) -> Result<()> {
-    let mut coverage_batch = MultiValueBatch::<7, BorrowedSqlValue<'_>>::new(
+    let mut coverage_batch = MultiValueBatch::<8, BorrowedSqlValue<'_>>::new(
         tx,
-        "INSERT OR IGNORE INTO resolution_coverage(path_id,line,span,expression_id,status,evidence_id,reason_id) VALUES",
+        "INSERT OR IGNORE INTO resolution_coverage(path_id,line,span,expression_id,status,evidence_id,reason_id,in_loop) VALUES",
     )?;
     let mut owner_language_batch = MultiValueBatch::<7, BorrowedSqlValue<'_>>::new(
         tx,
@@ -341,6 +341,7 @@ pub(super) fn persist_coverage(
             BorrowedSqlValue::Text(c.status.as_str()),
             BorrowedSqlValue::Integer(evidence_id),
             BorrowedSqlValue::Integer(c.reason.id()),
+            BorrowedSqlValue::Integer(i64::from(c.in_loop)),
         ])?;
         if let Some(language) = coverage.owner_language(c) {
             owner_language_batch.push([
@@ -400,6 +401,7 @@ mod tests {
             status: status.into(),
             reason: Default::default(),
             evidence: evidence.into(),
+            in_loop: false,
         };
         let rows = [
             row(0, "resolved", ""),

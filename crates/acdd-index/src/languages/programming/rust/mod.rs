@@ -749,6 +749,7 @@ fn extract_call_expression(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
         module: None,
         dynamic: false,
         receiver_hint,
+        in_loop: false,
     });
 }
 

@@ -70,6 +70,7 @@ fn add_field(
         line,
         evidence: "field declaration".into(),
         confidence: "exact".into(),
+        in_loop: false,
     });
     id
 }
@@ -207,6 +208,7 @@ pub(crate) fn mutation<F: AsRef<FrameSites> + AsMut<FrameSites>>(
                 line,
                 evidence: field_name.into(),
                 confidence: "exact".into(),
+                in_loop: false,
             });
         }
     } else if stores && !shape.places.roots.contains(&left.kind()) {

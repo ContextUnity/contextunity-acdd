@@ -162,6 +162,7 @@ pub(super) fn extract_request_attributes(
             line: attribute.line,
             evidence: format!("{}{method}", prefixes[0]),
             confidence: "exact".into(),
+            in_loop: false,
         });
     }
     if !found_request {
@@ -193,6 +194,7 @@ pub(super) fn extract_request_attributes(
             line,
             evidence: format!("{namespace} attributes"),
             confidence: "exact".into(),
+            in_loop: false,
         });
     }
 }

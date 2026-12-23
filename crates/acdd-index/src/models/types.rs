@@ -26,7 +26,7 @@ impl std::error::Error for SourceSnapshotMismatch {}
 
 /// Current index semantics version combining the contract epoch and language profile digest.
 pub const INDEX_SEMANTICS_VERSION: &str = concat!(
-    "21:extraction-macro-stamps-v1:",
+    "22:reference-in-loop-v1:",
     env!("ACDD_LANGUAGE_PROFILE_DIGEST")
 );
 

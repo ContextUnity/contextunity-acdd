@@ -160,6 +160,7 @@ impl LanguageProfile for Proto {
                     alias: None,
                     module: expression.rsplit_once('.').map(|(m, _)| m.into()),
                     receiver_hint: None,
+                    in_loop: false,
                 });
             }
         };

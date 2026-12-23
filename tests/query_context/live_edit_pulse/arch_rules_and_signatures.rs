@@ -1325,7 +1325,7 @@ fn live_edit_pulse_perf_no_io_in_loop_matches_persisted_lint_per_language() {
         ("rust_fs_write", "src/lib.rs", "pub fn bad(ps: &[&str]) {\n    for p in ps {\n        let _ = std::fs::write(p, \"x\");\n    }\n}\n", true, false),
         ("rust_open_options", "src/lib.rs", "use std::fs::OpenOptions;\npub fn bad(ps: &[&str], opts: &OpenOptions) {\n    for p in ps {\n        let _ = OpenOptions::open(&opts, p);\n    }\n}\n", true, false),
         ("rust_command_new_imported", "src/lib.rs", "use std::process::Command;\npub fn bad(cmds: &[&str]) {\n    for c in cmds {\n        let _ = Command::new(c);\n    }\n}\n", true, false),
-        ("rust_unknown_site_partial", "src/lib.rs", "pub fn unknown(a: &str, b: &str) {\n    for _ in 0..2 {\n        let _ = (std::fs::write(a, \"x\"), std::fs::write(b, \"y\"));\n    }\n}\n", false, true),
+        ("rust_two_calls_same_line_in_loop", "src/lib.rs", "pub fn unknown(a: &str, b: &str) {\n    for _ in 0..2 {\n        let _ = (std::fs::write(a, \"x\"), std::fs::write(b, \"y\"));\n    }\n}\n", true, false),
     ];
     let policy = WorkspacePathPolicy::default();
     for (name, path, code, flagged, partial) in rows {
