@@ -39,7 +39,7 @@ pub(crate) const DEFAULT_WORKFLOWS_DIR: &str = ".acdd/workflows";
 pub const DEFAULT_LINT_DIR: &str = ".acdd/lint";
 
 /// Current engine schema version stored in database metadata.
-pub const ENGINE_SCHEMA_VERSION: &str = "20";
+pub const ENGINE_SCHEMA_VERSION: &str = "21";
 
 /// Standard directory and file names ignored during scanning.
 pub const DEFAULT_IGNORED_NAMES: &[&str] = &[

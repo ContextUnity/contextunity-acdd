@@ -24,7 +24,6 @@ pub(super) enum BorrowedSqlValue<'a> {
     OwnedJsonText(Vec<u8>),
     SharedText(Arc<str>),
     OwnedBlob(Vec<u8>),
-    Null,
 }
 
 impl ToSql for BorrowedSqlValue<'_> {
@@ -38,7 +37,6 @@ impl ToSql for BorrowedSqlValue<'_> {
             Self::OwnedJsonText(value) => ValueRef::Text(value),
             Self::SharedText(value) => ValueRef::Text(value.as_bytes()),
             Self::OwnedBlob(value) => ValueRef::Blob(value),
-            Self::Null => ValueRef::Null,
         }))
     }
 }
@@ -501,29 +499,26 @@ mod tests {
             .unwrap();
             tx.commit().unwrap();
             assert_eq!(row_count(&conn, "resolution_coverage"), 251 * 4);
-            assert_eq!(row_count(&conn, "dependencies"), 251 * 4);
+            assert_eq!(row_count(&conn, "dependencies"), 251);
             assert_eq!(row_count(&conn, "shared_owners"), 251 * 5);
             assert_eq!(row_count(&conn, "edge_occurrences"), 251);
             assert_eq!(row_count(&conn, "edges"), 251);
             let dependencies = crate::db::reader::rows(&conn,
                     "SELECT ordinal,target_hash,kind,symbol,resolution FROM dependencies WHERE owner_id=(SELECT path_id FROM path_dictionary WHERE path='src/file-000.rs') ORDER BY ordinal", &[], 10).unwrap();
-            assert_eq!(dependencies.len(), 4);
-            for (ordinal, dependency) in dependencies.iter().enumerate() {
-                assert_eq!(dependency["ordinal"], ordinal);
-            }
-            let resolved = dependencies
-                .iter()
-                .find(|row| row["resolution"] == "resolved")
-                .unwrap();
-            assert!(resolved["target_hash"].as_i64().is_some());
-            assert_eq!(resolved["kind"], "calls");
-            assert_eq!(resolved["symbol"], "cross-file call λ'\0");
+            assert_eq!(dependencies.len(), 1);
+            assert_eq!(dependencies[0]["ordinal"], 0);
+            assert_eq!(dependencies[0]["resolution"], "resolved");
+            assert!(dependencies[0]["target_hash"].as_i64().is_some());
+            assert_eq!(dependencies[0]["kind"], "calls");
+            assert_eq!(dependencies[0]["symbol"], "cross-file call λ'\0");
+            let unresolved = crate::db::reader::rows(&conn,
+                    &format!("SELECT d.kind,d.symbol,d.resolution FROM {} d WHERE d.owner_id=(SELECT path_id FROM path_dictionary WHERE path='src/file-000.rs')", crate::db::reader::sql::UNRESOLVED_DEPENDENCIES_SQL), &[], 10).unwrap();
+            assert_eq!(unresolved.len(), 3);
             for status in ["unresolved", "ambiguous", "external"] {
-                let dependency = dependencies
+                let dependency = unresolved
                     .iter()
                     .find(|row| row["resolution"] == status)
                     .unwrap();
-                assert!(dependency["target_hash"].is_null());
                 assert_eq!(dependency["kind"], "unresolved");
                 assert_eq!(dependency["symbol"], format!("call_{status}_λ'\0"));
             }

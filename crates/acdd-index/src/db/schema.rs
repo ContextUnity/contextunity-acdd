@@ -210,7 +210,6 @@ CREATE INDEX IF NOT EXISTS idx_doc_sections_type ON doc_sections(doc_type);
 CREATE INDEX IF NOT EXISTS idx_occurrences_pair ON edge_occurrences(src_hash, dst_hash);
 CREATE INDEX IF NOT EXISTS idx_dependencies_target ON dependencies(target_hash, kind) WHERE target_hash IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_coverage_status ON resolution_coverage(status) WHERE status IN('unresolved','ambiguous');
-CREATE INDEX IF NOT EXISTS idx_coverage_external ON resolution_coverage(path_id) WHERE status='external';
 CREATE INDEX IF NOT EXISTS idx_errors_owner ON errors(path);
 CREATE INDEX IF NOT EXISTS idx_shared_owners_key ON shared_owners(kind_id,key_hash) WHERE kind_id=1 OR kind_id=2;
 CREATE INDEX IF NOT EXISTS idx_shared_keys_node ON shared_keys(key) WHERE typeof(key)='integer';

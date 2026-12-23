@@ -208,7 +208,7 @@ pub(crate) fn analyze_summary_paged(
     )?;
     let total_external_imports = paging::count(
         conn,
-        &format!("SELECT count(*) FROM resolution_coverage c JOIN path_dictionary p ON p.path_id=c.path_id WHERE c.status='{external}' AND {coverage_scope}"),
+        &format!("SELECT coalesce(sum(c.records),0) FROM coverage_language_counts c JOIN path_dictionary p ON p.path_id=c.path_id WHERE c.status='{external}' AND {coverage_scope}"),
         params,
     )?;
     let exact_file: bool = conn.query_row(

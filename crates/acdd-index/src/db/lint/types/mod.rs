@@ -4,7 +4,7 @@ use crate::db::commitments::{read_metadata_optional, MetadataKey};
 use crate::db::paging;
 use crate::db::reader::{
     selectors::{path_bounds, strip_selector_uri_prefix},
-    sql::QueryBudget,
+    sql::{QueryBudget, UNRESOLVED_DEPENDENCIES_SQL},
 };
 use crate::db::traversal::duplicates::workspace_dependency_registry;
 use crate::languages::dependency_registry::DependencyRegistry;
@@ -787,7 +787,7 @@ impl LintIndexData {
             {
                 let mut stmt = conn.prepare(&format!(
                     "SELECT p.path, d.symbol
-                     FROM dependencies d
+                     FROM {UNRESOLVED_DEPENDENCIES_SQL} d
                      JOIN path_dictionary p ON p.path_id = d.owner_id
                      WHERE d.resolution = '{external}'
                      ORDER BY p.path, d.symbol"

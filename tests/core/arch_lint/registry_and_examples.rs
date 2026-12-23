@@ -686,7 +686,7 @@ fn family_passes_with_every_member_disabled_do_not_run() {
                 "dangling_call",
                 "unused_public_api",
             ][..],
-            "dependencies",
+            "resolution_coverage",
         ),
         (
             LintCategory::Docs,

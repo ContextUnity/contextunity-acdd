@@ -629,9 +629,7 @@ fn project_dependency_domain<'a>(
         scratch_rows.clear();
         scratch_rows.reserve(group.len());
         for dependency in group {
-            let target = dependency
-                .target_hash
-                .and_then(|hash| file_by_hash.get(&hash).copied());
+            let target = file_by_hash.get(&dependency.target_hash).copied();
             scratch_rows.push(DependencyLeafRow {
                 target,
                 kind: dependency.kind,

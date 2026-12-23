@@ -486,9 +486,13 @@ fn dead_tails_classifies_cross_crate_liveness_chains_phantom_tested_and_dangling
         (1, 1, "self::removed_local"),
     ] {
         conn.execute(
-            "INSERT INTO dependencies(owner_id,ordinal,target_hash,kind,symbol,resolution)
-             VALUES(?1,?2,NULL,'unresolved',?3,'unresolved')",
-            params![owner_id, ordinal, symbol],
+            "INSERT INTO coverage_expressions(expression) VALUES(?1)",
+            [symbol],
+        )?;
+        conn.execute(
+            "INSERT INTO resolution_coverage(path_id,line,expression_id,status,evidence_id,reason_id)
+             VALUES(?1,?2,?3,'unresolved',1,0)",
+            params![owner_id, ordinal, conn.last_insert_rowid()],
         )?;
     }
 

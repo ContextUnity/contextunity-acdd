@@ -976,9 +976,10 @@ fn adversarial_mem() -> Connection {
            ({h_a},'possible_calls',{h_c},2,2,1,1,1),
            ({h_t1},'calls',{h_a},3,2,1,1,1),
            ({h_t1},'calls',{h_b},3,2,1,1,1);
-         INSERT INTO dependencies(owner_id,ordinal,target_hash,kind,symbol,resolution) VALUES
-           (2,0,NULL,'import','serde','external'),
-           (2,1,NULL,'import','missing_mod','unresolved');",
+         INSERT INTO coverage_expressions(expression_id,expression) VALUES(1,'serde'),(2,'missing_mod');
+         INSERT INTO resolution_coverage(path_id,line,expression_id,status,evidence_id,reason_id) VALUES
+           (2,1,1,'external',1,0),
+           (2,2,2,'unresolved',1,0);",
         i64::MIN
     ))
     .unwrap();

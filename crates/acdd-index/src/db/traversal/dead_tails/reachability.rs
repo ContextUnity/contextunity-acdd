@@ -1,4 +1,5 @@
 use super::types::{DanglingCall, DeadTailsGraph};
+use crate::db::reader::sql::UNRESOLVED_DEPENDENCIES_SQL;
 use crate::models::tags::CoverageStatus;
 use anyhow::Result;
 use rusqlite::Connection;
@@ -204,7 +205,7 @@ pub(super) fn collect_dangling_calls(
     }
     let mut stmt = conn.prepare(&format!(
         "SELECT p.path, d.symbol, d.kind, d.resolution
-         FROM dependencies d
+         FROM {UNRESOLVED_DEPENDENCIES_SQL} d
          JOIN path_dictionary p ON p.path_id = d.owner_id
          WHERE d.resolution = '{unresolved}'
            AND (?1 = '' OR p.path = ?1 OR (p.path >= ?2 AND p.path < ?3))
