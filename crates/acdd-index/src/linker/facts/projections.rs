@@ -9,7 +9,7 @@ use crate::{
     semantic::types::{
         framework_facts::{NamedBindingRole, SymbolOperand},
         model::ValueFlowFacts,
-        primitives::StaticString,
+        primitives::{SourcePosition, StaticString},
     },
 };
 use acdd_core::contracts::facts::UnresolvedReason;
@@ -54,7 +54,7 @@ fn emit(
     owner: &Node,
     target: Result<Option<&Node>, ()>,
     kind: crate::models::tags::EdgeKind,
-    line: usize,
+    at: SourcePosition,
     expression: String,
 ) {
     let (status, reason) = match target {
@@ -64,7 +64,7 @@ fn emit(
                 owner.id.clone(),
                 target.id.clone(),
                 kind,
-                line,
+                at.line,
                 expression.as_str(),
             );
             ("resolved", UnresolvedReason::Unclassified)
@@ -72,7 +72,7 @@ fn emit(
         Ok(None) => ("unresolved", UnresolvedReason::NoLexicalCandidate),
         Err(()) => ("ambiguous", UnresolvedReason::Unclassified),
     };
-    graph.push_coverage_reason(owner.path.as_str(), line, expression, status, reason, "");
+    graph.push_coverage_reason(owner.path.as_str(), at, expression, status, reason, "");
 }
 
 pub(in crate::linker) fn compose<'a>(
@@ -109,7 +109,7 @@ pub(in crate::linker) fn compose<'a>(
             owner,
             target,
             crate::models::tags::EdgeKind::References,
-            fact.position.line,
+            fact.position,
             expression,
         );
     }
@@ -132,7 +132,7 @@ pub(in crate::linker) fn compose<'a>(
             owner,
             Ok(None),
             crate::models::tags::EdgeKind::CallsEndpoint,
-            fact.position.line,
+            fact.position,
             expression,
         );
     }
@@ -179,11 +179,11 @@ fn compose_symbol_attachment<'a>(
     };
     match (source, target) {
         (Ok(Some(source)), target) => {
-            emit(graph, source, target, kind, fact.position.line, expression);
+            emit(graph, source, target, kind, fact.position, expression);
         }
         (Err(()), _) | (_, Err(())) => {
-            emit(graph, owner, Err(()), kind, fact.position.line, expression);
+            emit(graph, owner, Err(()), kind, fact.position, expression);
         }
-        _ => emit(graph, owner, Ok(None), kind, fact.position.line, expression),
+        _ => emit(graph, owner, Ok(None), kind, fact.position, expression),
     }
 }

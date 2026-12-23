@@ -7,14 +7,16 @@ use sha2::Digest;
 use std::collections::{BTreeMap, BTreeSet};
 
 fn cmp_coverage_prefix(
-    left: (i64, &str, &str, &str),
-    right: (i64, &str, &str, &str),
+    left: (i64, i64, &str, &str, &str),
+    right: (i64, i64, &str, &str, &str),
 ) -> std::cmp::Ordering {
     left.0
         .cmp(&right.0)
-        .then_with(|| left.1.as_bytes().cmp(right.1.as_bytes()))
+        .then_with(|| left.1.cmp(&right.1))
+        .then_with(|| left.2.as_bytes().cmp(right.2.as_bytes()))
         .then_with(|| left.2.as_bytes().cmp(right.2.as_bytes()))
         .then_with(|| left.3.as_bytes().cmp(right.3.as_bytes()))
+        .then_with(|| left.4.as_bytes().cmp(right.4.as_bytes()))
 }
 
 fn collect_dictionary_rows(
@@ -168,7 +170,7 @@ pub(super) fn canonical_coverage_leaves(
         }
     }
     let mut statement = conn.prepare(&format!(
-        "SELECT path_id,line,expression_id,status,evidence_id,reason_id FROM resolution_coverage {filter}"
+        "SELECT path_id,line,span,expression_id,status,evidence_id,reason_id FROM resolution_coverage {filter}"
     ))?;
     let mut rows = if let Some(encoded) = encoded {
         statement.query([encoded])?
@@ -177,6 +179,7 @@ pub(super) fn canonical_coverage_leaves(
     };
     struct CoverageRow<'a> {
         line: i64,
+        span: i64,
         expression: &'a str,
         status: &'a str,
         evidence: &'a str,
@@ -188,6 +191,7 @@ pub(super) fn canonical_coverage_leaves(
         let (
             ValueRef::Integer(path),
             ValueRef::Integer(line),
+            ValueRef::Integer(span),
             ValueRef::Integer(expression),
             ValueRef::Text(status),
             ValueRef::Integer(proof),
@@ -199,6 +203,7 @@ pub(super) fn canonical_coverage_leaves(
             row.get_ref(3)?,
             row.get_ref(4)?,
             row.get_ref(5)?,
+            row.get_ref(6)?,
         )
         else {
             return Ok(None);
@@ -223,6 +228,7 @@ pub(super) fn canonical_coverage_leaves(
             .or_default()
             .push(CoverageRow {
                 line,
+                span,
                 expression: expression.as_str(),
                 status: status.as_str(),
                 evidence: proof.as_str(),
@@ -233,8 +239,20 @@ pub(super) fn canonical_coverage_leaves(
     let hash_owner = |(owner, mut rows): (&str, Vec<CoverageRow<'_>>)| {
         rows.sort_unstable_by(|left, right| {
             cmp_coverage_prefix(
-                (left.line, left.expression, left.status, left.evidence),
-                (right.line, right.expression, right.status, right.evidence),
+                (
+                    left.line,
+                    left.span,
+                    left.expression,
+                    left.status,
+                    left.evidence,
+                ),
+                (
+                    right.line,
+                    right.span,
+                    right.expression,
+                    right.status,
+                    right.evidence,
+                ),
             )
             .then_with(|| left.reason.cmp(&right.reason))
         });
@@ -244,7 +262,7 @@ pub(super) fn canonical_coverage_leaves(
             encode_coverage_fields(
                 &mut hasher,
                 owner,
-                row.line,
+                [row.line, row.span],
                 [row.expression, row.status, row.evidence],
             );
             hasher.encode_int(row.reason);
@@ -291,7 +309,7 @@ pub(super) fn canonical_owner_language_leaves(
         return Ok(None);
     };
     let mut statement = conn.prepare(&format!(
-        "SELECT path_id,line,expression_id,status,evidence_id,language FROM coverage_owner_language {filter}"
+        "SELECT path_id,line,span,expression_id,status,evidence_id,language FROM coverage_owner_language {filter}"
     ))?;
     let mut rows = if let Some(encoded) = encoded {
         statement.query([encoded])?
@@ -300,6 +318,7 @@ pub(super) fn canonical_owner_language_leaves(
     };
     struct OwnerLanguageRow<'a> {
         line: i64,
+        span: i64,
         expression: &'a str,
         status: String,
         evidence: &'a str,
@@ -310,6 +329,7 @@ pub(super) fn canonical_owner_language_leaves(
         let (
             ValueRef::Integer(path),
             ValueRef::Integer(line),
+            ValueRef::Integer(span),
             ValueRef::Integer(expression),
             ValueRef::Text(status),
             ValueRef::Integer(proof),
@@ -321,6 +341,7 @@ pub(super) fn canonical_owner_language_leaves(
             row.get_ref(3)?,
             row.get_ref(4)?,
             row.get_ref(5)?,
+            row.get_ref(6)?,
         )
         else {
             return Ok(None);
@@ -342,6 +363,7 @@ pub(super) fn canonical_owner_language_leaves(
             .or_default()
             .push(OwnerLanguageRow {
                 line,
+                span,
                 expression: expression.as_str(),
                 status: status.to_owned(),
                 evidence: proof.as_str(),
@@ -355,8 +377,20 @@ pub(super) fn canonical_owner_language_leaves(
             rows,
             |left, right| {
                 cmp_coverage_prefix(
-                    (left.line, left.expression, &left.status, left.evidence),
-                    (right.line, right.expression, &right.status, right.evidence),
+                    (
+                        left.line,
+                        left.span,
+                        left.expression,
+                        &left.status,
+                        left.evidence,
+                    ),
+                    (
+                        right.line,
+                        right.span,
+                        right.expression,
+                        &right.status,
+                        right.evidence,
+                    ),
                 )
                 .then_with(|| left.language.as_bytes().cmp(right.language.as_bytes()))
             },
@@ -364,7 +398,7 @@ pub(super) fn canonical_owner_language_leaves(
                 encode_coverage_fields(
                     hasher,
                     owner,
-                    row.line,
+                    [row.line, row.span],
                     [row.expression, &row.status, row.evidence],
                 );
                 hasher.encode_text(&row.language);

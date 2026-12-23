@@ -92,7 +92,7 @@ fn module_type_aliases_resolve_imports_and_annotation_references() {
             ),
             [],
         );
-        assert_eq!(statuses, vec!["resolved"; 2], "{name}");
+        assert_eq!(statuses, vec!["resolved"; 3], "{name}");
     }
     assert!(query_strings(&conn, "SELECT name FROM nodes WHERE path_id=(SELECT path_id FROM path_dictionary WHERE path='aliases.py') AND kind='type' AND name IN ('ordinary','annotated','Local','LocalVariable','LocalPep','Nested')", []).is_empty());
     assert_eq!(

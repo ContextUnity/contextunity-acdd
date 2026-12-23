@@ -621,7 +621,7 @@ fn commitment_references_and_coverage_dictionary_matrix() {
     )
     .unwrap();
     conn.execute(
-        "INSERT INTO resolution_coverage VALUES(?1,7,
+        "INSERT INTO resolution_coverage VALUES(?1,7,0,
          (SELECT expression_id FROM coverage_expressions WHERE expression='λ.receiver'),
          'custom-status',
          (SELECT evidence_id FROM coverage_evidence WHERE evidence='line λ: resolved'),3)",
@@ -679,7 +679,7 @@ fn commitment_references_and_coverage_dictionary_matrix() {
         )
         .unwrap();
     conn.execute(
-        "INSERT INTO resolution_coverage VALUES(?1,1,?2,'resolved',1,0)",
+        "INSERT INTO resolution_coverage VALUES(?1,1,0,?2,'resolved',1,0)",
         params![owner, expression],
     )
     .unwrap();
@@ -695,7 +695,7 @@ fn commitment_references_and_coverage_dictionary_matrix() {
         conn.execute_batch("SAVEPOINT missing_coverage_dictionary;")
             .unwrap();
         conn.execute(
-            "INSERT INTO resolution_coverage VALUES(?1,2,?2,'resolved',?3,0)",
+            "INSERT INTO resolution_coverage VALUES(?1,2,0,?2,'resolved',?3,0)",
             params![path_id, expression_id, evidence_id],
         )
         .unwrap();

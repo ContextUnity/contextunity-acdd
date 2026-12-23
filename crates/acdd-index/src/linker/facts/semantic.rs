@@ -5,6 +5,7 @@ use crate::languages::{
     types::{workspace_path, LanguageFamily},
 };
 use crate::models::{compact_graph::CompactGraph as Graph, Node};
+use crate::semantic::types::primitives::SourcePosition;
 use acdd_core::contracts::facts::UnresolvedReason;
 use hashbrown::HashMap;
 use rayon::prelude::*;
@@ -65,7 +66,7 @@ impl OccurrenceTable {
         let DeclarativeRulePrimitive::EmitEdge { evidence } = primitive else {
             return;
         };
-        for ((owner, line, _, relation), (expression, targets, ambiguous, unresolved)) in
+        for ((owner, line, column, relation), (expression, targets, ambiguous, unresolved)) in
             self.entries
         {
             let expression = interner.resolve_symbol(expression).to_owned();
@@ -87,7 +88,8 @@ impl OccurrenceTable {
                     expression.as_str(),
                 );
             }
-            graph.push_coverage_reason(path, line, expression, status, reason, evidence);
+            let at = SourcePosition { line, column };
+            graph.push_coverage_reason(path, at, expression, status, reason, evidence);
         }
     }
 }
@@ -204,7 +206,7 @@ pub(in crate::linker) const NAMED_ROUTE_PRIMITIVE: DeclarativeRulePrimitive =
 pub(in crate::linker) struct RouteSite<'s> {
     pub(in crate::linker) path: &'s str,
     pub(in crate::linker) src: &'s str,
-    pub(in crate::linker) line: usize,
+    pub(in crate::linker) at: SourcePosition,
     pub(in crate::linker) expression: &'s str,
 }
 
@@ -219,9 +221,10 @@ pub(in crate::linker) fn emit_route_match<E>(
     let RouteSite {
         path,
         src,
-        line,
+        at,
         expression,
     } = site;
+    let line = at.line;
     let DeclarativeRulePrimitive::EmitRoute {
         kind,
         resolved_prefix,
@@ -244,7 +247,7 @@ pub(in crate::linker) fn emit_route_match<E>(
         Ok(None) => {
             graph.push_coverage_reason(
                 path,
-                line,
+                at,
                 expression,
                 "unresolved",
                 UnresolvedReason::NoLexicalCandidate,
@@ -254,7 +257,7 @@ pub(in crate::linker) fn emit_route_match<E>(
         }
         Err(_) => ("ambiguous", format!("{ambiguous_prefix}: {error_value}")),
     };
-    graph.push_coverage(path, line, expression, status, evidence);
+    graph.push_coverage(path, at, expression, status, evidence);
 }
 
 pub(in crate::linker) fn project_scope(

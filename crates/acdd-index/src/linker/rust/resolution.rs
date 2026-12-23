@@ -280,7 +280,7 @@ pub(in crate::linker) fn macro_analysis_gap(
     }
     graph.push_coverage_reason(
         path,
-        reference.line,
+        reference.position(),
         acdd_core::contracts::facts::MACRO_EXPANSION_NOT_ANALYZED_MARKER,
         "unresolved",
         UnresolvedReason::AnalysisGap,

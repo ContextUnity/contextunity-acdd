@@ -454,6 +454,7 @@ mod tests {
                 graph.coverage.push(Coverage {
                     path: file.path.clone().into(),
                     line: 3,
+                    span: 0,
                     expression: format!("call_{status}_λ'\0"),
                     status: status.into(),
                     reason: Default::default(),

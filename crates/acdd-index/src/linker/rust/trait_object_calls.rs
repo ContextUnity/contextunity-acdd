@@ -352,7 +352,7 @@ pub(in crate::linker) fn trait_object_call<'a>(
     });
     graph.push_coverage_reason(
         path,
-        reference.line,
+        reference.position(),
         acdd_core::contracts::facts::TRAIT_OBJECT_DISPATCH_MARKER,
         if bounded_resolved {
             "resolved"

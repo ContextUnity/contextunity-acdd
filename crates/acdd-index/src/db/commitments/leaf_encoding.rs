@@ -65,11 +65,12 @@ pub(super) fn encode_row(hasher: &mut impl Update, row: &Row<'_>, columns: usize
 pub(crate) fn encode_coverage_fields(
     hasher: &mut impl Update,
     owner: &str,
-    line: i64,
+    [line, span]: [i64; 2],
     texts: [&str; 3],
 ) {
     hasher.encode_text(owner);
     hasher.encode_int(line);
+    hasher.encode_int(span);
     for text in texts {
         hasher.encode_text(text);
     }

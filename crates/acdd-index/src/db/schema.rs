@@ -133,21 +133,23 @@ CREATE TABLE IF NOT EXISTS coverage_reasons (
 CREATE TABLE IF NOT EXISTS resolution_coverage (
     path_id INTEGER NOT NULL REFERENCES path_dictionary(path_id),
     line INTEGER NOT NULL,
+    span INTEGER NOT NULL DEFAULT 0,
     expression_id INTEGER NOT NULL REFERENCES coverage_expressions(expression_id),
     status TEXT NOT NULL,
     evidence_id INTEGER NOT NULL REFERENCES coverage_evidence(evidence_id),
     reason_id INTEGER NOT NULL,
-    PRIMARY KEY (path_id, line, expression_id, status, evidence_id, reason_id)
+    PRIMARY KEY (path_id, line, span, expression_id, status, evidence_id, reason_id)
 ) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS coverage_owner_language (
     path_id INTEGER NOT NULL REFERENCES path_dictionary(path_id),
     line INTEGER NOT NULL,
+    span INTEGER NOT NULL DEFAULT 0,
     expression_id INTEGER NOT NULL REFERENCES coverage_expressions(expression_id),
     status TEXT NOT NULL,
     evidence_id INTEGER NOT NULL REFERENCES coverage_evidence(evidence_id),
     language TEXT NOT NULL,
-    PRIMARY KEY (path_id, line, expression_id, status, evidence_id)
+    PRIMARY KEY (path_id, line, span, expression_id, status, evidence_id)
 ) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS coverage_language_counts (

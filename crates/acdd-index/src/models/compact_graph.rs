@@ -2,6 +2,7 @@ use super::tags::{CoverageStatus, EdgeConfidence, EdgeKind, LanguageId, NodeKind
 use super::types::{
     Coverage as PublicCoverage, Edge as PublicEdge, Graph as PublicGraph, Reference,
 };
+use crate::semantic::types::primitives::SourcePosition;
 use acdd_core::contracts::facts::UnresolvedReason;
 use serde::{Serialize, Serializer};
 use std::borrow::Cow;
@@ -274,6 +275,7 @@ impl From<CompactEdge> for PublicEdge {
 pub struct CompactCoverage {
     pub path: Arc<str>,
     pub line: usize,
+    pub span: usize,
     pub expression: String,
     pub status: CompactTag,
     pub reason: UnresolvedReason,
@@ -285,6 +287,7 @@ impl From<CompactCoverage> for PublicCoverage {
         Self {
             path: coverage.path.as_ref().to_owned(),
             line: coverage.line,
+            span: coverage.span,
             expression: coverage.expression,
             status: coverage.status.into_string(),
             evidence: coverage.evidence.as_ref().to_owned(),
@@ -315,6 +318,7 @@ pub(crate) fn compare_coverage(a: &CompactCoverage, b: &CompactCoverage) -> std:
     (
         &a.path,
         a.line,
+        a.span,
         &a.expression,
         &a.status,
         &a.evidence,
@@ -323,6 +327,7 @@ pub(crate) fn compare_coverage(a: &CompactCoverage, b: &CompactCoverage) -> std:
         .cmp(&(
             &b.path,
             b.line,
+            b.span,
             &b.expression,
             &b.status,
             &b.evidence,
@@ -432,7 +437,7 @@ impl CompactGraph {
     pub(crate) fn push_coverage<P, S, E>(
         &mut self,
         path: &str,
-        line: usize,
+        at: SourcePosition,
         expression: P,
         status: S,
         evidence: E,
@@ -443,7 +448,7 @@ impl CompactGraph {
     {
         self.push_coverage_reason(
             path,
-            line,
+            at,
             expression,
             status,
             UnresolvedReason::Unclassified,
@@ -457,7 +462,7 @@ impl CompactGraph {
     pub(crate) fn push_coverage_reason<P, S, E>(
         &mut self,
         path: &str,
-        line: usize,
+        at: SourcePosition,
         expression: P,
         status: S,
         reason: UnresolvedReason,
@@ -471,7 +476,8 @@ impl CompactGraph {
         debug_assert!(
             !CoverageStatus::carries_reason(status.as_str())
                 || reason != UnresolvedReason::Unclassified,
-            "unresolved/external coverage at {path}:{line} needs a typed UnresolvedReason"
+            "unresolved/external coverage at {path}:{} needs a typed UnresolvedReason",
+            at.line
         );
         let reason = if CoverageStatus::carries_reason(status.as_str()) {
             reason
@@ -482,7 +488,8 @@ impl CompactGraph {
         let evidence = shared_from_pool(&mut self.evidence_pool, evidence);
         self.coverage.push(CompactCoverage {
             path,
-            line,
+            line: at.line,
+            span: at.column,
             expression: expression.into(),
             status,
             reason,
@@ -521,7 +528,7 @@ impl CompactGraph {
     ) {
         self.push_coverage_reason(
             path,
-            reference.line,
+            reference.position(),
             reference.expression.clone(),
             status,
             reason,
@@ -538,7 +545,7 @@ impl CompactGraph {
     ) {
         self.push_coverage(
             path,
-            reference.line,
+            reference.position(),
             reference.expression.clone(),
             status,
             evidence,
@@ -592,9 +599,10 @@ mod tests {
 
     #[test]
     fn push_edge_and_push_coverage_preserve_wire_parity() {
+        let at = SourcePosition { line: 1, column: 0 };
         let mut typed_graph = CompactGraph::default();
         typed_graph.push_edge("a.rs", "a", "b", EdgeKind::Calls, 1, "call");
-        typed_graph.push_coverage("a.rs", 1, "b", CoverageStatus::Resolved, "call");
+        typed_graph.push_coverage("a.rs", at, "b", CoverageStatus::Resolved, "call");
         let mut wire_graph = CompactGraph::default();
         wire_graph
             .try_push_public_edge(&PublicEdge {
@@ -607,7 +615,7 @@ mod tests {
                 confidence: "exact".into(),
             })
             .unwrap();
-        wire_graph.push_coverage("a.rs", 1, "b", "resolved", "call");
+        wire_graph.push_coverage("a.rs", at, "b", "resolved", "call");
         assert_eq!(typed_graph.edges.len(), 1);
         assert_eq!(typed_graph.edges[0].dst.as_ref(), "b");
         assert_eq!(
