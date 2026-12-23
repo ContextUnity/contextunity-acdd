@@ -88,16 +88,9 @@ Rules: [`acdd lint`](docs/reference/cli.md#unified-architectural-and-documentati
 
 ## Performance & Architecture Score
 
-Measured on this repository (`schema 22`, release build: **1,623 files · 46,586 nodes · 165,963 edges · 2,078 doc sections · 0 parse errors**):
+Measured on this repository (`schema 22`, release build: **1,623 files**, **46,586 nodes**, **165,963 edges**, **2,078 doc sections**, **0 parse errors**): a cold build finishes in **7.01 s** wall time (`6.36 s` worktree median), with AST extraction taking **1.60 s** wall time (**23.3 s** total CPU time across cores), link in **2.75 s**, persist in **3.25 s**, and FTS5 seal in **11.4 ms**. A repeat build reusing unchanged local facts finishes in **~4.97 s**.
 
-| Metric | Value | Notes |
-| --- | --- | --- |
-| **Cold build** | **7.01 s** (`6.36 s` worktree) | Full parse, link, SQLite & FTS5 seal |
-| **Repeat / cached build** | **~4.97 s** | Same-workspace `local_facts` reuse |
-| **FTS5 seal** | **11.4 ms** | Single-segment `'optimize'` |
-| **Resolution coverage** | **85.3%** overall (**88.5%** prod) | `110,210 / 129,163` non-external (`176,483` external excluded) |
-| **Index DB / RSS budget** | **159 MB** / **1.50 GiB** cap | Peak RSS `~955 MB` (`-1` = unlimited) |
-| **Cleanliness Score** | **100.00 / 100** (Grade **A**) | **AI-Slop Index `0.00`**, `7 / 7` axes, `0` errors / `0` warnings / `0` partial (`110` rules) |
+The resulting SQLite index is **159 MB** with peak RSS **~955 MB** (under a **1.50 GiB** default budget cap). Resolution coverage reaches **85.3%** overall (**88.5%** in production code, `110,210 / 129,163` non-external references; `176,483` external references excluded). On the full **110-rule** lint suite, this repository reports **0 errors, 0 warnings, and 0 partial coverage** — a **100.00 / 100** Cleanliness Score (**Grade A**, **AI-Slop Index `0.00`**) across all **7 / 7** axes.
 
 ```bash
 acdd score --top 10 --suggest-rules   # 0–100 Cleanliness Score, AI-Slop Index & PageRank hotspots
