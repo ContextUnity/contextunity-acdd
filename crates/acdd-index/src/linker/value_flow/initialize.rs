@@ -38,6 +38,61 @@ fn project_fields<'a>(
     }
 }
 
+/// One scope's declared async and collection result types. Depends only on the resolver, never
+/// on index state, so scopes are computed in any order and recorded in owner order.
+#[derive(Default)]
+struct ScopeMetadata<'a, 'f> {
+    async_return: Option<TypeTarget<'a>>,
+    async_element: Option<TypeTarget<'a>>,
+    elements: Vec<(&'f str, SourcePosition, TypeTarget<'a>)>,
+    return_element: Option<TypeTarget<'a>>,
+}
+
+fn scope_metadata<'a, 'f>(
+    node: &'a Node,
+    facts: &'f ValueFlowFacts,
+    scope: &Scope<'a>,
+    resolver: &impl SemanticResolver<'a>,
+    limits: SemanticLimits,
+) -> ScopeMetadata<'a, 'f> {
+    let mut metadata = ScopeMetadata::default();
+    let Some(linker) = crate::languages::by_id(node.language.as_str())
+        .filter(|_| !scope.invalid)
+        .map(|profile| profile.linker())
+    else {
+        return metadata;
+    };
+    if let Some(async_type) = facts
+        .async_return_type
+        .as_ref()
+        .filter(|_| linker.supports_async_return(node))
+    {
+        let returned = resolve_type(node, async_type, node_position(node), resolver, limits);
+        if !matches!(returned, TypeTarget::Unknown | TypeTarget::Ambiguous) {
+            metadata.async_return = Some(returned);
+        }
+        metadata.async_element =
+            linker.collection_return_element(node, async_type, resolver, limits);
+    }
+    if !linker.supports_collection_facts() {
+        return metadata;
+    }
+    for fact in facts.collection_elements() {
+        let element = resolve_type(node, &fact.element_type, fact.position, resolver, limits);
+        if !matches!(element, TypeTarget::Unknown | TypeTarget::Ambiguous) {
+            metadata
+                .elements
+                .push((fact.name.as_str(), fact.position, element));
+        }
+    }
+    if matches!(node.kind.as_str(), "function" | "method") {
+        metadata.return_element = facts.return_type.as_ref().and_then(|return_type| {
+            linker.collection_return_element(node, return_type, resolver, limits)
+        });
+    }
+    metadata
+}
+
 impl<'a> ValueFlowIndex<'a> {
     /// Builds value-flow summaries across `all` using default semantic limits.
     pub fn build(all: &'a BTreeMap<String, Facts>, resolver: &impl SemanticResolver<'a>) -> Self {
@@ -122,8 +177,17 @@ impl<'a> ValueFlowIndex<'a> {
         let mut index = Self::new_empty(nodes.len(), limits);
         let mut raw = HashMap::with_capacity(nodes.len());
         let initialized = initialize(&nodes, &by_name);
+        // Purity audit: `initialize`, scope metadata and call-result hints read only nodes, facts
+        // and the `Sync` resolver, so they shard per scope. Binding, field, replay and fixed-point
+        // passes read what earlier owners wrote (Gauss-Seidel) and must stay in owner order.
+        let metadata: Vec<_> = initialized
+            .par_iter()
+            .map(|(node, facts, scope, _)| scope_metadata(node, facts, scope, resolver, limits))
+            .collect();
+        for ((node, _, _, _), metadata) in initialized.iter().zip(metadata) {
+            index.record_scope_metadata(node, metadata);
+        }
         for (node, facts, scope, returned) in initialized {
-            index.record_scope_metadata(node, &facts, &scope, resolver, limits);
             index.returns.insert(node.id.as_str(), returned);
             index
                 .local_types
@@ -151,71 +215,24 @@ impl<'a> ValueFlowIndex<'a> {
         index
     }
 
-    fn record_scope_metadata(
-        &mut self,
-        node: &'a Node,
-        facts: &ValueFlowFacts,
-        scope: &Scope<'a>,
-        resolver: &impl SemanticResolver<'a>,
-        limits: SemanticLimits,
-    ) {
-        if scope.invalid {
-            return;
+    fn record_scope_metadata(&mut self, node: &'a Node, metadata: ScopeMetadata<'a, '_>) {
+        let id = node.id.as_str();
+        if let Some(returned) = metadata.async_return {
+            self.async_returns.insert(id, returned);
         }
-        let supports_async = crate::languages::by_id(node.language.as_str())
-            .is_some_and(|profile| profile.linker().supports_async_return(node));
-        if supports_async {
-            if let Some(async_type) = facts.async_return_type.as_ref() {
-                let returned =
-                    resolve_type(node, async_type, node_position(node), resolver, limits);
-                if !matches!(returned, TypeTarget::Unknown | TypeTarget::Ambiguous) {
-                    self.async_returns.insert(node.id.as_str(), returned);
-                }
-                if let Some(element) =
-                    crate::languages::by_id(node.language.as_str()).and_then(|profile| {
-                        profile
-                            .linker()
-                            .collection_return_element(node, async_type, resolver, limits)
-                    })
-                {
-                    self.async_return_collection_elements
-                        .insert(node.id.as_str(), element);
-                }
-            }
+        if let Some(element) = metadata.async_element {
+            self.async_return_collection_elements.insert(id, element);
         }
-        if !crate::languages::by_id(node.language.as_str())
-            .is_some_and(|profile| profile.linker().supports_collection_facts())
-        {
-            return;
-        }
-        for fact in facts.collection_elements() {
-            let element = resolve_type(node, &fact.element_type, fact.position, resolver, limits);
-            if matches!(element, TypeTarget::Unknown | TypeTarget::Ambiguous) {
-                continue;
-            }
+        for (name, position, element) in metadata.elements {
             self.collection_elements
-                .entry(node.id.as_str())
+                .entry(id)
                 .or_default()
-                .entry(fact.name.clone())
+                .entry(name.to_owned())
                 .or_default()
-                .push((fact.position, element));
+                .push((position, element));
         }
-        if matches!(node.kind.as_str(), "function" | "method") {
-            if let Some(return_type) = facts.return_type.as_ref() {
-                if let Some(element) =
-                    crate::languages::by_id(node.language.as_str()).and_then(|profile| {
-                        profile.linker().collection_return_element(
-                            node,
-                            return_type,
-                            resolver,
-                            limits,
-                        )
-                    })
-                {
-                    self.return_collection_elements
-                        .insert(node.id.as_str(), element);
-                }
-            }
+        if let Some(element) = metadata.return_element {
+            self.return_collection_elements.insert(id, element);
         }
     }
 

@@ -23,8 +23,8 @@ pub(crate) use fts5_fastpath::fts_digest_vocab;
 pub use leaf_encoding::key;
 pub(crate) use leaf_encoding::{encode_coverage_fields, new_leaf_hasher, LeafEncode};
 pub use metadata::{
-    compiled_capability, read_metadata, read_metadata_optional, write_metadata, MetadataKey,
-    MAX_QUERY_RESULT_BYTES, MAX_SQLITE_VALUE_BYTES,
+    build_fingerprint, compiled_capability, read_metadata, read_metadata_optional, write_metadata,
+    MetadataKey, MAX_QUERY_RESULT_BYTES, MAX_SQLITE_VALUE_BYTES,
 };
 pub(crate) use snapshot::{fts_commitment_digests, seal_snapshot_from_projection, SnapshotTimings};
 

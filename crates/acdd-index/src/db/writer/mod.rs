@@ -442,6 +442,9 @@ fn write_build_metadata(
     ] {
         commitments::write_metadata(tx, k, &v)?;
     }
+    if let Some(fingerprint) = commitments::build_fingerprint() {
+        commitments::write_metadata(tx, MetadataKey::BuildFingerprint, fingerprint)?;
+    }
     Ok(())
 }
 

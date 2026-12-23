@@ -1011,3 +1011,58 @@ fn rust_functions_passed_as_values_emit_call_edges_without_phantoms() {
     assert_eq!(from("globbed"), ["decode_f", "query"], "{calls:#?}");
     assert_eq!(from("aliased"), ["query"], "{calls:#?}");
 }
+
+#[test]
+#[cfg(all(
+    feature = "lang-rust",
+    feature = "lang-python",
+    feature = "lang-typescript"
+))]
+fn sharded_value_flow_seals_the_same_output_root_at_any_thread_count() {
+    let workspace = crate::common::Workspace::new();
+    // Declared collection and async results plus cross-file factories feed both sharded phases.
+    for (path, text) in [
+        (
+            "src/lib.rs",
+            "mod store;\nuse store::Store;\npub async fn load() -> Store { Store }\npub async fn run() { let item = load().await; item.save(); for s in all() { s.save(); } }\nfn all() -> Vec<Store> { Vec::new() }\n",
+        ),
+        (
+            "src/store.rs",
+            "pub struct Store;\nimpl Store { pub fn save(&self) {} }\n",
+        ),
+        (
+            "app/repo.py",
+            "class Repo:\n    def save(self):\n        pass\n\ndef make() -> Repo:\n    return Repo()\n\ndef every() -> list[Repo]:\n    return []\n",
+        ),
+        (
+            "app/main.py",
+            "from app.repo import every, make\n\ndef run():\n    make().save()\n    for repo in every():\n        repo.save()\n",
+        ),
+        (
+            "web/api.ts",
+            "export class Client { send() {} }\nexport async function connect(): Promise<Client> { return new Client(); }\nexport function pool(): Client[] { return []; }\n",
+        ),
+        (
+            "web/main.ts",
+            "import { connect, pool } from './api';\nexport async function run() { const c = await connect(); c.send(); for (const p of pool()) { p.send(); } }\n",
+        ),
+    ] {
+        workspace.write(format!("source/{path}"), text);
+    }
+    let [serial, sharded] = [1, 4].map(|threads| {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        pool.install(|| {
+            acdd_index::pipeline::build(
+                &workspace.path("source"),
+                &workspace.path(format!("index-{threads}.sqlite")),
+                None,
+            )
+            .unwrap()
+        })
+    });
+    assert!(serial["edges"].as_u64().unwrap() > 0);
+    assert_eq!(serial["output_root"], sharded["output_root"]);
+}

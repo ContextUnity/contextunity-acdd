@@ -338,3 +338,84 @@ fn delta_rollback_receipt_verification_matrix() {
         }
     }
 }
+
+#[test]
+#[cfg(all(feature = "lang-rust", feature = "lang-python"))]
+fn repeat_cold_build_reuses_only_this_executables_local_facts() {
+    let source = acdd_core::fs::temp::ScopedTempDir::create("acdd-local-facts-reuse").unwrap();
+    let write = |path: &str, text: &str| {
+        let path = source.path().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    // Cross-module macro and route include: reused rows were composed once and must recompose.
+    write("src/lib.rs", "#[macro_use]\nmod macros;\nmod user;\n");
+    write(
+        "src/macros.rs",
+        "macro_rules! make { ($n:ident) => { pub fn $n() {} }; }\n",
+    );
+    write("src/user.rs", "make!(made);\npub fn call() { made(); }\n");
+    write("requirements.txt", "fastapi\n");
+    write("api/__init__.py", "");
+    write(
+        "api/main.py",
+        "from fastapi import FastAPI\nfrom api.items import router\napp = FastAPI()\napp.include_router(router, prefix=\"/v1\")\n",
+    );
+    write(
+        "api/items.py",
+        "from fastapi import APIRouter\nrouter = APIRouter()\n@router.get(\"/items\")\ndef items():\n    return []\n",
+    );
+    let database = source.path().join(".acdd/code-map.sqlite");
+    let first = build(source.path(), &database, None).unwrap();
+    assert_eq!(first["pipeline"]["local_facts_hits"], 0);
+    let files = first["pipeline"]["extracted_files"].as_u64().unwrap();
+
+    let stamp = |value: &str| {
+        Connection::open(&database)
+            .unwrap()
+            .execute(
+                "UPDATE metadata SET value=?1 WHERE key='build_fingerprint'",
+                [value],
+            )
+            .unwrap();
+    };
+    let rebuild = |name: &str, hits: u64| {
+        let report = build(source.path(), &database, None).unwrap();
+        assert_eq!(report["pipeline"]["local_facts_hits"], hits, "{name}");
+        let fresh = source.path().join(format!(".acdd/fresh-{name}.sqlite"));
+        let expected = build(source.path(), &fresh, None).unwrap();
+        assert_eq!(report["output_root"], expected["output_root"], "{name}");
+        fs::remove_file(fresh).unwrap();
+    };
+    rebuild("unchanged", files);
+    write(
+        "src/macros.rs",
+        "macro_rules! make { ($n:ident) => { pub fn $n() {} pub fn other() {} }; }\n",
+    );
+    rebuild("changed-content", files - 1);
+    stamp("another-executable");
+    rebuild("foreign-fingerprint", 0);
+
+    // A delta by this executable keeps the stamp; over a foreign stamp it blanks it.
+    for (name, foreign, expected) in [("own-delta", false, files), ("foreign-delta", true, 0)] {
+        if foreign {
+            stamp("another-executable");
+        }
+        write(
+            "src/user.rs",
+            &format!("make!(made);\npub fn {}() {{}}\n", name.replace('-', "_")),
+        );
+        delta_with_selection(
+            source.path(),
+            &database,
+            &["src/user.rs".into()],
+            None,
+            None,
+        )
+        .unwrap();
+        rebuild(name, expected);
+    }
+
+    fs::write(&database, b"not a database").unwrap();
+    rebuild("corrupt", 0);
+}

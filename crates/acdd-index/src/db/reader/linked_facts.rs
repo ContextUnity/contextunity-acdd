@@ -1,11 +1,14 @@
-//! Read-only batched `local_facts` hydration from compatible linked-workspace databases.
+//! Read-only batched `local_facts` hydration from compatible linked-workspace and previous
+//! same-workspace databases.
 //!
 //! During cold builds with `linked_workspaces`, compatible pre-indexed `local_facts` rows are
-//! loaded once per linked workspace in a single read-only SQLite scan. Missing, symlinked,
+//! loaded once per linked workspace in a single read-only SQLite scan; a repeat cold build does
+//! the same against the index it is about to replace. Missing, symlinked,
 //! incompatible, WAL-dirty, corrupt, or hash-mismatched entries fail closed to cold extraction.
 
 use super::super::commitments::{
-    compiled_capability, read_metadata, read_metadata_optional, MetadataKey, MAX_SQLITE_VALUE_BYTES,
+    build_fingerprint, compiled_capability, read_metadata, read_metadata_optional, MetadataKey,
+    MAX_SQLITE_VALUE_BYTES,
 };
 use super::open::validate_database_header;
 use crate::models::{details::NodeDetailKey, tags::NodeKind, FileEntry, INDEX_SEMANTICS_VERSION};
@@ -14,11 +17,12 @@ use acdd_core::{
     config::{resolve_code_db_path, LinkedWorkspace, ENGINE_SCHEMA_VERSION},
     fs::database_path::confined_database_open_path,
 };
-use anyhow::{ensure, Result};
+use anyhow::{ensure, Context, Result};
 use rusqlite::{Connection, OpenFlags};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicUsize, Ordering},
 };
 
 struct LinkedLocalFactsRow {
@@ -29,10 +33,12 @@ struct LinkedLocalFactsRow {
     facts_blob: Vec<u8>,
 }
 
-/// Batch-loaded linked-workspace `local_facts` keyed by host-prefixed relative path (`[name]/rel`).
+/// Batch-loaded `local_facts`: linked-workspace rows keyed by host-prefixed path (`[name]/rel`),
+/// same-workspace rows by plain relative path.
 #[derive(Default)]
 pub(crate) struct LinkedLocalFactsIndex {
     rows: HashMap<String, LinkedLocalFactsRow>,
+    reused: AtomicUsize,
 }
 
 impl LinkedLocalFactsIndex {
@@ -81,12 +87,41 @@ impl LinkedLocalFactsIndex {
                 Err(_) => continue, // allow-discard: missing/incompatible linked DB fails closed to cold extraction
             }
         }
-        Self { rows }
+        Self {
+            rows,
+            reused: AtomicUsize::new(0),
+        }
     }
 
-    /// Hydrates and rebases pre-indexed `TypedFacts` for `file`, or returns `None` to fall back
+    /// Adds this workspace's previously published rows, keyed by plain relative path, when
+    /// `database` was written by this same executable under identical semantics, adapter and
+    /// manifests. Any mismatch or read failure leaves those files to cold extraction.
+    pub(crate) fn load_same_workspace<'a>(
+        &mut self,
+        database: &Path,
+        identity: ExpectedIdentity<'_>,
+        candidate_paths: impl IntoIterator<Item = &'a str>,
+        max_bytes: u64,
+    ) {
+        let wanted: HashSet<&str> = candidate_paths
+            .into_iter()
+            .filter(|path| split_linked_path(path).is_none())
+            .collect();
+        // allow-discard: an absent or foreign previous index fails closed to cold extraction
+        if let Ok(rows) = load_own_rows(database, identity, &wanted, max_bytes) {
+            self.rows.extend(rows);
+        }
+    }
+
+    /// Files hydrated from this workspace's own previous index.
+    pub(crate) fn reused_count(&self) -> usize {
+        self.reused.load(Ordering::Acquire)
+    }
+
+    /// Hydrates pre-indexed `TypedFacts` for `file` (rebasing linked rows; the flag marks those), or
+    /// returns `None` to fall back
     /// to standard cold extraction on any miss, hash/role mismatch, decode error, or path anomaly.
-    pub(crate) fn hydrate_for_file(&self, file: &FileEntry) -> Option<TypedFacts> {
+    pub(crate) fn hydrate_for_file(&self, file: &FileEntry) -> Option<(TypedFacts, bool)> {
         if file.is_doc {
             return None;
         }
@@ -98,10 +133,42 @@ impl LinkedLocalFactsIndex {
         {
             return None;
         }
-        let (_ws_name, rel_path) = split_linked_path(&file.path)?;
-        let facts = decode_facts(&row.facts_blob).ok()?; // allow-discard: corrupt linked blob fails closed to cold extraction
-        rebase_linked_facts(facts, rel_path, &file.path)
+        let facts = decode_facts(&row.facts_blob).ok()?; // allow-discard: corrupt blob fails closed to cold extraction
+        match split_linked_path(&file.path) {
+            Some((_, rel_path)) => {
+                rebase_linked_facts(facts, rel_path, &file.path).map(|facts| (facts, true))
+            }
+            None => {
+                self.reused.fetch_add(1, Ordering::AcqRel);
+                Some((facts, false))
+            }
+        }
     }
+}
+
+/// What a reusable database must have been sealed with.
+#[derive(Clone, Copy)]
+pub(crate) struct ExpectedIdentity<'a> {
+    pub(crate) canonical_root: &'a Path,
+    pub(crate) adapter_digest: &'a str,
+    pub(crate) manifest_digest: &'a str,
+}
+
+fn load_own_rows(
+    database: &Path,
+    identity: ExpectedIdentity<'_>,
+    wanted: &HashSet<&str>,
+    max_bytes: u64,
+) -> Result<Vec<(String, LinkedLocalFactsRow)>> {
+    let fingerprint = build_fingerprint().context("unidentified executable")?;
+    let conn = open_readonly(database)?;
+    verify_identity(&conn, identity)?;
+    ensure!(
+        read_metadata_optional(&conn, MetadataKey::BuildFingerprint)?.as_deref()
+            == Some(fingerprint),
+        "database written by another executable"
+    );
+    query_rows(&conn, wanted, "", max_bytes)
 }
 
 fn split_linked_path(path: &str) -> Option<(&str, &str)> {
@@ -116,14 +183,18 @@ fn open_linked_readonly(canonical_root: &Path) -> Result<Connection> {
         confined.starts_with(canonical_root),
         "linked db escapes root"
     );
-    validate_database_header(&confined)?;
+    open_readonly(&confined)
+}
+
+fn open_readonly(database: &Path) -> Result<Connection> {
+    validate_database_header(database)?;
     let wal_absent_or_empty =
-        match std::fs::symlink_metadata(super::super::cache::suffix(&confined, "-wal")) {
+        match std::fs::symlink_metadata(super::super::cache::suffix(database, "-wal")) {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => true,
             Ok(meta) => meta.is_file() && !meta.file_type().is_symlink() && meta.len() == 0,
             Err(_) => false,
         };
-    ensure!(wal_absent_or_empty, "linked db has active WAL");
+    ensure!(wal_absent_or_empty, "database has active WAL");
     let configure = |conn: &Connection| -> rusqlite::Result<()> {
         conn.execute_batch(
             "PRAGMA query_only = ON; PRAGMA trusted_schema = OFF; PRAGMA busy_timeout = 100; BEGIN DEFERRED;",
@@ -131,7 +202,7 @@ fn open_linked_readonly(canonical_root: &Path) -> Result<Connection> {
         conn.query_row("PRAGMA schema_version", [], |_| Ok(()))
     };
     let conn = match Connection::open_with_flags(
-        &confined,
+        database,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )
     .and_then(|c| configure(&c).map(|()| c))
@@ -143,9 +214,9 @@ fn open_linked_readonly(canonical_root: &Path) -> Result<Connection> {
                 rusqlite::ErrorCode::CannotOpen | rusqlite::ErrorCode::ReadOnly
             ) =>
         {
-            let raw = confined
+            let raw = database
                 .to_str()
-                .ok_or_else(|| anyhow::anyhow!("non-UTF-8 linked database path"))?;
+                .ok_or_else(|| anyhow::anyhow!("non-UTF-8 database path"))?;
             let uri = format!(
                 "file:{}?immutable=1",
                 raw.replace('%', "%25")
@@ -170,18 +241,13 @@ fn open_linked_readonly(canonical_root: &Path) -> Result<Connection> {
     Ok(conn)
 }
 
-fn verify_linked_identity(
-    conn: &Connection,
-    canonical_root: &Path,
-    expected_adapter_digest: &str,
-    expected_manifest_digest: &str,
-) -> Result<()> {
+fn verify_identity(conn: &Connection, identity: ExpectedIdentity<'_>) -> Result<()> {
     let has_metadata: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='metadata')",
         [],
         |row| row.get(0),
     )?;
-    ensure!(has_metadata, "linked database missing metadata table");
+    ensure!(has_metadata, "database missing metadata table");
     let capability = compiled_capability();
     let checks = [
         (MetadataKey::SchemaVersion, ENGINE_SCHEMA_VERSION),
@@ -192,19 +258,19 @@ fn verify_linked_identity(
             MetadataKey::CommitmentAlgorithm,
             crate::db::commitments::ALGORITHM,
         ),
-        (MetadataKey::AdapterDigest, expected_adapter_digest),
-        (MetadataKey::ManifestDigest, expected_manifest_digest),
+        (MetadataKey::AdapterDigest, identity.adapter_digest),
+        (MetadataKey::ManifestDigest, identity.manifest_digest),
     ];
     for (key, expected) in checks {
         ensure!(
             read_metadata_optional(conn, key)?.as_deref() == Some(expected),
-            "linked database {} mismatch",
+            "database {} mismatch",
             key.as_str()
         );
     }
     ensure!(
-        Path::new(&read_metadata(conn, MetadataKey::WorkspaceRoot)?) == canonical_root,
-        "linked database workspace root mismatch"
+        Path::new(&read_metadata(conn, MetadataKey::WorkspaceRoot)?) == identity.canonical_root,
+        "database workspace root mismatch"
     );
     Ok(())
 }
@@ -224,17 +290,28 @@ fn load_workspace_rows(
             Some(&linked_adapter),
             dependency_manifests,
         )?;
-    verify_linked_identity(
+    verify_identity(
         &conn,
-        &canonical_root,
-        &linked_adapter.digest,
-        linked_deps.digest(),
+        ExpectedIdentity {
+            canonical_root: &canonical_root,
+            adapter_digest: &linked_adapter.digest,
+            manifest_digest: linked_deps.digest(),
+        },
     )?;
+    query_rows(&conn, wanted, &format!("[{}]/", linked.name), max_bytes)
+}
+
+/// Loads the wanted `local_facts` rows within `max_bytes`, keyed `prefix` + stored path.
+fn query_rows(
+    conn: &Connection,
+    wanted: &HashSet<&str>,
+    prefix: &str,
+    max_bytes: u64,
+) -> Result<Vec<(String, LinkedLocalFactsRow)>> {
     let mut stmt = conn.prepare(
         "SELECT lf.path, lf.source_digest, lf.language, lf.is_test, f.file_role, lf.facts_blob
          FROM local_facts lf LEFT JOIN files f ON f.path = lf.path",
     )?;
-    let prefix = format!("[{}]/", linked.name);
     let mut used_bytes = 0u64;
     let mut result = Vec::new();
     let mut rows = stmt.query([])?;

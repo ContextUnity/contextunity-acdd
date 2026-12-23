@@ -413,6 +413,16 @@ pub(crate) fn build_node_path_cache<'a>(
     node_paths
 }
 
+/// A delta by another binary writes `local_facts` the cold-build stamp no longer describes; blank
+/// it so the next cold build extracts everything again.
+fn disown_foreign_local_facts(conn: &Connection) -> Result<()> {
+    let stamped = commitments::read_metadata_optional(conn, MetadataKey::BuildFingerprint)?;
+    if stamped.is_some_and(|stamp| Some(stamp.as_str()) != commitments::build_fingerprint()) {
+        commitments::write_metadata(conn, MetadataKey::BuildFingerprint, "")?;
+    }
+    Ok(())
+}
+
 /// Persists incremental delta changes into SQLite database.
 pub fn persist_delta(
     inputs: DeltaPersistenceInputs<'_>,
@@ -541,6 +551,7 @@ pub fn persist_delta(
         &serde_json::to_string(entries)?,
     )?;
     commitments::write_metadata(&tx, MetadataKey::ManifestDigest, manifest_digest)?;
+    disown_foreign_local_facts(&tx)?;
     let persist_ms = persisting.elapsed().as_secs_f64() * 1000.;
     let sealing = Instant::now();
     let seal = commitments::seal_owners_with_dirty_fts(&tx, Some(&commitment_owners), dirty_fts)?;

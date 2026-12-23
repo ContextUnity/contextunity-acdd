@@ -1,5 +1,6 @@
 use anyhow::{Context, Result};
 use rusqlite::{params, types::ToSqlOutput, Connection, OptionalExtension, ToSql};
+use std::{path::PathBuf, sync::OnceLock, time::UNIX_EPOCH};
 
 /// Maximum byte length of a single SQLite cell or query response payload (8 MiB).
 pub const MAX_SQLITE_VALUE_BYTES: i32 = 8 * 1024 * 1024;
@@ -23,6 +24,8 @@ pub enum MetadataKey {
     CorpusHash,
     ManifestDigest,
     CompiledCapability,
+    /// Identity of the binary that extracted `local_facts`; outside the Merkle root.
+    BuildFingerprint,
 }
 
 impl MetadataKey {
@@ -43,6 +46,7 @@ impl MetadataKey {
             Self::CorpusHash => "corpus_hash",
             Self::ManifestDigest => "manifest_digest",
             Self::CompiledCapability => "compiled_capability",
+            Self::BuildFingerprint => "build_fingerprint",
         }
     }
 }
@@ -55,6 +59,36 @@ pub fn compiled_capability() -> String {
     let subsystems = if cfg!(feature = "lint") { "lint" } else { "" };
     let languages = languages.into_iter().collect::<Vec<_>>().join(",");
     format!("languages={languages};subsystems={subsystems}")
+}
+
+/// Identity of the running executable (version, length and mtime), so a rebuilt binary never
+/// reuses facts an earlier one extracted. `None` disables reuse.
+pub fn build_fingerprint() -> Option<&'static str> {
+    static FINGERPRINT: OnceLock<Option<String>> = OnceLock::new();
+    FINGERPRINT
+        // allow-discard: an uninspectable executable only disables reuse
+        .get_or_init(|| executable_identity().ok())
+        .as_deref()
+}
+
+fn executable_identity() -> std::io::Result<String> {
+    // `/proc/self/exe` keeps naming the running image after the file is replaced on disk.
+    let executable = if cfg!(target_os = "linux") {
+        PathBuf::from("/proc/self/exe")
+    } else {
+        std::env::current_exe()?
+    };
+    let metadata = std::fs::metadata(executable)?;
+    let modified = metadata
+        .modified()?
+        .duration_since(UNIX_EPOCH)
+        .map_err(std::io::Error::other)?;
+    Ok(format!(
+        "{}:{}:{}",
+        env!("CARGO_PKG_VERSION"),
+        metadata.len(),
+        modified.as_nanos()
+    ))
 }
 
 impl ToSql for MetadataKey {
