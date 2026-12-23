@@ -636,6 +636,10 @@ impl<'source, 'tree> crate::ast::syntax::ScopeVisitor<'source, 'tree>
         TypeScriptValueFlowCollector::exit(self);
     }
 
+    fn wants_suspended(&self) -> bool {
+        true
+    }
+
     fn enter_suspended(&mut self, node: Syntax<'tree>) {
         TypeScriptValueFlowCollector::enter_suspended(self, node);
     }
