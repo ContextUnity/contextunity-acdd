@@ -431,7 +431,7 @@ impl LanguageProfile for Rust {
             "call_expression" => extract_call_expression(ctx, facts),
             "macro_invocation" => {
                 crate::languages::sql::extract_macro_type(ctx, facts);
-                macros::project_macro_invocation(ctx, facts);
+                let expanded = macros::project_macro_invocation(ctx, facts);
                 if let Some(tree) = ctx
                     .node
                     .named_children(&mut ctx.node.walk())
@@ -443,8 +443,12 @@ impl LanguageProfile for Rust {
                 call(ctx, facts, false);
                 if let Some(reference) = facts.references.get_mut(previous) {
                     reference.set_receiver_hint(ReceiverHint::CallResult {
-                        callee: "macro_invocation".to_string(),
-                        member: String::new(),
+                        callee: macros::MACRO_INVOCATION_CALLEE.to_owned(),
+                        member: if expanded {
+                            macros::EXPANDED_MACRO_MEMBER.to_owned()
+                        } else {
+                            String::new()
+                        },
                     });
                 }
             }

@@ -1,7 +1,8 @@
 use super::closures::{enclosing_call_argument, push_builtin_closure_projections};
 use super::expr::{sanitize_binding_value, value_depth};
 use super::macros::{
-    collect_ancestor_shadows, file_macro_facts, parse_thread_local_statics, FileMacroFacts,
+    collect_ancestor_shadows, encloses, file_macro_facts, parse_thread_local_statics,
+    FileMacroFacts,
 };
 use super::paths::{callee_name, strip_pattern_wrappers};
 use super::types::{
@@ -249,18 +250,18 @@ impl<'source, 'tree> RustValueFlowCollector<'source, 'tree> {
             .push_binding(name, position, sanitize_binding_value(value), conditional);
     }
 
-    pub(crate) fn enter(&mut self, current: Node<'tree>) {
+    pub(crate) fn enter(&mut self, current: Node<'tree>, kind: &str) {
         let parent = self.core.scope_state().current_or_default();
         let active = self.body == Some(current)
             || (parent.is_active()
                 && !matches!(
-                    current.kind(),
+                    kind,
                     "function_item" | "impl_item" | "trait_item" | "mod_item"
                 ));
         let branch_conditional = parent.is_branch_conditional()
             || (self.body != Some(current)
                 && matches!(
-                    current.kind(),
+                    kind,
                     "if_expression"
                         | "match_expression"
                         | "while_expression"
@@ -276,7 +277,7 @@ impl<'source, 'tree> RustValueFlowCollector<'source, 'tree> {
         if !active {
             return;
         }
-        match current.kind() {
+        match kind {
             "macro_invocation" => self.handle_thread_local_macro(current),
             "block" => self.push_block_macro_shadows(current),
             "macro_definition" => self.record_block_macro_shadow(current),
@@ -327,11 +328,13 @@ impl<'source, 'tree> RustValueFlowCollector<'source, 'tree> {
     }
 
     fn push_block_macro_shadows(&mut self, current: Node<'tree>) {
+        let start = current.start_byte();
         let block_set = self
             .file_facts
-            .blocks
-            .get(&current.id())
-            .map(|b| b.imports.clone())
+            .scopes
+            .iter()
+            .find(|scope| scope.is_block && scope.range.start == start)
+            .map(|scope| scope.imports.clone())
             .unwrap_or_default();
         self.block_shadows.push(block_set);
     }
@@ -705,13 +708,17 @@ impl<'source, 'tree> RustValueFlowCollector<'source, 'tree> {
     }
 
     pub(crate) fn exit(&mut self, node: Node<'tree>) {
-        if node.kind() == "closure_expression"
-            && self.core.scope_state().current_or_default().is_active()
-        {
-            self.closure_depth = self.closure_depth.saturating_sub(1);
-        }
-        if node.kind() == "block" && self.block_shadows.len() > 1 {
-            self.block_shadows.pop();
+        // Only an active scope counted a closure or pushed block shadows on entry.
+        if self.core.scope_state().current_or_default().is_active() {
+            match node.kind() {
+                "closure_expression" => {
+                    self.closure_depth = self.closure_depth.saturating_sub(1);
+                }
+                "block" if self.block_shadows.len() > 1 => {
+                    self.block_shadows.pop();
+                }
+                _ => {}
+            }
         }
         self.core.scope_state_mut().pop();
     }
@@ -724,7 +731,7 @@ impl<'source, 'tree> RustValueFlowCollector<'source, 'tree> {
 impl<'tree> SyntaxCollector<'tree> for RustValueFlowCollector<'_, 'tree> {
     type Output = ValueFlowFacts;
     fn enter(&mut self, node: Node<'tree>) {
-        RustValueFlowCollector::enter(self, node);
+        RustValueFlowCollector::enter(self, node, node.kind());
     }
     fn exit(&mut self, node: Node<'tree>) {
         RustValueFlowCollector::exit(self, node);
@@ -736,15 +743,25 @@ impl<'tree> SyntaxCollector<'tree> for RustValueFlowCollector<'_, 'tree> {
 
 impl<'source, 'tree> ScopeVisitor<'source, 'tree> for RustValueFlowCollector<'source, 'tree> {
     fn enter(&mut self, node: Node<'tree>) {
-        RustValueFlowCollector::enter(self, node);
+        RustValueFlowCollector::enter(self, node, node.kind());
+    }
+
+    fn enter_with_kind(&mut self, node: Node<'tree>, kind: &str) {
+        RustValueFlowCollector::enter(self, node, kind);
     }
 
     fn exit(&mut self, node: Node<'tree>) {
         RustValueFlowCollector::exit(self, node);
     }
 
+    /// An inactive boundary (nested `fn`/`impl`/`trait`/`mod`) keeps its whole subtree inactive;
+    /// closures stay active and feed the enclosing frame.
+    fn wants_suspended(&self) -> bool {
+        self.core.scope_state().current_or_default().is_active()
+    }
+
     fn enter_suspended(&mut self, node: Node<'tree>) {
-        RustValueFlowCollector::enter(self, node);
+        RustValueFlowCollector::enter(self, node, node.kind());
     }
 
     fn exit_suspended(&mut self, node: Node<'tree>) {
@@ -768,16 +785,8 @@ fn collect_enclosing_thread_locals(
     file_facts: &FileMacroFacts,
     core: &mut ValueFlowCollectorCore,
 ) {
-    let mut scope_ids = Vec::new();
-    let mut anc = node.parent();
-    while let Some(curr) = anc {
-        if curr.kind() == "declaration_list" || curr.kind() == "source_file" {
-            scope_ids.push(curr.id());
-        }
-        anc = curr.parent();
-    }
-    for (scope_id, name, _pos, ty_expr) in &file_facts.thread_locals {
-        if scope_ids.contains(scope_id) {
+    for (scope, name, _pos, ty_expr) in &file_facts.thread_locals {
+        if encloses(scope, node) {
             core.push_binding(
                 name.clone(),
                 SourcePosition { line: 1, column: 0 },

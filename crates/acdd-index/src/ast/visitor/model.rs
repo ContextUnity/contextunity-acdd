@@ -58,6 +58,8 @@ pub(super) struct ScopeFrame<'a> {
     pub(super) integrity: crate::ast::visitor::integrity_facts::IntegrityTracker,
     pub(super) reserved_flow_slot: bool,
     pub(super) suspended_at: Option<usize>,
+    /// Whether the analysis needs the events under `suspended_at`.
+    forwards_suspended: bool,
     /// Binding sites behind `mutates` places that this frame introduces.
     pub(super) places: FrameSites,
 }
@@ -122,6 +124,7 @@ impl<'a> ScopeFrame<'a> {
             integrity: Default::default(),
             reserved_flow_slot: false,
             suspended_at: None,
+            forwards_suspended: false,
             places: FrameSites::new(root),
         }
     }
@@ -178,6 +181,10 @@ impl<'a> ScopeFrame<'a> {
         }
         if is_boundary && node.id() != self.root.id() {
             self.suspended_at = Some(node.id());
+            self.forwards_suspended = self
+                .analysis
+                .as_ref()
+                .is_some_and(ScopeAnalysis::wants_suspended);
         }
     }
     pub(super) fn observe_module_event(
@@ -198,14 +205,14 @@ impl<'a> ScopeFrame<'a> {
         }
     }
     pub(super) fn enter_suspended(&mut self, node: Syntax<'a>) {
-        if let Some(analysis) = &mut self.analysis {
+        if let Some(analysis) = self.analysis.as_mut().filter(|_| self.forwards_suspended) {
             analysis.visit(ScopeEvent::EnterSuspended(node));
         }
     }
     pub(super) fn exit(&mut self, node: Syntax<'a>) {
         if let Some(suspended_at) = self.suspended_at {
             if suspended_at != node.id() {
-                if let Some(analysis) = &mut self.analysis {
+                if let Some(analysis) = self.analysis.as_mut().filter(|_| self.forwards_suspended) {
                     analysis.visit(ScopeEvent::ExitSuspended(node));
                 }
                 return;

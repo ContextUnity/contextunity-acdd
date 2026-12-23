@@ -1,17 +1,16 @@
 use super::types::parse_rust_type_text;
 use crate::ast::syntax::text;
 use crate::semantic::types::primitives::{SourcePosition, TypeExpr};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
+use std::ops::Range;
 use tree_sitter::Node;
 
-#[derive(Clone, Default, Debug)]
-pub(super) struct BlockMacroFacts {
-    pub(super) defs: Vec<(usize, &'static str)>,
-    pub(super) imports: HashSet<&'static str>,
-}
-
-#[derive(Clone, Default, Debug)]
-pub(super) struct ModuleMacroFacts {
+/// `vec!`/`format!` shadows declared by one inline module body or block, keyed by byte range so
+/// consumers never walk `Node::parent()` to find their enclosing scopes.
+#[derive(Clone, Debug)]
+pub(super) struct ScopeMacroFacts {
+    pub(super) range: Range<usize>,
+    pub(super) is_block: bool,
     pub(super) defs: Vec<(usize, &'static str)>,
     pub(super) imports: HashSet<&'static str>,
 }
@@ -20,12 +19,19 @@ pub(super) struct ModuleMacroFacts {
 pub(super) struct FileMacroFacts {
     pub(super) root_macro_defs: Vec<(usize, &'static str)>,
     pub(super) root_macro_imports: HashSet<&'static str>,
-    pub(super) modules: HashMap<usize, ModuleMacroFacts>,
-    pub(super) blocks: HashMap<usize, BlockMacroFacts>,
-    pub(super) thread_locals: Vec<(usize, String, SourcePosition, TypeExpr)>,
+    /// Only scopes that shadow something.
+    pub(super) scopes: Vec<ScopeMacroFacts>,
+    /// Module-level `thread_local!` statics with the byte range of their declaring scope.
+    pub(super) thread_locals: Vec<(Range<usize>, String, SourcePosition, TypeExpr)>,
 }
 
-pub(super) fn get_file_root(mut node: Node<'_>) -> Node<'_> {
+/// Whether `range` is a strict ancestor scope of `node`.
+pub(super) fn encloses(range: &Range<usize>, node: Node<'_>) -> bool {
+    let inner = node.byte_range();
+    range.start <= inner.start && inner.end <= range.end && *range != inner
+}
+
+fn get_file_root(mut node: Node<'_>) -> Node<'_> {
     while let Some(parent) = node.parent() {
         node = parent;
     }
@@ -283,44 +289,49 @@ fn is_imported_target_macro(
     true
 }
 
-fn collect_scope_macro_facts<'tree>(
-    scope: Node<'tree>,
-    file_root: Node<'tree>,
-    source: &str,
-    defs: &mut Vec<(usize, &'static str)>,
-    imports: &mut HashSet<&'static str>,
-    thread_locals: &mut Vec<(usize, String, SourcePosition, TypeExpr)>,
-    stack: &mut Vec<Node<'tree>>,
-) {
-    let mut cursor = scope.walk();
-    for child in scope.named_children(&mut cursor) {
-        match child.kind() {
-            "macro_invocation" => {
-                collect_thread_local_from_macro(child, scope.id(), source, thread_locals);
-                stack.push(child);
-            }
-            "macro_definition" => {
-                if let Some(m_name) = child.child_by_field_name("name") {
-                    match text(m_name, source).trim() {
-                        "vec" => defs.push((child.end_byte(), "vec")),
-                        "format" => defs.push((child.end_byte(), "format")),
-                        _ => {}
+impl ScopeMacroFacts {
+    /// Collects what `scope` itself declares into this record and queues its other children.
+    fn collect<'tree>(
+        &mut self,
+        scope: Node<'tree>,
+        file_root: Node<'tree>,
+        source: &str,
+
+        thread_locals: &mut Vec<(Range<usize>, String, SourcePosition, TypeExpr)>,
+        stack: &mut Vec<(Node<'tree>, bool)>,
+    ) {
+        let mut cursor = scope.walk();
+        for child in scope.named_children(&mut cursor) {
+            match child.kind() {
+                "macro_invocation" => {
+                    if !self.is_block {
+                        collect_thread_local_from_macro(child, &self.range, source, thread_locals);
+                    }
+                    stack.push((child, false));
+                }
+                "macro_definition" => {
+                    if let Some(m_name) = child.child_by_field_name("name") {
+                        match text(m_name, source).trim() {
+                            "vec" => self.defs.push((child.end_byte(), "vec")),
+                            "format" => self.defs.push((child.end_byte(), "format")),
+                            _ => {}
+                        }
                     }
                 }
+                "use_declaration" => {
+                    collect_use_macro_shadows(child, scope, file_root, source, &mut self.imports);
+                }
+                _ => stack.push((child, false)),
             }
-            "use_declaration" => {
-                collect_use_macro_shadows(child, scope, file_root, source, imports);
-            }
-            _ => stack.push(child),
         }
     }
 }
 
 fn collect_thread_local_from_macro(
     child: Node<'_>,
-    scope_id: usize,
+    scope: &Range<usize>,
     source: &str,
-    thread_locals: &mut Vec<(usize, String, SourcePosition, TypeExpr)>,
+    thread_locals: &mut Vec<(Range<usize>, String, SourcePosition, TypeExpr)>,
 ) {
     let Some(m_name) = child.child_by_field_name("macro") else {
         return;
@@ -338,7 +349,7 @@ fn collect_thread_local_from_macro(
         return;
     };
     for (name, pos, ty_expr) in parse_thread_local_statics(tree, source) {
-        thread_locals.push((scope_id, name, pos, ty_expr));
+        thread_locals.push((scope.clone(), name, pos, ty_expr));
     }
 }
 
@@ -366,58 +377,50 @@ fn collect_use_macro_shadows(
     }
 }
 
-fn build_file_macro_facts(root: Node<'_>, source: &str) -> FileMacroFacts {
-    let file_root = get_file_root(root);
+fn build_file_macro_facts(file_root: Node<'_>, source: &str) -> FileMacroFacts {
     let mut facts = FileMacroFacts::default();
-    let mut stack = vec![file_root];
-    while let Some(node) = stack.pop() {
+    // Each entry carries whether its parent is a `mod_item`: only those bodies shadow macros.
+    let mut stack = vec![(file_root, false)];
+    while let Some((node, module_body)) = stack.pop() {
         let kind = node.kind();
-        if node == file_root {
-            collect_scope_macro_facts(
+        let is_block = kind == "block";
+        if node == file_root || is_block || kind == "declaration_list" {
+            let mut found = ScopeMacroFacts {
+                range: node.byte_range(),
+                is_block,
+                defs: Vec::new(),
+                imports: HashSet::new(),
+            };
+            found.collect(
                 node,
                 file_root,
                 source,
-                &mut facts.root_macro_defs,
-                &mut facts.root_macro_imports,
                 &mut facts.thread_locals,
                 &mut stack,
             );
-        } else if kind == "declaration_list" {
-            let mut mod_facts = ModuleMacroFacts::default();
-            collect_scope_macro_facts(
-                node,
-                file_root,
-                source,
-                &mut mod_facts.defs,
-                &mut mod_facts.imports,
-                &mut facts.thread_locals,
-                &mut stack,
-            );
-            facts.modules.insert(node.id(), mod_facts);
-        } else if kind == "block" {
-            let mut block_facts = BlockMacroFacts::default();
-            collect_scope_macro_facts(
-                node,
-                file_root,
-                source,
-                &mut block_facts.defs,
-                &mut block_facts.imports,
-                &mut facts.thread_locals,
-                &mut stack,
-            );
-            facts.blocks.insert(node.id(), block_facts);
+            if node == file_root {
+                facts.root_macro_defs = found.defs;
+                facts.root_macro_imports = found.imports;
+            } else if (is_block || module_body)
+                && !(found.defs.is_empty() && found.imports.is_empty())
+            {
+                facts.scopes.push(found);
+            }
         } else {
             let mut cursor = node.walk();
             for child in node.named_children(&mut cursor) {
-                stack.push(child);
+                stack.push((child, kind == "mod_item"));
             }
         }
     }
     facts
 }
 
+/// Facts of the last file, keyed by its source buffer: they are a pure function of the text.
+type CachedFileFacts = Option<((usize, usize), std::sync::Arc<FileMacroFacts>)>;
+
 std::thread_local! {
-    static CACHED_FILE_FACTS: std::cell::RefCell<Option<(usize, std::sync::Arc<FileMacroFacts>)>> = const { std::cell::RefCell::new(None) };
+    static CACHED_FILE_FACTS: std::cell::RefCell<CachedFileFacts> = const { std::cell::RefCell::new(None) };
 }
 
 pub(crate) fn clear_file_macro_facts() {
@@ -426,18 +429,18 @@ pub(crate) fn clear_file_macro_facts() {
     });
 }
 
-pub(super) fn file_macro_facts(root: Node<'_>, source: &str) -> std::sync::Arc<FileMacroFacts> {
-    let file_root = get_file_root(root);
-    let root_id = file_root.id();
+pub(super) fn file_macro_facts(node: Node<'_>, source: &str) -> std::sync::Arc<FileMacroFacts> {
+    let key = (source.as_ptr() as usize, source.len());
     CACHED_FILE_FACTS.with(|cell| {
         let mut borrow = cell.borrow_mut();
-        if let Some((cached_id, ref facts)) = *borrow {
-            if cached_id == root_id {
+        if let Some((cached, ref facts)) = *borrow {
+            if cached == key {
                 return facts.clone();
             }
         }
-        let facts = std::sync::Arc::new(build_file_macro_facts(file_root, source));
-        *borrow = Some((root_id, facts.clone()));
+        // The one root-ward walk per file.
+        let facts = std::sync::Arc::new(build_file_macro_facts(get_file_root(node), source));
+        *borrow = Some((key, facts.clone()));
         facts
     })
 }
@@ -468,34 +471,10 @@ pub(super) fn collect_ancestor_shadows(
         &file_facts.root_macro_defs,
         start_byte,
     );
-    let file_root = get_file_root(node);
-    let mut curr = node;
-    while let Some(parent) = curr.parent() {
-        if parent == file_root {
-            break;
+    for scope in &file_facts.scopes {
+        if encloses(&scope.range, node) {
+            extend_scope_shadows(&mut shadows, &scope.imports, &scope.defs, start_byte);
         }
-        if parent.kind() == "declaration_list"
-            && parent.parent().is_some_and(|gp| gp.kind() == "mod_item")
-        {
-            if let Some(mod_facts) = file_facts.modules.get(&parent.id()) {
-                extend_scope_shadows(
-                    &mut shadows,
-                    &mod_facts.imports,
-                    &mod_facts.defs,
-                    start_byte,
-                );
-            }
-        } else if parent.kind() == "block" {
-            if let Some(block_facts) = file_facts.blocks.get(&parent.id()) {
-                extend_scope_shadows(
-                    &mut shadows,
-                    &block_facts.imports,
-                    &block_facts.defs,
-                    start_byte,
-                );
-            }
-        }
-        curr = parent;
     }
     shadows
 }

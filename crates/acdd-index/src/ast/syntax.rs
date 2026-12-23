@@ -98,6 +98,11 @@ pub(crate) trait ScopeVisitor<'source, 'tree> {
     )> {
         None
     }
+    /// Asked right after a scope boundary is entered: whether its subtree must still be delivered
+    /// through `enter_suspended`/`exit_suspended`.
+    fn wants_suspended(&self) -> bool {
+        false
+    }
     fn enter_suspended(&mut self, _node: Syntax<'tree>) {}
     fn exit_suspended(&mut self, _node: Syntax<'tree>) {}
     fn finish(

@@ -168,6 +168,14 @@ fn run() {
     ] {
         cases.push(Case { case_id: format!("unrelated_namespaces_and_later_macros_do_not_suppress_stdlib_results/{label}"), path: "probe.rs", source: source.to_owned(), expected: vec![("item.len".to_owned(), "external", true, "", false)], clean_parse: true });
     }
+    // Shadows apply by enclosing scope, and a nested item's block never drops the outer body's.
+    for (label, source) in [
+        ("module", "mod m { macro_rules! vec { () => { 1 }; } fn run() { let item = vec![1]; item.len(); } }"),
+        ("block", "fn run() { macro_rules! vec { () => { 1 }; } let item = vec![1]; item.len(); }"),
+        ("body-import-around-nested-fn", "mod local { macro_rules! vec { () => { 1 }; } pub(crate) use vec; } fn run() { use local::vec; fn inner() { { 1 }; } let item = vec![1]; item.len(); }"),
+    ] {
+        cases.push(Case { case_id: format!("enclosing_scope_macros_shadow_stdlib_results/{label}"), path: "probe.rs", source: source.to_owned(), expected: vec![("item.len".to_owned(), "external", false, "", false)], clean_parse: true });
+    }
     cases.push(Case { case_id: "unrelated_namespaces_and_later_macros_do_not_suppress_stdlib_results/ordinary-functions".to_owned(), path: "ordinary_functions.rs", source: r#"
 fn run() {
     let _json = json();
@@ -526,6 +534,18 @@ fn declarative_macro_item_projection_and_opaque_fail_closed() {
         const_fn.is_some_and(|n| n.detail_entry(is_public) == true),
         "{const_fn:#?}"
     );
+    // Extraction itself stamps file-local expansions, so the pre-link pass can skip such files.
+    for (expression, expected) in [("const_fn", "expanded"), ("proc_item", "")] {
+        let hint = facts
+            .references
+            .iter()
+            .find(|reference| reference.kind == "calls" && reference.expression == expression)
+            .and_then(|reference| reference.receiver_hint.as_ref());
+        assert!(
+            matches!(hint, Some(acdd_index::models::ReceiverHint::CallResult { member, .. }) if member == expected),
+            "{expression}: {hint:?}"
+        );
+    }
     let module = facts.nodes.iter().find(|n| n.qualname == "src.macros_proj");
     let key = acdd_index::models::details::NodeDetailKey::RUST_MACRO_TYPE_INVOCATIONS;
     let invocations = module.and_then(|module| module.detail_entry(key).as_array().cloned());

@@ -153,6 +153,21 @@ impl<'source, 'tree> ScopeAnalysis<'source, 'tree> {
         }
     }
 
+    pub(crate) fn wants_suspended(&self) -> bool {
+        match self.state.as_ref() {
+            #[cfg(feature = "lang-python")]
+            Some(LanguageAnalysis::Python(visitor)) => ScopeVisitor::wants_suspended(&**visitor),
+            #[cfg(feature = "lang-rust")]
+            Some(LanguageAnalysis::Rust(visitor)) => ScopeVisitor::wants_suspended(&**visitor),
+            #[cfg(feature = "lang-typescript")]
+            Some(LanguageAnalysis::TypeScript(visitor)) => visitor.wants_suspended(),
+            Some(LanguageAnalysis::Generic(visitor)) => visitor.wants_suspended(),
+            #[cfg(test)]
+            Some(LanguageAnalysis::Traced { inner, .. }) => inner.wants_suspended(),
+            Some(LanguageAnalysis::Marker(_)) | None => false,
+        }
+    }
+
     pub fn module_exports(
         &self,
         bindings: &ScopeBindings,

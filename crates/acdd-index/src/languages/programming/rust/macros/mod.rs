@@ -342,7 +342,9 @@ fn thread_local_statics(args: &[Tok]) -> impl Iterator<Item = (bool, &str)> {
     statics.map(move |i| (i > 0 && leaf(i - 1) == "pub", leaf(i + 1)))
 }
 
-pub(super) fn project_macro_invocation(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
+/// Projects an invocation from file-local definitions, or records it as pending for the pre-link
+/// pass; returns whether it expanded completely here.
+pub(super) fn project_macro_invocation(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) -> bool {
     let Some(owner) = facts
         .nodes
         .iter()
@@ -350,10 +352,10 @@ pub(super) fn project_macro_invocation(ctx: &SyntaxContext<'_, '_>, facts: &mut 
         .filter(|node| matches!(node.kind.as_str(), "module" | "module_declaration"))
         .cloned()
     else {
-        return;
+        return false;
     };
     let Some(macro_node) = ctx.node.child_by_field_name("macro") else {
-        return;
+        return false;
     };
     let macro_raw = text(macro_node, ctx.source).trim();
     let Some(args_tree) = ctx
@@ -361,11 +363,12 @@ pub(super) fn project_macro_invocation(ctx: &SyntaxContext<'_, '_>, facts: &mut 
         .children(&mut ctx.node.walk())
         .find(|child| child.kind() == "token_tree")
     else {
-        return;
+        return false;
     };
     // A bare `thread_local!` may name a workspace macro, so it reaches the pre-link pass as pending.
     if macro_raw.trim_start_matches("::") == "std::thread_local" {
-        return project_thread_locals(ctx, &owner, args_tree, facts);
+        project_thread_locals(ctx, &owner, args_tree, facts);
+        return false;
     }
     let args = tokens::macro_tokens(args_tree, ctx.source);
     let (line, column) = (ctx.line(), ctx.node.start_position().column);
@@ -397,7 +400,7 @@ pub(super) fn project_macro_invocation(ctx: &SyntaxContext<'_, '_>, facts: &mut 
         }
     });
     match local {
-        Some(Some(false)) => return,
+        Some(Some(false)) => return true,
         Some(Some(true)) => {}
         // Trait impls an unexpanded or existing-type invocation declares attach to its target type.
         _ => {
@@ -406,12 +409,12 @@ pub(super) fn project_macro_invocation(ctx: &SyntaxContext<'_, '_>, facts: &mut 
                 push_owner_entry(facts, ctx.owner, key, json!([macro_raw, target_name]));
             }
             if local.is_some() {
-                return;
+                return false;
             }
         }
     }
     let Some(args) = args else {
-        return;
+        return false;
     };
     let pending = PendingInvocation {
         macro_path: macro_raw.to_owned(),
@@ -423,6 +426,7 @@ pub(super) fn project_macro_invocation(ctx: &SyntaxContext<'_, '_>, facts: &mut 
     let entry = serde_json::to_value(pending).expect("pending macro invocation serializes");
     let key = NodeDetailKey::RUST_PENDING_MACRO_INVOCATIONS;
     push_owner_entry(facts, ctx.owner, key, entry);
+    false
 }
 
 /// Invocation positions `(module, line, column, macro path)`.
@@ -506,6 +510,44 @@ fn strip_projected(facts: &mut Facts) -> (Vec<Node>, Vec<Edge>) {
     (nodes, edges)
 }
 
+/// Re-projects one file's pending invocations; returns whether its projected nodes, edges, or
+/// stamps changed. Extraction already stamped file-local expansions, so a file without pending
+/// invocations cannot change.
+fn project_file_macros(index: &MacroIndex, path: &str, facts: &mut Facts) -> bool {
+    let (pending, mut completed) = invocation_records(facts);
+    if pending.is_empty() {
+        return false;
+    }
+    let (stripped_nodes, stripped_edges) = strip_projected(facts);
+    let (nodes_before, edges_before) = (facts.nodes.len(), facts.edges.len());
+    for (owner, entry) in &pending {
+        let span = (entry.line, entry.end_line);
+        let scope = (&*facts, owner.id.as_str());
+        if entry.macro_path == TLS {
+            let shadowed = index.shadows_std_thread_local(path, scope);
+            for (public, name) in thread_local_statics(&entry.args).filter(|_| !shadowed) {
+                push_generated_item(facts, owner, NodeKind::Constant, (name, public), span);
+            }
+            continue;
+        }
+        let mut expanded = Vec::new();
+        let lookup = |nested: &str| index.resolve(path, scope, nested).flatten();
+        let outcome = (index.resolve(path, scope, &entry.macro_path).flatten())
+            .and_then(|template| expand(template, &entry.args, &lookup, &mut expanded));
+        if outcome == Some(true) && project_expansion(&expanded, owner, span, facts) {
+            let macro_path = entry.macro_path.clone();
+            completed.insert((owner.id.clone(), entry.line, entry.column, macro_path));
+        }
+    }
+    for node in &mut facts.nodes_mut()[nodes_before..] {
+        node.set_detail(NodeDetailKey::RUST_MACRO_PROJECTED, json!(true));
+    }
+    let stamps_changed = stamp_expanded_invocations(facts, &completed);
+    stamps_changed
+        || json!([stripped_nodes, stripped_edges])
+            != json!([&facts.nodes[nodes_before..], &facts.edges[edges_before..]])
+}
+
 /// Projects `macro_rules!` items invoked across modules and workspace crates into the invoking
 /// file's facts before linking, so linker, persistence and Merkle sealing see identical facts on cold
 /// and delta builds. Only files accepted by `in_scope` (complete macro context) are re-projected,
@@ -521,37 +563,7 @@ pub(crate) fn project_cross_module_macros(
     let index = MacroIndex::collect(all);
     let mut changed = BTreeSet::new();
     for (path, typed) in all.iter_mut().filter(|(path, _)| in_scope(path)) {
-        let facts = &mut typed.facts;
-        let (pending, mut completed) = invocation_records(facts);
-        let (stripped_nodes, stripped_edges) = strip_projected(facts);
-        let (nodes_before, edges_before) = (facts.nodes.len(), facts.edges.len());
-        for (owner, entry) in &pending {
-            let span = (entry.line, entry.end_line);
-            let scope = (&*facts, owner.id.as_str());
-            if entry.macro_path == TLS {
-                let shadowed = index.shadows_std_thread_local(path, scope);
-                for (public, name) in thread_local_statics(&entry.args).filter(|_| !shadowed) {
-                    push_generated_item(facts, owner, NodeKind::Constant, (name, public), span);
-                }
-                continue;
-            }
-            let mut expanded = Vec::new();
-            let lookup = |nested: &str| index.resolve(path, scope, nested).flatten();
-            let outcome = (index.resolve(path, scope, &entry.macro_path).flatten())
-                .and_then(|template| expand(template, &entry.args, &lookup, &mut expanded));
-            if outcome == Some(true) && project_expansion(&expanded, owner, span, facts) {
-                let macro_path = entry.macro_path.clone();
-                completed.insert((owner.id.clone(), entry.line, entry.column, macro_path));
-            }
-        }
-        for node in &mut facts.nodes_mut()[nodes_before..] {
-            node.set_detail(NodeDetailKey::RUST_MACRO_PROJECTED, json!(true));
-        }
-        let stamps_changed = stamp_expanded_invocations(facts, &completed);
-        if stamps_changed
-            || json!([stripped_nodes, stripped_edges])
-                != json!([&facts.nodes[nodes_before..], &facts.edges[edges_before..]])
-        {
+        if project_file_macros(&index, path, &mut typed.facts) {
             changed.insert(path.clone());
         }
     }
