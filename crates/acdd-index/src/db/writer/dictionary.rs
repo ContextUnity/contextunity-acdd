@@ -183,34 +183,31 @@ pub(super) fn prefill_coverage_dictionary<'a>(
     prefix: &'static str,
     values: impl Iterator<Item = &'a str>,
 ) -> Result<hashbrown::HashMap<&'a str, i64>> {
-    let mut cache = hashbrown::HashMap::new();
+    let mut cache: hashbrown::HashMap<&str, i64> = values.map(|value| (value, 0)).collect();
     let mut batch = MultiValueBatch::<2, BorrowedSqlValue<'_>>::new(conn, prefix)?;
     let stored: hashbrown::HashMap<String, i64> = conn
         .prepare_cached(&format!("SELECT {column}_id,{column} FROM {table}"))?
         .query_map([], |row| Ok((row.get(1)?, row.get(0)?)))?
         .collect::<rusqlite::Result<_>>()?;
-    let mut next_id = stored
-        .values()
-        .copied()
-        .max()
-        .unwrap_or(0)
-        .checked_add(1)
-        .context("dictionary ID overflow")?;
-    for value in values {
-        if let hashbrown::hash_map::Entry::Vacant(entry) = cache.entry(value) {
-            if let Some(id) = stored.get(value) {
-                entry.insert(*id);
-                continue;
-            }
-            entry.insert(next_id);
-            batch.push([
-                BorrowedSqlValue::Integer(next_id),
-                BorrowedSqlValue::Text(value),
-            ])?;
-            next_id = next_id
-                .checked_add(1)
-                .context("coverage dictionary ID overflow")?;
+    let mut next_id = stored.values().copied().max().unwrap_or(0);
+    let mut new_values = Vec::new();
+    for (value, id) in &mut cache {
+        match stored.get(*value) {
+            Some(stored_id) => *id = *stored_id,
+            None => new_values.push((*value, id)),
         }
+    }
+    // Byte order matches SQLite BINARY, so ids, the UNIQUE index, and coverage rows grow sequentially.
+    new_values.par_sort_unstable_by_key(|(value, _)| *value);
+    for (value, id) in new_values {
+        next_id = next_id
+            .checked_add(1)
+            .context("coverage dictionary ID overflow")?;
+        *id = next_id;
+        batch.push([
+            BorrowedSqlValue::Integer(next_id),
+            BorrowedSqlValue::Text(value),
+        ])?;
     }
     batch.flush()?;
     Ok(cache)

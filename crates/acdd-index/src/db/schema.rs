@@ -50,7 +50,7 @@ CREATE TABLE IF NOT EXISTS nodes (
 
 CREATE TABLE IF NOT EXISTS coverage_evidence (
     evidence_id INTEGER PRIMARY KEY,
-    evidence TEXT NOT NULL UNIQUE
+    evidence TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS edges (
@@ -122,7 +122,7 @@ CREATE TABLE IF NOT EXISTS errors (
 
 CREATE TABLE IF NOT EXISTS coverage_expressions (
     expression_id INTEGER PRIMARY KEY,
-    expression TEXT NOT NULL UNIQUE
+    expression TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS coverage_reasons (
@@ -214,6 +214,8 @@ CREATE INDEX IF NOT EXISTS idx_coverage_external ON resolution_coverage(path_id)
 CREATE INDEX IF NOT EXISTS idx_errors_owner ON errors(path);
 CREATE INDEX IF NOT EXISTS idx_shared_owners_key ON shared_owners(kind_id,key_hash) WHERE kind_id=1 OR kind_id=2;
 CREATE INDEX IF NOT EXISTS idx_shared_keys_node ON shared_keys(key) WHERE typeof(key)='integer';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_coverage_expressions_text ON coverage_expressions(expression);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_coverage_evidence_text ON coverage_evidence(evidence);
 "#;
 
 /// Initializes SQLite schema tables for code map nodes, edges, and coverage.
