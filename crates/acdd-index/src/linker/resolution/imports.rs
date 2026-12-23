@@ -179,10 +179,8 @@ fn apply_aliased_import<'a, 'file>(
     } else if item.external.is_some() && !local_declaration {
         resolver.record_external_alias(item.scope, alias, Some((item.symbol.clone(), item.r.line)));
     }
-    if item.is_type_only && !item.unproven_guard {
-        resolver.record_type_only_alias(item.scope, alias);
-    }
     if !item.unproven_guard {
+        resolver.record_import_runtime_use(item.scope, alias, item.is_type_only, alias_taken);
         resolver.record_aliases(item.scope, alias, targets.iter().copied());
         item.imported_targets = targets;
     }
@@ -366,24 +364,10 @@ fn emit_import_edges<'a, 'file>(
         })
         .unwrap_or(r.source.as_str());
     if item.modules.len() == 1 {
-        resolver.graph.push_edge(
-            path,
-            import_owner,
-            &item.modules[0].id,
-            EdgeKind::Imports,
-            r.line,
-            r.expression.as_str(),
-        );
+        push_import_edge(resolver, item, import_owner, &item.modules[0].id);
         if let [declaration] = item.candidates.as_slice() {
             if language_linker.admits_imported_declaration_edge(declaration, item.modules[0]) {
-                resolver.graph.push_edge(
-                    path,
-                    import_owner,
-                    &declaration.id,
-                    EdgeKind::Imports,
-                    r.line,
-                    r.expression.as_str(),
-                );
+                push_import_edge(resolver, item, import_owner, &declaration.id);
             }
         }
     } else if multi_file_allowed && resolved {
@@ -397,18 +381,31 @@ fn emit_import_edges<'a, 'file>(
             .copied()
             .filter(|m| single_path.is_none_or(|p| m.path == p))
         {
-            resolver.graph.push_edge(
-                path,
-                import_owner,
-                &target_module.id,
-                EdgeKind::Imports,
-                r.line,
-                r.expression.as_str(),
-            );
+            push_import_edge(resolver, item, import_owner, &target_module.id);
         }
     }
     if item.modules.len() == 1 || (multi_file_allowed && resolved) {
         emit_secondary_import_edges(resolver, language_linker, import_owner, item);
+    }
+}
+
+/// Import edges of a proven type-only import are `inferred`: `cycles.scc` ignores them.
+fn push_import_edge(
+    resolver: &mut FileResolver<'_, '_>,
+    item: &ImportItem<'_, '_, '_>,
+    owner: &str,
+    target: &str,
+) {
+    let edge = resolver.graph.push_edge(
+        resolver.path,
+        owner,
+        target,
+        EdgeKind::Imports,
+        item.r.line,
+        item.r.expression.as_str(),
+    );
+    if let Some(edge) = edge.filter(|_| item.is_type_only && !item.unproven_guard) {
+        edge.confidence(crate::models::tags::EdgeConfidence::Inferred);
     }
 }
 
@@ -420,52 +417,22 @@ fn emit_secondary_import_edges<'a, 'file>(
 ) where
     'a: 'file,
 {
-    let path = resolver.path;
-    let r = item.r;
     if item.child_module {
-        resolver.graph.push_edge(
-            path,
-            import_owner,
-            &item.candidates[0].id,
-            EdgeKind::Imports,
-            r.line,
-            r.expression.as_str(),
-        );
+        push_import_edge(resolver, item, import_owner, &item.candidates[0].id);
     }
     if item.stub_symbol {
         if let Some(stub) = item.paired_stub {
-            resolver.graph.push_edge(
-                path,
-                import_owner,
-                &stub.id,
-                EdgeKind::Imports,
-                r.line,
-                r.expression.as_str(),
-            );
+            push_import_edge(resolver, item, import_owner, &stub.id);
         }
     }
     if item.reexport_symbol {
-        resolver.graph.push_edge(
-            path,
-            import_owner,
-            &item.candidates[0].id,
-            EdgeKind::Imports,
-            r.line,
-            r.expression.as_str(),
-        );
+        push_import_edge(resolver, item, import_owner, &item.candidates[0].id);
     } else if language_linker.emits_single_imported_target_edge()
         && !item.child_module
         && !item.stub_symbol
         && item.imported_targets.len() == 1
     {
-        resolver.graph.push_edge(
-            path,
-            import_owner,
-            &item.imported_targets[0].id,
-            EdgeKind::Imports,
-            r.line,
-            r.expression.as_str(),
-        );
+        push_import_edge(resolver, item, import_owner, &item.imported_targets[0].id);
     }
 }
 

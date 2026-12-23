@@ -269,10 +269,12 @@ fn resolve_return_export(
                     .module_bindings
                     .get(text(args.named_child(0)?, source))
             })?;
-        if member.is_some() {
-            return None;
-        }
-        (Some((module.clone(), Some(name.to_owned()))), false)
+        // `from pkg import views` binds a submodule; a non-module member finds no provider.
+        let module = member.as_ref().map_or_else(
+            || module.clone(),
+            |member| format!("{}.{member}", module.trim_end_matches('.')),
+        );
+        (Some((module, Some(name.to_owned()))), false)
     } else {
         let module = import_module_target(
             value,
@@ -578,10 +580,18 @@ pub(super) fn extract<'tree>(
             terminated = true;
             continue;
         }
+        // Docstrings, and the `msg = f"..."` that only feeds the following `raise`.
         if branch.kind() == "expression_statement"
-            && branch
-                .named_child(0)
-                .is_some_and(|node| node.kind() == "string")
+            && branch.named_child(0).is_some_and(|node| {
+                node.kind() == "string"
+                    || node.kind() == "assignment"
+                        && node
+                            .child_by_field_name("right")
+                            .is_some_and(|right| right.kind() == "string")
+                        && branch
+                            .next_named_sibling()
+                            .is_some_and(|next| next.kind() == "raise_statement")
+            })
         {
             continue;
         }

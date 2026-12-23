@@ -379,11 +379,24 @@ where
             .insert(alias, origin);
     }
 
-    pub(super) fn record_type_only_alias(&mut self, scope: &'file str, alias: &'a str) {
-        self.type_only_aliases
-            .entry(scope)
-            .or_default()
-            .insert(alias);
+    /// Keeps `alias` type-only only while every import binding it in `scope` is type-only.
+    pub(super) fn record_import_runtime_use(
+        &mut self,
+        scope: &'file str,
+        alias: &'a str,
+        type_only: bool,
+        already_bound: bool,
+    ) {
+        if !type_only {
+            if let Some(entries) = self.type_only_aliases.get_mut(scope) {
+                entries.remove(alias);
+            }
+        } else if !already_bound {
+            self.type_only_aliases
+                .entry(scope)
+                .or_default()
+                .insert(alias);
+        }
     }
 
     pub(super) fn record_aliases(

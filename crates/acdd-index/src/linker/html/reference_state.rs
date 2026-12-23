@@ -44,16 +44,24 @@ impl crate::linker::traits::ReferenceExtension for TemplateReferenceState<'_, '_
         reference: &crate::models::Reference,
         name: &str,
     ) -> Vec<&'a crate::models::Node> {
-        use crate::models::{details::NodeDetailKey, tags::NodeKind};
-        if owner.is_some_and(|owner| {
+        use crate::models::{details::NodeDetailKey, tags::LanguageId, tags::NodeKind};
+        let handler = owner.is_some_and(|owner| {
             owner.kind == NodeKind::TemplateScope
                 && owner.detail_entry(NodeDetailKey::HTML_HANDLER) == true
-        }) {
-            self.scripts
-                .providers(path, name, reference.line, reference.column)
-        } else {
-            Vec::new()
+        });
+        // All classic code of a page sees the scripts that page loads; modules stay private.
+        let classic = owner.is_some_and(|owner| {
+            owner.language == LanguageId::Javascript && !owner.qualname.contains(".classic.module@")
+        });
+        if handler || classic && !self.scripts.declares_inline(path, name) {
+            let found = self
+                .scripts
+                .providers(path, name, reference.line, reference.column);
+            if handler || !found.is_empty() {
+                return found;
+            }
         }
+        self.scripts.globals(path, name)
     }
     fn resolve(&self, phase: &mut crate::linker::traits::ReferencePhase<'_, '_>) -> bool {
         super::expression_registry::resolve_reference(

@@ -73,6 +73,14 @@ fn json_ref_target<'a>(node: Syntax<'_>, source: &'a str) -> Option<&'a str> {
     (!trimmed.is_empty()).then_some(trimmed)
 }
 
+/// The dotted key path of an RFC 6901 pointer body (without its leading `/`).
+pub(super) fn pointer_member_path(pointer: &str) -> String {
+    let segments = pointer
+        .split('/')
+        .map(|segment| segment.replace("~1", "/").replace("~0", "~"));
+    segments.collect::<Vec<_>>().join(".")
+}
+
 impl LanguageProfile for Json {
     fn id(&self) -> &'static str {
         "json"
@@ -107,9 +115,16 @@ impl LanguageProfile for Json {
         }
         let object = node.parent().filter(|p| p.kind() == "object")?;
         let container = object.parent()?;
+        // `$defs` entries and OpenAPI `components.<section>.<name>` are declarations.
+        let section = container.parent().and_then(|object| object.parent());
         let admitted = container.kind() == "document"
             || (container.kind() == "pair"
-                && matches!(pair_key(container, source), Some("$defs" | "definitions")));
+                && (matches!(
+                    pair_key(container, source),
+                    Some("$defs" | "definitions" | "components")
+                ) || section.is_some_and(|outer| {
+                    outer.kind() == "pair" && pair_key(outer, source) == Some("components")
+                })));
         admitted.then_some("field")
     }
 
@@ -157,6 +172,20 @@ impl LanguageProfile for Json {
             return;
         };
         let (file_part, fragment) = target.split_once('#').unwrap_or((target, ""));
+        // A rooted same-document pointer names one declaration by its key path; from inside its
+        // direct container the bare name already binds lexically.
+        let rooted = fragment.strip_prefix('/').filter(|pointer| {
+            let container = pointer.rsplit_once('/').map(|(container, _)| container);
+            let mut ancestors = (1..).map_while(|depth| ctx.ancestor(depth));
+            file_part.is_empty()
+                && !ancestors.any(|ancestor| {
+                    ancestor.kind() == "pair" && pair_key(ancestor, ctx.source) == container
+                })
+        });
+        if let Some(pointer) = rooted {
+            ctx.static_reference(facts, &pointer_member_path(pointer));
+            return;
+        }
         let frag_tail = fragment
             .trim_start_matches('/')
             .rsplit('/')

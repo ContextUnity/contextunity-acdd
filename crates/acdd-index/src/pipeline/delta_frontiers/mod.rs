@@ -21,8 +21,10 @@ use std::{
     time::Instant,
 };
 mod admission;
+#[cfg(feature = "lang-html")]
+mod page_globals;
 mod template;
-pub(super) use admission::DeltaAdmission;
+pub(super) use admission::{load_frontier_local_facts, DeltaAdmission};
 use template::{
     expand_template_and_named_frontiers, has_profile_flag, is_scoped_html_pair,
     is_template_language, renders_templates, template_family,
@@ -89,7 +91,6 @@ pub(super) fn compute_delta_frontiers<'a>(
     )?;
     let macro_workspaces =
         macro_projection_workspaces(admission, &facts, &old_modified_facts, &inventory)?;
-    drop(old_modified_facts);
 
     let loaded_fact_files = expand_import_frontier(
         &admission.admitted,
@@ -99,6 +100,16 @@ pub(super) fn compute_delta_frontiers<'a>(
         &mut facts,
         &mut affected,
     )?;
+    #[cfg(feature = "lang-html")]
+    page_globals::expand_page_global_groups(
+        admission,
+        &inventory,
+        &previous,
+        &mut facts,
+        &old_modified_facts,
+        &mut affected,
+    )?;
+    drop(old_modified_facts);
 
     let route_include_paths =
         route_include_closure(&admission.admitted, &facts, &admission.modified, &inventory)?;
@@ -151,18 +162,6 @@ struct ExtractedDeltaFacts {
     facts: BTreeMap<String, TypedFacts>,
     changed_resolution: BTreeSet<String>,
     old_modified_facts: BTreeMap<String, TypedFacts>,
-}
-
-pub(super) fn load_frontier_local_facts<'a>(
-    admitted: &PipelineDbSession,
-    paths: impl Iterator<Item = &'a str>,
-) -> Result<Vec<(String, TypedFacts)>> {
-    admitted.populate_temp_frontier("delta_frontier_text", paths)?;
-    let raw_blobs = admitted.load_frontier_local_facts_blobs()?;
-    raw_blobs
-        .into_par_iter()
-        .map(|(path, blob)| Ok((path, decode_facts(&blob)?)))
-        .collect()
 }
 
 fn extract_modified_and_detect_resolution_changes(

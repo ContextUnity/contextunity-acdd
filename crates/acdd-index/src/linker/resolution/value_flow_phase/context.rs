@@ -456,12 +456,17 @@ where
         definition_scope: bool,
     ) -> bool {
         self.walk_alias_scopes(owner, definition_scope, false, |scope| {
-            self.type_only_aliases
+            if self
+                .type_only_aliases
                 .get(scope)
                 .is_some_and(|entries| entries.contains(name))
-                .then_some(())
+            {
+                return Some(true);
+            }
+            // An inner runtime binding shadows an outer type-only import.
+            self.aliases.get(scope)?.contains_key(name).then_some(false)
         })
-        .is_some()
+        .unwrap_or(false)
     }
 
     pub(super) fn local_receiver_class(&self, owner: &Node) -> Option<&'a Node> {
