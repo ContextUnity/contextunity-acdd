@@ -90,7 +90,7 @@ pub(super) fn evaluate_arch_rules(
     }
     let in_loop = if needs_in_loop {
         index.ensure_call_occurrences(conn)?;
-        Some(InLoopIndex::load(conn, index)?)
+        Some(InLoopIndex::load(index))
     } else {
         None
     };

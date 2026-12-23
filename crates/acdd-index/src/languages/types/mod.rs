@@ -694,6 +694,7 @@ impl<'a, 'tree> SyntaxContext<'a, 'tree> {
             alias,
             module,
             receiver_hint: None,
+            in_loop: false,
         });
     }
 
@@ -709,17 +710,16 @@ impl<'a, 'tree> SyntaxContext<'a, 'tree> {
         feature = "lang-ruby"
     ))]
     fn push_reference(&self, facts: &mut Facts, kind: &str, expression: String, dynamic: bool) {
-        facts.push_reference(Reference {
-            source: self.owner.into(),
+        let mut reference = Reference::plain(
+            self.owner,
             expression,
-            kind: kind.into(),
-            line: self.line(),
-            column: self.node.start_position().column,
-            alias: None,
-            module: None,
-            dynamic,
-            receiver_hint: None,
-        });
+            kind,
+            self.line(),
+            self.node.start_position().column,
+            None,
+        );
+        reference.dynamic = dynamic;
+        facts.push_reference(reference);
     }
 
     /// Appends a static `references` reference to `expression`.
@@ -970,21 +970,21 @@ pub(crate) fn call(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts, dynamic_impor
     } else {
         None
     };
-    facts.push_reference(Reference {
-        source: ctx.owner.into(),
-        dynamic: !callee
-            .chars()
-            .all(|c| c.is_alphanumeric() || "_.:!".contains(c)),
-        expression: import_path
+    let mut reference = Reference::plain(
+        ctx.owner,
+        import_path
             .clone()
             .unwrap_or_else(|| bounded_expression(callee)),
-        kind: if dynamic { "imports" } else { "calls" }.into(),
-        line: ctx.line(),
-        column: ctx.node.start_position().column,
-        alias: None,
-        module: import_path,
-        receiver_hint: None,
-    });
+        if dynamic { "imports" } else { "calls" },
+        ctx.line(),
+        ctx.node.start_position().column,
+        None,
+    );
+    reference.dynamic = !callee
+        .chars()
+        .all(|c| c.is_alphanumeric() || "_.:!".contains(c));
+    reference.module = import_path;
+    facts.push_reference(reference);
 }
 
 /// Parts of a parameter type annotation that an external-type lookup keys on.

@@ -349,8 +349,8 @@ struct_codecs! {
     crate::semantic::types::primitives::TypeAnnotation { text, expr };
     crate::languages::manifests::semantic::FileActivationSignals { syntax_attributes };
     Node { id, kind, name, qualname, path, line, end_line, is_test, language, generated, details, native_semantic };
-    Edge { src, dst, kind, path, line, evidence, confidence };
-    Reference { source, expression, kind, line, column, alias, module, dynamic, receiver_hint };
+    Edge { src, dst, kind, path, line, evidence, confidence, in_loop };
+    Reference { source, expression, kind, line, column, alias, module, dynamic, receiver_hint, in_loop };
     DocSection { doc_id, path, section_title, doc_type, content, invariants, referenced_symbols, mtime, size, is_invariant };
     Diagnostic { path, line, message };
 }
@@ -817,6 +817,7 @@ mod tests {
             module: None,
             dynamic: false,
             receiver_hint: None,
+            in_loop: false,
         });
         facts.facts.push_node(Node {
             native_semantic: None,

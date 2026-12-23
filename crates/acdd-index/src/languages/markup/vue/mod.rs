@@ -712,6 +712,7 @@ fn extract_file_routes(path: &str, module: &str, facts: &mut Facts, rules: &Lang
             line: 1,
             evidence: "file route projection".into(),
             confidence: "exact".into(),
+            in_loop: false,
         });
     }
 }

@@ -671,6 +671,7 @@ pub(super) fn extract_literal(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
                         line: ctx.line(),
                         evidence: "embedded SQL".into(),
                         confidence: "exact".into(),
+                        in_loop: false,
                     });
                 }
             }
@@ -726,6 +727,7 @@ pub(super) fn extract_macro_type(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts)
                 module: Some(macro_path.into()),
                 dynamic: false,
                 receiver_hint: None,
+                in_loop: false,
             });
         }
     }
@@ -742,6 +744,7 @@ fn reference(facts: &mut Facts, owner: &str, name: String, kind: &str, line: usi
         module: None,
         dynamic: false,
         receiver_hint: None,
+        in_loop: false,
     });
 }
 
@@ -873,6 +876,7 @@ fn extract_create_statement(
         line,
         evidence: kind.into(),
         confidence: "exact".into(),
+        in_loop: false,
     });
     for (column, column_line) in columns.iter().zip(column_lines) {
         let column_id = format!("{path}:column:{name}.{column}");
@@ -898,6 +902,7 @@ fn extract_create_statement(
             line: column_line,
             evidence: "column".into(),
             confidence: "exact".into(),
+            in_loop: false,
         });
     }
     for (name, relation, line) in table_uses(statement) {
@@ -961,6 +966,7 @@ fn extract_alter_statement(
         line,
         evidence: "alter column".into(),
         confidence: "exact".into(),
+        in_loop: false,
     });
 }
 

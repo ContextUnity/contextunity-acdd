@@ -151,6 +151,7 @@ fn add(route: Route<'_>, owner: &str, facts: &mut Facts, offset: usize) {
             line,
             evidence: "route registration".into(),
             confidence: "exact".into(),
+            in_loop: false,
         });
     }
     if let Some(handler) = route.handler {
@@ -163,6 +164,7 @@ fn add(route: Route<'_>, owner: &str, facts: &mut Facts, offset: usize) {
                 line,
                 evidence: "handler syntax identity".into(),
                 confidence: "exact".into(),
+                in_loop: false,
             });
         } else {
             relations::reference(facts, &id, handler, "handles", line);
@@ -551,6 +553,7 @@ pub(crate) fn dependency_injection(
                 .origin
                 .clone()
                 .map(|origin| crate::models::ReceiverHint::ConfiguredReference { origin }),
+            in_loop: false,
         });
     }
 }

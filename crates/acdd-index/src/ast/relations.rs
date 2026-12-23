@@ -50,6 +50,7 @@ pub(crate) fn reference(facts: &mut Facts, owner: &str, expression: &str, kind: 
             .chars()
             .all(|c| c.is_alphanumeric() || "_.:".contains(c)),
         receiver_hint: None,
+        in_loop: false,
     });
 }
 
@@ -76,6 +77,7 @@ pub(crate) fn callable_argument(
         module: None,
         dynamic: false,
         receiver_hint: Some(ReceiverHint::CallableArg),
+        in_loop: false,
     });
 }
 

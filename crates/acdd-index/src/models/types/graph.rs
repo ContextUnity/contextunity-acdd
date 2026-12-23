@@ -18,6 +18,9 @@ pub struct Edge {
     pub evidence: String,
     /// Resolution confidence or status.
     pub confidence: String,
+    /// Whether this occurrence lies inside the body of a profile-declared loop construct.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_loop: bool,
 }
 
 impl Edge {
@@ -46,6 +49,9 @@ pub struct Coverage {
     pub status: String,
     /// Evidence for the resolution state.
     pub evidence: String,
+    /// Whether this occurrence lies inside the body of a profile-declared loop construct.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_loop: bool,
 }
 
 #[derive(Debug, Clone, Default)]

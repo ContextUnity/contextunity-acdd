@@ -14,9 +14,6 @@ pub(crate) struct CallSite {
     pub line: usize,
     pub args: Vec<Option<String>>,
     pub keywords: Vec<(String, Option<String>)>,
-    /// Whether this call site lies inside the body of a profile-declared loop construct.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub in_loop: bool,
 }
 
 impl CallSite {
@@ -36,6 +33,7 @@ enum ControlFlowEffect {
 
 const FRAME_NEST: u8 = 1;
 const FRAME_LOOP: u8 = 2;
+const FRAME_LOOP_CALLBACK: u8 = 4;
 
 #[derive(Debug, Clone, Copy)]
 struct MetricsNodeFrame {
@@ -104,9 +102,19 @@ impl CallableMetricsTracker {
                 .and_then(|callable| callable.child_by_field_name("body"))
                 .is_none_or(|body| body.id() == node_id);
         }
+        // Detect loop callbacks independently of `call_sites_capped` so `loop_depth` / `in_loop()` stays accurate
+        // even for callables that exceed `MAX_CALL_SITES`.
+        let is_loop_callback = syntax
+            .filter(|_| self.in_body)
+            .and_then(|syntax| {
+                let call = syntax.call_syntax(kind)?;
+                let callee = callee_node(node, call, syntax)?;
+                let name = last_name(callee, source)?;
+                Some(syntax.loop_callbacks.contains(&name))
+            })
+            .unwrap_or(false);
         // Past the cap the recorded sites are dropped and no further site is built. A declared call that cannot
         // be recorded keeps its line, so a surviving same-name site never stands in for it.
-        let mut is_loop_callback = false;
         if let Some(syntax) = syntax.filter(|syntax| {
             self.in_body && !self.call_sites_capped && syntax.call_syntax(kind).is_some()
         }) {
@@ -114,10 +122,7 @@ impl CallableMetricsTracker {
                 self.call_sites_capped = true;
                 self.call_sites = Vec::new();
                 self.unrecorded_call_lines = Vec::new();
-            } else if let Some(site) =
-                call_site(node, kind, syntax, (source, offset), self.in_loop())
-            {
-                is_loop_callback = syntax.loop_callbacks.contains(&site.callee.as_str());
+            } else if let Some(site) = call_site(node, kind, syntax, (source, offset)) {
                 self.call_sites.push(site);
             } else {
                 self.unrecorded_call_lines
@@ -177,8 +182,9 @@ impl CallableMetricsTracker {
         if entered_loop {
             self.loop_depth = self.loop_depth.saturating_add(1);
         }
-        let nest_flags =
-            (u8::from(pushed_nest) * FRAME_NEST) | (u8::from(entered_loop) * FRAME_LOOP);
+        let nest_flags = (u8::from(pushed_nest) * FRAME_NEST)
+            | (u8::from(entered_loop) * FRAME_LOOP)
+            | (u8::from(is_loop_callback) * FRAME_LOOP_CALLBACK);
         let is_stmt_container = flag(KindFlag::StatementContainer);
         let case_value_id = flag(KindFlag::CaseHeader)
             .then(|| node.child_by_field_name("value").map(|n| n.id()))
@@ -226,6 +232,13 @@ impl CallableMetricsTracker {
     /// Whether the walker is currently inside a profile-declared loop construct.
     pub(crate) fn in_loop(&self) -> bool {
         self.loop_depth > 0
+    }
+
+    /// Whether `node_id` is the current top frame and was classified as a profile-declared loop callback.
+    pub(crate) fn is_loop_callback_node(&self, node_id: usize) -> bool {
+        self.stack.last().is_some_and(|frame| {
+            frame.node_id == node_id && frame.nest_flags & FRAME_LOOP_CALLBACK != 0
+        })
     }
 
     /// Observes exiting an AST node inside a callable's scope.
@@ -351,7 +364,6 @@ fn call_site(
     kind: &str,
     syntax: &CompiledSyntaxGrammar,
     (source, offset): (&str, usize),
-    in_loop: bool,
 ) -> Option<CallSite> {
     let call = syntax.call_syntax(kind)?;
     let args = node
@@ -365,7 +377,6 @@ fn call_site(
         line: node.start_position().row + offset + 1,
         args: Vec::new(),
         keywords: Vec::new(),
-        in_loop,
     };
     // An over-long identifier is not recorded as forwarded, so it only ever withholds a finding.
     let forwarded = |arg: Syntax<'_>| {

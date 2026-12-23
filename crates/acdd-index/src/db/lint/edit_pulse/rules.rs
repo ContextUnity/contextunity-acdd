@@ -480,6 +480,7 @@ fn evaluate_live_external_coverage(
             cov.expression.clone(),
             cov.reason,
             &cov.evidence,
+            cov.in_loop,
         );
         let src_lang = lang_by_path.get(cov_path).copied();
         let cov_in_tests = live_by_path

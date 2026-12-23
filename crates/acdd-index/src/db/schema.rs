@@ -88,6 +88,7 @@ CREATE TABLE IF NOT EXISTS edge_occurrences (
     line INTEGER NOT NULL,
     evidence_id INTEGER NOT NULL REFERENCES coverage_evidence(evidence_id),
     confidence_id INTEGER NOT NULL REFERENCES coverage_evidence(evidence_id),
+    in_loop INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (owner_id, ordinal)
 ) WITHOUT ROWID;
 
@@ -138,6 +139,7 @@ CREATE TABLE IF NOT EXISTS resolution_coverage (
     status TEXT NOT NULL,
     evidence_id INTEGER NOT NULL REFERENCES coverage_evidence(evidence_id),
     reason_id INTEGER NOT NULL,
+    in_loop INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (path_id, line, span, expression_id, status, evidence_id, reason_id)
 ) WITHOUT ROWID;
 

@@ -323,7 +323,7 @@ fn persist_edge_occurrences_phase<'a>(
     let mut current_path_id = None;
     let mut current_ordinal = 0usize;
     let mut occurrence_batch =
-        MultiValueBatch::<8, BorrowedSqlValue<'_>>::new(tx, "INSERT INTO edge_occurrences VALUES")?;
+        MultiValueBatch::<9, BorrowedSqlValue<'_>>::new(tx, "INSERT INTO edge_occurrences VALUES")?;
     let mut unique_edges =
         Vec::<StoredEdge<'a>>::with_capacity(if materialize_edges && prepared.is_none() {
             graph.edges.len()
@@ -381,6 +381,7 @@ fn persist_edge_occurrences_phase<'a>(
             BorrowedSqlValue::Integer(i64::try_from(e.line)?),
             BorrowedSqlValue::Integer(evidence_id),
             BorrowedSqlValue::Integer(confidence_id),
+            BorrowedSqlValue::Integer(i64::from(e.in_loop)),
         ])?;
         current_ordinal = current_ordinal
             .checked_add(1)

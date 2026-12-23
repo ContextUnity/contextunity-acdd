@@ -110,6 +110,9 @@ pub struct Reference {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     /// Syntax-derived receiver evidence, if available.
     pub receiver_hint: Option<ReceiverHint>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    /// Whether this reference lies inside the body of a profile-declared loop construct.
+    pub in_loop: bool,
 }
 
 impl Reference {
@@ -132,6 +135,7 @@ impl Reference {
             module: None,
             dynamic: false,
             receiver_hint,
+            in_loop: false,
         }
     }
 

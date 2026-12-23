@@ -80,6 +80,7 @@ pub(super) fn assign_file_component(
         line: 1,
         evidence: "component ownership".into(),
         confidence: "exact".into(),
+        in_loop: false,
     });
 }
 

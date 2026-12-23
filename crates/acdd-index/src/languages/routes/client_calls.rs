@@ -92,6 +92,7 @@ pub(crate) fn client_call(
                     rule: rule.id.to_string(),
                 },
             }),
+            in_loop: false,
         };
         if !facts.references.iter().any(|existing| {
             existing.source == reference.source

@@ -502,6 +502,7 @@ fn local_binding_mutates_stay_distinct_from_shadowed_calls_across_languages() {
             alias: None,
             module: None,
             receiver_hint: None,
+            in_loop: false,
         });
         let all = BTreeMap::from([(path.to_owned(), facts)]);
         let graph = crate::common::link_facts(&all);

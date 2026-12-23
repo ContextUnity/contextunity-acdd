@@ -399,6 +399,7 @@ mod tests {
                 callee: "pkg.Factory".into(),
                 member: "run".into(),
             }),
+            in_loop: false,
         });
         let keys = facts.reference_keys();
         for key in [
@@ -434,6 +435,7 @@ mod tests {
                 module: None,
                 dynamic: false,
                 receiver_hint: None,
+                in_loop: false,
             });
             graph.edges.push(CompactEdge {
                 src: f.nodes[0].id.as_str().into(),
@@ -443,6 +445,7 @@ mod tests {
                 line: 2,
                 evidence: "cross-file call λ'\0".into(),
                 confidence: crate::models::tags::EdgeConfidence::Exact,
+                in_loop: false,
             });
             for status in [
                 "resolved",
@@ -459,6 +462,7 @@ mod tests {
                     status: status.into(),
                     reason: Default::default(),
                     evidence: format!("evidence {status}").into(),
+                    in_loop: false,
                 });
             }
         }

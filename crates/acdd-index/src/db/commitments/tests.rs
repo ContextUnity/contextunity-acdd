@@ -444,19 +444,19 @@ fn commitment_references_and_coverage_dictionary_matrix() {
                 .unwrap(),
             MissingReference::OccurrenceOwner => conn
                 .execute(
-                    "INSERT INTO edge_occurrences VALUES(99,0,?1,?2,'calls',1,1,2)",
+                    "INSERT INTO edge_occurrences VALUES(99,0,?1,?2,'calls',1,1,2,0)",
                     params![source_hash, destination_hash],
                 )
                 .unwrap(),
             MissingReference::OccurrenceSource => conn
                 .execute(
-                    "INSERT INTO edge_occurrences VALUES(?1,0,?2,?3,'calls',1,1,2)",
+                    "INSERT INTO edge_occurrences VALUES(?1,0,?2,?3,'calls',1,1,2,0)",
                     params![owner, stable_hash64("fn:missing-source"), destination_hash],
                 )
                 .unwrap(),
             MissingReference::OccurrenceDestination => conn
                 .execute(
-                    "INSERT INTO edge_occurrences VALUES(?1,0,?2,?3,'calls',1,1,2)",
+                    "INSERT INTO edge_occurrences VALUES(?1,0,?2,?3,'calls',1,1,2,0)",
                     params![owner, source_hash, stable_hash64("fn:missing-destination")],
                 )
                 .unwrap(),
@@ -624,7 +624,7 @@ fn commitment_references_and_coverage_dictionary_matrix() {
         "INSERT INTO resolution_coverage VALUES(?1,7,0,
          (SELECT expression_id FROM coverage_expressions WHERE expression='λ.receiver'),
          'custom-status',
-         (SELECT evidence_id FROM coverage_evidence WHERE evidence='line λ: resolved'),3)",
+         (SELECT evidence_id FROM coverage_evidence WHERE evidence='line λ: resolved'),3,0)",
         params![owner],
     )
     .unwrap();
@@ -679,7 +679,7 @@ fn commitment_references_and_coverage_dictionary_matrix() {
         )
         .unwrap();
     conn.execute(
-        "INSERT INTO resolution_coverage VALUES(?1,1,0,?2,'resolved',1,0)",
+        "INSERT INTO resolution_coverage VALUES(?1,1,0,?2,'resolved',1,0,0)",
         params![owner, expression],
     )
     .unwrap();
@@ -695,7 +695,7 @@ fn commitment_references_and_coverage_dictionary_matrix() {
         conn.execute_batch("SAVEPOINT missing_coverage_dictionary;")
             .unwrap();
         conn.execute(
-            "INSERT INTO resolution_coverage VALUES(?1,2,0,?2,'resolved',?3,0)",
+            "INSERT INTO resolution_coverage VALUES(?1,2,0,?2,'resolved',?3,0,0)",
             params![path_id, expression_id, evidence_id],
         )
         .unwrap();
@@ -738,7 +738,7 @@ fn parallel_owner_sealing_matches_serial_encoding_and_thread_counts() {
             .prepare_cached("INSERT INTO edges VALUES(?1,'calls',?2,?3,?4,1,2,2)")
             .unwrap();
         let mut insert_occurrence = transaction
-            .prepare_cached("INSERT INTO edge_occurrences VALUES(?1,?2,?3,?4,'calls',?5,1,2)")
+            .prepare_cached("INSERT INTO edge_occurrences VALUES(?1,?2,?3,?4,'calls',?5,1,2,0)")
             .unwrap();
         let mut insert_dependency = transaction
             .prepare_cached("INSERT INTO dependencies VALUES(?1,?2,NULL,'imports',?3,'external')")

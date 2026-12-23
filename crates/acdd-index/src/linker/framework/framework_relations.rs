@@ -426,6 +426,7 @@ pub(in crate::linker) fn compose<'a>(
                     status: "unresolved".into(),
                     reason: Default::default(),
                     evidence: format!("invalid persisted semantic fact: {error}").into(),
+                    in_loop: false,
                 });
             }
             crate::linker::python::semantic_relations::compose_file_relations(

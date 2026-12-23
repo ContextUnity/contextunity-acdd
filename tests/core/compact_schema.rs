@@ -112,7 +112,7 @@ fn canonical_graph_tables_store_numeric_keys_and_first_class_owners() -> Result<
     assert_eq!(edge, ("integer".into(), "integer".into(), 2));
 
     conn.execute(
-        "INSERT INTO edge_occurrences VALUES((SELECT path_id FROM path_dictionary WHERE path='src/a.rs'),0,?1,?2,'calls',1,1,2)",
+        "INSERT INTO edge_occurrences VALUES((SELECT path_id FROM path_dictionary WHERE path='src/a.rs'),0,?1,?2,'calls',1,1,2,0)",
         params![stable_hash64("fn:a"), stable_hash64("fn:b")],
     )?;
     conn.execute(
@@ -128,7 +128,7 @@ fn canonical_graph_tables_store_numeric_keys_and_first_class_owners() -> Result<
         [stable_hash64("fn:b")],
     )?;
     conn.execute(
-        "INSERT INTO resolution_coverage VALUES((SELECT path_id FROM path_dictionary WHERE path='src/a.rs'),1,0,1,'resolved',1,0)",
+        "INSERT INTO resolution_coverage VALUES((SELECT path_id FROM path_dictionary WHERE path='src/a.rs'),1,0,1,'resolved',1,0,0)",
         [],
     )?;
     let owner: String = conn.query_row(

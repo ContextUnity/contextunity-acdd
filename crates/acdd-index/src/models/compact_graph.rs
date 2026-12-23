@@ -220,6 +220,7 @@ pub struct CompactEdge {
     pub line: usize,
     pub evidence: CompactTag,
     pub confidence: EdgeConfidence,
+    pub in_loop: bool,
 }
 
 /// Borrowed handle to the edge just appended by [`CompactGraph::push_edge`].
@@ -254,6 +255,7 @@ impl CompactEdge {
             line: edge.line,
             evidence: edge.evidence.as_str().into(),
             confidence: EdgeConfidence::parse(&edge.confidence).ok_or(InvalidEdgeTag)?,
+            in_loop: edge.in_loop,
         })
     }
 }
@@ -268,6 +270,7 @@ impl From<CompactEdge> for PublicEdge {
             line: edge.line,
             evidence: edge.evidence.into_string(),
             confidence: edge.confidence.as_str().to_owned(),
+            in_loop: edge.in_loop,
         }
     }
 }
@@ -281,6 +284,7 @@ pub struct CompactCoverage {
     pub status: CompactTag,
     pub reason: UnresolvedReason,
     pub evidence: Arc<str>,
+    pub in_loop: bool,
 }
 
 impl From<CompactCoverage> for PublicCoverage {
@@ -292,6 +296,7 @@ impl From<CompactCoverage> for PublicCoverage {
             expression: coverage.expression,
             status: coverage.status.into_string(),
             evidence: coverage.evidence.as_ref().to_owned(),
+            in_loop: coverage.in_loop,
         }
     }
 }
@@ -376,6 +381,7 @@ impl CompactGraph {
             line: edge.line,
             evidence: edge.evidence.as_str().into(),
             confidence,
+            in_loop: edge.in_loop,
         });
         Ok(())
     }
@@ -437,6 +443,7 @@ impl CompactGraph {
             line,
             evidence: evidence.into(),
             confidence: EdgeConfidence::Exact,
+            in_loop: false,
         });
         self.edges.last_mut().map(EdgeHandle)
     }
@@ -501,6 +508,7 @@ impl CompactGraph {
             status,
             reason,
             evidence,
+            in_loop: false,
         });
     }
 
@@ -520,6 +528,7 @@ impl CompactGraph {
             reference.line,
             reference.expression.as_str(),
         ) {
+            edge.0.in_loop = reference.in_loop;
             edge.confidence(confidence);
         }
     }
@@ -583,6 +592,7 @@ mod tests {
             line: 1,
             evidence: "call".into(),
             confidence: "exact".into(),
+            in_loop: false,
         };
         let compact = CompactEdge::try_from(&edge).unwrap();
         assert_eq!(compact.kind, EdgeKind::Calls);
@@ -620,6 +630,7 @@ mod tests {
                 line: 1,
                 evidence: "call".into(),
                 confidence: "exact".into(),
+                in_loop: false,
             })
             .unwrap();
         wire_graph.push_coverage("a.rs", at, "b", "resolved", "call");

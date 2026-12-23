@@ -15,6 +15,7 @@ fn template_reference(path: &str, expression: String, kind: &str, line: usize) -
         alias: None,
         module: None,
         receiver_hint: None,
+        in_loop: false,
     }
 }
 
@@ -204,6 +205,7 @@ fn emit_template_binding(
         line,
         evidence: "template declaration".into(),
         confidence: "exact".into(),
+        in_loop: false,
     });
 }
 

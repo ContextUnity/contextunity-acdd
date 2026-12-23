@@ -470,6 +470,7 @@ fn build_class_method_registration(
         line: class.line,
         evidence: "configured class method registration".into(),
         confidence: "exact".into(),
+        in_loop: false,
     };
     let edges = [
         edge(module_id.to_owned(), id.clone(), "contains"),

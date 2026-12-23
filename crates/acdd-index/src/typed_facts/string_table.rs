@@ -105,6 +105,7 @@ impl TypedFacts {
             edge.line.encode(&mut body);
             table.intern(&edge.evidence, &mut body);
             table.intern(&edge.confidence, &mut body);
+            edge.in_loop.encode(&mut body);
         }
 
         encode_len(self.facts.references.len(), &mut body);
@@ -118,6 +119,7 @@ impl TypedFacts {
             table.intern_opt(&reference.module, &mut body);
             reference.dynamic.encode(&mut body);
             reference.receiver_hint.encode(&mut body);
+            reference.in_loop.encode(&mut body);
         }
 
         encode_len(self.facts.docs.len(), &mut body);
@@ -245,6 +247,7 @@ impl TypedFacts {
                 line: usize::decode(bytes, cursor)?,
                 evidence: decode_str_from_table(&table, bytes, cursor)?.to_owned(),
                 confidence: decode_str_from_table(&table, bytes, cursor)?.to_owned(),
+                in_loop: bool::decode(bytes, cursor)?,
             });
         }
 
@@ -261,6 +264,7 @@ impl TypedFacts {
                 module: decode_opt_string_from_table(&table, bytes, cursor)?,
                 dynamic: bool::decode(bytes, cursor)?,
                 receiver_hint: Option::decode(bytes, cursor)?,
+                in_loop: bool::decode(bytes, cursor)?,
             });
         }
 
@@ -408,7 +412,7 @@ mod tests {
             ),
             (
                 multi,
-                "4cd127e5151d59f765280043d79290753dee7516c7703764c71de6a29e447112",
+                "d771cbd58497f94b5afaced9b4bfdd5d0ba15c63b0e32274d68a503e7f15483f",
             ),
         ] {
             let mut facts = Facts::default();
@@ -424,6 +428,7 @@ mod tests {
                     line: 2,
                     evidence: "f(x)".into(),
                     confidence: "exact".into(),
+                    in_loop: false,
                 });
                 facts.push_reference(Reference::plain(&last.id, "f", "calls", 2, 4, None));
             }

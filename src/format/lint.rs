@@ -95,6 +95,7 @@ fn render_skipped(out: &mut String, value: &Value) {
     let lists = [
         ("skipped_categories", "category", "Skipped category"),
         ("skipped_rules", "rule_id", "Skipped rule"),
+        ("partial_rules", "rule_id", "Partial coverage"),
     ];
     for (list, id_field, label) in lists {
         let entries = value.get(list).and_then(Value::as_array);

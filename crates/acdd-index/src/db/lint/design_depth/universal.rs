@@ -58,8 +58,8 @@ pub(in crate::db::lint) fn load_callable_sig_info(
     out
 }
 
-/// The `(path, line)` spots where the resolved edge `pair` was observed.
-fn pair_spots(index: &LintIndexData, pair: (i64, i64)) -> &[(String, usize)] {
+/// The `(path, line, in_loop)` spots where the resolved edge `pair` was observed.
+fn pair_spots(index: &LintIndexData, pair: (i64, i64)) -> &[(String, usize, bool)] {
     index
         .call_occurrences
         .as_ref()
@@ -77,7 +77,7 @@ fn pair_sites<'a>(
     pair: (i64, i64),
     callee: &'a str,
 ) -> impl Iterator<Item = (&'a str, usize, Option<Vec<&'a CallSite>>)> {
-    pair_spots(index, pair).iter().map(move |(path, line)| {
+    pair_spots(index, pair).iter().map(move |(path, line, _)| {
         let Some(facts) = facts else {
             return (path.as_str(), *line, Some(Vec::new()));
         };

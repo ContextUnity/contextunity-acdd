@@ -130,5 +130,6 @@ fn push_read(
         module: None,
         dynamic,
         receiver_hint: None,
+        in_loop: false,
     });
 }

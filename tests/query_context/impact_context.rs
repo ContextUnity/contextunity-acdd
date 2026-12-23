@@ -511,6 +511,7 @@ fn dead_tails_classifies_cross_crate_liveness_chains_phantom_tested_and_dangling
                 module: None,
                 dynamic: false,
                 receiver_hint: None,
+                in_loop: false,
             });
     }
     let facts_blob = acdd_index::typed_facts::encode_facts(&crate_b_facts)?;

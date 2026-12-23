@@ -79,6 +79,7 @@ impl GraphPart {
                     write_string(&mut bytes, value);
                 }
                 bytes.extend_from_slice(&(edge.line as u64).to_le_bytes());
+                bytes.push(u8::from(edge.in_loop));
             }
             for row in &graph.coverage {
                 for value in [
@@ -92,6 +93,7 @@ impl GraphPart {
                 bytes.extend_from_slice(&(row.line as u64).to_le_bytes());
                 bytes.extend_from_slice(&(row.span as u64).to_le_bytes());
                 bytes.extend_from_slice(&row.reason.id().cast_unsigned().to_le_bytes());
+                bytes.push(u8::from(row.in_loop));
             }
             LOCAL_GRAPH_COMPRESSOR.with(|slot| {
                 let mut slot = slot.borrow_mut();
@@ -164,6 +166,7 @@ impl GraphPart {
                             crate::models::tags::EdgeConfidence::parse(read_str(&mut cursor))
                                 .expect("internally encoded edge confidence");
                         let line = read_number(&mut cursor);
+                        let in_loop = read_bool(&mut cursor);
                         Edge {
                             src,
                             dst,
@@ -172,6 +175,7 @@ impl GraphPart {
                             line,
                             evidence,
                             confidence,
+                            in_loop,
                         }
                     })
                     .collect();
@@ -186,6 +190,7 @@ impl GraphPart {
                         let reason = UnresolvedReason::from_id(
                             i64::try_from(read_number(&mut cursor)).unwrap_or(0),
                         );
+                        let in_loop = read_bool(&mut cursor);
                         Coverage {
                             path,
                             line,
@@ -194,6 +199,7 @@ impl GraphPart {
                             status,
                             reason,
                             evidence,
+                            in_loop,
                         }
                     })
                     .collect();
@@ -223,6 +229,12 @@ fn read_number(bytes: &mut &[u8]) -> usize {
         number.try_into().expect("eight-byte graph field"),
     ))
     .expect("graph field exceeds usize")
+}
+
+fn read_bool(bytes: &mut &[u8]) -> bool {
+    let (&byte, rest) = bytes.split_first().expect("one-byte graph bool");
+    *bytes = rest;
+    byte != 0
 }
 
 fn read_str<'a>(bytes: &mut &'a [u8]) -> &'a str {
