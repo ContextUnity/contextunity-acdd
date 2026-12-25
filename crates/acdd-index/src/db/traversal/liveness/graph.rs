@@ -407,7 +407,7 @@ fn propagate_nested_contains(
                 edges.push_edge(
                     outer,
                     child_hash,
-                    LivenessEdgeKind::Calls,
+                    LivenessEdgeKind::Contains,
                     EdgeStrength::Proven,
                 );
                 enclosing.insert(child_hash, outer);
@@ -484,6 +484,17 @@ fn wire_indexed_callbacks_and_unresolved_receivers(
     wire_dynamically_loaded_members(conn, &nodes_by_id, candidates, edges, roots)
 }
 
+/// Known dynamic source-loader callee spellings and their dotted suffixes.
+/// A from-import records only a tail of the dotted callee.
+pub(crate) fn dynamic_loader_spellings() -> Vec<&'static str> {
+    crate::languages::profiles()
+        .flat_map(|profile| profile.dynamic_loader_callees())
+        .flat_map(|callee| {
+            std::iter::successors(Some(*callee), |c| c.split_once('.').map(|(_, tail)| tail))
+        })
+        .collect()
+}
+
 /// Credits `module.name()` calls in a file that loads sources by path to the members of the files
 /// it names, which no import binds. A test harness only makes them test-reachable.
 fn wire_dynamically_loaded_members(
@@ -493,11 +504,8 @@ fn wire_dynamically_loaded_members(
     edges: &mut LoadedLivenessEdges,
     roots: &mut HashMap<i64, RootReasons>,
 ) -> Result<()> {
-    let loaders = crate::languages::profiles()
-        .flat_map(|profile| profile.dynamic_loader_callees())
-        .flat_map(|callee| {
-            std::iter::successors(Some(*callee), |c| c.split_once('.').map(|(_, tail)| tail))
-        })
+    let loaders = dynamic_loader_spellings()
+        .into_iter()
         .map(|callee| format!("'{callee}'"))
         .collect::<Vec<_>>()
         .join(", ");

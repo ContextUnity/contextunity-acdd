@@ -652,13 +652,14 @@ fn check_symbol_claims(
 
 fn check_duplicate_and_orphan_invariants(
     conn: &Connection,
-    scope: Option<&LintScope>,
+    index: &LintIndexData,
     enforced_invariants: &BTreeSet<String>,
     declared_invariants: &[DeclaredInvariantRef],
     non_contract_by_id: &BTreeMap<String, Vec<DeclaredInvariantRef>>,
     workspace_root: Option<&Path>,
     findings: &mut Vec<DocIntegrityFinding>,
 ) -> Result<()> {
+    let scope = Some(&index.scope);
     for (inv_id, refs) in non_contract_by_id {
         if refs.len() <= 1 {
             continue;
@@ -729,9 +730,14 @@ fn check_duplicate_and_orphan_invariants(
             }
             continue;
         };
-        if let Some(f) =
-            check_invariant_test_reach(conn, workspace_root, inv, targets, &mut test_reachable)?
-        {
+        if let Some(f) = check_invariant_test_reach(
+            conn,
+            index,
+            workspace_root,
+            inv,
+            targets,
+            &mut test_reachable,
+        )? {
             findings.push(f);
         }
     }
@@ -740,6 +746,7 @@ fn check_duplicate_and_orphan_invariants(
 
 fn check_invariant_test_reach(
     conn: &Connection,
+    index: &LintIndexData,
     workspace_root: Option<&Path>,
     inv: &DeclaredInvariantRef,
     targets: &[i64],
@@ -747,10 +754,11 @@ fn check_invariant_test_reach(
 ) -> Result<Option<DocIntegrityFinding>> {
     let reachable = match cache {
         Some(set) => set,
-        None => cache.insert(crate::db::traversal::dead_tails::test_reachable_hashes(
-            conn,
-            workspace_root,
-        )?),
+        None => cache.insert(
+            index
+                .liveness(conn, workspace_root)?
+                .test_reachable_hashes(),
+        ),
     };
     if targets.iter().any(|h| reachable.contains(h)) {
         return Ok(None);
@@ -773,11 +781,12 @@ fn check_invariant_test_reach(
 fn collect_doc_findings(
     conn: &Connection,
     single_doc_path: Option<&str>,
-    scope: Option<&LintScope>,
+    index: Option<&LintIndexData>,
     enforced_invariants: &BTreeSet<String>,
     workspace_root: Option<&Path>,
     generation: Option<&str>,
 ) -> Result<Vec<DocIntegrityFinding>> {
+    let scope = index.map(|i| &i.scope);
     let budget = reader::QueryBudget::inherit_or(
         conn,
         acdd_core::contracts::limits::QueryBudgetClass::Interactive,
@@ -807,15 +816,17 @@ fn collect_doc_findings(
     )?;
 
     if is_lint_mode {
-        check_duplicate_and_orphan_invariants(
-            conn,
-            scope,
-            enforced_invariants,
-            &declared_invariants,
-            &non_contract_by_id,
-            workspace_root,
-            &mut findings,
-        )?;
+        if let Some(index) = index {
+            check_duplicate_and_orphan_invariants(
+                conn,
+                index,
+                enforced_invariants,
+                &declared_invariants,
+                &non_contract_by_id,
+                workspace_root,
+                &mut findings,
+            )?;
+        }
     }
 
     Ok(findings)
@@ -830,7 +841,7 @@ pub(super) fn collect_scoped_doc_findings(
     collect_doc_findings(
         conn,
         None,
-        Some(&index.scope),
+        Some(index),
         enforced_invariants,
         workspace_root,
         None,

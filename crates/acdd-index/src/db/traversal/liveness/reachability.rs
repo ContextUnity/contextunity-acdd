@@ -122,19 +122,16 @@ pub(super) fn compute_live_from(
 }
 
 impl Liveness {
-    /// Production-live vertices and BFS parent pointers from all root reasons.
-    pub(crate) fn prod_live(&self) -> (HashSet<i64>, HashMap<i64, i64>) {
-        debug_assert!(self.roots.values().all(|r| {
-            !r.contains(RootReason::Export) && !r.contains(RootReason::PublicSurface)
-        }));
-        self.prod_live_excluding(RootReasons::EMPTY)
-    }
-
     /// Production-live vertices and BFS parent pointers after removing `excluded` root reasons.
     pub(crate) fn prod_live_excluding(
         &self,
         excluded: RootReasons,
     ) -> (HashSet<i64>, HashMap<i64, i64>) {
+        if excluded.is_empty() {
+            debug_assert!(self.roots.values().all(|r| {
+                !r.contains(RootReason::Export) && !r.contains(RootReason::PublicSurface)
+            }));
+        }
         let roots: HashSet<i64> = self
             .roots
             .iter()
@@ -175,34 +172,33 @@ impl Liveness {
         Some(path)
     }
 
-    /// Every node hash reachable from any test node over `Calls | References` (including `Possible`).
+    /// Every node hash reachable from any test node over `Calls | References | Contains(callable)` (including `Possible`).
     pub(crate) fn test_reachable_hashes(&self) -> HashSet<i64> {
-        let (mask, mut seen) = (LivenessEdgeKind::mask_calls_or_refs(), HashSet::new());
+        let mask = LivenessEdgeKind::mask_calls_or_refs() | LivenessEdgeKind::Contains.bit();
+        let mut seen = HashSet::new();
         for (&seed, _) in self.nodes.iter().filter(|(_, n)| n.is_test_ctx) {
-            self.reach_from_seed(seed, mask, true, None, &mut seen);
+            self.reach_from_seed(seed, mask, true, None, None, &mut seen);
         }
         seen
     }
 
-    /// Maps each test-reachable node (restricted to `filter` when `Some`) to its test callers.
-    pub(crate) fn test_callers_for(&self, filter: Option<&HashSet<i64>>) -> HashMap<i64, Vec<i64>> {
+    /// Maps each test-reachable node in `filter` to its test callers.
+    pub(crate) fn test_callers_for(&self, filter: &HashSet<i64>) -> HashMap<i64, Vec<i64>> {
         let mut callers_of: HashMap<i64, Vec<i64>> = HashMap::new();
-        if filter.is_some_and(HashSet::is_empty) {
+        if filter.is_empty() {
             return callers_of;
         }
-        let (mask, mut global_seen) = (LivenessEdgeKind::mask_calls_or_refs(), HashSet::new());
+        let mask = LivenessEdgeKind::mask_calls_or_refs() | LivenessEdgeKind::Contains.bit();
         for (&seed, _) in self
             .nodes
             .iter()
             .filter(|(s, n)| n.is_test_ctx && self.edges.contains_key(s))
         {
             let mut local_seen = HashSet::new();
-            let seen = if filter.is_some() {
-                &mut local_seen
-            } else {
-                &mut global_seen
-            };
-            for target in self.reach_from_seed(seed, mask, true, filter, seen).reached {
+            for target in self
+                .reach_from_seed(seed, mask, true, Some(filter), None, &mut local_seen)
+                .reached
+            {
                 callers_of.entry(target).or_default().push(seed);
             }
         }
@@ -210,12 +206,14 @@ impl Liveness {
     }
 
     /// Single-seed closure over `kind_mask`; skips `Possible` (setting `has_possible`) unless `include_possible`.
+    /// Stops expanding outgoing edges of any node whose path is in `stop_paths` (keeping that node in `reached`).
     pub(crate) fn reach_from_seed(
         &self,
         seed: i64,
         kind_mask: u8,
         include_possible: bool,
         filter: Option<&HashSet<i64>>,
+        stop_paths: Option<&HashSet<String>>,
         seen: &mut HashSet<i64>,
     ) -> SeedClosure {
         let mut reached = Vec::new();
@@ -226,6 +224,11 @@ impl Liveness {
             if u != seed {
                 reached.push(u);
             }
+            let u_node = self.nodes.get(&u);
+            if stop_paths.is_some_and(|paths| u_node.is_some_and(|n| paths.contains(&n.path))) {
+                continue;
+            }
+            let u_is_callable = u_node.is_some_and(|n| is_dead_tail_callable_kind(&n.kind));
             for edge in self.edges.get(&u).into_iter().flatten() {
                 if edge.strength == EdgeStrength::Possible {
                     has_possible = true;
@@ -234,6 +237,7 @@ impl Liveness {
                     }
                 }
                 if (kind_mask & edge.kind.bit()) != 0
+                    && (edge.kind != LivenessEdgeKind::Contains || u_is_callable)
                     && edge.dst != seed
                     && allowed(&edge.dst)
                     && seen.insert(edge.dst)
@@ -479,15 +483,28 @@ mod tests {
             LivenessEdgeKind::mask_calls_or_refs(),
             false,
             None,
+            None,
             &mut HashSet::new(),
         );
         assert_eq!(closure.reached, vec![11, 12]);
         assert!(closure.has_possible);
 
+        let stopped = liveness.reach_from_seed(
+            10,
+            LivenessEdgeKind::mask_calls_or_refs(),
+            false,
+            None,
+            Some(&HashSet::from(["src/lib.rs".to_owned()])),
+            &mut HashSet::new(),
+        );
+        assert!(stopped.reached.is_empty());
+        assert!(!stopped.has_possible);
+
         let contains_only = liveness.reach_from_seed(
             1,
             LivenessEdgeKind::Calls.bit(),
             false,
+            None,
             None,
             &mut HashSet::new(),
         );
@@ -522,19 +539,20 @@ mod tests {
         )
         .unwrap();
         let liveness = Liveness::load(&conn, None).unwrap();
-        let (live, _) = liveness.prod_live();
+        let (live, _) = liveness.prod_live_excluding(RootReasons::EMPTY);
         assert!(live.contains(&1));
         assert!(!live.contains(&2));
         assert!(!live.contains(&3));
         assert!(liveness.test_reachable_hashes().contains(&4));
         assert_eq!(
-            liveness.test_callers_for(Some(&HashSet::from([4]))).get(&4),
+            liveness.test_callers_for(&HashSet::from([4])).get(&4),
             Some(&vec![5])
         );
         let closure = liveness.reach_from_seed(
             1,
             LivenessEdgeKind::mask_calls_or_refs(),
             false,
+            None,
             None,
             &mut HashSet::new(),
         );

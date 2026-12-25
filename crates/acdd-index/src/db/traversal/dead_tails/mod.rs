@@ -1,7 +1,9 @@
 //! Dead-tail reachability facts projected over the unified [`super::liveness::Liveness`] graph.
 
 pub(crate) use super::liveness::decode_local_facts;
-use super::liveness::{collect_dangling_calls, DanglingCall, Liveness, LivenessNode};
+#[cfg(feature = "lint")]
+pub(crate) use super::liveness::dynamic_loader_spellings;
+use super::liveness::{collect_dangling_calls, DanglingCall, Liveness, LivenessNode, RootReasons};
 use super::types::{normalize_scope, page_bounds};
 use crate::db::{paging, reader::selectors as reader};
 use acdd_core::response::QueryOptions;
@@ -17,20 +19,11 @@ pub(crate) type DeadTailsNode = LivenessNode;
 pub(crate) struct DeadTailsReport {
     pub(crate) nodes: HashMap<i64, DeadTailsNode>,
     pub(crate) fwd: HashMap<i64, Vec<i64>>,
-    pub(crate) entry_live: HashSet<i64>,
-    pub(crate) entry_parents: HashMap<i64, i64>,
     pub(crate) dead: HashSet<i64>,
     pub(crate) test_callers: HashMap<i64, Vec<i64>>,
     pub(crate) phantom_nodes: Vec<(i64, i64)>,
     pub(crate) dead_tail_nodes: Vec<(i64, i64)>,
     pub(crate) dangling: Vec<DanglingCall>,
-}
-
-impl DeadTailsReport {
-    /// Shortest entrypoint-to-`target` witness path using the production reachability BFS.
-    pub(crate) fn witness_path(&self, target: i64) -> Option<Vec<i64>> {
-        Liveness::witness_path(&self.entry_live, &self.entry_parents, target)
-    }
 }
 
 #[derive(Serialize)]
@@ -203,43 +196,28 @@ pub(crate) fn dead_tails_paged(
     })?)
 }
 
-/// Every node hash reachable (directly or transitively) from any test node, reusing [`Liveness`].
-pub(crate) fn test_reachable_hashes(
-    conn: &Connection,
-    workspace_root: Option<&Path>,
-) -> Result<HashSet<i64>> {
-    Ok(Liveness::load(conn, workspace_root)?.test_reachable_hashes())
+pub(crate) struct DeadTailsLists {
+    dead: HashSet<i64>,
+    test_callers: HashMap<i64, Vec<i64>>,
+    pub(crate) phantom_nodes: Vec<(i64, i64)>,
+    pub(crate) dead_tail_nodes: Vec<(i64, i64)>,
+    pub(crate) dangling: Vec<DanglingCall>,
 }
 
-/// Production callables that no production root reaches.
-pub(crate) fn unreachable_hashes(
-    conn: &Connection,
-    workspace_root: Option<&Path>,
-) -> Result<HashSet<i64>> {
-    let liveness = Liveness::load(conn, workspace_root)?;
-    let (prod_live, _) = liveness.prod_live();
-    Ok(liveness
-        .candidates()
-        .difference(&prod_live)
-        .copied()
-        .collect())
-}
-
-pub(crate) fn collect_dead_tails_with_root(
+/// Projects `phantom_tested`, `dead_tails`, and `dangling_calls` over a shared [`Liveness`] graph.
+pub(crate) fn collect_dead_tails_lists(
     conn: &Connection,
     scope: &str,
-    workspace_root: Option<&Path>,
-) -> Result<DeadTailsReport> {
+    liveness: &Liveness,
+) -> Result<DeadTailsLists> {
     let (lower, upper) = reader::path_bounds(scope);
-    let liveness = Liveness::load(conn, workspace_root)?;
-    let (entry_live, entry_parents) = liveness.entry_live();
-    let (prod_live, _) = liveness.prod_live();
+    let (prod_live, _) = liveness.prod_live_excluding(RootReasons::EMPTY);
     let dead: HashSet<i64> = liveness
         .candidates()
         .difference(&prod_live)
         .copied()
         .collect();
-    let test_callers = liveness.test_callers_for(Some(&dead));
+    let test_callers = liveness.test_callers_for(&dead);
 
     let in_scope = |p: &str| -> bool {
         scope.is_empty() || p == scope || (p >= lower.as_str() && p < upper.as_str())
@@ -279,18 +257,32 @@ pub(crate) fn collect_dead_tails_with_root(
     phantom_nodes.sort_by(sort_nodes);
     dead_tail_nodes.sort_by(sort_nodes);
 
-    let dangling = collect_dangling_calls(conn, scope, &lower, &upper, &liveness)?;
-    let (nodes, fwd) = liveness.into_nodes_and_fwd();
-
-    Ok(DeadTailsReport {
-        nodes,
-        fwd,
-        entry_live,
-        entry_parents,
+    let dangling = collect_dangling_calls(conn, scope, &lower, &upper, liveness)?;
+    Ok(DeadTailsLists {
         dead,
         test_callers,
         phantom_nodes,
         dead_tail_nodes,
         dangling,
+    })
+}
+
+pub(crate) fn collect_dead_tails_with_root(
+    conn: &Connection,
+    scope: &str,
+    workspace_root: Option<&Path>,
+) -> Result<DeadTailsReport> {
+    let liveness = Liveness::load(conn, workspace_root)?;
+    let lists = collect_dead_tails_lists(conn, scope, &liveness)?;
+    let (nodes, fwd) = liveness.into_nodes_and_fwd();
+
+    Ok(DeadTailsReport {
+        nodes,
+        fwd,
+        dead: lists.dead,
+        test_callers: lists.test_callers,
+        phantom_nodes: lists.phantom_nodes,
+        dead_tail_nodes: lists.dead_tail_nodes,
+        dangling: lists.dangling,
     })
 }

@@ -548,6 +548,7 @@ fn special_case() -> Fixtures {
             row("python_literal_has_a_second_owner", &[py_label, ("app/title.py", "def title():\n    return \"special\"\n"), ("tests/test_label.py", &py_test("label(\"magic\")"))]),
             row("python_producer_emits_literal_value", &[py_label, ("app/emit.py", "def emit():\n    return {\"mode\": \"special\"}\n"), ("tests/test_label.py", &py_test("label(\"magic\")"))]),
             row("python_test_does_not_reach_the_branch", &[py_label, ("tests/test_label.py", &py_test("\"a\".upper()"))]),
+            row("python_nested_uncalled_function_ignored", &[("app/core.py", "def outer(x):\n    def never_called():\n        return \"expected-value-91\"\n    return x\n"), ("tests/test_core.py", "import unittest\nfrom app.core import outer\n\nclass CoreTest(unittest.TestCase):\n    def test_outer(self):\n        self.assertEqual(outer(\"expected-value-91\"), \"expected-value-91\")\n")]),
             row("rust_literal_behind_a_shared_constant", &[manifest, ("src/lib.rs", &rs_label("const SPECIAL: &str = \"special\";\n")), ("tests/label.rs", rs_test)]),
             row("rust_enum_codec_as_str_arm", &[manifest, ("src/lib.rs", "pub enum Mode { Special, Normal }\nimpl Mode { pub fn as_str(self) -> &'static str { match self { Self::Special => \"special\", Self::Normal => \"normal\" } } }\n"), ("tests/label.rs", "use app::Mode;\n#[test]\nfn codec() { assert_eq!(Mode::Special.as_str(), \"special\"); }\n")]),
             row("rust_non_comparison_binary_expression", &[manifest, ("src/lib.rs", "pub fn label(name: &str) -> String {\n    let s = name.to_owned() + \"special\";\n    s\n}\n"), ("tests/label.rs", "use app::label;\n#[test]\nfn concat() { assert_eq!(label(\"a\"), \"special\"); }\n")]),
@@ -570,6 +571,7 @@ fn test_without_production_path() -> Fixtures {
             row("python_unresolved_import_still_flags", &[py_core, ("tests/test_core.py", "import unittest\nfrom app.core import nonexistent\n\nclass CoreTest(unittest.TestCase):\n    def test_const(self):\n        self.assertEqual(1, 1)\n")]),
             row("python_same_line_unresolved_import_still_flags", &[py_core, ("tests/test_core.py", "import unittest\n\ndef helper():\n    return 1\n\nclass CoreTest(unittest.TestCase):\n    def test_same_line(self):\n        from app.core import nonexistent; self.assertEqual(helper(), 1)\n")]),
             row("rust_test_reaches_only_helpers", &[manifest, rs_core, ("tests/pure.rs", "fn build() -> Vec<u32> {\n    vec![1, 2]\n}\n\n#[test]\nfn builds() {\n    assert_eq!(build().len(), 2);\n}\n")]),
+            row("python_loader_in_another_test", &[py_core, ("tests/test_core.py", "import importlib.util\nimport unittest\n\ndef load_dyn(path):\n    return importlib.util.spec_from_file_location(\"mod\", path)\n\nclass CoreTest(unittest.TestCase):\n    def test_pure(self):\n        self.assertEqual(1 + 1, 2)\n    def test_loads(self):\n        load_dyn(\"app/core.py\")\n")]),
         ],
         vec![
             row("python_test_calls_production", &[py_core, ("tests/test_core.py", "import unittest\nfrom app.core import compute\n\nclass CoreTest(unittest.TestCase):\n    def test_compute(self):\n        self.assertEqual(compute(1), 2)\n")]),
@@ -579,6 +581,7 @@ fn test_without_production_path() -> Fixtures {
             single_fixture("no_test_cases", "app/core.py", py_core.1),
             row("python_test_calls_unresolved_symbol", &[py_core, ("tests/test_core.py", "import unittest\n\nclass CoreTest(unittest.TestCase):\n    def test_unknown(self):\n        self.assertEqual(missing_runtime_call(), 1)\n")]),
             row("rust_unresolved_call_inside_assert_eq", &[manifest, ("src/lib.rs", "pub fn double(x: u32) -> u32 { x * 2 }\n#[cfg(test)]\nmod t {\n    #[test]\n    fn checks() {\n        assert_eq!(super::missing::run(), 1);\n    }\n}\n")]),
+            row("python_test_loads_source_by_computed_path", &[py_core, ("tests/test_core.py", "import importlib.util\nimport unittest\n\nclass CoreTest(unittest.TestCase):\n    def test_loads_computed(self):\n        spec = importlib.util.spec_from_file_location(\"mod\", \"app/\" + \"core.py\")\n        self.assertIsNotNone(spec)\n")]),
         ],
     ]
 }

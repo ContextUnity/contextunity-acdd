@@ -936,10 +936,20 @@ mod tests {
         .unwrap();
         let scope = LintScope::from_request(&conn, None, None).unwrap();
         let index = LintIndexData::load_base(&conn, scope).unwrap();
+        let forked = index.fork();
         // The first requester (syntax family) fixes the root; the arch family gets the same value.
         let syntax = index.dependency_registry(&conn, Some(&root)).unwrap();
         let arch = index.dependency_registry(&conn, None).unwrap();
         assert!(std::ptr::eq(syntax, arch));
+
+        // Liveness is loaded once and shared across forked lint lanes.
+        let live_conn = Connection::open_in_memory().unwrap();
+        live_conn
+            .execute_batch(crate::db::schema::SCHEMA_DDL)
+            .unwrap();
+        let main_live = index.liveness(&live_conn, None).unwrap();
+        let lane_live = forked.liveness(&live_conn, None).unwrap();
+        assert!(std::sync::Arc::ptr_eq(main_live, lane_live));
     }
 
     #[test]

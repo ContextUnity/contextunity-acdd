@@ -1,20 +1,22 @@
 use super::unused_public_api::SurfaceRules;
-use crate::db::lint::types::{LintScope, LintViolation};
-use crate::db::traversal::dead_tails::collect_dead_tails_with_root;
+use crate::db::lint::types::{LintIndexData, LintViolation};
+use crate::db::traversal::dead_tails::collect_dead_tails_lists;
 use acdd_lint::{BuiltinRuleId, LintCategory, LintSeverity};
 use anyhow::Result;
 use rusqlite::Connection;
 
 pub(in crate::db::lint) fn collect_dead_tails_violations(
     conn: &Connection,
-    scope: &LintScope,
+    index: &LintIndexData,
     workspace_root: Option<&std::path::Path>,
     surface: Option<SurfaceRules>,
     deferred_public_seams: &[String],
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
+    let scope = &index.scope;
     let sql_scope = scope.exact_prefix().unwrap_or("");
-    let report = collect_dead_tails_with_root(conn, sql_scope, workspace_root)?;
+    let liveness = index.liveness(conn, workspace_root)?;
+    let report = collect_dead_tails_lists(conn, sql_scope, liveness)?;
 
     for (rule_id, label, items) in [
         (
@@ -29,7 +31,7 @@ pub(in crate::db::lint) fn collect_dead_tails_violations(
         ),
     ] {
         for (nh, lines) in items {
-            let node = &report.nodes[nh];
+            let node = &liveness.nodes()[nh];
             if !scope.in_scope(&node.path) {
                 continue;
             }
@@ -73,7 +75,7 @@ pub(in crate::db::lint) fn collect_dead_tails_violations(
             conn,
             scope,
             workspace_root,
-            &report.nodes,
+            liveness,
             (rules, deferred_public_seams),
             violations,
         )?;

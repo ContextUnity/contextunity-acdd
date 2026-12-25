@@ -63,7 +63,6 @@ pub(crate) struct RootReasons(u16);
 
 impl RootReasons {
     pub(crate) const EMPTY: Self = Self(0);
-    #[cfg(test)]
     pub(crate) const EXPORT: Self = Self(RootReason::Export as u16);
 
     pub(crate) const fn insert(&mut self, reason: RootReason) {

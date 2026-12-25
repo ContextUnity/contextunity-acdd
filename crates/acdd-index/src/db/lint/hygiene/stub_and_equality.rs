@@ -2,8 +2,8 @@
 
 use super::integrity_rules::report;
 use crate::ast::visitor::integrity_facts::{ParamReadFact, StubFact, StubKind};
-use crate::db::lint::types::{LintScope, LintViolation};
-use crate::db::traversal::dead_tails::{collect_dead_tails_with_root, DeadTailsReport};
+use crate::db::lint::types::{LintIndexData, LintViolation};
+use crate::db::traversal::liveness::Liveness;
 use acdd_lint::BuiltinRuleId;
 use anyhow::Result;
 use rusqlite::Connection;
@@ -44,12 +44,16 @@ fn load_fact_rows(conn: &Connection) -> Result<Vec<FactRow>> {
     mapped.collect::<rusqlite::Result<_>>().map_err(Into::into)
 }
 
-fn format_witness(report_dt: &DeadTailsReport, target: i64) -> String {
-    let mut parts: Vec<&str> = report_dt
-        .witness_path(target)
+fn format_witness(
+    liveness: &Liveness,
+    entry_live: &HashSet<i64>,
+    entry_parents: &std::collections::HashMap<i64, i64>,
+    target: i64,
+) -> String {
+    let mut parts: Vec<&str> = Liveness::witness_path(entry_live, entry_parents, target)
         .unwrap_or_default()
         .into_iter()
-        .filter_map(|h| report_dt.nodes.get(&h).map(|n| n.qualname.as_str()))
+        .filter_map(|h| liveness.nodes().get(&h).map(|n| n.qualname.as_str()))
         .collect();
     parts.dedup();
     parts.join(" -> ")
@@ -57,22 +61,26 @@ fn format_witness(report_dt: &DeadTailsReport, target: i64) -> String {
 
 fn check_reachable_stub(
     row: &FactRow,
-    report_dt: &DeadTailsReport,
+    (liveness, entry_live, entry_parents): (
+        &Liveness,
+        &HashSet<i64>,
+        &std::collections::HashMap<i64, i64>,
+    ),
     seen: &mut HashSet<i64>,
     violations: &mut Vec<LintViolation>,
 ) {
     let Some(stub) = &row.stub else { return };
-    let is_test = report_dt
-        .nodes
+    let is_test = liveness
+        .nodes()
         .get(&row.node_hash)
         .is_some_and(|n| n.is_test_ctx);
-    if stub.feature_gated || is_test || !report_dt.entry_live.contains(&row.node_hash) {
+    if stub.feature_gated || is_test || !entry_live.contains(&row.node_hash) {
         return;
     }
     if !seen.insert(row.node_hash) {
         return;
     }
-    let witness = format_witness(report_dt, row.node_hash);
+    let witness = format_witness(liveness, entry_live, entry_parents, row.node_hash);
     let msg = format!(
         "reachable {} stub '{}' ({}) via entrypoint path: {witness}",
         stub.kind.as_str(),
@@ -116,10 +124,10 @@ fn check_always_true_equality(
     );
 }
 
-/// Reports reachable stubs (reusing the dead-tails BFS witness path) and always-true equality methods.
+/// Reports reachable stubs (reusing the cached liveness BFS witness path) and always-true equality methods.
 pub(in crate::db::lint) fn collect_stub_and_equality_violations(
     conn: &Connection,
-    scope: &LintScope,
+    index: &LintIndexData,
     workspace_root: Option<&Path>,
     enabled: &[BuiltinRuleId],
     violations: &mut Vec<LintViolation>,
@@ -131,14 +139,21 @@ pub(in crate::db::lint) fn collect_stub_and_equality_violations(
     }
     let rows = load_fact_rows(conn)?;
     let reach = if want_stub && rows.iter().any(|r| r.stub.is_some()) {
-        Some(collect_dead_tails_with_root(conn, "", workspace_root)?)
+        let liveness = index.liveness(conn, workspace_root)?;
+        let (entry_live, entry_parents) = liveness.entry_live();
+        Some((liveness.as_ref(), entry_live, entry_parents))
     } else {
         None
     };
     let (mut seen_stubs, mut seen_eq) = (HashSet::new(), HashSet::new());
-    for row in rows.iter().filter(|r| scope.in_scope(&r.path)) {
-        if let Some(report_dt) = &reach {
-            check_reachable_stub(row, report_dt, &mut seen_stubs, violations);
+    for row in rows.iter().filter(|r| index.scope.in_scope(&r.path)) {
+        if let Some((liveness, entry_live, entry_parents)) = &reach {
+            check_reachable_stub(
+                row,
+                (*liveness, entry_live, entry_parents),
+                &mut seen_stubs,
+                violations,
+            );
         }
         if want_eq {
             check_always_true_equality(row, &mut seen_eq, violations);

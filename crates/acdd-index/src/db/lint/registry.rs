@@ -280,9 +280,9 @@ impl Evaluator {
                 out,
             ),
             Self::StubAndEquality => {
-                let (root, scope) = (cx.sources.root(), &cx.index.scope);
+                let root = cx.sources.root();
                 hygiene::stub_and_equality::collect_stub_and_equality_violations(
-                    conn, scope, root, enabled, out,
+                    conn, cx.index, root, enabled, out,
                 )
             }
             Self::ErrorHandling => {
@@ -332,7 +332,7 @@ impl Evaluator {
             Self::Duplicates => cx.collect_duplicates(enabled, out),
             Self::DeadTails => {
                 let deferred = cx.diff.map_or(&[][..], |d| d.deferred_public_seams);
-                let (root, scope) = (cx.sources.root(), &cx.index.scope);
+                let root = cx.sources.root();
                 let on = |id| enabled.contains(&id);
                 let rules = hygiene::unused_public_api::SurfaceRules {
                     unused_public_api: on(BuiltinRuleId::DeadTailsUnusedPublicApi),
@@ -341,7 +341,7 @@ impl Evaluator {
                 let surface =
                     (rules.unused_public_api || rules.over_wide_visibility).then_some(rules);
                 hygiene::dead_tails::collect_dead_tails_violations(
-                    conn, scope, root, surface, deferred, out,
+                    conn, cx.index, root, surface, deferred, out,
                 )
             }
             Self::Cycles => hygiene::cycles::collect_cycle_violations(conn, &cx.index.scope, out),

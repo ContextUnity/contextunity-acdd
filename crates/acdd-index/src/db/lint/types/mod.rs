@@ -481,6 +481,12 @@ pub(super) struct LintIndexData {
     dependency_registry: std::sync::Arc<std::sync::OnceLock<Option<DependencyRegistry>>>,
     /// Shared decoded `local_facts` bundle, decoded strictly at most once per lint run.
     local_facts: std::sync::Arc<std::sync::OnceLock<std::result::Result<LocalFactsBundle, String>>>,
+    /// Shared unified liveness graph, loaded at most once per lint run across forked lanes.
+    liveness: std::sync::Arc<
+        std::sync::OnceLock<
+            std::result::Result<std::sync::Arc<crate::db::traversal::liveness::Liveness>, String>,
+        >,
+    >,
 }
 
 impl LintIndexData {
@@ -522,6 +528,7 @@ impl LintIndexData {
             externals_by_path: None,
             dependency_registry: std::sync::Arc::default(),
             local_facts: std::sync::Arc::default(),
+            liveness: std::sync::Arc::default(),
         })
     }
 
@@ -540,7 +547,24 @@ impl LintIndexData {
             externals_by_path: None,
             dependency_registry: std::sync::Arc::clone(&self.dependency_registry),
             local_facts: std::sync::Arc::clone(&self.local_facts),
+            liveness: std::sync::Arc::clone(&self.liveness),
         }
+    }
+
+    /// Shared unified liveness graph, loaded at most once per lint run across forked lanes.
+    pub(super) fn liveness(
+        &self,
+        conn: &Connection,
+        workspace_root: Option<&Path>,
+    ) -> Result<&std::sync::Arc<crate::db::traversal::liveness::Liveness>> {
+        self.liveness
+            .get_or_init(|| {
+                crate::db::traversal::liveness::Liveness::load(conn, workspace_root)
+                    .map(std::sync::Arc::new)
+                    .map_err(|err| format!("{err:#}"))
+            })
+            .as_ref()
+            .map_err(|msg| anyhow::anyhow!("{msg}"))
     }
 
     /// Decode `local_facts` strictly once per lint run and cache types, call-site facts, and evicted keys.

@@ -636,18 +636,18 @@ fn evaluate_live_index_rules(
     super::super::eval::populate_eval_db(&mut eval_conn, &files, &eval_catalog, graph)?;
     let scope_paths: Vec<String> = owners.into_iter().collect();
     let scope = super::super::types::LintScope::from_request(&eval_conn, None, Some(&scope_paths))?;
+    let mut index = super::super::types::LintIndexData::load_base(&eval_conn, scope)?;
     let mut violations = Vec::new();
     if check_stub {
         super::super::hygiene::stub_and_equality::collect_stub_and_equality_violations(
             &eval_conn,
-            &scope,
+            &index,
             Some(root),
             &[acdd_lint::BuiltinRuleId::SyntaxReachableStub],
             &mut violations,
         )?;
     }
     if check_perf {
-        let mut index = super::super::types::LintIndexData::load_base(&eval_conn, scope)?;
         index.preset_dependency_registry(registry);
         let live_io = (arch, Some(root));
         super::super::arch::collect_perf_io_violations(

@@ -7,7 +7,8 @@ mod signatures;
 use crate::db::commitments::{read_metadata_optional, MetadataKey};
 use crate::db::lint::types::{LintScope, LintViolation};
 use crate::db::reader::sql::UNRESOLVED_DEPENDENCIES_SQL;
-use crate::db::traversal::dead_tails::{unreachable_hashes, DeadTailsNode};
+use crate::db::traversal::dead_tails::DeadTailsNode;
+use crate::db::traversal::liveness::{Liveness, RootReasons};
 use crate::languages::dependency_registry::DependencyRegistry;
 use crate::languages::types::{last_any, syntax_for_file, RelativeRoot, TypeSyntax};
 use crate::models::tags::{CoverageStatus, NodeKind};
@@ -612,10 +613,11 @@ pub(super) fn collect_public_surface_violations(
     conn: &Connection,
     scope: &LintScope,
     workspace_root: Option<&Path>,
-    nodes: &HashMap<i64, DeadTailsNode>,
+    liveness: &Liveness,
     (rules, deferred_public_seams): (SurfaceRules, &[String]),
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
+    let nodes = liveness.nodes();
     let mut enum_qualnames: HashSet<&str> = HashSet::new();
     let mut type_qualnames: HashSet<&str> = HashSet::new();
     let mut files_with_test_nodes: HashSet<&str> = HashSet::new();
@@ -655,7 +657,12 @@ pub(super) fn collect_public_surface_violations(
         nodes.values().map(|n| (n.id.as_str(), n)).collect();
     // A use inside unreachable code does not justify public visibility.
     let dead_consumers = if rules.over_wide_visibility {
-        unreachable_hashes(conn, workspace_root)?
+        let (prod_live, _) = liveness.prod_live_excluding(RootReasons::EXPORT);
+        liveness
+            .candidates()
+            .difference(&prod_live)
+            .copied()
+            .collect()
     } else {
         HashSet::new()
     };

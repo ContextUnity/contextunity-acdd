@@ -10,8 +10,9 @@ use crate::db::lint::types::{
     read_staged_blobs, ArchSourceProvider, IndexedNode, LintIndexData, LintViolation,
 };
 use crate::db::source::VerifiedSourceCache;
+use crate::db::traversal::liveness::{Liveness, LivenessEdgeKind};
 use crate::languages::profile::language_profile::ProfileFlags;
-use crate::models::tags::{CoverageStatus, EdgeKind, NodeKind};
+use crate::models::tags::{CoverageStatus, NodeKind};
 use acdd_core::contracts::facts::{FileRole, NodeDetailKey, TestRole, UnresolvedReason};
 use acdd_lint::{ArchitectureConfig, BuiltinRuleId, RuleOption};
 use anyhow::Result;
@@ -28,12 +29,11 @@ struct Closure {
     unknown: bool,
 }
 
-/// Confirmed edges, uncertain call sites, and indexed nodes.
+/// Confirmed reach graph backed by cached [`Liveness`], uncertain call sites, and indexed nodes.
 struct ReachGraph<'i> {
     index: &'i LintIndexData,
     nodes: &'i HashMap<i64, IndexedNode>,
-    calls: HashMap<i64, Vec<i64>>,
-    possible: HashSet<i64>,
+    liveness: &'i Liveness,
     unresolved_sites: HashSet<i64>,
     diverged: HashSet<String>,
 }
@@ -56,16 +56,25 @@ impl ReachGraph<'_> {
             NodeDetailKey::CallSitesTruncated,
             NodeDetailKey::CallSitesUnrecorded,
         ];
-        self.possible.contains(&n.hash)
-            || self.unresolved_sites.contains(&n.hash)
-            || n.details_keys.iter().any(|k| trunc.contains(k))
+        self.unresolved_sites.contains(&n.hash) || n.details_keys.iter().any(|k| trunc.contains(k))
     }
 
     /// Production callables, harness roots, and unknowns in the closure of `start`.
     fn reach(&self, start: i64, harness_roots: &[String]) -> Closure {
-        let (mut r, mut seen, mut queue) =
-            (Closure::default(), HashSet::from([start]), vec![start]);
-        while let Some(hash) = queue.pop() {
+        let stop = (!self.diverged.is_empty()).then_some(&self.diverged);
+        let closure = self.liveness.reach_from_seed(
+            start,
+            LivenessEdgeKind::mask_calls_or_refs(),
+            false,
+            None,
+            stop,
+            &mut HashSet::new(),
+        );
+        let mut r = Closure {
+            unknown: closure.has_possible,
+            ..Closure::default()
+        };
+        for hash in std::iter::once(start).chain(closure.reached) {
             let Some(n) = self.nodes.get(&hash) else {
                 r.unknown = true;
                 continue;
@@ -81,13 +90,6 @@ impl ReachGraph<'_> {
             if self.is_production(n) {
                 r.production.push(hash);
             }
-            queue.extend(
-                self.calls
-                    .get(&hash)
-                    .into_iter()
-                    .flatten()
-                    .filter(|d| seen.insert(**d)),
-            );
         }
         r
     }
@@ -102,28 +104,15 @@ pub(in crate::db::lint) fn collect_production_path_violations(
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
     index.ensure_nodes(conn)?;
-    index.ensure_edges(conn)?;
-    let (Some(nodes), Some(edges)) = (&index.nodes, &index.edges) else {
+    let liveness = index.liveness(conn, sources.root())?;
+    let Some(nodes) = &index.nodes else {
         return Ok(());
     };
-    let (mut calls, mut possible): (HashMap<i64, Vec<i64>>, HashSet<i64>) = Default::default();
-    for e in edges.iter().filter(|e| e.is_confident()) {
-        match e.kind {
-            EdgeKind::Calls | EdgeKind::References => {
-                calls.entry(e.src_hash).or_default().push(e.dst_hash)
-            }
-            EdgeKind::PossibleCalls => {
-                possible.insert(e.src_hash);
-            }
-            _ => {}
-        }
-    }
     let want_unreached = enabled.contains(&BuiltinRuleId::SyntaxTestWithoutProductionPath);
     let graph = ReachGraph {
         index,
         nodes,
-        calls,
-        possible,
+        liveness,
         unresolved_sites: if want_unreached {
             unresolved_call_sites(conn)?
         } else {
@@ -148,15 +137,27 @@ pub(in crate::db::lint) fn collect_production_path_violations(
     Ok(())
 }
 
-/// Callable hashes with an unresolved or ambiguous coverage row (excluding import-resolution rows).
+/// Callable hashes with an unresolved, ambiguous, or dynamic-loader call site (excluding import-resolution rows).
 fn unresolved_call_sites(conn: &Connection) -> Result<HashSet<i64>> {
+    let loaders = crate::db::traversal::dead_tails::dynamic_loader_spellings()
+        .into_iter()
+        .map(|s| format!("'{s}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let loader_clause = if loaders.is_empty() {
+        String::new()
+    } else {
+        format!(" OR x.expression IN ({loaders})")
+    };
     let mut stmt = conn.prepare(&format!(
         "SELECT DISTINCT n.node_hash
          FROM resolution_coverage c
          JOIN nodes n ON n.path_id = c.path_id
-         WHERE c.status IN ('{}', '{}')
-           AND c.line BETWEEN n.line AND MAX(n.line, n.end_line)
-           AND c.reason_id NOT IN ({}, {}, {})",
+         LEFT JOIN coverage_expressions x ON x.expression_id = c.expression_id
+         WHERE ((c.status IN ('{}', '{}')
+                 AND c.reason_id NOT IN ({}, {}, {}))
+                {loader_clause})
+           AND c.line BETWEEN n.line AND MAX(n.line, n.end_line)",
         CoverageStatus::Unresolved.as_str(),
         CoverageStatus::Ambiguous.as_str(),
         UnresolvedReason::MissingIndexedImport.id(),
