@@ -14,9 +14,12 @@ static PYTHON_TEST_FACTS: TestFactSpec = TestFactSpec {
     assertions: &[
         "assertIs", "assertIn", "assertNotIn", "assertIsInstance", "assertRaises",
         "assertRaisesRegex", "assertGreater", "assertLess", "assertRegex", "raises", "fail",
-        "assert_outcomes",
+        "assert_outcomes", "AssertionError",
     ],
-    presence_assertions: &["assertTrue", "assertFalse", "assertIsNone", "assertIsNotNone"],
+    presence_assertions: &[
+        "assertTrue", "assertFalse", "assertIsNone", "assertIsNotNone", "assert_called",
+        "assert_awaited",
+    ],
     assertion_statements: &["assert_statement"],
     skip_callees: &["skip", "skipTest"],
     skip_attributes: &["pytest.mark.skip", "unittest.skip"],
