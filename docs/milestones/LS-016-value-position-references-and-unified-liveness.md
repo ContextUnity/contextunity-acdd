@@ -22,12 +22,14 @@ owners:
   - crates/acdd-index/src/db/lint/registry.rs
   - crates/acdd-index/src/db/lint/types/mod.rs
   - crates/acdd-index/src/db/lint/hygiene/
+  - crates/acdd-index/src/db/lint/catalog/embedded_examples.rs
   - crates/acdd-index/src/db/lint/edit_pulse/rules.rs
   - crates/acdd-index/src/db/lint/docs_lint.rs
   - tests/languages/
   - tests/linker/value_flow.rs
   - tests/query_context/
   - docs/reference/languages.md
+  - docs/reference/mcp-tools.md
   - ROADMAP.md
   - docs/milestones/LS-016-value-position-references-and-unified-liveness.md
 invariants:
@@ -193,8 +195,8 @@ subtasks:
 
 ```yaml
 task_ref: reach-consumers
-target: "Cache one shared Liveness graph on LintIndexData across forked lint lanes and migrate dead_tails, unused_public_api, syntax.test_without_production_path, syntax.special_case, docs.invariant_without_test_reach, and score/collect.rs to read it once per lint pass"
-contract_revision: 2
+target: "Cache one shared Liveness graph on LintIndexData across forked lint lanes, migrate dead_tails, unused_public_api, syntax.test_without_production_path, syntax.special_case, docs.invariant_without_test_reach, and score/collect.rs to read it once per lint pass, and fold dynamic_loader_spellings into production_paths unknown_call_sites (#3229)"
+contract_revision: 3
 depends_on:
   - single-liveness-graph
 tags:
@@ -206,9 +208,11 @@ scope:
   - crates/acdd-index/src/db/lint/registry.rs
   - crates/acdd-index/src/db/lint/types/mod.rs
   - crates/acdd-index/src/db/lint/hygiene/
+  - crates/acdd-index/src/db/lint/catalog/embedded_examples.rs
   - crates/acdd-index/src/db/lint/edit_pulse/rules.rs
   - crates/acdd-index/src/db/lint/docs_lint.rs
   - tests/query_context/
+  - docs/reference/mcp-tools.md
 invariants:
   - 'INV-LIVENESS-SINGLE-GRAPH: `dead_tails`, `unused_public_api`, `production_paths` (`test_without_production_path` + `syntax.special_case`), `docs_lint`, and `score/collect.rs` share one cached `Liveness` graph on `LintIndexData` built once per lint pass.'
 acceptance_criteria:
@@ -234,9 +238,9 @@ subtasks:
 ```yaml
 task_ref: value-position-remaining-languages
 target: "Populate declarative ValuePositionSyntax tables for Go, Java, Kotlin, C#, PHP, Ruby, C, and C++ so container, assignment, branch, and argument callable values work uniformly across all programming languages, and document the model in docs/reference/languages.md"
-contract_revision: 1
+contract_revision: 2
 depends_on:
-  - reach-consumers
+  - value-position-fact
 tags:
   - default
 scope:

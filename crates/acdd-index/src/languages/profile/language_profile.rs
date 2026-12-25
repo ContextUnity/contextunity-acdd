@@ -105,6 +105,11 @@ pub trait LanguageProfile: Send + Sync {
     fn is_open_override(&self, _base: &str, _member: &str) -> bool {
         true
     }
+    /// Whether this profile tracks reads of top-level data containers so non-callable owners
+    /// need not remain fail-open liveness roots (`INV-DATA-OWNER-FAIL-OPEN`).
+    fn tracks_data_container_reads(&self) -> bool {
+        false
+    }
     /// Returns source file extensions accepted by this profile.
     fn extensions(&self) -> &'static [&'static str];
     /// Whether this profile supports Tree-sitter parsing and AST search.

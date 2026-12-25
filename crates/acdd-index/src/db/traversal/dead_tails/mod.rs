@@ -1,24 +1,37 @@
-//! Dead-tail reachability facts: unreachable and test-only production callables plus dangling internal calls.
+//! Dead-tail reachability facts projected over the unified [`super::liveness::Liveness`] graph.
 
-mod graph;
-mod nodes;
-mod reachability;
-mod roots;
-mod types;
-
+pub(crate) use super::liveness::decode_local_facts;
+use super::liveness::{collect_dangling_calls, DanglingCall, Liveness, LivenessNode};
 use super::types::{normalize_scope, page_bounds};
 use crate::db::{paging, reader::selectors as reader};
 use acdd_core::response::QueryOptions;
 use anyhow::Result;
-pub(crate) use graph::decode_local_facts;
-use graph::load_dead_tails_graph;
-use reachability::{collect_dangling_calls, collect_test_reachability, compute_prod_live};
 use rusqlite::Connection;
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
-pub(crate) use types::{DeadTailsNode, DeadTailsReport};
+
+pub(crate) type DeadTailsNode = LivenessNode;
+
+pub(crate) struct DeadTailsReport {
+    pub(crate) nodes: HashMap<i64, DeadTailsNode>,
+    pub(crate) fwd: HashMap<i64, Vec<i64>>,
+    pub(crate) entry_live: HashSet<i64>,
+    pub(crate) entry_parents: HashMap<i64, i64>,
+    pub(crate) dead: HashSet<i64>,
+    pub(crate) test_callers: HashMap<i64, Vec<i64>>,
+    pub(crate) phantom_nodes: Vec<(i64, i64)>,
+    pub(crate) dead_tail_nodes: Vec<(i64, i64)>,
+    pub(crate) dangling: Vec<DanglingCall>,
+}
+
+impl DeadTailsReport {
+    /// Shortest entrypoint-to-`target` witness path using the production reachability BFS.
+    pub(crate) fn witness_path(&self, target: i64) -> Option<Vec<i64>> {
+        Liveness::witness_path(&self.entry_live, &self.entry_parents, target)
+    }
+}
 
 #[derive(Serialize)]
 struct DeadTailNodeDto<'a> {
@@ -190,15 +203,12 @@ pub(crate) fn dead_tails_paged(
     })?)
 }
 
-/// Every node hash reachable (directly or transitively) from any test node, reusing the dead-tails reachability graph.
+/// Every node hash reachable (directly or transitively) from any test node, reusing [`Liveness`].
 pub(crate) fn test_reachable_hashes(
     conn: &Connection,
     workspace_root: Option<&Path>,
 ) -> Result<HashSet<i64>> {
-    let graph = load_dead_tails_graph(conn, workspace_root)?;
-    Ok(collect_test_reachability(&graph, None)
-        .into_keys()
-        .collect())
+    Ok(Liveness::load(conn, workspace_root)?.test_reachable_hashes())
 }
 
 /// Production callables that no production root reaches.
@@ -206,15 +216,13 @@ pub(crate) fn unreachable_hashes(
     conn: &Connection,
     workspace_root: Option<&Path>,
 ) -> Result<HashSet<i64>> {
-    Ok(unreachable_in(&load_dead_tails_graph(
-        conn,
-        workspace_root,
-    )?))
-}
-
-fn unreachable_in(graph: &types::DeadTailsGraph) -> HashSet<i64> {
-    let (prod_live, _) = compute_prod_live(graph, &graph.roots);
-    graph.candidates.difference(&prod_live).copied().collect()
+    let liveness = Liveness::load(conn, workspace_root)?;
+    let (prod_live, _) = liveness.prod_live();
+    Ok(liveness
+        .candidates()
+        .difference(&prod_live)
+        .copied()
+        .collect())
 }
 
 pub(crate) fn collect_dead_tails_with_root(
@@ -223,10 +231,15 @@ pub(crate) fn collect_dead_tails_with_root(
     workspace_root: Option<&Path>,
 ) -> Result<DeadTailsReport> {
     let (lower, upper) = reader::path_bounds(scope);
-    let graph = load_dead_tails_graph(conn, workspace_root)?;
-    let (entry_live, entry_parents) = compute_prod_live(&graph, &graph.entry_roots);
-    let dead = unreachable_in(&graph);
-    let test_callers = collect_test_reachability(&graph, Some(&dead));
+    let liveness = Liveness::load(conn, workspace_root)?;
+    let (entry_live, entry_parents) = liveness.entry_live();
+    let (prod_live, _) = liveness.prod_live();
+    let dead: HashSet<i64> = liveness
+        .candidates()
+        .difference(&prod_live)
+        .copied()
+        .collect();
+    let test_callers = liveness.test_callers_for(Some(&dead));
 
     let in_scope = |p: &str| -> bool {
         scope.is_empty() || p == scope || (p >= lower.as_str() && p < upper.as_str())
@@ -236,15 +249,14 @@ pub(crate) fn collect_dead_tails_with_root(
     let mut dead_tail_nodes: Vec<(i64, i64)> = Vec::new();
 
     for &nh in &dead {
-        let Some(node) = graph.nodes.get(&nh) else {
+        let Some(node) = liveness.nodes().get(&nh) else {
             continue;
         };
         // A callable nested in a dead one is part of that outer dead root, not another finding.
         if !in_scope(&node.path)
-            || graph
-                .enclosing
-                .get(&nh)
-                .is_some_and(|outer| dead.contains(outer))
+            || liveness
+                .enclosing_of(nh)
+                .is_some_and(|outer| dead.contains(&outer))
         {
             continue;
         }
@@ -257,8 +269,8 @@ pub(crate) fn collect_dead_tails_with_root(
     }
 
     let sort_nodes = |a: &(i64, i64), b: &(i64, i64)| {
-        let na = &graph.nodes[&a.0];
-        let nb = &graph.nodes[&b.0];
+        let na = &liveness.nodes()[&a.0];
+        let nb = &liveness.nodes()[&b.0];
         b.1.cmp(&a.1)
             .then_with(|| na.path.cmp(&nb.path))
             .then_with(|| na.line.cmp(&nb.line))
@@ -267,11 +279,12 @@ pub(crate) fn collect_dead_tails_with_root(
     phantom_nodes.sort_by(sort_nodes);
     dead_tail_nodes.sort_by(sort_nodes);
 
-    let dangling = collect_dangling_calls(conn, scope, &lower, &upper, &graph)?;
+    let dangling = collect_dangling_calls(conn, scope, &lower, &upper, &liveness)?;
+    let (nodes, fwd) = liveness.into_nodes_and_fwd();
 
     Ok(DeadTailsReport {
-        nodes: graph.nodes,
-        fwd: graph.fwd,
+        nodes,
+        fwd,
         entry_live,
         entry_parents,
         dead,

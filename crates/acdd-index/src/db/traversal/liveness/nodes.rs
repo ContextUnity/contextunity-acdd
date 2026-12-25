@@ -1,6 +1,6 @@
-//! Node rows of the dead-tail graph, with `#[cfg(test)]` module context applied.
+//! Node rows of the liveness graph, with `#[cfg(test)]` module context applied.
 
-use super::types::DeadTailsNode;
+use super::types::LivenessNode;
 use crate::languages::dependency_registry::DependencyRegistry;
 use crate::models::{details::NodeDetailFlags, tags::NodeKind};
 use anyhow::Result;
@@ -23,7 +23,7 @@ fn is_under_cfg_test_module(qualname: &str, cfg_test_mods: &HashSet<String>) -> 
 }
 
 pub(super) struct LoadedNodes {
-    pub(super) nodes: HashMap<i64, DeadTailsNode>,
+    pub(super) nodes: HashMap<i64, LivenessNode>,
     pub(super) node_names: HashSet<String>,
     pub(super) module_names: HashSet<String>,
 }
@@ -49,7 +49,7 @@ fn normalize_rust_mod_decl_qualname(qualname: &str, path: &str) -> Option<String
 }
 
 fn record_node_row_indexes(
-    node: &DeadTailsNode,
+    node: &LivenessNode,
     raw_cfg_test_decls: &mut Vec<(String, String)>,
     non_test_mod_decls: &mut HashSet<String>,
     node_names: &mut HashSet<String>,
@@ -93,7 +93,7 @@ fn record_node_row_indexes(
 fn mark_cfg_test_module_nodes(
     raw_cfg_test_decls: Vec<(String, String)>,
     non_test_mod_decls: &HashSet<String>,
-    nodes: &mut HashMap<i64, DeadTailsNode>,
+    nodes: &mut HashMap<i64, LivenessNode>,
 ) {
     let mut cfg_test_mods: HashSet<String> = HashSet::new();
     for (qn, path) in raw_cfg_test_decls {
@@ -120,8 +120,8 @@ fn mark_cfg_test_module_nodes(
     }
 }
 
-pub(super) fn load_dead_tails_nodes(conn: &Connection) -> Result<LoadedNodes> {
-    let mut nodes: HashMap<i64, DeadTailsNode> = HashMap::new();
+pub(super) fn load_liveness_nodes(conn: &Connection) -> Result<LoadedNodes> {
+    let mut nodes: HashMap<i64, LivenessNode> = HashMap::new();
     let mut non_test_mod_decls: HashSet<String> = HashSet::new();
     let mut raw_cfg_test_decls: Vec<(String, String)> = Vec::new();
     let mut node_names: HashSet<String> = HashSet::new();
@@ -154,7 +154,7 @@ pub(super) fn load_dead_tails_nodes(conn: &Connection) -> Result<LoadedNodes> {
         let (bases_raw, exports_raw) =
             DependencyRegistry::parse_node_bases_and_exports(&details_raw);
 
-        let node = DeadTailsNode {
+        let node = LivenessNode {
             hash,
             id,
             kind,

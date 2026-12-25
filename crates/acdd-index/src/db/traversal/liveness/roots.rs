@@ -1,6 +1,7 @@
 //! Reachability roots that no call edge proves: manifests, subclasses, planned seams, and overrides.
 
-use super::types::DeadTailsNode;
+use super::types::{LivenessNode, RootReason, RootReasons};
+use crate::languages::dependency_registry::registry::ManifestEntrypoint;
 use crate::languages::dependency_registry::DependencyRegistry;
 use crate::languages::types::syntax_for_language;
 use crate::models::tags::NodeKind;
@@ -10,12 +11,12 @@ use rusqlite::Connection;
 use std::collections::{HashMap, HashSet};
 
 pub(super) fn seed_subclass_entrypoints(
-    nodes: &HashMap<i64, DeadTailsNode>,
+    nodes: &HashMap<i64, LivenessNode>,
     contains_children: &HashMap<i64, Vec<i64>>,
     inherit_edges: &[(i64, i64)],
     subclass_entrypoints: &HashSet<String>,
     candidates: &HashSet<i64>,
-    roots: &mut HashSet<i64>,
+    roots: &mut HashMap<i64, RootReasons>,
 ) {
     if subclass_entrypoints.is_empty() {
         return;
@@ -52,97 +53,123 @@ pub(super) fn seed_subclass_entrypoints(
     }) {}
     for cls in active {
         if let Some(children) = contains_children.get(&cls) {
-            roots.extend(children.iter().filter(|c| candidates.contains(c)));
+            for &c in children.iter().filter(|c| candidates.contains(c)) {
+                roots.entry(c).or_default().insert(RootReason::Entrypoint);
+            }
         }
     }
 }
 
+fn seed_colon_manifest_entrypoint(
+    entry: &ManifestEntrypoint,
+    mod_part: &str,
+    callable: &str,
+    by_path: &HashMap<&str, Vec<&LivenessNode>>,
+    candidates: &HashSet<i64>,
+    roots: &mut HashMap<i64, RootReasons>,
+) {
+    let mod_path = mod_part.replace('.', "/");
+    let init_path = format!("{mod_path}/__init__");
+    for (path, pnodes) in by_path {
+        let matches = entry.relative_path(path).is_some_and(|rel| {
+            let stem = rel
+                .strip_prefix("src/")
+                .unwrap_or(rel)
+                .rsplit_once('.')
+                .map_or(rel, |(s, _)| s);
+            stem == mod_path || stem == init_path
+        });
+        if !matches {
+            continue;
+        }
+        for n in pnodes
+            .iter()
+            .filter(|n| candidates.contains(&n.hash) && n.name == callable)
+        {
+            roots
+                .entry(n.hash)
+                .or_default()
+                .insert(RootReason::Entrypoint);
+        }
+    }
+}
+
+fn seed_file_manifest_entrypoint(
+    entry: &ManifestEntrypoint,
+    by_path: &HashMap<&str, Vec<&LivenessNode>>,
+    candidates: &HashSet<i64>,
+    roots: &mut HashMap<i64, RootReasons>,
+) {
+    let Some(target_rel) = normalize_rel_path(entry.target.trim()) else {
+        return;
+    };
+    let full = if entry.scope.is_empty() {
+        target_rel
+    } else {
+        format!("{}/{target_rel}", entry.scope)
+    };
+    let Some(pnodes) = by_path.get(full.as_str()) else {
+        return;
+    };
+    let exports: Vec<_> = pnodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Module.as_str())
+        .flat_map(|n| &n.exports_raw)
+        .collect();
+    let value_exports = exports.iter().filter(|e| !e.type_only);
+    let has_star = value_exports.clone().any(|e| e.star);
+    let names: HashSet<&str> = value_exports
+        .flat_map(|e| {
+            [
+                e.local.as_deref(),
+                Some(e.name.as_str()).filter(|n| !n.is_empty()),
+            ]
+        })
+        .flatten()
+        .collect();
+    for n in pnodes.iter().filter(|n| {
+        candidates.contains(&n.hash)
+            && if exports.is_empty() {
+                n.flags.is_public
+            } else {
+                (has_star && n.flags.is_public) || names.contains(n.name.as_str())
+            }
+    }) {
+        roots
+            .entry(n.hash)
+            .or_default()
+            .insert(RootReason::Entrypoint);
+    }
+}
+
 pub(super) fn seed_manifest_entrypoints(
-    nodes: &HashMap<i64, DeadTailsNode>,
+    nodes: &HashMap<i64, LivenessNode>,
     dep_registry: &DependencyRegistry,
     candidates: &HashSet<i64>,
-    roots: &mut HashSet<i64>,
+    roots: &mut HashMap<i64, RootReasons>,
 ) {
     if dep_registry.manifest_entrypoints().is_empty() {
         return;
     }
-    let mut by_path: HashMap<&str, Vec<&DeadTailsNode>> = HashMap::new();
+    let mut by_path: HashMap<&str, Vec<&LivenessNode>> = HashMap::new();
     for node in nodes.values() {
         by_path.entry(node.path.as_str()).or_default().push(node);
     }
     for entry in dep_registry.manifest_entrypoints() {
         if let Some((mod_part, callable)) = entry.target.split_once(':') {
-            let mod_path = mod_part.replace('.', "/");
-            let init_path = format!("{mod_path}/__init__");
-            let module_nodes = by_path
-                .iter()
-                .filter(|(path, _)| {
-                    entry.relative_path(path).is_some_and(|rel| {
-                        let stem = rel
-                            .strip_prefix("src/")
-                            .unwrap_or(rel)
-                            .rsplit_once('.')
-                            .map_or(rel, |(s, _)| s);
-                        stem == mod_path || stem == init_path
-                    })
-                })
-                .flat_map(|(_, pnodes)| pnodes);
-            roots.extend(
-                module_nodes
-                    .filter(|n| candidates.contains(&n.hash) && n.name == callable)
-                    .map(|n| n.hash),
-            );
-            continue;
-        }
-        let Some(target_rel) = normalize_rel_path(entry.target.trim()) else {
-            continue;
-        };
-        let full = if entry.scope.is_empty() {
-            target_rel
+            seed_colon_manifest_entrypoint(entry, mod_part, callable, &by_path, candidates, roots);
         } else {
-            format!("{}/{target_rel}", entry.scope)
-        };
-        let Some(pnodes) = by_path.get(full.as_str()) else {
-            continue;
-        };
-        let exports: Vec<_> = pnodes
-            .iter()
-            .filter(|n| n.kind == NodeKind::Module.as_str())
-            .flat_map(|n| &n.exports_raw)
-            .collect();
-        let value_exports = exports.iter().filter(|e| !e.type_only);
-        let has_star = value_exports.clone().any(|e| e.star);
-        let names: HashSet<&str> = value_exports
-            .flat_map(|e| {
-                [
-                    e.local.as_deref(),
-                    Some(e.name.as_str()).filter(|n| !n.is_empty()),
-                ]
-            })
-            .flatten()
-            .collect();
-        roots.extend(
-            pnodes
-                .iter()
-                .filter(|n| {
-                    candidates.contains(&n.hash)
-                        && if exports.is_empty() {
-                            n.flags.is_public
-                        } else {
-                            (has_star && n.flags.is_public) || names.contains(n.name.as_str())
-                        }
-                })
-                .map(|n| n.hash),
-        );
+            seed_file_manifest_entrypoint(entry, &by_path, candidates, roots);
+        }
     }
 }
 
 pub(super) fn seed_planned_seams(
     conn: &Connection,
-    nodes: &HashMap<i64, DeadTailsNode>,
+    nodes: &HashMap<i64, LivenessNode>,
     doc_edges: &[(i64, i64)],
     candidates: &HashSet<i64>,
-    roots: &mut HashSet<i64>,
+    roots: &mut HashMap<i64, RootReasons>,
 ) -> Result<()> {
     let mut planned_syms = HashSet::new();
     let mut planned_docs = HashSet::new();
@@ -159,7 +186,10 @@ pub(super) fn seed_planned_seams(
     }
     for &(src, dst) in doc_edges {
         if planned_docs.contains(&src) && candidates.contains(&dst) {
-            roots.insert(dst);
+            roots
+                .entry(dst)
+                .or_default()
+                .insert(RootReason::PlannedSeam);
         }
     }
     if !planned_syms.is_empty() {
@@ -170,7 +200,7 @@ pub(super) fn seed_planned_seams(
                         || DependencyRegistry::symbol_name_matches(&n.name, s)
                         || DependencyRegistry::symbol_name_matches(&n.qualname, s)
                 }) {
-                    roots.insert(c);
+                    roots.entry(c).or_default().insert(RootReason::PlannedSeam);
                 }
             }
         }
@@ -182,12 +212,12 @@ pub(super) fn seed_planned_seams(
 /// manifest models: the external library may call them as overrides (`logging.Handler.emit`,
 /// `Protocol` members). The class's profile says which bases and member names are open to that.
 pub(super) fn seed_external_base_overrides(
-    nodes: &HashMap<i64, DeadTailsNode>,
+    nodes: &HashMap<i64, LivenessNode>,
     contains_children: &HashMap<i64, Vec<i64>>,
     inherit_edges: &[(i64, i64)],
     candidates: &HashSet<i64>,
     modeled: &HashSet<&str>,
-    roots: &mut HashSet<i64>,
+    roots: &mut HashMap<i64, RootReasons>,
 ) {
     let mut workspace_bases: HashMap<i64, HashSet<&str>> = HashMap::new();
     for (class, base) in inherit_edges {
@@ -229,7 +259,12 @@ pub(super) fn seed_external_base_overrides(
                 })
         };
         if let Some(children) = contains_children.get(hash) {
-            roots.extend(children.iter().filter(overridable));
+            for &c in children.iter().filter(overridable) {
+                roots
+                    .entry(c)
+                    .or_default()
+                    .insert(RootReason::ContractMember);
+            }
         }
     }
 }

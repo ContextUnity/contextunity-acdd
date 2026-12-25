@@ -911,3 +911,88 @@ class GreeterServicer:
     }
     Ok(())
 }
+
+#[test]
+fn liveness_owner_flow_fail_open_and_generated_owners() -> Result<()> {
+    let conn = Connection::open_in_memory()?;
+    conn.execute_batch(SCHEMA_DDL)?;
+    conn.execute_batch(
+        "INSERT INTO metadata(key,value) VALUES('output_root','test-gen'),('workspace_root','/tmp');
+         INSERT INTO path_dictionary(path_id,path) VALUES(1,'src/lib.rs'),(2,'src/gen_test.rs');
+         INSERT INTO files(path,status,digest,size,language,is_test,generated,path_hash)
+         VALUES('src/lib.rs','indexed','aa',0,'rust',0,0,1),
+               ('src/gen_test.rs','indexed','bb',0,'rust',1,1,2);
+         INSERT INTO coverage_evidence(evidence_id,evidence) VALUES(1,'exact');",
+    )?;
+    for (id, kind, name, path_id, is_test, generated) in [
+        ("mod_a", "module", "lib", 1, 0, 0),
+        ("mod_init_fn", "function", "mod_init_fn", 1, 0, 0),
+        ("mod_unused_fn", "function", "mod_unused_fn", 1, 0, 0),
+        ("dead_owner", "function", "dead_owner", 1, 0, 0),
+        ("only_dead_ref", "function", "only_dead_ref", 1, 0, 0),
+        ("dead_with_const", "function", "dead_with_const", 1, 0, 0),
+        ("local_const", "constant", "T", 1, 0, 0),
+        ("const_helper", "function", "const_helper", 1, 0, 0),
+        ("top_hooks", "constant", "TOP_HOOKS", 1, 0, 0),
+        ("top_hook_fn", "function", "top_hook_fn", 1, 0, 0),
+        ("gen_prod", "function", "gen_prod", 1, 0, 1),
+        ("hand_gen_live", "function", "hand_gen_live", 1, 0, 0),
+        ("gen_test", "function", "gen_test", 2, 1, 1),
+        ("hand_gen_phantom", "function", "hand_gen_phantom", 1, 0, 0),
+    ] {
+        conn.execute(
+            "INSERT INTO nodes(id,kind,name,qualname,path_id,line,end_line,is_test,language,generated,details,node_hash,owner_path_id)
+             VALUES(?1,?2,?3,?1,?4,1,3,?5,'rust',?6,'{}',?7,?4)",
+            params![id, kind, name, path_id, is_test, generated, stable_hash64(id)],
+        )?;
+    }
+    for (src, dst, kind, path_id) in [
+        ("mod_a", "mod_init_fn", "calls", 1),
+        ("mod_a", "mod_unused_fn", "contains", 1),
+        ("dead_owner", "only_dead_ref", "references", 1),
+        ("dead_with_const", "local_const", "contains", 1),
+        ("local_const", "const_helper", "references", 1),
+        ("top_hooks", "top_hook_fn", "references", 1),
+        ("gen_prod", "hand_gen_live", "calls", 1),
+        ("gen_test", "hand_gen_phantom", "calls", 2),
+    ] {
+        conn.execute(
+            "INSERT INTO edges(src_hash,dst_hash,kind,path_id,line,evidence_id,confidence_id,occurrence_count)
+             VALUES(?1,?2,?3,?4,1,1,1,1)",
+            params![stable_hash64(src), stable_hash64(dst), kind, path_id],
+        )?;
+    }
+
+    let page = options(50, 0, Detail::Compact)?;
+    let resp = crate::query_op(
+        &conn,
+        "dead_tails",
+        None,
+        None,
+        1,
+        traversal::ImpactDirection::Inbound,
+        &page,
+    )?;
+    let item_names = |key: &str| -> Vec<String> {
+        resp[key]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let mut dead = item_names("dead_tails");
+    dead.sort();
+    assert_eq!(
+        dead,
+        vec![
+            "const_helper",
+            "dead_owner",
+            "dead_with_const",
+            "mod_unused_fn",
+            "only_dead_ref",
+        ]
+    );
+    assert_eq!(item_names("phantom_tested"), vec!["hand_gen_phantom"]);
+    Ok(())
+}

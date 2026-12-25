@@ -6,6 +6,7 @@ pub(crate) mod dead_tails;
 pub(crate) mod duplicates;
 /// Graph impact and bounded traversal queries.
 pub mod impact;
+pub(crate) mod liveness;
 pub mod seam;
 mod slice;
 mod types;
