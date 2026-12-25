@@ -753,9 +753,12 @@ scope: [src/lib.rs]
         let releaser = std::thread::spawn(move || {
             let started = std::time::Instant::now();
             while started.elapsed() < std::time::Duration::from_secs(2) {
-                match acdd_core::platform::lock::try_acquire_exclusive(&primary_lock) {
-                    Ok(None) => break,
-                    Ok(Some(_)) => std::thread::yield_now(),
+                match acdd_core::platform::lock::acquire_exclusive_bounded(
+                    &primary_lock,
+                    std::time::Duration::ZERO,
+                    std::time::Duration::ZERO,
+                ) {
+                    Ok(_) => std::thread::yield_now(),
                     Err(_) => break,
                 }
             }

@@ -135,16 +135,6 @@ pub fn acquire_exclusive(path: &Path) -> Result<FileLockGuard> {
     Ok(FileLockGuard { file })
 }
 
-/// Attempts to acquire an exclusive lock on `path` without blocking.
-pub fn try_acquire_exclusive(path: &Path) -> Result<Option<FileLockGuard>> {
-    let file = open_confined_lock_file(path)?;
-    match file.try_lock() {
-        Ok(()) => Ok(Some(FileLockGuard { file })),
-        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
-        Err(std::fs::TryLockError::Error(err)) => Err(err.into()),
-    }
-}
-
 /// Attempts a non-creating, non-blocking read-only shared lock on an existing regular file at `path`.
 pub fn try_acquire_existing_shared(path: &Path) -> Result<Option<FileLockGuard>> {
     let (absolute, parent) = resolve_confined_lock_target(path)?;

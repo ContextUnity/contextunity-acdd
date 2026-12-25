@@ -286,11 +286,16 @@ impl DomainProvider for MockHttpProvider {
     ) -> Result<Option<DomainActionResult>> {
         self.lookup_calls.fetch_add(1, Ordering::SeqCst);
         if let Some(lock_path) = self.assert_repo_lock_free.lock().unwrap().as_ref() {
-            let guard = acdd_core::platform::lock::try_acquire_exclusive(lock_path)?;
+            let guard = acdd_core::platform::lock::acquire_exclusive_bounded(
+                lock_path,
+                std::time::Duration::ZERO,
+                std::time::Duration::ZERO,
+            );
             assert!(
-                guard.is_some(),
-                "repo.lock '{}' must be released before lookup_action_result",
-                lock_path.display()
+                guard.is_ok(),
+                "repo.lock '{}' must be released before lookup_action_result: {:?}",
+                lock_path.display(),
+                guard.err()
             );
         }
         if action == "dispatch" {

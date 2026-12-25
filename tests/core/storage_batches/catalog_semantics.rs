@@ -483,11 +483,16 @@ fn storage_lock_and_confined_wal_seam_matrix() -> anyhow::Result<()> {
     // 2. `acdd_core::platform::lock` generation lock contention and release on guard drop.
     let lock_path = ws.path(".acdd/generation.lock");
     let excl = acdd_core::platform::lock::acquire_exclusive(&lock_path)?;
+    let zero_timeout = std::time::Duration::ZERO;
     assert!(
-        acdd_core::platform::lock::try_acquire_exclusive(&lock_path)?.is_none(),
+        acdd_core::platform::lock::acquire_exclusive_bounded(
+            &lock_path,
+            zero_timeout,
+            zero_timeout,
+        )
+        .is_err(),
         "exclusive lock must contend against second exclusive lock"
     );
-    let zero_timeout = std::time::Duration::ZERO;
     let poll = std::time::Duration::from_millis(1);
     assert!(
         acdd_core::platform::lock::acquire_shared_bounded(&lock_path, zero_timeout, poll).is_err(),

@@ -2,7 +2,7 @@
 
 use crate::common::Workspace;
 use acdd_core::platform::lock::{
-    acquire_exclusive, acquire_exclusive_bounded, acquire_shared_bounded, try_acquire_exclusive,
+    acquire_exclusive, acquire_exclusive_bounded, acquire_shared_bounded,
     try_acquire_existing_shared,
 };
 use std::time::Duration;
@@ -26,7 +26,13 @@ fn lock_guards_acquire_and_release_cleanly() {
     );
 
     let guard = acquire_exclusive(&lock_path).unwrap();
-    assert_eq!(try_acquire_exclusive(&lock_path).unwrap().map(|_| ()), None);
+    assert_eq!(
+        acquire_exclusive_bounded(&lock_path, Duration::ZERO, Duration::ZERO)
+            .unwrap_err()
+            .downcast_ref::<std::io::Error>()
+            .map(std::io::Error::kind),
+        Some(std::io::ErrorKind::TimedOut)
+    );
     assert_eq!(
         try_acquire_existing_shared(&lock_path).unwrap().map(|_| ()),
         None
@@ -34,7 +40,13 @@ fn lock_guards_acquire_and_release_cleanly() {
     drop(guard);
 
     let shared_existing = try_acquire_existing_shared(&lock_path).unwrap().unwrap();
-    assert_eq!(try_acquire_exclusive(&lock_path).unwrap().map(|_| ()), None);
+    assert_eq!(
+        acquire_exclusive_bounded(&lock_path, Duration::ZERO, Duration::ZERO)
+            .unwrap_err()
+            .downcast_ref::<std::io::Error>()
+            .map(std::io::Error::kind),
+        Some(std::io::ErrorKind::TimedOut)
+    );
     drop(shared_existing);
 
     let shared1 = acquire_shared_bounded(&lock_path, LONG, POLL).unwrap();
@@ -42,8 +54,8 @@ fn lock_guards_acquire_and_release_cleanly() {
     drop(shared1);
     drop(shared2);
 
-    let reacquired = try_acquire_exclusive(&lock_path).unwrap();
-    assert_eq!(reacquired.as_ref().map(|_| ()), Some(()));
+    let reacquired = acquire_exclusive_bounded(&lock_path, Duration::ZERO, Duration::ZERO);
+    assert_eq!(reacquired.as_ref().ok().map(|_| ()), Some(()));
     assert_eq!(
         acquire_shared_bounded(&lock_path, SHORT, POLL)
             .unwrap_err()
