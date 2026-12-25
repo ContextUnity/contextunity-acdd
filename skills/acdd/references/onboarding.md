@@ -64,6 +64,9 @@ do not use `--force` over a tailored adapter.
   and share state locks/backups under `<git_common_dir>/acdd/`.
 - Add only verified `linked_workspaces`: unique `name`, existing relative
   sibling `path`, `enabled`, and its real `roots` (plus relevant `docs`/`ignore`).
+  See `docs/reference/configuration.md#linked-workspaces-linked_workspaces` for
+  path resolution and `docs/reference/tasks.md#linked-repository-tasks` for
+  cross-repository ref cleanup locking.
 
 Check `acdd guide adapter` when a field's semantics are uncertain. Keep
 configuration inside the consuming repository. Do not add scanners or

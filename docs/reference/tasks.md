@@ -266,8 +266,9 @@ authority, and agent writes never conflate:
 
 ### Linked repository tasks
 
-- **Indexing & read-only dependencies**: `linked_workspaces` in `acdd.yaml` federates code/docs indexing and supports read-only cross-workspace task dependencies (`<ws>/<run>:<task>`).
+- **Indexing & read-only dependencies**: `linked_workspaces` in `acdd.yaml` federates code/docs indexing and supports read-only cross-workspace task dependencies (`<ws>/<run>:<task>`). See [linked workspaces configuration](configuration.md#linked-workspaces-linked_workspaces) for path resolution.
 - **Write confinement**: active `runs`, `gate_nodes`, and agent write scopes remain strictly confined to the primary workspace repository and its Git worktrees.
+- **Ref cleanup locking**: cross-repository `refs/acdd/*` cleanup ([`lock_cleanup_repos`](../../crates/acdd-state/src/git_ops/ref_cleanup.rs)) skips non-Git siblings and runs a lock-free read-only `git for-each-ref --count=1` pre-check on secondary Git repositories. Idle repositories with zero matching `refs/acdd/*` refs skip `repo.lock` unless they are the primary repository or active snapshot write target. Secondary repositories that require locking use bounded retry (`500 ms`) to avoid AB-BA deadlock. Pre-check Git errors fail closed with `EXTERNAL_GIT_DRIFT`. `submit` and `snapshot clear` fail closed with `BACKEND_CONFLICT` when a required secondary lock stays busy. Run `clear` catches the cleanup error, succeeds with `cleanup_pending` set on the tombstone, and retries cleanup on a later run start or archive.
 
 ---
 
@@ -285,7 +286,7 @@ primary repository root and common Git dir via
 - **Run trace dir**: `<primary_worktree>/.acdd/run/<run_id>/traces.jsonl` (pruned via `retain_traces`, default `20`)
 - **Report artifacts (`save.{readonly,snapshot,commit,handoff}.report`)**: `<primary_worktree>/.acdd/reports/...` (confined strictly under `.acdd/reports/`, gitignored by default)
 - **Advisory locks & backup** (inside `<git_common_dir>/acdd/`):
-  - `repo.lock`: Serializes Git branch/worktree/ref mutations, run initialization, and `save: none` lazy scope admission during `verify`
+  - `repo.lock`: Serializes Git branch/worktree/ref mutations, run initialization, and `save: none` lazy scope admission during `verify` (cross-repo `refs/acdd/*` cleanup skips `repo.lock` for idle secondary repositories; see [linked repository tasks](#linked-repository-tasks))
   - `backup.lock`: Serializes snapshot backup creation and recovery promotion
   - `traces.lock`: Serializes run trace retention pruning
   - `state.bak.sqlite`: Verified SQLite online-backup snapshot maintained atomically alongside `_sqlite_meta.write_seq` / `last_backup_seq`

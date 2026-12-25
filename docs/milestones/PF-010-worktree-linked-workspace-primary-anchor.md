@@ -10,6 +10,7 @@ guidance:
 owners:
   - crates/acdd-core/src/config/
   - crates/acdd-core/src/git/mod.rs
+  - crates/acdd-core/src/platform/lock.rs
   - crates/acdd-state/src/git_ops/ref_cleanup.rs
   - crates/acdd-state/src/usecases/submit/post_save.rs
   - crates/acdd-state/src/usecases/commands/task_ops.rs
@@ -242,10 +243,14 @@ depends_on: []
 tags:
   - default
 scope:
+  - crates/acdd-core/src/platform/lock.rs
   - crates/acdd-state/src/git_ops/ref_cleanup.rs
   - crates/acdd-state/src/usecases/submit/post_save.rs
   - crates/acdd-state/src/usecases/commands/task_ops.rs
+  - crates/acdd-state/tests/state_integration/common.rs
   - crates/acdd-state/tests/state_integration/usecases_queries_lifecycle/snapshots_and_queries.rs
+  - tests/core/file_locks.rs
+  - tests/core/storage_batches/catalog_semantics.rs
 invariants:
   - 'INV-LINKED-CLEANUP-IDLE-SKIP: Secondary linked repositories with zero matching `refs/acdd/*` refs are never locked during cleanup; secondary repositories that do require locking use bounded retry (`acquire_exclusive_bounded`) and fail closed with `BackendConflict` on timeout.'
 acceptance_criteria:

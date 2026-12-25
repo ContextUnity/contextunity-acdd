@@ -36,6 +36,19 @@ These are protective ceilings, not latency promises. A query may finish earlier,
 - **Digest staleness**: `acdd_read` snippet mode fails closed when on-disk source differs from the indexed digest (core text modes still read live files).
 - **What triggers reindexing**: changes to `roots`, `specs.*.path`, `linked_workspaces`, `modules.code`, `modules.docs`, or language profiles change `adapter.digest` and trigger rebuilds; changes to `response.*`, `state_db`, `retain_traces`, `workflows_dirs`, `preset`, or `modules.state` do not.
 
+### `OVERLAY_POLICY_DRIFT`
+
+Worktree delta overlay updates fail closed with `OVERLAY_POLICY_DRIFT` when the worktree's index policy or dependency inputs no longer match the primary index.
+
+- **Causes**:
+  - The worktree's `acdd.yaml` `adapter.digest` differs from the primary index (for example, changed `roots`, `docs`, `ignore`, or `.acdd/lint/` zones).
+  - The worktree's `linked_workspaces` list differs from the primary index (added, removed, or repointed entry). See [linked workspaces configuration](../reference/configuration.md#linked-workspaces-linked_workspaces) for path resolution.
+  - The dependency manifest digest (`manifest_digest`) differs from the primary index (for example, modified manifests or a sibling linked workspace removed after the primary build).
+- **Recovery**:
+  - Revert unintended worktree edits to `acdd.yaml` or dependency manifests, or restore a missing sibling linked workspace.
+  - When the change is intentional, apply the matching `acdd.yaml`, lint zone, or dependency manifest change in the primary checkout first, run `acdd build` there, and retry the worktree delta. If the primary checkout already holds matching inputs and its index is older, run `acdd build` there and retry.
+- **Cross-repo cleanup locks**: `refs/acdd/*` cleanup skips locking idle linked repositories with zero matching refs and uses bounded retry (`BACKEND_CONFLICT` if busy); see [linked repository tasks](../reference/tasks.md#linked-repository-tasks).
+
 ## Query and source safety
 
 - **Read-only diagnostics (`code_map_analyze`)**: defaults to `mode="summary"` (accepts one read-only `SELECT` or `WITH` statement, `lint=true`, or `include_cycles=true`), or selects read-only `hotspots` (deterministic PageRank within the 2-second query budget), `boundary`, `path` (with `to`), `entrypoints`, `diff_impact`, or `cochange` (with optional `base`). Structural results reflect indexed syntax, not runtime behavior.
