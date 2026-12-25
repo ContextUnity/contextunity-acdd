@@ -319,15 +319,18 @@ pub(super) fn execute_post_save_git(
     } else {
         None
     };
-    let repos = if locked.is_some()
-        && ((snapshot_task.is_some() && closes_container) || cleanup_run_snapshots)
-    {
-        Some(lock_cleanup_repos(
+    let cleanup_prefix = match snapshot_task {
+        Some(task) => closes_container.then(|| snapshot_prefix(&snapshot.run.run_id, Some(task))),
+        None => cleanup_run_snapshots.then(|| snapshot_prefix(&snapshot.run.run_id, None)),
+    };
+    let repos = match (locked, cleanup_prefix.as_ref()) {
+        (Some(_), Some(prefix)) => Some(lock_cleanup_repos(
             locked,
             config.linked_workspaces.values(),
-        )?)
-    } else {
-        None
+            std::slice::from_ref(prefix),
+            target.as_ref().filter(|_| should_snapshot),
+        )?),
+        _ => None,
     };
     let _guard = if repos.is_none() {
         target
@@ -375,8 +378,7 @@ pub(super) fn execute_post_save_git(
         pf,
         snapshot_task,
         should_snapshot,
-        closes_container,
-        cleanup_run_snapshots,
+        cleanup_prefix,
         expected_scoped_tree,
         repos.as_deref(),
     )?;
@@ -394,8 +396,7 @@ fn finalize_post_save_snapshots(
     pf: &SubmitPreflight<'_>,
     snapshot_task: Option<&acdd_core::contracts::ids::TaskRef>,
     should_snapshot: bool,
-    closes_container: bool,
-    cleanup_run_snapshots: bool,
+    cleanup_prefix: Option<String>,
     expected_scoped_tree: &TreeOid,
     repos: Option<
         &[(
@@ -413,10 +414,6 @@ fn finalize_post_save_snapshots(
         );
         save_task_snapshot(&pf.target_worktree, &reference, expected_scoped_tree, false)?;
     }
-    let cleanup_prefix = match snapshot_task {
-        Some(task) => closes_container.then(|| snapshot_prefix(run_id, Some(task))),
-        None => cleanup_run_snapshots.then(|| snapshot_prefix(run_id, None)),
-    };
     if let (Some(locked_repos), Some(prefix)) = (repos, cleanup_prefix) {
         cleanup_locked_refs(locked_repos, run_id, Some(prefix), None, None, None)?;
     }

@@ -722,6 +722,74 @@ scope: [src/lib.rs]
         clear_run(&recovered, restarted.run.run_id.as_str());
     }
 
+    #[test]
+    fn seam_snapshot_idle_locked_sibling_skipped_and_transient_lock_retried() {
+        let lx = LinkedFx::new();
+        let (foreign, delivery_repo) = (&lx.foreign, &lx.delivery_repo);
+        let foreign_ref = format!("refs/acdd/snapshots/{}/t1/r1", lx.rid);
+        let other_ref = "refs/acdd/snapshots/other-run/t1/r1";
+        let foreign_head = git_ok(foreign, &["rev-parse", "HEAD"]);
+        git_ok(foreign, &["update-ref", other_ref, &foreign_head]);
+        let lock_path = foreign.join(".git/acdd/repo.lock");
+        let primary_lock = lx.fx.repo.join(".git/acdd/repo.lock");
+        let held = acdd_core::platform::lock::acquire_exclusive(&lock_path).unwrap();
+        let foreign_cp = lx.claim(&lx.linked, "t1.checkpoint", foreign);
+        assert_eq!(
+            lx.submit(&lx.linked, "t1.checkpoint", &foreign_cp)
+                .unwrap_err()
+                .code,
+            ErrorCode::BackendConflict
+        );
+        assert!(git_ok(
+            foreign,
+            &["for-each-ref", &format!("refs/acdd/snapshots/{}", lx.rid)]
+        )
+        .is_empty());
+        drop(held);
+        lx.submit(&lx.linked, "t1.checkpoint", &foreign_cp).unwrap();
+        assert!(!git_ok(foreign, &["for-each-ref", &foreign_ref]).is_empty());
+        let transient = acdd_core::platform::lock::acquire_exclusive(&lock_path).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let releaser = std::thread::spawn(move || {
+            let started = std::time::Instant::now();
+            while started.elapsed() < std::time::Duration::from_secs(2) {
+                match acdd_core::platform::lock::try_acquire_exclusive(&primary_lock) {
+                    Ok(None) => break,
+                    Ok(Some(_)) => std::thread::yield_now(),
+                    Err(_) => break,
+                }
+            }
+            assert_eq!(
+                rx.recv_timeout(std::time::Duration::from_millis(150)),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            );
+            drop(transient);
+        });
+        snapshot_on(&lx.linked, &lx.rid, Clear, Some("t1")).unwrap();
+        drop(tx);
+        releaser.join().unwrap();
+        assert!(git_ok(foreign, &["for-each-ref", &foreign_ref]).is_empty());
+        let held = acdd_core::platform::lock::acquire_exclusive(&lock_path).unwrap();
+        let deliver = lx.claim(&lx.linked, "t1.deliver", delivery_repo);
+        snapshot_on(&lx.linked, &lx.rid, Clear, Some("t1")).unwrap();
+        lx.submit(&lx.linked, "t1.deliver", &deliver).unwrap();
+        let cleared = lx
+            .linked
+            .execute(StateCommand::Clear(ClearReq {
+                run: Some(lx.rid.to_string()),
+                reason: None,
+                force: false,
+                purge: false,
+            }))
+            .unwrap();
+        let StateCommandOutput::Clear(cleared) = cleared else {
+            panic!("expected clear")
+        };
+        assert!(!cleared.tombstone.cleanup_pending);
+        assert!(!git_ok(foreign, &["for-each-ref", other_ref]).is_empty());
+        drop(held);
+    }
+
     /// Git repository with two active runs in a custom state DB, addressed by ad-hoc snapshot name.
     struct Adhoc {
         _tmp: tempfile::TempDir,

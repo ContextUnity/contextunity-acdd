@@ -169,9 +169,19 @@ fn clear_snapshot_refs(
         snapshot_worktree_layout(config, layout, wt)?;
     }
     let repos = if task_bound {
-        lock_cleanup_repos(layout, config.linked_workspaces.values())?
+        lock_cleanup_repos(
+            layout,
+            config.linked_workspaces.values(),
+            std::slice::from_ref(&prefix),
+            None,
+        )?
     } else {
-        lock_cleanup_repos(None, std::iter::once(&wt.to_path_buf()))?
+        lock_cleanup_repos(
+            None,
+            std::iter::once(&wt.to_path_buf()),
+            std::slice::from_ref(&prefix),
+            None,
+        )?
     };
     cleanup_locked_refs(
         &repos,

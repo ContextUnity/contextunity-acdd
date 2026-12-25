@@ -5,9 +5,13 @@ use super::task_snapshot::{parse_canonical_revision, validate_snapshot_label};
 use super::worktree::{resolve_repo_layout, RepoWorktreeLayout};
 use acdd_core::contracts::ids::RunId;
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::platform::lock::{try_acquire_exclusive, FileLockGuard};
+use acdd_core::platform::lock::{acquire_exclusive_bounded, FileLockGuard};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::time::Duration;
+
+const SECONDARY_LOCK_TIMEOUT: Duration = Duration::from_millis(500);
+const SECONDARY_LOCK_POLL_INTERVAL: Duration = Duration::from_millis(15);
 
 /// Delete `refs/acdd/{runs,snapshots,keep}/<run_id>/*` across primary and linked workspaces.
 pub fn cleanup_run_refs<'a>(
@@ -25,18 +29,44 @@ pub(crate) fn try_lock_secondary_repo(
     if locked.is_some_and(|primary| primary.git_common_dir == target.git_common_dir) {
         return Ok(None);
     }
-    try_acquire_exclusive(&target.repo_lock_path)
-        .map_err(|err| AcddError::new(ErrorCode::BackendConflict, err.to_string()))?
-        .map(Some)
-        .ok_or_else(|| {
-            AcddError::new(
-                ErrorCode::BackendConflict,
-                format!(
-                    "repository lock is busy: '{}'",
-                    target.repo_lock_path.display()
-                ),
+    acquire_exclusive_bounded(
+        &target.repo_lock_path,
+        SECONDARY_LOCK_TIMEOUT,
+        SECONDARY_LOCK_POLL_INTERVAL,
+    )
+    .map(Some)
+    .map_err(|err| {
+        let timed_out = err
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|io| io.kind() == std::io::ErrorKind::TimedOut);
+        let msg = if timed_out {
+            format!(
+                "repository lock is busy: '{}'",
+                target.repo_lock_path.display()
             )
-        })
+        } else {
+            err.to_string()
+        };
+        AcddError::new(ErrorCode::BackendConflict, msg)
+    })
+}
+
+fn has_matching_ref_prefix(
+    layout: &RepoWorktreeLayout,
+    prefixes: &[String],
+) -> Result<bool, AcddError> {
+    if prefixes.is_empty() {
+        return Ok(false);
+    }
+    let mut args = vec!["for-each-ref", "--count=1", "--format=%(refname)"];
+    args.extend(prefixes.iter().map(String::as_str));
+    let out = run_git_stdout(
+        &layout.primary_worktree,
+        &args,
+        None,
+        ErrorCode::ExternalGitDrift,
+    )?;
+    Ok(!out.trim().is_empty())
 }
 
 fn cleanup_refs<'a>(
@@ -45,13 +75,21 @@ fn cleanup_refs<'a>(
     run_id: &RunId,
     snapshot: Option<String>,
 ) -> Result<Vec<String>, AcddError> {
-    let repos = lock_cleanup_repos(locked, workspaces)?;
+    let prefixes = match &snapshot {
+        Some(prefix) => vec![prefix.clone()],
+        None => ["runs", "snapshots", "keep"]
+            .map(|kind| format!("refs/acdd/{kind}/{run_id}/"))
+            .to_vec(),
+    };
+    let repos = lock_cleanup_repos(locked, workspaces, &prefixes, None)?;
     cleanup_locked_refs(&repos, run_id, snapshot, None, None, None)
 }
 
 pub(crate) fn lock_cleanup_repos<'a>(
     locked: Option<&'a RepoWorktreeLayout>,
     workspaces: impl IntoIterator<Item = &'a PathBuf>,
+    prefixes: &[String],
+    active_target: Option<&RepoWorktreeLayout>,
 ) -> Result<Vec<(RepoWorktreeLayout, Option<FileLockGuard>)>, AcddError> {
     let mut seen_common_dirs = BTreeSet::new();
     let mut repos = Vec::new();
@@ -71,10 +109,17 @@ pub(crate) fn lock_cleanup_repos<'a>(
             continue;
         }
         let layout = resolve_repo_layout(ws)?;
-        if seen_common_dirs.insert(layout.git_common_dir.clone()) {
-            let guard = try_lock_secondary_repo(locked, &layout)?;
-            repos.push((layout, guard));
+        if !seen_common_dirs.insert(layout.git_common_dir.clone()) {
+            continue;
         }
+        let skip_precheck = locked
+            .is_some_and(|primary| primary.git_common_dir == layout.git_common_dir)
+            || active_target.is_some_and(|target| target.git_common_dir == layout.git_common_dir);
+        if !skip_precheck && !has_matching_ref_prefix(&layout, prefixes)? {
+            continue;
+        }
+        let guard = try_lock_secondary_repo(locked, &layout)?;
+        repos.push((layout, guard));
     }
     Ok(repos)
 }
