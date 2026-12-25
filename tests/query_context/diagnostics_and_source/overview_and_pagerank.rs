@@ -770,7 +770,7 @@ fn verified_test_coverage_pagerank_and_hotspots_are_deterministic_and_read_only(
                 budget: Duration::ZERO,
                 ..Default::default()
             },
-            "two second budget",
+            "0ms budget",
         ),
     ] {
         let err = pagerank_centrality(&conn, &cfg).unwrap_err().to_string();
@@ -1061,8 +1061,7 @@ fn pagerank_budgets_possible_calls_roots_and_unresolved_deps_hold_on_adversarial
     .unwrap_err()
     .to_string();
     assert!(
-        late_err.contains("two second budget")
-            || late_err.to_ascii_lowercase().contains("interrupt"),
+        late_err.contains("0ms budget") || late_err.to_ascii_lowercase().contains("interrupt"),
         "empty graph past deadline must fail closed, got: {late_err}"
     );
 }

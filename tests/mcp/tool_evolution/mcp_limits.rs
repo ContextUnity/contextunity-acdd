@@ -300,7 +300,7 @@ fn mcp_enforces_page_row_and_time_budgets() {
         .expect("expected MCP tool rejection");
     let hint = mcp_message
         .lines()
-        .find(|line| line.contains("2-second SQLite budget"))
+        .find(|line| line.contains("2s SQLite budget"))
         .unwrap_or_else(|| panic!("MCP budget hint missing: {mcp_message}"))
         .trim();
     // Live CLI process: same SQL through `CodeCommand::Query` exits non-zero with the MCP hint.

@@ -17,6 +17,8 @@ owners:
   - src/state_bridge/code_domain/command.rs
   - src/mcp/response.rs
   - tests/core/
+  - tests/query_context/diagnostics_and_source/overview_and_pagerank.rs
+  - tests/mcp/tool_evolution/mcp_limits.rs
   - tests/commitment_integrity/
   - docs/architecture/modularity.md
   - docs/runbooks/limits-and-freshness.md
@@ -24,7 +26,7 @@ owners:
   - docs/milestones/PF-011-centralized-operational-limits-and-query-budgets.md
 invariants:
   - 'INV-LIMITS-SINGLE-OWNER: Every SQLite query budget class (`LiveEditPulse`, `Interactive`, `AstSearch`, `WorkspaceScan`), SQLite `busy_timeout`, and file-lock timeout/poll constant is declared once in `crates/acdd-core/src/contracts/limits.rs` (`INV-CORE-LEAF`, `INV-SINGLE-OWNER`). Callers outside the registry never hardcode raw SQLite query durations or `PRAGMA busy_timeout` literals.'
-  - 'INV-QUERY-BUDGET-INHERITANCE: Opening a nested `QueryBudget::inherit_or(conn, class)` preserves an active outer deadline instead of clamping an outer `WorkspaceScan` (`60s`) down to `Interactive` (`2s`). Full-workspace `acdd lint`, `acdd score`, and `acdd query analyze` execute under `QueryBudgetClass::WorkspaceScan` while interactive MCP/CLI point queries stay bounded by `QueryBudgetClass::Interactive` (`2s`).'
+  - 'INV-QUERY-BUDGET-INHERITANCE: Opening a nested `QueryBudget::inherit_or(conn, class)` preserves an active outer deadline instead of clamping an outer `WorkspaceScan` (`60s`) down to `Interactive` (`2s`). Full-workspace `acdd lint` and `acdd score` (`AnalyzeMode::Score`) execute under `QueryBudgetClass::WorkspaceScan` while interactive MCP/CLI point queries and non-score `acdd query analyze` modes stay bounded by `QueryBudgetClass::Interactive` (`2s`).'
   - 'INV-BUDGET-DIAGNOSTIC-HONEST: When a query exhausts its SQLite deadline, the typed error and user-facing hint report the actual active budget class and duration instead of a hardcoded `"2-second"` string.'
 acceptance_criteria:
   - 'AC-1: GIVEN `crates/acdd-core/src/contracts/limits.rs`, WHEN `QueryBudget::for_class` and `QueryBudget::inherit_or` run in nested scopes (outer `WorkspaceScan` calling inner `Interactive` helper vs. direct `Interactive` call), THEN the nested helper inherits the outer `60s` deadline without shrinking it to `2s`, while a direct `Interactive` call enforces `2s`; AND `OperationInterrupted` / `budget_exhaustion_hint` surfaces the active budget duration rather than a hardcoded `"2-second"` string. Proof: `tests/core/` contract matrix.'
@@ -64,7 +66,7 @@ This milestone changes no ADR text, adds no CLI flags or `acdd.yaml` keys, and r
      - `LiveEditPulse` (`500 ms`) — single-file `edit_pulse`
      - `Interactive` (`2 s`) — point MCP/CLI queries (`search`, `inspect`, `explain`, `impact`, `tests`, `hotspots` default, `cochange`)
      - `AstSearch` (`5 s`) — `ast_grep_search` and `ast_pattern`
-     - `WorkspaceScan` (`60 s`) — whole-workspace `acdd lint`, `acdd score`, `acdd query analyze`
+     - `WorkspaceScan` (`60 s`) — whole-workspace `acdd lint` and `acdd score` (`AnalyzeMode::Score`); non-score `acdd query analyze` modes remain `Interactive` (`2 s`) per ADR 0012
    - Typed sub-modules or grouped constants for `sqlite` (`READER_BUSY_TIMEOUT_MS`, `WRITER_BUSY_TIMEOUT_MS`, `DELTA_BUSY_TIMEOUT_MS`, `STATE_BUSY_TIMEOUT_MS`, `SNAPSHOT_BUSY_TIMEOUT_MS`, `LINKED_FACTS_BUSY_TIMEOUT_MS`) and `locks` / `ast` (`CACHE_LOCK_TIMEOUT`, `CACHE_LOCK_POLL`, `SECONDARY_REPO_LOCK_TIMEOUT`, `SECONDARY_REPO_LOCK_POLL`, `AST_PARSE_TIMEOUT`, `AST_FILE_SEARCH_TIMEOUT`, `SPECIAL_CASE_EVAL_TIMEOUT`).
 2. **Explicit budget inheritance (`QueryBudget::for_class` + `QueryBudget::inherit_or`)**:
    - Retire `QueryBudget::new(conn)`.
@@ -81,7 +83,7 @@ This milestone changes no ADR text, adds no CLI flags or `acdd.yaml` keys, and r
 ```yaml
 task_ref: centralized-limits-registry
 target: "Create the single operational limits registry in crates/acdd-core/src/contracts/limits.rs, upgrade QueryBudget in paging.rs with QueryBudgetClass and inherit_or inheritance semantics, replace hardcoded 2-second budget messages with active-budget diagnostics, and prove inheritance and formatting in tests/core/"
-contract_revision: 1
+contract_revision: 2
 depends_on: []
 tags:
   - default
@@ -93,6 +95,8 @@ scope:
   - src/state_bridge/code_domain/command.rs
   - src/mcp/response.rs
   - tests/core/
+  - tests/query_context/diagnostics_and_source/overview_and_pagerank.rs
+  - tests/mcp/tool_evolution/mcp_limits.rs
 invariants:
   - 'INV-LIMITS-SINGLE-OWNER: All query budget classes and operational timeout constants live in `crates/acdd-core/src/contracts/limits.rs` (`INV-CORE-LEAF`).'
   - 'INV-QUERY-BUDGET-INHERITANCE: `QueryBudget::inherit_or` preserves an active outer `WorkspaceScan` deadline rather than clamping it to `Interactive` (`2s`).'

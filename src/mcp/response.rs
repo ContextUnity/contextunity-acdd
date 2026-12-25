@@ -122,7 +122,7 @@ pub(crate) fn result_for_presented(
                 };
             }
             match crate::state_bridge::budget_exhaustion_hint(&error) {
-                Some(hint) => bounded_error(hint, budget),
+                Some(hint) => bounded_error(&hint, budget),
                 None => bounded_error(&format!("{error:#}"), budget),
             }
         }
@@ -431,20 +431,45 @@ mod tests {
 
     #[test]
     fn interrupted_sqlite_query_reports_a_recovery_path() {
-        let index_error =
-            acdd_index::db::IndexError::OperationInterrupted("query interrupted".into());
-        let result = result_for(
-            Err(index_error.into()),
-            &ResponsePolicy::default(),
-            OutputFormat::default(),
-            OperationKind::Navigation,
-            "Result",
-            None,
-        );
-        assert_eq!(result.is_error, Some(true));
-        let message = result.content[0].as_text().unwrap().text.as_str();
-        assert!(message.contains("2-second SQLite budget"), "{message}");
-        assert!(message.contains("reduce traversal depth"), "{message}");
+        use acdd_core::contracts::limits::QueryBudgetClass;
+        use acdd_index::db::facade::codemap_handle::QueryInterrupt;
+
+        for (index_error, expected_header) in [
+            (
+                acdd_index::db::IndexError::OperationInterrupted("query interrupted".into()),
+                "Graph query exceeded its SQLite budget.",
+            ),
+            (
+                acdd_index::db::IndexError::OperationInterrupted(QueryInterrupt::with_budget(
+                    "interrupted".into(),
+                    Some(QueryBudgetClass::Interactive.duration()),
+                    Some(QueryBudgetClass::Interactive),
+                )),
+                "Graph query exceeded the 2s SQLite budget.",
+            ),
+            (
+                acdd_index::db::IndexError::OperationInterrupted(QueryInterrupt::with_budget(
+                    "interrupted".into(),
+                    Some(QueryBudgetClass::WorkspaceScan.duration()),
+                    Some(QueryBudgetClass::WorkspaceScan),
+                )),
+                "Graph query exceeded the 60s SQLite budget.",
+            ),
+        ] {
+            let result = result_for(
+                Err(index_error.into()),
+                &ResponsePolicy::default(),
+                OutputFormat::default(),
+                OperationKind::Navigation,
+                "Result",
+                None,
+            );
+            assert_eq!(result.is_error, Some(true));
+            let message = result.content[0].as_text().unwrap().text.as_str();
+            assert!(message.contains(expected_header), "{message}");
+            assert!(message.contains("reduce traversal depth"), "{message}");
+            assert!(!message.contains("2-second SQLite budget"), "{message}");
+        }
     }
 
     #[test]

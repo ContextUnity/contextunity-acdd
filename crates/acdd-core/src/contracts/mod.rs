@@ -2,6 +2,7 @@
 
 pub mod facts;
 pub mod ids;
+pub mod limits;
 pub mod model;
 pub mod schema;
 pub mod swarm;

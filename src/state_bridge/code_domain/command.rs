@@ -20,19 +20,23 @@ use serde_json::Value;
 use serde_json::{json, Map};
 use std::path::Path;
 
-/// Hint rendered for every transport when a graph query exhausts the SQLite time budget.
-const BUDGET_EXHAUSTION_HINT: &str = "Graph query exceeded the 2-second SQLite budget. Narrow the selector to an indexed symbol or path, reduce traversal depth, and retry; reducing the page limit alone may not reduce query work. For diagnostic totals, use code_map_analyze with target='' (cycles are omitted by default); for cycles, analyze a smaller path with include_cycles=true.";
-
 /// Budget-exhaustion hint when `error` wraps [`IndexError::OperationInterrupted`].
-pub(crate) fn budget_exhaustion_hint(error: &anyhow::Error) -> Option<&'static str> {
-    error
-        .chain()
-        .any(|cause| {
-            cause
-                .downcast_ref::<IndexError>()
-                .is_some_and(IndexError::is_operation_interrupted)
-        })
-        .then_some(BUDGET_EXHAUSTION_HINT)
+pub(crate) fn budget_exhaustion_hint(error: &anyhow::Error) -> Option<String> {
+    let intr = error.chain().find_map(|cause| {
+        cause
+            .downcast_ref::<IndexError>()
+            .and_then(IndexError::operation_interrupt)
+    })?;
+    let header = match intr.duration {
+        Some(duration) => format!(
+            "Graph query exceeded the {} SQLite budget.",
+            acdd_core::contracts::limits::format_budget_duration(duration)
+        ),
+        None => "Graph query exceeded its SQLite budget.".to_owned(),
+    };
+    Some(format!(
+        "{header} Narrow the selector to an indexed symbol or path, reduce traversal depth, and retry; reducing the page limit alone may not reduce query work. For diagnostic totals, use code_map_analyze with target='' (cycles are omitted by default); for cycles, analyze a smaller path with include_cycles=true."
+    ))
 }
 
 /// Workspace facts every [`CodeCommand`] executes against.

@@ -145,6 +145,125 @@ fn budget_overruns_classify_by_typed_variant_not_message_text() {
     ));
 }
 
+#[test]
+fn query_budget_class_inheritance_clamping_and_diagnostics_matrix() {
+    use acdd_core::contracts::limits::{format_budget_duration, QueryBudgetClass};
+    use acdd_index::db::paging::{
+        active_budget_snapshot, with_query_budget, with_query_budget_duration,
+    };
+    use acdd_index::db::IndexError;
+    use std::time::Duration;
+
+    for (dur, expected) in [
+        (Duration::ZERO, "0ms"),
+        (Duration::from_millis(500), "500ms"),
+        (Duration::from_secs(2), "2s"),
+        (Duration::from_secs(5), "5s"),
+        (Duration::from_secs(60), "60s"),
+        (Duration::from_millis(1500), "1500ms"),
+    ] {
+        let got = format_budget_duration(dur);
+        assert_eq!(got, expected);
+        assert!(!got.contains("2-second") && !got.contains("two second"));
+    }
+
+    for (class, expected_ms, expected_label) in [
+        (QueryBudgetClass::LiveEditPulse, 500u128, "live_edit_pulse"),
+        (QueryBudgetClass::Interactive, 2_000, "interactive"),
+        (QueryBudgetClass::AstSearch, 5_000, "ast_search"),
+        (QueryBudgetClass::WorkspaceScan, 60_000, "workspace_scan"),
+    ] {
+        assert_eq!(class.duration().as_millis(), expected_ms);
+        assert_eq!(class.label(), expected_label);
+    }
+
+    let conn_a = Connection::open_in_memory().unwrap();
+    let conn_b = Connection::open_in_memory().unwrap();
+
+    // Direct inherit_or installs fallback class and clears on drop.
+    with_query_budget(&conn_a, QueryBudgetClass::Interactive, true, || {
+        let snap = active_budget_snapshot(&conn_a).unwrap();
+        assert_eq!(snap.class, Some(QueryBudgetClass::Interactive));
+        assert_eq!(snap.duration, QueryBudgetClass::Interactive.duration());
+        assert!(active_budget_snapshot(&conn_b).is_none());
+    });
+    assert!(active_budget_snapshot(&conn_a).is_none());
+
+    // Nested inheritance preserves outer WorkspaceScan; explicit tightening restores on drop.
+    with_query_budget(&conn_a, QueryBudgetClass::WorkspaceScan, false, || {
+        let outer = active_budget_snapshot(&conn_a).unwrap();
+        assert_eq!(outer.class, Some(QueryBudgetClass::WorkspaceScan));
+
+        with_query_budget(&conn_a, QueryBudgetClass::Interactive, true, || {
+            let inner = active_budget_snapshot(&conn_a).unwrap();
+            assert_eq!(inner.deadline, outer.deadline);
+            assert_eq!(inner.class, Some(QueryBudgetClass::WorkspaceScan));
+            assert_eq!(inner.duration, Duration::from_secs(60));
+        });
+
+        with_query_budget(&conn_a, QueryBudgetClass::LiveEditPulse, false, || {
+            let tight = active_budget_snapshot(&conn_a).unwrap();
+            assert_eq!(tight.class, Some(QueryBudgetClass::LiveEditPulse));
+            assert!(tight.deadline < outer.deadline);
+        });
+        assert_eq!(active_budget_snapshot(&conn_a), Some(outer));
+
+        with_query_budget_duration(&conn_a, Duration::ZERO, || {
+            let zero = active_budget_snapshot(&conn_a).unwrap();
+            assert_eq!(zero.duration, Duration::ZERO);
+            assert_eq!(zero.class, None);
+        });
+        assert_eq!(active_budget_snapshot(&conn_a), Some(outer));
+
+        // Simultaneous second connection is isolated by conn_key.
+        with_query_budget(&conn_b, QueryBudgetClass::Interactive, false, || {
+            assert_eq!(
+                active_budget_snapshot(&conn_b).unwrap().class,
+                Some(QueryBudgetClass::Interactive)
+            );
+            assert_eq!(active_budget_snapshot(&conn_a), Some(outer));
+        });
+        assert!(active_budget_snapshot(&conn_b).is_none());
+        assert_eq!(active_budget_snapshot(&conn_a), Some(outer));
+    });
+    assert!(active_budget_snapshot(&conn_a).is_none());
+
+    // Inner looser class never extends past outer deadline.
+    with_query_budget(&conn_a, QueryBudgetClass::Interactive, false, || {
+        let outer = active_budget_snapshot(&conn_a).unwrap();
+        with_query_budget(&conn_a, QueryBudgetClass::WorkspaceScan, false, || {
+            let inner = active_budget_snapshot(&conn_a).unwrap();
+            assert_eq!(inner.deadline, outer.deadline);
+            assert_eq!(inner.class, Some(QueryBudgetClass::Interactive));
+        });
+    });
+
+    // Unwind cleanup restores outer state after panic inside nested scope.
+    with_query_budget(&conn_a, QueryBudgetClass::WorkspaceScan, false, || {
+        let outer = active_budget_snapshot(&conn_a).unwrap();
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            with_query_budget(&conn_a, QueryBudgetClass::LiveEditPulse, false, || {
+                panic!("unwind check");
+            });
+        }));
+        assert!(caught.is_err());
+        assert_eq!(active_budget_snapshot(&conn_a), Some(outer));
+    });
+    assert!(active_budget_snapshot(&conn_a).is_none());
+
+    // Pre-deadline external progress_handler cancel must not claim a false budget duration.
+    let cancel_err = with_query_budget(&conn_a, QueryBudgetClass::WorkspaceScan, false, || {
+        conn_a.progress_handler(1, Some(|| true));
+        let err = reader::rows(&conn_a, "SELECT 1 UNION ALL SELECT 2", &[], 10).unwrap_err();
+        conn_a.progress_handler(0, None::<fn() -> bool>);
+        err
+    });
+    let classified = IndexError::from_anyhow(cancel_err);
+    let intr = classified.operation_interrupt().expect("interrupted");
+    assert_eq!(intr.duration, None);
+    assert_eq!(intr.class, None);
+}
+
 #[cfg(feature = "lang-rust")]
 #[test]
 fn reference_outlines_matches_single_item_selector_resolution_matrix() {

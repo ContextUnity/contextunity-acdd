@@ -3,7 +3,50 @@
 
 use crate::db::reader::types::IndexRebuildRequired;
 use crate::models::SourceSnapshotMismatch;
+use acdd_core::contracts::limits::{format_budget_duration, QueryBudgetClass};
 use std::fmt;
+use std::time::Duration;
+
+/// Structured metadata for a query interrupted by a SQLite execution budget.
+#[derive(Debug, Clone)]
+pub struct QueryInterrupt {
+    pub message: String,
+    pub duration: Option<Duration>,
+    pub class: Option<QueryBudgetClass>,
+}
+
+impl QueryInterrupt {
+    /// Creates an interrupt record with optional active budget duration and class.
+    pub fn with_budget(
+        message: String,
+        duration: Option<Duration>,
+        class: Option<QueryBudgetClass>,
+    ) -> Self {
+        Self {
+            message,
+            duration,
+            class,
+        }
+    }
+}
+
+impl From<String> for QueryInterrupt {
+    fn from(message: String) -> Self {
+        Self::with_budget(message, None, None)
+    }
+}
+
+impl From<&str> for QueryInterrupt {
+    fn from(message: &str) -> Self {
+        Self::from(message.to_owned())
+    }
+}
+
+impl fmt::Display for QueryInterrupt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
 
 /// Typed diagnostic error for code-map database admission, query execution, and indexing.
 #[derive(Debug)]
@@ -11,7 +54,7 @@ pub enum IndexError {
     /// The index database is missing, corrupt, or has an incompatible schema/workspace and must be rebuilt.
     RebuildRequired(String),
     /// A query was interrupted by its execution budget (`SQLITE_INTERRUPT`).
-    OperationInterrupted(String),
+    OperationInterrupted(QueryInterrupt),
     /// A query exceeded the 8 MiB row-budget cap (`SQLITE_TOOBIG` or row budget overflow).
     RowBudgetExceeded(String),
     /// Incremental delta indexing detected a source snapshot mismatch against the working tree.
@@ -31,8 +74,8 @@ impl IndexError {
         }
         for cause in err.chain() {
             match cause.downcast_ref::<Self>() {
-                Some(Self::OperationInterrupted(msg)) => {
-                    return Self::OperationInterrupted(msg.clone());
+                Some(Self::OperationInterrupted(intr)) => {
+                    return Self::OperationInterrupted(intr.clone());
                 }
                 Some(Self::RowBudgetExceeded(msg)) => return Self::RowBudgetExceeded(msg.clone()),
                 _ => {}
@@ -42,7 +85,21 @@ impl IndexError {
             {
                 match sqlite_err.code {
                     rusqlite::ErrorCode::OperationInterrupted => {
-                        return Self::OperationInterrupted(err.to_string());
+                        let (duration, class, msg) =
+                            match crate::db::paging::take_last_expired_budget() {
+                                Some((dur, cls)) => {
+                                    let formatted = format_budget_duration(dur);
+                                    (
+                                        Some(dur),
+                                        cls,
+                                        format!("graph query exceeded {formatted} SQLite budget"),
+                                    )
+                                }
+                                None => (None, None, err.to_string()),
+                            };
+                        return Self::OperationInterrupted(QueryInterrupt::with_budget(
+                            msg, duration, class,
+                        ));
                     }
                     rusqlite::ErrorCode::TooBig => {
                         return Self::RowBudgetExceeded(err.to_string());
@@ -54,12 +111,28 @@ impl IndexError {
         Self::Storage(err)
     }
 
-    /// Fail with the typed graph-deadline error unless `in_budget` holds.
-    pub(crate) fn within_budget(in_budget: bool) -> anyhow::Result<()> {
+    /// Fail with the typed active-budget deadline error unless `in_budget` holds.
+    pub(crate) fn within_budget_for(
+        in_budget: bool,
+        duration: Duration,
+        class: Option<QueryBudgetClass>,
+    ) -> anyhow::Result<()> {
         if in_budget {
             return Ok(());
         }
-        Err(Self::OperationInterrupted("graph query exceeds two second budget".to_owned()).into())
+        let formatted = format_budget_duration(duration);
+        Err(Self::OperationInterrupted(QueryInterrupt::with_budget(
+            format!("graph query exceeds {formatted} budget"),
+            Some(duration),
+            class,
+        ))
+        .into())
+    }
+
+    /// Temporary 1-arg shim for unmigrated Wave 1 callers; assumes `Interactive` (2s).
+    pub(crate) fn within_budget(in_budget: bool) -> anyhow::Result<()> {
+        let class = QueryBudgetClass::Interactive;
+        Self::within_budget_for(in_budget, class.duration(), Some(class))
     }
 
     /// Returns `true` when the error indicates the code-map index must be rebuilt.
@@ -72,9 +145,12 @@ impl IndexError {
         matches!(self, Self::SourceSnapshotMismatch(_))
     }
 
-    /// Returns `true` when a query was interrupted by the execution budget.
-    pub fn is_operation_interrupted(&self) -> bool {
-        matches!(self, Self::OperationInterrupted(_))
+    /// Returns the typed interrupt metadata when a query was interrupted by the execution budget.
+    pub fn operation_interrupt(&self) -> Option<&QueryInterrupt> {
+        match self {
+            Self::OperationInterrupted(intr) => Some(intr),
+            _ => None,
+        }
     }
 }
 
@@ -82,9 +158,9 @@ impl fmt::Display for IndexError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::RebuildRequired(msg)
-            | Self::OperationInterrupted(msg)
             | Self::RowBudgetExceeded(msg)
             | Self::SourceSnapshotMismatch(msg) => f.write_str(msg),
+            Self::OperationInterrupted(intr) => fmt::Display::fmt(intr, f),
             Self::Storage(err) => fmt::Display::fmt(err, f),
         }
     }
