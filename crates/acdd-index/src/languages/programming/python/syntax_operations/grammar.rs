@@ -21,6 +21,7 @@ static PYTHON_TEST_FACTS: TestFactSpec = TestFactSpec {
     skip_callees: &["skip", "skipTest"],
     skip_attributes: &["pytest.mark.skip", "unittest.skip"],
     sleep_callees: &["sleep"],
+    assertion_callee_prefixes: &["assert", "_assert"],
     ..TestFactSpec::NONE
 };
 

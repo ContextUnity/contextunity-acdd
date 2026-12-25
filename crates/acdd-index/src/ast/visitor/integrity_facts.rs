@@ -16,6 +16,8 @@ const MAX_LITERALS: usize = 16;
 const MAX_LITERAL_BYTES: usize = 256;
 const MAX_SUPPRESSIONS: usize = 64;
 const MAX_SLEEP_LINES: usize = 16;
+const MAX_CANDIDATES: usize = 32;
+const MAX_FLUENT_DEPTH: usize = 8;
 
 fn is_zero(n: &usize) -> bool {
     *n == 0
@@ -30,6 +32,13 @@ enum Mark {
     Skip,
 }
 
+/// A prefix-matched assertion callee awaiting resolved-edge verification in `db/lint`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct AssertionCandidate {
+    pub callee: String,
+    pub line: usize,
+}
+
 /// Assertions and skip markers of one test scope, with the decoded expected literals of its strict assertions.
 #[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct TestFacts {
@@ -41,14 +50,21 @@ pub(crate) struct TestFacts {
     pub(crate) literals: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) sleep_lines: Vec<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) candidates: Vec<AssertionCandidate>,
 }
 
 impl TestFacts {
     pub(crate) fn is_empty(&self) -> bool {
-        self.strict + self.other + self.presence + self.skips == 0 && self.sleep_lines.is_empty()
+        !self.has_ast_facts() && self.candidates.is_empty()
     }
 
-    /// Counts the assertions of a helper the scope calls as its own.
+    /// Whether the scope carries AST-verifiable test facts (excluding unverified prefix candidates).
+    pub(crate) fn has_ast_facts(&self) -> bool {
+        self.strict + self.other + self.presence + self.skips > 0 || !self.sleep_lines.is_empty()
+    }
+
+    /// Counts the assertions of a helper the scope calls as its own (excluding owner-scoped candidates).
     pub(crate) fn credit(&mut self, helper: &Self) {
         self.strict += helper.strict;
         self.other += helper.other;
@@ -70,6 +86,20 @@ impl TestFacts {
         }
     }
 
+    fn add_candidate(&mut self, callee: &str, line: usize) {
+        if self.candidates.len() < MAX_CANDIDATES
+            && !self
+                .candidates
+                .iter()
+                .any(|c| c.line == line && c.callee == callee)
+        {
+            self.candidates.push(AssertionCandidate {
+                callee: callee.to_owned(),
+                line,
+            });
+        }
+    }
+
     fn add_literal(&mut self, literal: String) {
         if self.literals.len() < MAX_LITERALS {
             self.literals.push(literal);
@@ -81,6 +111,9 @@ impl TestFacts {
         self.skips += inner.skips;
         for line in inner.sleep_lines {
             self.add_sleep(line);
+        }
+        for c in inner.candidates {
+            self.add_candidate(&c.callee, c.line);
         }
         let room = MAX_LITERALS.saturating_sub(self.literals.len());
         self.literals.extend(inner.literals.into_iter().take(room));
@@ -212,13 +245,16 @@ impl IntegrityTracker {
         } else {
             return;
         };
-        let name = callee.and_then(|callee| crate::ast::fingerprints::last_name(callee, source));
-        let Some(name) = name else {
+        let Some(callee) = callee else {
             return;
         };
+        let Some(name) = crate::ast::fingerprints::last_name(callee, source) else {
+            return;
+        };
+        let line = node.start_position().row + offset + 1;
         if test.sleep_callees.contains(&name) {
             if !in_loop && !is_zero_duration(args, source) {
-                self.tests.add_sleep(node.start_position().row + offset + 1);
+                self.tests.add_sleep(line);
             }
         } else if test.skip_callees.contains(&name) {
             self.tests.mark(Mark::Skip);
@@ -227,7 +263,27 @@ impl IntegrityTracker {
             self.expected_literals(args, (test.expected_operands, syntax), source);
         } else if test.macro_call.is_none() && test.presence_assertions.contains(&name) {
             self.tests.mark(Mark::Presence);
-        } else if test.assertions.contains(&name) {
+        } else {
+            self.classify_other_test_call(
+                (callee, name, line),
+                (macro_call, args),
+                (test, syntax, profile),
+                source,
+            );
+        }
+    }
+
+    fn classify_other_test_call(
+        &mut self,
+        (callee, name, line): (Syntax<'_>, &str, usize),
+        (macro_call, args): (
+            Option<crate::languages::types::MacroCallSyntax>,
+            Option<Syntax<'_>>,
+        ),
+        (test, syntax, profile): (&TestFactSpec, &CompiledSyntaxGrammar, &dyn LanguageProfile),
+        source: &str,
+    ) {
+        if test.assertions.contains(&name) {
             let comparison_ops = profile
                 .syntax_grammar_spec()
                 .and_then(|s| s.special_case)
@@ -246,6 +302,10 @@ impl IntegrityTracker {
             } else {
                 Mark::Other
             });
+        } else if is_fluent_assertion_chain(callee, test.fluent_assertion_roots, syntax, source) {
+            self.tests.mark(Mark::Other);
+        } else if matches_assertion_prefix(name, test.assertion_callee_prefixes) {
+            self.tests.add_candidate(name, line);
         }
     }
 
@@ -338,6 +398,47 @@ impl IntegrityTracker {
             node.set_detail(NodeDetailKey::HAS_LOOP, serde_json::json!(true));
         }
     }
+}
+
+/// Whether `callee` is a depth >= 1 member chain rooted at a call in `roots` (`expect(x).toBeVisible()`).
+fn is_fluent_assertion_chain(
+    mut cur: Syntax<'_>,
+    roots: &[&str],
+    syntax: &CompiledSyntaxGrammar,
+    source: &str,
+) -> bool {
+    if roots.is_empty() {
+        return false;
+    }
+    let mut depth = 0;
+    while syntax.call_syntax(cur.kind()).is_none() {
+        if depth >= MAX_FLUENT_DEPTH {
+            return false;
+        }
+        let Some(obj) = cur.child_by_field_name("object") else {
+            return false;
+        };
+        cur = obj;
+        depth += 1;
+    }
+    if depth == 0 {
+        return false;
+    }
+    let Some(call) = syntax.call_syntax(cur.kind()) else {
+        return false;
+    };
+    crate::ast::fingerprints::callee_node(cur, call, syntax)
+        .and_then(|root| crate::ast::fingerprints::last_name(root, source))
+        .is_some_and(|name| roots.contains(&name))
+}
+
+/// Whether `name` begins with a declared assertion prefix followed by `_` or an uppercase letter.
+fn matches_assertion_prefix(name: &str, prefixes: &[&str]) -> bool {
+    prefixes.iter().any(|p| {
+        name.strip_prefix(p).is_some_and(|rest| {
+            !rest.is_empty() && matches!(rest.as_bytes()[0], b'_' | b'A'..=b'Z')
+        })
+    })
 }
 
 /// Whether a sleep call's duration (its last argument) is a literal zero: a cooperative yield, not a wall-clock wait.

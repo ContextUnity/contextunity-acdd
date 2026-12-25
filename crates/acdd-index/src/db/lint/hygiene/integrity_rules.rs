@@ -98,7 +98,7 @@ fn test_weakening(
     let moved_from: HashSet<&Identity> = revs.moved.values().collect();
     let removed = revs.baseline.iter().filter(|(id, s)| {
         let gone = !revs.current.contains_key(*id) && !moved_from.contains(id);
-        s.is_test && !s.tests.is_empty() && gone
+        s.is_test && s.tests.has_ast_facts() && gone
     });
     for (id, base) in removed {
         weakened((id, base.line), &["test removed".to_owned()], Vec::new());

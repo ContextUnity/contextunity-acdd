@@ -31,6 +31,10 @@ pub struct TestFactSpec {
     pub expect_error_attributes: &'static [&'static str],
     /// Callees that perform a wall-clock sleep.
     pub sleep_callees: &'static [&'static str],
+    /// Callee name prefixes treated as candidate assertions only when unresolved or external.
+    pub assertion_callee_prefixes: &'static [&'static str],
+    /// Root call names whose member-chained calls (`expect(x).toBeVisible()`) count as assertions.
+    pub fluent_assertion_roots: &'static [&'static str],
     /// Macro-style assertion and skip invocations.
     pub macro_call: Option<MacroCallSyntax>,
 }
@@ -80,6 +84,8 @@ impl TestFactSpec {
         skip_attributes: &[],
         expect_error_attributes: &[],
         sleep_callees: &[],
+        assertion_callee_prefixes: &[],
+        fluent_assertion_roots: &[],
         macro_call: None,
     };
 }

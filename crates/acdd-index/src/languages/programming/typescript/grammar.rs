@@ -132,6 +132,7 @@ const JS_TS_TEST_FACTS: crate::languages::types::TestFactSpec = crate::languages
     presence_assertions: &["toBeTruthy", "toBeFalsy", "toBeNull", "toBeDefined", "toBeUndefined", "ok"],
     skip_callees: &["skip", "xit", "xdescribe", "xtest"],
     sleep_callees: &["setTimeout"],
+    fluent_assertion_roots: &["expect"],
     ..crate::languages::types::TestFactSpec::NONE
 };
 

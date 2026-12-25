@@ -14,6 +14,9 @@ pub(super) fn test_strength() -> [Vec<RuleExampleFixture>; 3] {
             single_fixture("python_presence_only", "tests/test_sample.py", "import unittest\nclass SampleTest(unittest.TestCase):\n    def test_presence_only(self):\n        self.assertIsNotNone(1)\n"),
             single_fixture("python_no_assertion", "tests/test_sample.py", "def test_empty():\n    x = 1\n    return x\n"),
             single_fixture("python_sleep_in_test", "tests/test_sample.py", "import time\ndef test_sleeps():\n    time.sleep(0.01)\n    assert 1 == 1\n"),
+            single_fixture("python_prod_assert_valid", "tests/test_sample.py", "def assert_valid(x):\n    return x\ndef test_calls_prod():\n    assert_valid(1)\n"),
+            single_fixture("python_empty_local_assert_helper", "tests/test_sample.py", "def _assert_ok():\n    pass\ndef test_empty_helper():\n    _assert_ok()\n"),
+            single_fixture("ts_bare_expect", "tests/sample.test.ts", "import { test } from \"node:test\";\ntest(\"bare\", () => {\n  expect(1);\n});\n"),
         ],
         vec![
             single_fixture("rust_presence_plus_value", "tests/sample.rs", "fn run() -> Result<i32, ()> { Ok(1) }\n#[test]\nfn checks_ok_and_value() {\n    let res = run();\n    assert!(res.is_ok());\n    assert_eq!(res.unwrap(), 1);\n}\n"),
@@ -23,6 +26,9 @@ pub(super) fn test_strength() -> [Vec<RuleExampleFixture>; 3] {
             single_fixture("rust_should_panic", "tests/sample.rs", "#[test]\n#[should_panic]\nfn expects_panic() {\n    panic!(\"boom\");\n}\n"),
             single_fixture("rust_production_sleep_ignored", "src/lib.rs", "pub fn retry() {\n    std::thread::sleep(std::time::Duration::from_millis(1));\n}\n"),
             single_fixture("python_presence_plus_value", "tests/test_sample.py", "import unittest\nclass SampleTest(unittest.TestCase):\n    def test_value(self):\n        self.assertIsNotNone(1)\n        self.assertEqual(1, 1)\n"),
+            single_fixture("python_mock_and_local_arg", "tests/test_sample.py", "def make_order():\n    return 1\ndef test_mock(mock):\n    mock.assert_called_once_with(make_order())\n    mock.assert_not_called()\n    mock.assert_has_calls([])\n"),
+            single_fixture("python_django_assert", "tests/test_sample.py", "import unittest\nclass ViewTest(unittest.TestCase):\n    def test_page(self):\n        self.assertContains(None, \"ok\")\n"),
+            single_fixture("ts_fluent_expect_chain", "tests/sample.test.ts", "import { test } from \"node:test\";\ntest(\"fluent\", () => {\n  expect(1).toBeVisible();\n  expect(1).not.toBeVisible();\n});\n"),
         ],
         Vec::new(),
     ]

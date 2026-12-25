@@ -159,13 +159,18 @@ fn by_facts((path, _): &Identity, scope: &RevisionScope) -> MovedKey {
         .iter()
         .map(|s| (&s.marker, s.reason))
         .collect();
-    let facts = (
-        scope.callable,
-        scope.is_test,
-        &scope.tests,
-        marks,
-        &scope.body,
+    let t = &scope.tests;
+    let candidate_callees: Vec<&str> = t.candidates.iter().map(|c| c.callee.as_str()).collect();
+    let tests = (
+        t.strict,
+        t.other,
+        t.presence,
+        t.skips,
+        &t.literals,
+        t.sleep_lines.len(),
+        candidate_callees,
     );
+    let facts = (scope.callable, scope.is_test, tests, marks, &scope.body);
     (lang, format!("{facts:?}"))
 }
 
