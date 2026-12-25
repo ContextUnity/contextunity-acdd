@@ -165,7 +165,7 @@ acdd lint eval --rule ARCH-CORE-PURE-NO-IO --format json
 - `--severity <warn|error>` (`warning` is an alias of `warn`): minimum diagnostic severity threshold (default `warn`).
 - `--config`, `--workflow`, `--db`, `--state-db`, `-C <ROOT>`: standard configuration, workflow, database, and worktree overrides; `--format json` returns the structured report.
 - `--limit`, `--offset`, `--generation`, `--detail <compact|full>`: standard generational paging matching `code_map_lint`.
-- **Budget exhaustion**: a graph query that exceeds the 2-second SQLite budget exits non-zero with the same recovery hint MCP returns (one shared `CodeCommand` layer in `src/state_bridge/` serves CLI and MCP lint, query, and analyze dispatch).
+- **Budget exhaustion**: a graph query that exceeds its active SQLite query budget (`Interactive` `2s` for point queries and non-score `query analyze`; `WorkspaceScan` `60s` for `acdd lint` and `acdd score` / `AnalyzeMode::Score`; see [limits and freshness](../runbooks/limits-and-freshness.md)) exits non-zero with the same active-budget recovery hint MCP returns (one shared `CodeCommand` layer in `src/state_bridge/` serves CLI and MCP lint, query, and analyze dispatch).
 - Exits non-zero when `summary.errors > 0`.
 
 ## Unified state lifecycle
