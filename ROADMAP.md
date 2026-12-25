@@ -73,7 +73,7 @@ Goal for `v0.9.2`: **0 lint errors, 0 lint warnings, 0 baseline ratchets, and 0 
 
 ## Planned: Worktree Isolation with Linked Workspaces
 
-- **Worktree Primary-Anchored Linked Paths & Lock-Free Idle Linked-Repo Cleanup ([PF-010](docs/milestones/PF-010-worktree-linked-workspace-primary-anchor.md))**: Runs after `PF-007`; resolves relative `linked_workspaces[].path` against the primary worktree root in a linked Git worktree so `acdd validate` passes and the `PF-007` overlay composes without false `OVERLAY_POLICY_DRIFT` (keeping confinement and real drift fail-closed), and pre-checks secondary linked repositories lock-free during `submit`/`clear`/`snapshot clear` ref cleanup (with bounded retry via `acquire_exclusive_bounded` only when matching refs exist) so active sessions in sibling repositories never block idle cleanups.
+- **Worktree Primary-Anchored Linked Paths & Lock-Free Idle Linked-Repo Cleanup ([PF-010](docs/milestones/archive/PF-010-worktree-linked-workspace-primary-anchor.md))**: Runs after `PF-007`; resolves relative `linked_workspaces[].path` against the primary worktree root in a linked Git worktree so `acdd validate` passes and the `PF-007` overlay composes without false `OVERLAY_POLICY_DRIFT` (keeping confinement and real drift fail-closed), and pre-checks secondary linked repositories lock-free during `submit`/`clear`/`snapshot clear` ref cleanup (with bounded retry via `acquire_exclusive_bounded` only when matching refs exist) so active sessions in sibling repositories never block idle cleanups.
 
 ## Planned: Framework-Aware Lint Rules & Language Accuracy
 
