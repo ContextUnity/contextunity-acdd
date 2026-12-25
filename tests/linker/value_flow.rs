@@ -631,11 +631,15 @@ fn driver(
     assert!(ref_facts.errors.is_empty(), "{:?}", ref_facts.errors);
     for non_declared in ["param", "local"] {
         assert!(
-            !ref_facts
-                .references
-                .iter()
-                .any(|r| r.kind == "calls" && r.expression == non_declared),
-            "non-declared `{non_declared}` must not emit a calls reference: {:#?}",
+            !ref_facts.references.iter().any(|r| {
+                r.kind == "calls"
+                    && r.expression == non_declared
+                    && !matches!(
+                        r.receiver_hint,
+                        Some(acdd_index::models::ReceiverHint::ValuePosition)
+                    )
+            }),
+            "non-declared `{non_declared}` must not emit a plain calls reference: {:#?}",
             ref_facts.references
         );
     }
@@ -659,8 +663,10 @@ fn driver(
         ("for_shadow", 1),
         ("match_shadow", 1),
         ("closure_shadow", 1),
-        ("helper", 10),
-        ("mod_helper", 7),
+        // 6 call-arg `possible_calls` + 4 struct/array `references`.
+        ("helper", 6),
+        // 3 call-arg `possible_calls` + 4 struct/array `references`.
+        ("mod_helper", 3),
     ];
     let expected_ids: Vec<_> = expected_call_counts
         .iter()
@@ -984,9 +990,14 @@ fn rust_functions_passed_as_values_emit_call_edges_without_phantoms() {
         ["decode_a", "decode_b", "decode_c", "decode_d", "decode_e", "parse", "query"]
     );
     assert_eq!(from("shadowed"), ["query"], "{calls:#?}");
-    // Shorthand struct fields, turbofish paths and glob imports resolve; a lowercase alias of a
-    // type is not a function value.
-    assert_eq!(from("shorthand"), ["decode_a"], "{calls:#?}");
+    // Struct shorthand fields emit `references` edges per LS-016 AC-1; call arguments emit `possible_calls`.
+    let mut shorthand_refs: Vec<String> = edge_pairs(&files, &graph, "references")
+        .into_iter()
+        .filter(|(src, _)| src == "shorthand")
+        .map(|(_, dst)| dst)
+        .collect();
+    shorthand_refs.sort();
+    assert_eq!(shorthand_refs, ["S", "decode_a"]);
     assert_eq!(from("turbofish"), ["parse", "query"], "{calls:#?}");
     assert_eq!(from("fn_type_turbofish"), ["parse", "query"], "{calls:#?}");
     assert_eq!(from("const_turbofish"), ["parse", "query"], "{calls:#?}");

@@ -22,8 +22,10 @@ owners:
   - crates/acdd-index/src/db/lint/registry.rs
   - crates/acdd-index/src/db/lint/types/mod.rs
   - crates/acdd-index/src/db/lint/hygiene/
+  - crates/acdd-index/src/db/lint/edit_pulse/rules.rs
   - crates/acdd-index/src/db/lint/docs_lint.rs
   - tests/languages/
+  - tests/linker/value_flow.rs
   - tests/query_context/
   - docs/reference/languages.md
   - ROADMAP.md
@@ -112,7 +114,7 @@ Tasks run in sequence: Task 1 establishes the single extraction/linking fact, Ta
 ```yaml
 task_ref: value-position-fact
 target: "Add declarative ValuePositionSyntax to SyntaxGrammarSpec and one generic AST walker, replace ReceiverHint::CallableArg with ValuePosition (preserving binary tag 16) in value_flow_phase, wire TS/JS, Python, and Rust profiles, and delete the shadow value-callback linker in dead_tails while retaining ENTRYPOINT_BASE seeding"
-contract_revision: 1
+contract_revision: 3
 depends_on: []
 tags:
   - default
@@ -127,6 +129,8 @@ scope:
   - crates/acdd-index/src/linker/resolution/
   - crates/acdd-index/src/db/traversal/dead_tails/
   - tests/languages/
+  - tests/linker/value_flow.rs
+  - tests/query_context/
   - docs/reference/languages.md
 invariants:
   - 'INV-VALUE-POSITION-SINGLE-FACT: One generic AST walker and `ReceiverHint::ValuePosition` replace `CallableArg`, non-dynamic `Reads`, `extract_struct_expression_calls` value walk, `wire_value_expr_callbacks`, and value-name wiring in `wire_path_facts` (while `ENTRYPOINT_BASE` root seeding stays intact).'
@@ -190,7 +194,7 @@ subtasks:
 ```yaml
 task_ref: reach-consumers
 target: "Cache one shared Liveness graph on LintIndexData across forked lint lanes and migrate dead_tails, unused_public_api, syntax.test_without_production_path, syntax.special_case, docs.invariant_without_test_reach, and score/collect.rs to read it once per lint pass"
-contract_revision: 1
+contract_revision: 2
 depends_on:
   - single-liveness-graph
 tags:
@@ -202,6 +206,7 @@ scope:
   - crates/acdd-index/src/db/lint/registry.rs
   - crates/acdd-index/src/db/lint/types/mod.rs
   - crates/acdd-index/src/db/lint/hygiene/
+  - crates/acdd-index/src/db/lint/edit_pulse/rules.rs
   - crates/acdd-index/src/db/lint/docs_lint.rs
   - tests/query_context/
 invariants:

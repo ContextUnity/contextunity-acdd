@@ -82,8 +82,8 @@ pub enum ReceiverHint {
     TypeOnlyImport,
     /// Exact synchronous classic script source declared by an HTML script tag.
     HtmlClassicScriptSource,
-    /// Rust call, struct-field, or array-element argument checked for lexical shadowing.
-    CallableArg,
+    /// Identifier or path appearing in a value position (container, assignment, branch, return, or call argument).
+    ValuePosition,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

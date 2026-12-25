@@ -19,4 +19,5 @@ mod sql;
 pub(crate) mod support;
 #[cfg(feature = "lang-typescript")]
 mod typescript;
+mod value_position;
 mod visibility;

@@ -173,7 +173,7 @@ fn expected_public_facts(baseline: &Value) -> Value {
             "kind": "applied", "base": "&", "args": [{"kind": "named", "name": "Self"}]
         }}
     }]);
-    // `invoke(worker)`-style value arguments are recorded as callable references.
+    // `invoke(worker)`-style value arguments and `const alias = worker` are recorded as value_position references.
     let references = expected["src/main.ts"]["references"]
         .as_array_mut()
         .unwrap();
@@ -184,8 +184,100 @@ fn expected_public_facts(baseline: &Value) -> Value {
     let mut argument = references[call].clone();
     argument["expression"] = json!("worker");
     argument["column"] = json!(37);
-    argument["receiver_hint"] = json!({"kind": "callable_arg"});
-    references.insert(call + 1, argument);
+    argument["receiver_hint"] = json!({"kind": "value_position"});
+    references.insert(call + 2, argument);
+    let alias_pos = references
+        .iter()
+        .position(|reference| reference["expression"] == "alias.run" && reference["line"] == 7)
+        .unwrap();
+    references.insert(
+        alias_pos,
+        json!({
+            "source": "ts:src/main.ts:5:nested",
+            "expression": "worker",
+            "kind": "references",
+            "line": 6,
+            "column": 22,
+            "alias": null,
+            "module": null,
+            "dynamic": false,
+            "receiver_hint": {"kind": "value_position"}
+        }),
+    );
+    expected["src/helper.rs"]["references"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "source": "rs:src/helper.rs:9:make",
+            "expression": "Worker",
+            "kind": "references",
+            "line": 10,
+            "column": 4,
+            "alias": null,
+            "module": null,
+            "dynamic": false,
+            "receiver_hint": {"kind": "value_position"}
+        }));
+    // `caller` tail-returns `worker` and returns `scalar`, both recorded as value-position references.
+    let rs_refs = expected["src/lib.rs"]["references"].as_array_mut().unwrap();
+    let rs_tail_pos = rs_refs
+        .iter()
+        .position(|reference| reference["line"].as_u64().is_some_and(|l| l > 14))
+        .unwrap_or(rs_refs.len());
+    rs_refs.insert(
+        rs_tail_pos,
+        json!({
+            "source": "rs:src/lib.rs:4:caller",
+            "expression": "worker",
+            "kind": "references",
+            "line": 14,
+            "column": 8,
+            "alias": null,
+            "module": null,
+            "dynamic": false,
+            "receiver_hint": {"kind": "value_position"}
+        }),
+    );
+    let rs_pos = rs_refs
+        .iter()
+        .position(|reference| reference["line"].as_u64().is_some_and(|l| l > 16))
+        .unwrap_or(rs_refs.len());
+    rs_refs.insert(
+        rs_pos,
+        json!({
+            "source": "rs:src/lib.rs:4:caller",
+            "expression": "scalar",
+            "kind": "references",
+            "line": 16,
+            "column": 12,
+            "alias": null,
+            "module": null,
+            "dynamic": false,
+            "receiver_hint": {"kind": "value_position"}
+        }),
+    );
+    // `alias = worker` in Python is recorded as a value-position reference.
+    let py_refs = expected["src/main.py"]["references"]
+        .as_array_mut()
+        .unwrap();
+    let py_pos = py_refs
+        .iter()
+        .position(|reference| reference["line"].as_u64().is_some_and(|l| l > 8))
+        .unwrap_or(py_refs.len());
+    py_refs.insert(
+        py_pos,
+        json!({
+            "source": "py:src/main.py:7:nested",
+            "expression": "worker",
+            "kind": "references",
+            "line": 8,
+            "column": 16,
+            "alias": null,
+            "module": null,
+            "dynamic": false,
+            "receiver_hint": {"kind": "value_position"}
+        }),
+    );
     expected
 }
 

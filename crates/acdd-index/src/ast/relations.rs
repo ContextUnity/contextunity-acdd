@@ -1,8 +1,7 @@
-use super::fingerprints::is_identifier_char;
 use super::places::ELEMENT_SEGMENT;
 use super::syntax::{text, Syntax};
 use crate::languages::types::{CompiledSyntaxGrammar, KindFlag};
-use crate::models::{Facts, ReceiverHint, Reference};
+use crate::models::{Facts, Reference};
 
 #[derive(Clone, Copy)]
 pub(crate) struct RelationSpan<'a, 'tree> {
@@ -50,33 +49,6 @@ pub(crate) fn reference(facts: &mut Facts, owner: &str, expression: &str, kind: 
             .chars()
             .all(|c| c.is_alphanumeric() || "_.:".contains(c)),
         receiver_hint: None,
-        in_loop: false,
-    });
-}
-
-/// Records a name or member path handed to a call: a value its consumer may invoke. Resolution
-/// reports it only when it reaches a callable.
-pub(crate) fn callable_argument(
-    facts: &mut Facts,
-    owner: &str,
-    value: Syntax<'_>,
-    source: &str,
-    line_offset: usize,
-) {
-    let name = text(value, source);
-    if name.is_empty() || !name.chars().all(|c| c == '.' || is_identifier_char(c)) {
-        return;
-    }
-    facts.push_reference(Reference {
-        source: owner.into(),
-        expression: name.into(),
-        kind: "calls".into(),
-        line: value.start_position().row + line_offset + 1,
-        column: value.start_position().column,
-        alias: None,
-        module: None,
-        dynamic: false,
-        receiver_hint: Some(ReceiverHint::CallableArg),
         in_loop: false,
     });
 }

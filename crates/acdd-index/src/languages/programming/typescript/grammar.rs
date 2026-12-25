@@ -11,7 +11,8 @@ use crate::ast::syntax::Syntax;
 use crate::languages::context::FileContext;
 use crate::languages::types::{
     BindingGrammarSpec, BindingLhsRule, BindingRule, MetricsGrammarSpec, RawTagSpec,
-    StringLiteralSpec, SyntaxGrammarSpec,
+    StringLiteralSpec, SyntaxGrammarSpec, ValuePairSyntax, ValuePositionSyntax, ValueSlotSyntax,
+    ValueWrapperSyntax,
 };
 
 fn is_value_pair(node: Syntax<'_>, node_kind: &str) -> bool {
@@ -362,6 +363,82 @@ pub(super) fn ts_syntax_for_language(
         .expect("JS/TS syntax spec")
 }
 
+static TS_VALUE_POSITION: ValuePositionSyntax = ValuePositionSyntax {
+    identifiers: &["identifier"],
+    qualified: &["member_expression"],
+    containers: &["object", "array"],
+    pairs: &[ValuePairSyntax::new("pair", "value")],
+    spreads: &["spread_element"],
+    shorthands: &["shorthand_property_identifier"],
+    struct_bodies: &[],
+    value_slots: &[
+        ValueSlotSyntax::new("variable_declarator", "value"),
+        ValueSlotSyntax::new("assignment_expression", "right"),
+        ValueSlotSyntax::new("public_field_definition", "value"),
+        ValueSlotSyntax::new("return_statement", ""),
+        ValueSlotSyntax::new("export_statement", "value"),
+        ValueSlotSyntax::new("arrow_function", "body"),
+    ],
+    wrappers: &[
+        ValueWrapperSyntax::all("parenthesized_expression"),
+        ValueWrapperSyntax::fields("ternary_expression", &["consequence", "alternative"]),
+        ValueWrapperSyntax::fields("binary_expression", &["left", "right"]),
+        ValueWrapperSyntax::fields("as_expression", &[]),
+        ValueWrapperSyntax::fields("satisfies_expression", &[]),
+        ValueWrapperSyntax::fields("non_null_expression", &[]),
+    ],
+    calls: &[
+        ValueSlotSyntax::new("call_expression", "arguments"),
+        ValueSlotSyntax::new("new_expression", "arguments"),
+    ],
+    call_pairs: &[],
+    arg_wrappers: &[
+        ValueSlotSyntax::new("parenthesized_expression", ""),
+        ValueSlotSyntax::new("as_expression", ""),
+        ValueSlotSyntax::new("satisfies_expression", ""),
+        ValueSlotSyntax::new("non_null_expression", ""),
+    ],
+    ignored_identifiers: &["this", "super", "true", "false", "null", "undefined"],
+    ignored_prefixes: &[],
+    tail_blocks: &[],
+    tail_expr_stmts: &[],
+    qualified_path: None,
+};
+
+static JS_VALUE_POSITION: ValuePositionSyntax = ValuePositionSyntax {
+    identifiers: &["identifier"],
+    qualified: &["member_expression"],
+    containers: &["object", "array"],
+    pairs: &[ValuePairSyntax::new("pair", "value")],
+    spreads: &["spread_element"],
+    shorthands: &["shorthand_property_identifier"],
+    struct_bodies: &[],
+    value_slots: &[
+        ValueSlotSyntax::new("variable_declarator", "value"),
+        ValueSlotSyntax::new("assignment_expression", "right"),
+        ValueSlotSyntax::new("field_definition", "value"),
+        ValueSlotSyntax::new("return_statement", ""),
+        ValueSlotSyntax::new("export_statement", "value"),
+        ValueSlotSyntax::new("arrow_function", "body"),
+    ],
+    wrappers: &[
+        ValueWrapperSyntax::all("parenthesized_expression"),
+        ValueWrapperSyntax::fields("ternary_expression", &["consequence", "alternative"]),
+        ValueWrapperSyntax::fields("binary_expression", &["left", "right"]),
+    ],
+    calls: &[
+        ValueSlotSyntax::new("call_expression", "arguments"),
+        ValueSlotSyntax::new("new_expression", "arguments"),
+    ],
+    call_pairs: &[],
+    arg_wrappers: &[ValueSlotSyntax::new("parenthesized_expression", "")],
+    ignored_identifiers: &["this", "super", "true", "false", "null", "undefined"],
+    ignored_prefixes: &[],
+    tail_blocks: &[],
+    tail_expr_stmts: &[],
+    qualified_path: None,
+};
+
 pub(super) static TS_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     declarations: &[
         ("function_declaration", "function"),
@@ -442,6 +519,7 @@ pub(super) static TS_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     metrics: Some(&JS_TS_METRICS),
     bindings: Some(&TS_BINDINGS),
     search_literal_kinds: &["regex"],
+    value_position: Some(&TS_VALUE_POSITION),
     ..SyntaxGrammarSpec::DEFAULT
 };
 
@@ -512,6 +590,7 @@ pub(super) static JS_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     metrics: Some(&JS_TS_METRICS),
     bindings: Some(&JS_BINDINGS),
     search_literal_kinds: &["regex"],
+    value_position: Some(&JS_VALUE_POSITION),
     ..SyntaxGrammarSpec::DEFAULT
 };
 

@@ -20,6 +20,7 @@ mod path_syntax;
 mod relative_roots;
 mod root_files;
 mod type_syntax;
+mod value_position;
 pub use integrity_facts::*;
 pub use path_any::{
     dotted_any, head_any, last_any, path_separators, split_last_any, syntax_for_file,
@@ -29,6 +30,7 @@ pub use relative_roots::{token_relative_any, token_relative_globs};
 pub use root_files::{is_root_file, root_file_stems};
 pub use type_syntax::{RelativeRoot, TypeSyntax};
 pub(crate) use type_syntax::{DOTTED, MAX_VALUE_FLOW_TYPE_DEPTH, NO_PATH};
+pub use value_position::*;
 
 /// Supported language ecosystems for modular dependency manifest parsing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -387,13 +389,6 @@ pub struct TypeScriptFileState {
     pub value_namespaces: Arc<HashSet<usize>>,
 }
 
-/// Typed per-file extraction state for Rust profiles.
-#[derive(Default)]
-pub struct RustFileState {
-    /// File-declared and imported function names available as function values.
-    pub declared_callables: HashSet<String>,
-}
-
 /// Typed language-owned extraction state stored on [`FileContext`].
 #[derive(Default)]
 pub enum LanguageFileState {
@@ -402,8 +397,6 @@ pub enum LanguageFileState {
     None,
     /// Python-specific per-file extraction state.
     Python(PythonFileState),
-    /// Rust-specific per-file extraction state.
-    Rust(RustFileState),
     /// TypeScript/JavaScript-specific per-file extraction state.
     TypeScript(TypeScriptFileState),
 }
@@ -413,14 +406,6 @@ impl LanguageFileState {
     pub fn python(&self) -> Option<&PythonFileState> {
         match self {
             Self::Python(state) => Some(state),
-            _ => None,
-        }
-    }
-
-    /// Borrows Rust state when active.
-    pub fn rust(&self) -> Option<&RustFileState> {
-        match self {
-            Self::Rust(state) => Some(state),
             _ => None,
         }
     }

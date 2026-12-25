@@ -6,7 +6,7 @@ use crate::languages::context::{FileContext, LanguageContext};
 use crate::languages::profile::language_profile::LanguageProfile;
 use crate::languages::types::{
     call, workspace_path, AstSearchCapabilities, AstSearchProbe, ImportPath, LanguageFamily,
-    LanguageFileState, RustFileState, SymbolMetadata, SyntaxContext, SyntaxGrammarSpec,
+    SymbolMetadata, SyntaxContext, SyntaxGrammarSpec,
 };
 use crate::models::details::AttributeRoles;
 use crate::models::{Facts, ReceiverHint, Reference};
@@ -29,7 +29,7 @@ pub(super) const RUST_TYPE_SYNTAX: crate::languages::types::TypeSyntax =
         ..crate::languages::types::DOTTED
     };
 
-use callable_args::{extract_scoped_identifier_reference, extract_struct_expression_calls};
+use callable_args::{extract_scoped_identifier_reference, extract_struct_expression_type_ref};
 mod callable_args;
 mod cargo;
 pub(crate) mod cli_registration;
@@ -43,9 +43,6 @@ mod registrations;
 mod string_forms;
 pub(crate) mod value_flow;
 pub(crate) mod visibility;
-use callable_args::{
-    collect_declared_callables, emit_callable_arg, extract_combinator_callback_args,
-};
 pub use cargo::is_registered_rust_type;
 use cargo::{
     cargo_manifest_metadata, normalize_bare_or_crate_import, normalize_crate_relative_import,
@@ -377,9 +374,6 @@ impl LanguageProfile for Rust {
         value_flow::clear_file_macro_facts();
         FileContext {
             rules: std::sync::Arc::clone(rules),
-            state: LanguageFileState::Rust(RustFileState {
-                declared_callables: collect_declared_callables(root, source),
-            }),
             ..FileContext::default()
         }
     }
@@ -453,13 +447,7 @@ impl LanguageProfile for Rust {
                 }
             }
             "scoped_identifier" => extract_scoped_identifier_reference(ctx, facts),
-            "struct_expression" => extract_struct_expression_calls(ctx, facts),
-            "array_expression" => {
-                let mut cursor = ctx.node.walk();
-                for child in ctx.node.named_children(&mut cursor) {
-                    emit_callable_arg(child, ctx, facts, false);
-                }
-            }
+            "struct_expression" => extract_struct_expression_type_ref(ctx, facts),
             _ => {}
         }
     }
@@ -728,14 +716,9 @@ fn extract_call_expression(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
             }
             reference.receiver_hint = Some(hint);
         }
-        if let Some(reference) = facts.references.get(previous) {
-            let callee = reference.expression.clone();
-            extract_combinator_callback_args(ctx, &callee, facts);
-        }
         return;
     };
     let callee = callee.into_owned();
-    extract_combinator_callback_args(ctx, &callee, facts);
     let receiver_hint = (callee.contains("::") && callee.contains('.'))
         .then(|| call_result_hint(ctx.node, ctx.source).map(|(hint, _)| hint))
         .flatten();

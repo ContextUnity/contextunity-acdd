@@ -66,46 +66,15 @@ pub(crate) fn collect_use(
     }
 }
 
-/// Adds the lowercase names a `use` declaration binds (the importable function-value shapes) and
-/// `*` for a glob import, whose members are resolved by the linker.
-pub(crate) fn imported_callable_names(
-    decl: Syntax<'_>,
-    source: &str,
-    out: &mut std::collections::HashSet<String>,
-) {
-    let Some(argument) = decl.child_by_field_name("argument") else {
-        return;
-    };
-    let mut bound = Vec::new();
-    collect_use(argument, source, "", &mut bound);
-    out.extend(bound.into_iter().map(|(_, local)| local).filter(|local| {
-        local == "*" || local.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
-    }));
-}
-
 /// A scoped path joined from its parsed name components with the profile separator, skipping every
 /// type-argument subtree (`Row::<fn() -> i32>::parse` -> `Row::parse`), so neither comments, literals,
 /// nor operators inside generic arguments reach the lookup key.
 pub(crate) fn path_without_generics(node: Syntax<'_>, source: &str) -> String {
-    fn components<'a>(node: Syntax<'_>, source: &'a str, out: &mut Vec<&'a str>) {
-        let field = |name: &str| node.child_by_field_name(name);
-        let inner = match node.kind() {
-            "scoped_identifier" | "scoped_type_identifier" => {
-                field("path").inspect(|path| components(*path, source, out));
-                field("name")
-            }
-            "generic_type" | "generic_type_with_turbofish" => field("type"),
-            "generic_function" => field("function"),
-            _ => {
-                out.push(text(node, source).trim());
-                None
-            }
-        };
-        if let Some(inner) = inner {
-            components(inner, source, out);
-        }
-    }
-    let mut parts = Vec::new();
-    components(node, source, &mut parts);
-    parts.join(super::RUST_TYPE_SYNTAX.separator)
+    let vp = &super::grammar::RUST_VALUE_POSITION;
+    crate::ast::visitor::value_position::qualified_path_without_generics(
+        node,
+        source,
+        vp.qualified_path.expect("rust qualified_path"),
+        vp.arg_wrappers,
+    )
 }

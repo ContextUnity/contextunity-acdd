@@ -338,6 +338,16 @@ pub(super) fn emit_node_references<'a>(
             in_loop: false,
         });
     }
+    if let Some(vp) = context.syntax.as_deref().and_then(|s| s.value_position) {
+        super::value_position::extract(
+            vp,
+            node,
+            node_kind,
+            event.ancestors,
+            (context.source, node_owner, context.offset),
+            facts,
+        );
+    }
     if context
         .syntax
         .as_deref()

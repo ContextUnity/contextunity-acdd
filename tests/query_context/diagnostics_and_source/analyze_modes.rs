@@ -951,13 +951,16 @@ fn analyze_file_domains_contract_matrix() {
         "shared boundary line counts once: {overlap}"
     );
 
-    // Flat files classify as cohesive; prose-only files carry no production symbols.
+    // Flat files classify as cohesive (`one` references `ONE` via its tail return); prose-only files carry no production symbols.
     let flat = analyze("src/flat.rs", &page).unwrap();
     assert_eq!(flat["files"]["items"][0]["classification"], "cohesive");
-    assert!(flat["files"]["items"][0]["clusters"]
-        .as_array()
-        .unwrap()
-        .is_empty());
+    let flat_clusters = flat["files"]["items"][0]["clusters"].as_array().unwrap();
+    assert_eq!(flat_clusters.len(), 1, "{flat}");
+    let flat_syms = flat_clusters[0]["symbols"].to_string();
+    assert!(
+        flat_syms.contains("ONE") && flat_syms.contains("one"),
+        "{flat_syms}"
+    );
     let docs = analyze("docs/notes.md", &page).unwrap();
     assert_eq!(docs["summary"]["files_analyzed"], 0);
     assert_eq!(docs["files"]["total"], 0);

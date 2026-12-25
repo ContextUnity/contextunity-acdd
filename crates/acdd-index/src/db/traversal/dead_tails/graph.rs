@@ -5,13 +5,12 @@ use super::roots::{
 };
 use super::types::{DeadTailsGraph, DeadTailsNode};
 use crate::languages::dependency_registry::DependencyRegistry;
-use crate::languages::types::{syntax_for_file, syntax_for_language};
+use crate::languages::types::syntax_for_file;
 use crate::models::{
     sql_usize,
     tags::{CoverageStatus, EdgeKind, NodeKind, ReferenceKind},
 };
-use crate::semantic::types::model::ValueExpr;
-use crate::typed_facts::{decode_facts, FlowState, TypedFacts};
+use crate::typed_facts::{decode_facts, TypedFacts};
 use acdd_core::file_roles::is_test_line;
 use anyhow::Result;
 use rayon::prelude::*;
@@ -337,41 +336,6 @@ fn propagate_nested_contains(
     enclosing
 }
 
-fn wire_value_expr_callbacks<F: FnMut(&str, &str, usize)>(
-    owner_id: &str,
-    expr: &ValueExpr,
-    line: usize,
-    wire: &mut F,
-) {
-    match expr {
-        ValueExpr::Alias { name } => wire(owner_id, name, line),
-        ValueExpr::Call { callee, site } => {
-            wire(owner_id, callee, line);
-            if let Some(receiver) = site.as_ref().and_then(|s| s.receiver.as_deref()) {
-                wire_value_expr_callbacks(owner_id, receiver, line, wire);
-            }
-        }
-        ValueExpr::Await { value }
-        | ValueExpr::Scoped { value, .. }
-        | ValueExpr::Project { value, .. }
-        | ValueExpr::RustField { value, .. }
-        | ValueExpr::RustProject { value, .. } => {
-            wire_value_expr_callbacks(owner_id, value, line, wire);
-        }
-        ValueExpr::BranchJoin { alternatives } => {
-            for alt in alternatives {
-                wire_value_expr_callbacks(owner_id, alt, line, wire);
-            }
-        }
-        ValueExpr::Object { members, .. } => {
-            for member in members {
-                wire(owner_id, member.declaration_name(), line);
-            }
-        }
-        _ => {}
-    }
-}
-
 fn wire_indexed_callbacks_and_unresolved_receivers(
     conn: &Connection,
     nodes: &HashMap<i64, DeadTailsNode>,
@@ -379,7 +343,6 @@ fn wire_indexed_callbacks_and_unresolved_receivers(
     fwd_set: &mut HashMap<i64, HashSet<i64>>,
     roots: &mut HashSet<i64>,
 ) -> Result<()> {
-    let mut path_cands_by_name: HashMap<&str, HashMap<&str, Vec<&DeadTailsNode>>> = HashMap::new();
     let mut method_cands_by_name: HashMap<&str, Vec<&DeadTailsNode>> = HashMap::new();
     let mut path_test_spans: HashMap<&str, Vec<(usize, usize)>> = HashMap::new();
     let mut nodes_by_id: HashMap<&str, &DeadTailsNode> = HashMap::with_capacity(nodes.len());
@@ -395,12 +358,6 @@ fn wire_indexed_callbacks_and_unresolved_receivers(
             continue;
         }
         if candidates.contains(&node.hash) {
-            path_cands_by_name
-                .entry(node.path.as_str())
-                .or_default()
-                .entry(node.name.as_str())
-                .or_default()
-                .push(node);
             if node.kind == NodeKind::Method.as_str() {
                 method_cands_by_name
                     .entry(node.name.as_str())
@@ -417,23 +374,11 @@ fn wire_indexed_callbacks_and_unresolved_receivers(
         let decoded = decode_local_facts(
             conn,
             "SELECT path, facts_blob FROM local_facts WHERE is_test = 0 AND generated = 0",
-            |path| path_cands_by_name.contains_key(path) && paths_needing_facts.contains(path),
+            |path| paths_needing_facts.contains(path),
             |typed| typed,
         )?;
-        for (path, typed) in decoded {
-            let by_name = &path_cands_by_name[path.as_str()];
-            let test_spans = path_test_spans
-                .get(path.as_str())
-                .map_or(&[][..], Vec::as_slice);
-            wire_path_facts(
-                &typed,
-                by_name,
-                test_spans,
-                &nodes_by_id,
-                candidates,
-                fwd_set,
-                roots,
-            );
+        for (_path, typed) in decoded {
+            seed_entrypoint_base_nodes(&typed, &nodes_by_id, candidates, roots);
         }
     }
     seed_unresolved_receiver_methods(conn, &method_cands_by_name, &path_test_spans, roots)?;
@@ -512,56 +457,10 @@ fn wire_dynamically_loaded_members(
     Ok(())
 }
 
-struct PathWireTables<'a> {
-    by_name: &'a HashMap<&'a str, Vec<&'a DeadTailsNode>>,
-    test_spans: &'a [(usize, usize)],
-    nodes_by_id: &'a HashMap<&'a str, &'a DeadTailsNode>,
-    candidates: &'a HashSet<i64>,
-}
-
-fn wire_reference_expression(
-    source_id: &str,
-    expr: &str,
-    line: usize,
-    tables: &PathWireTables<'_>,
-    fwd_set: &mut HashMap<i64, HashSet<i64>>,
-    roots: &mut HashSet<i64>,
-) {
-    let caller = tables.nodes_by_id.get(source_id).copied();
-    if is_test_line(tables.test_spans, false, line) || caller.is_some_and(|c| c.is_test_ctx) {
-        return;
-    }
-    let syntax = syntax_for_language(caller.map_or("", |node| node.language.as_str()));
-    let tail = syntax.last(expr);
-    let has_scope = syntax.is_scope_qualified(expr);
-    let targets = tables
-        .by_name
-        .get(tail)
-        .into_iter()
-        .flatten()
-        .filter(|target| {
-            (has_scope || target.kind == NodeKind::Function.as_str())
-                && !(sql_usize(target.line, 0)..=sql_usize(target.end_line, 0)).contains(&line)
-        });
-    for target in targets {
-        match caller.filter(|c| tables.candidates.contains(&c.hash) && c.hash != target.hash) {
-            Some(c) => {
-                fwd_set.entry(c.hash).or_default().insert(target.hash);
-            }
-            None => {
-                roots.insert(target.hash);
-            }
-        }
-    }
-}
-
-fn wire_path_facts(
+fn seed_entrypoint_base_nodes(
     typed: &TypedFacts,
-    by_name: &HashMap<&str, Vec<&DeadTailsNode>>,
-    test_spans: &[(usize, usize)],
     nodes_by_id: &HashMap<&str, &DeadTailsNode>,
     candidates: &HashSet<i64>,
-    fwd_set: &mut HashMap<i64, HashSet<i64>>,
     roots: &mut HashSet<i64>,
 ) {
     let entrypoint_nodes = typed.facts.nodes.iter().filter(|node| {
@@ -572,40 +471,6 @@ fn wire_path_facts(
     for dt_node in entrypoint_nodes.filter_map(|node| nodes_by_id.get(node.id.as_str())) {
         if !dt_node.is_test_ctx && candidates.contains(&dt_node.hash) {
             roots.insert(dt_node.hash);
-        }
-    }
-    let tables = PathWireTables {
-        by_name,
-        test_spans,
-        nodes_by_id,
-        candidates,
-    };
-    let mut wire_expr = |source_id: &str, expr: &str, line: usize| {
-        wire_reference_expression(source_id, expr, line, &tables, fwd_set, roots);
-    };
-    for r in &typed.facts.references {
-        let value_read = r.kind == ReferenceKind::Reads.as_str() && !r.expression.contains('.');
-        if r.kind == EdgeKind::References.as_str() || value_read {
-            wire_expr(r.source.as_str(), r.expression.as_str(), r.line);
-        }
-    }
-    for (owner_id, state) in typed.flows.cache_entries() {
-        let FlowState::Valid { facts, .. } = state else {
-            continue;
-        };
-        let values = facts
-            .bindings
-            .iter()
-            .map(|b| (&b.value, b.position.line))
-            .chain(
-                facts
-                    .branch_joins
-                    .iter()
-                    .map(|j| (&j.value, j.position.line)),
-            )
-            .chain(facts.fields.iter().map(|f| (&f.value, f.position.line)));
-        for (value, line) in values {
-            wire_value_expr_callbacks(owner_id, value, line, &mut wire_expr);
         }
     }
 }

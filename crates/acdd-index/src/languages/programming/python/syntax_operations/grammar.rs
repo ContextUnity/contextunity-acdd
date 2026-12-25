@@ -4,7 +4,7 @@ use super::super::{lexical, mutations};
 use crate::languages::types::{
     BindingGrammarSpec, BindingLhsRule, BindingRule, CallSyntax, ErrorHandlingSpec,
     MetricsGrammarSpec, SpecialCaseSpec, StubEqualitySpec, SuppressionSpec, SyntaxGrammarSpec,
-    TestFactSpec,
+    TestFactSpec, ValuePairSyntax, ValuePositionSyntax, ValueSlotSyntax, ValueWrapperSyntax,
 };
 
 #[rustfmt::skip]
@@ -156,6 +156,36 @@ static PYTHON_BINDINGS: BindingGrammarSpec = BindingGrammarSpec {
     ..BindingGrammarSpec::DEFAULT
 };
 
+static PYTHON_VALUE_POSITION: ValuePositionSyntax = ValuePositionSyntax {
+    identifiers: &["identifier"],
+    qualified: &["attribute"],
+    containers: &["dictionary", "list", "tuple", "set", "expression_list"],
+    pairs: &[ValuePairSyntax::new("pair", "value")],
+    spreads: &["list_splat", "dictionary_splat"],
+    shorthands: &[],
+    struct_bodies: &[],
+    value_slots: &[
+        ValueSlotSyntax::new("assignment", "right"),
+        ValueSlotSyntax::new("return_statement", ""),
+        ValueSlotSyntax::new("named_expression", "value"),
+        ValueSlotSyntax::new("default_parameter", "value"),
+        ValueSlotSyntax::new("typed_default_parameter", "value"),
+    ],
+    wrappers: &[
+        ValueWrapperSyntax::all("parenthesized_expression"),
+        ValueWrapperSyntax::fields("conditional_expression", &[]),
+        ValueWrapperSyntax::fields("boolean_operator", &["left", "right"]),
+    ],
+    calls: &[ValueSlotSyntax::new("call", "arguments")],
+    call_pairs: &[ValuePairSyntax::new("keyword_argument", "value")],
+    arg_wrappers: &[ValueSlotSyntax::new("parenthesized_expression", "")],
+    ignored_identifiers: &["self", "cls", "True", "False", "None", "_"],
+    ignored_prefixes: &[],
+    tail_blocks: &[],
+    tail_expr_stmts: &[],
+    qualified_path: None,
+};
+
 pub(in crate::languages::programming) static PYTHON_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     declarations: &[
         ("function_definition", "function"),
@@ -164,7 +194,7 @@ pub(in crate::languages::programming) static PYTHON_SPEC: SyntaxGrammarSpec = Sy
         ("type_alias_statement", "type"),
         ("assignment", "variable"),
     ],
-    references: &["call", "string", "list", "dictionary", "tuple"],
+    references: &["call", "string"],
     scopes: &[
         "module",
         "function_definition",
@@ -219,5 +249,6 @@ pub(in crate::languages::programming) static PYTHON_SPEC: SyntaxGrammarSpec = Sy
     assignment_parents: &["assignment", "augmented_assignment"],
     metrics: Some(&PYTHON_METRICS),
     bindings: Some(&PYTHON_BINDINGS),
+    value_position: Some(&PYTHON_VALUE_POSITION),
     ..SyntaxGrammarSpec::DEFAULT
 };

@@ -16,11 +16,6 @@ pub struct RelativePath<'a> {
 }
 
 impl TypeSyntax {
-    /// Whether a path separator, distinct from member access, qualifies the expression.
-    pub fn is_scope_qualified(&self, expression: &str) -> bool {
-        self.separator != "." && self.split_first(expression).is_some()
-    }
-
     /// Whether the expression is rooted at the namespace origin (leading separator); never without path syntax.
     pub fn is_absolute(&self, expression: &str) -> bool {
         self.separator != "."

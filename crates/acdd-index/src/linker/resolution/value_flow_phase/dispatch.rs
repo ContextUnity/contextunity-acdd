@@ -21,7 +21,8 @@ pub(super) fn resolve_reference<'a, 'file, 'res>(
     r: &Reference,
     candidates: &mut Vec<&'res Node>,
     lookup_key: &mut String,
-) where
+) -> bool
+where
     'a: 'file,
     'file: 'res,
 {
@@ -34,7 +35,7 @@ pub(super) fn resolve_reference<'a, 'file, 'res>(
     let module_target =
         match run_pre_resolution_hooks(ctx, graph, r, owner, active_profile, builtin_origin) {
             Some(target) => target,
-            None => return,
+            None => return false,
         };
 
     let expression = normalize_reference_expression(ctx, r);
@@ -43,7 +44,7 @@ pub(super) fn resolve_reference<'a, 'file, 'res>(
         .is_some_and(|profile| profile.linker().explicit_module_prefix(&r.expression));
     let (first, tail) = expression.split_once('.').unwrap_or((&expression, ""));
     if resolve_named_member_reference(ctx, graph, r, owner, &expression) {
-        return;
+        return false;
     }
     let implicit_receiver = active_profile
         .filter(|profile| profile.linker().script_receiver_syntax())
@@ -59,7 +60,7 @@ pub(super) fn resolve_reference<'a, 'file, 'res>(
     let static_implicit_reference = r.dynamic && implicit_receiver.is_some();
     if r.dynamic && !static_implicit_reference {
         resolve_dynamic_reference(ctx, graph, r, owner, candidates, lookup_key);
-        return;
+        return false;
     }
 
     let mut scope = owner.map(|n| reference_scope(n, ctx.path)).unwrap_or("");
@@ -88,11 +89,11 @@ pub(super) fn resolve_reference<'a, 'file, 'res>(
     };
 
     if resolve_early_language_specials(ctx, graph, &query) {
-        return;
+        return false;
     }
 
     if reject_type_only_import(ctx, graph, r, first, tail, owner, definition_scope) {
-        return;
+        return false;
     }
     if r.kind == EdgeKind::Calls.as_str() {
         if let Some(evidence) = owner.and_then(|owner| {
@@ -107,7 +108,7 @@ pub(super) fn resolve_reference<'a, 'file, 'res>(
                 UnresolvedReason::LanguageBuiltin,
                 evidence.into(),
             );
-            return;
+            return false;
         }
     }
 
@@ -128,11 +129,11 @@ pub(super) fn resolve_reference<'a, 'file, 'res>(
     }
 
     if check_implicit_receiver_external(ctx, graph, &query, implicit_receiver, &state, candidates) {
-        return;
+        return false;
     }
 
     if inferred::resolve_inferred_receiver_member(ctx, graph, &query, &state) {
-        return;
+        return false;
     }
 
     state.receiver_member = ctx.language_linker.implicit_receiver_member(
@@ -155,16 +156,17 @@ pub(super) fn resolve_reference<'a, 'file, 'res>(
         },
     );
     if handle_shadowed_reference(ctx, graph, &query, &state) {
-        return;
+        return true;
     }
 
     if lexical_candidates::resolve_lexical_or_imported_candidates(
         ctx, graph, &query, &mut state, candidates, lookup_key,
     ) {
-        return;
+        return false;
     }
 
     candidates::finalize_and_emit(ctx, graph, &query, &state, candidates, lookup_key);
+    false
 }
 
 /// Resolves a static call/reference through named-binding facts; returns whether it was handled.
@@ -565,6 +567,8 @@ where
             k if k == EdgeKind::Calls.as_str()
                 || k == EdgeKind::Mutates.as_str()
                 || k == EdgeKind::Handles.as_str()
+                || (k == EdgeKind::References.as_str()
+                    && matches!(r.receiver_hint, Some(ReceiverHint::ValuePosition)))
         );
     if !runtime_use || !ctx.is_type_only(first, owner, definition_scope) {
         return false;
@@ -604,9 +608,14 @@ where
         let _ = resolve_language_reference(ctx, graph, r, owner, true);
         return true;
     }
+    if r.kind == EdgeKind::References.as_str()
+        && matches!(r.receiver_hint, Some(ReceiverHint::ValuePosition))
+    {
+        return true;
+    }
     if r.kind == EdgeKind::Calls.as_str() || r.kind == EdgeKind::Handles.as_str() {
         if !resolve_language_reference(ctx, graph, r, owner, true)
-            && !matches!(r.receiver_hint, Some(ReceiverHint::CallableArg))
+            && !matches!(r.receiver_hint, Some(ReceiverHint::ValuePosition))
         {
             // Member calls lack a receiver type; bare calls invoke a local callback binding.
             let (status, reason) = match (absent_workspace_method(ctx.input.by_name, r), q.tail) {

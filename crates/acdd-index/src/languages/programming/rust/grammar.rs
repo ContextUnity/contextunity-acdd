@@ -3,8 +3,9 @@
 use super::{mutations, string_forms};
 use crate::languages::types::{
     BindingGrammarSpec, BindingLhsRule, BindingRule, CallForm, DeclarationRole, ErrorHandlingSpec,
-    ImportKind, MacroCallSyntax, MetricsGrammarSpec, SpecialCaseSpec, StubEqualitySpec,
-    SuppressionSpec, SyntaxGrammarSpec, TestFactSpec, Visibility,
+    ImportKind, MacroCallSyntax, MetricsGrammarSpec, QualifiedPathSyntax, SpecialCaseSpec,
+    StubEqualitySpec, SuppressionSpec, SyntaxGrammarSpec, TestFactSpec, ValuePairSyntax,
+    ValuePositionSyntax, ValueSlotSyntax, ValueWrapperSyntax, Visibility,
 };
 
 /// Iterator, collection, and slice methods whose first argument is a per-element callback.
@@ -228,6 +229,50 @@ static RUST_BINDINGS: BindingGrammarSpec = BindingGrammarSpec {
     ..BindingGrammarSpec::DEFAULT
 };
 
+pub(super) static RUST_VALUE_POSITION: ValuePositionSyntax = ValuePositionSyntax {
+    identifiers: &["identifier"],
+    qualified: &["scoped_identifier"],
+    containers: &["array_expression", "tuple_expression"],
+    pairs: &[ValuePairSyntax::new("field_initializer", "value")],
+    spreads: &[],
+    shorthands: &["shorthand_field_initializer"],
+    struct_bodies: &[ValueSlotSyntax::new("struct_expression", "body")],
+    value_slots: &[
+        ValueSlotSyntax::new("const_item", "value"),
+        ValueSlotSyntax::new("static_item", "value"),
+        ValueSlotSyntax::new("let_declaration", "value"),
+        ValueSlotSyntax::new("assignment_expression", "right"),
+        ValueSlotSyntax::new("return_expression", ""),
+        ValueSlotSyntax::new("match_arm", "value"),
+        ValueSlotSyntax::new("function_item", "body"),
+    ],
+    wrappers: &[
+        ValueWrapperSyntax::all("parenthesized_expression"),
+        ValueWrapperSyntax::all("reference_expression"),
+        ValueWrapperSyntax::fields("generic_function", &["function"]),
+        ValueWrapperSyntax::fields("if_expression", &["consequence", "alternative"]),
+        ValueWrapperSyntax::all("else_clause"),
+    ],
+    calls: &[ValueSlotSyntax::new("call_expression", "arguments")],
+    call_pairs: &[],
+    arg_wrappers: &[
+        ValueSlotSyntax::new("parenthesized_expression", ""),
+        ValueSlotSyntax::new("reference_expression", "value"),
+        ValueSlotSyntax::new("generic_function", "function"),
+        ValueSlotSyntax::new("generic_type", "type"),
+        ValueSlotSyntax::new("generic_type_with_turbofish", "type"),
+    ],
+    ignored_identifiers: &["self", "Self", "true", "false", "_", "None"],
+    ignored_prefixes: &["std::", "core::", "alloc::"],
+    tail_blocks: &["block"],
+    tail_expr_stmts: &["expression_statement"],
+    qualified_path: Some(QualifiedPathSyntax {
+        separator: "::",
+        path: "path",
+        name: "name",
+    }),
+};
+
 pub(super) static RUST_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     declarations: &[("mod_item", "module_declaration")],
     declaration_roles: &[
@@ -248,7 +293,6 @@ pub(super) static RUST_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
         "call_expression",
         "macro_invocation",
         "struct_expression",
-        "array_expression",
         "scoped_identifier",
         "string_literal",
         "raw_string_literal",
@@ -295,6 +339,7 @@ pub(super) static RUST_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     assignment_parents: &["assignment_expression", "compound_assignment_expr"],
     metrics: Some(&RUST_METRICS),
     bindings: Some(&RUST_BINDINGS),
+    value_position: Some(&RUST_VALUE_POSITION),
     ..SyntaxGrammarSpec::DEFAULT
 };
 /// Prelude trait methods that are standard conversion mappers; of `Iterator`, only the `map` adapter.

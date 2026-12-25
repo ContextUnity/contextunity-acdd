@@ -525,6 +525,7 @@ where
         ),
         k if k == EdgeKind::Mutates.as_str() => n.kind == NodeKind::Field,
         k if k == EdgeKind::References.as_str() => {
+            let value_position = matches!(q.r.receiver_hint, Some(ReceiverHint::ValuePosition));
             matches!(
                 n.kind.as_str(),
                 nk if nk == NodeKind::Class.as_str()
@@ -535,29 +536,37 @@ where
                     || nk == NodeKind::Interface.as_str()
                     || nk == NodeKind::Field.as_str()
                     || nk == NodeKind::Constant.as_str()
-            ) || (n.kind == NodeKind::Function
-                && (!q.tail.is_empty()
-                    || (state.imported.is_some()
-                        && !ctx.is_type_only(q.first, q.owner, state.definition_scope)
-                        && ctx
-                            .input
-                            .interner
-                            .lookup_symbol(&q.r.source)
-                            .is_some_and(|source| {
-                                ctx.value_queries.contains(&(
-                                    source,
-                                    q.r.expression.as_str(),
-                                    q.r.line,
-                                    q.r.column,
-                                ))
-                            }))))
+            ) || (value_position
+                && matches!(
+                    n.kind,
+                    NodeKind::Function
+                        | NodeKind::Method
+                        | NodeKind::Constructor
+                        | NodeKind::Variable
+                        | NodeKind::Object
+                ))
+                || (n.kind == NodeKind::Function
+                    && (!q.tail.is_empty()
+                        || (state.imported.is_some()
+                            && !ctx.is_type_only(q.first, q.owner, state.definition_scope)
+                            && ctx.input.interner.lookup_symbol(&q.r.source).is_some_and(
+                                |source| {
+                                    ctx.value_queries.contains(&(
+                                        source,
+                                        q.r.expression.as_str(),
+                                        q.r.line,
+                                        q.r.column,
+                                    ))
+                                },
+                            ))))
                 || macro_reference
-                || crate::languages::by_id(n.language.as_str())
-                    .is_some_and(|profile| profile.linker().component_default_export(n))
+                || (!value_position
+                    && crate::languages::by_id(n.language.as_str())
+                        .is_some_and(|profile| profile.linker().component_default_export(n)))
         }
         _ => admits_call_target(
             n,
-            matches!(q.r.receiver_hint, Some(ReceiverHint::CallableArg)),
+            matches!(q.r.receiver_hint, Some(ReceiverHint::ValuePosition)),
         ),
     }
 }

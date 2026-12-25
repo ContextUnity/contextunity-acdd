@@ -151,7 +151,7 @@ impl<'a> ScopeFrame<'a> {
             if in_loop
                 || matches!(
                     reference.receiver_hint,
-                    Some(crate::models::ReceiverHint::CallableArg)
+                    Some(crate::models::ReceiverHint::ValuePosition)
                 )
             {
                 reference.in_loop = true;

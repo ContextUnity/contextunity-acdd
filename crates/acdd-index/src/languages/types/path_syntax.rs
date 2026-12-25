@@ -182,10 +182,7 @@ mod tests {
         for language in ["json", "css"] {
             let syntax = syntax_for_language(language);
             assert_eq!(syntax.last("a.b"), "a.b", "{language}");
-            assert!(
-                !syntax.is_scope_qualified("a.b") && !syntax.is_absolute("a.b"),
-                "{language}"
-            );
+            assert!(!syntax.is_absolute("a.b"), "{language}");
         }
         assert_eq!(rust.last("recv.method"), "method");
     }

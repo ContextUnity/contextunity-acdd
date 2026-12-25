@@ -544,8 +544,8 @@ fn apply_v2() {}
             facts
                 .references
                 .iter()
-                .any(|r| r.expression == expr && r.kind == "calls"),
-            "missing forward-declared calls reference `{expr}`: {:#?}",
+                .any(|r| r.expression == expr && r.kind == "references"),
+            "missing forward-declared references fact `{expr}`: {:#?}",
             facts.references
         );
         assert!(

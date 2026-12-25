@@ -218,7 +218,7 @@ impl StringLiteralSpec {
     }
 }
 
-fn field_id(grammar: &tree_sitter::Language, name: &str) -> anyhow::Result<u16> {
+pub(super) fn field_id(grammar: &tree_sitter::Language, name: &str) -> anyhow::Result<u16> {
     grammar
         .field_id_for_name(name)
         .map(std::num::NonZeroU16::get)
@@ -272,6 +272,8 @@ pub struct SyntaxGrammarSpec {
     pub stub_equality: Option<&'static super::StubEqualitySpec>,
     /// Fallible return types, discard forms, cleanup callees, and handler shapes.
     pub error_handling: Option<&'static super::ErrorHandlingSpec>,
+    /// Declarative value-position syntax for extracting callable-as-value references.
+    pub value_position: Option<&'static super::ValuePositionSyntax>,
     /// Kinds that own lexical binding summaries.
     pub scopes: &'static [&'static str],
     /// Kinds passed to the import hook.
@@ -369,6 +371,7 @@ impl SyntaxGrammarSpec {
         special_case: None,
         stub_equality: None,
         error_handling: None,
+        value_position: None,
         scopes: &[],
         imports: &[],
         import_forms: &[],
@@ -430,6 +433,7 @@ pub(crate) struct CompiledSyntaxGrammar {
     pub(crate) suppressions: Option<&'static super::SuppressionSpec>,
     pub(crate) stub_equality: Option<&'static super::StubEqualitySpec>,
     pub(crate) error_handling: Option<&'static super::ErrorHandlingSpec>,
+    pub(crate) value_position: Option<&'static super::ValuePositionSyntax>,
     /// Profile-declared iterator/callback method names whose arguments execute inside a loop.
     pub(crate) loop_callbacks: &'static [&'static str],
 }
@@ -902,9 +906,13 @@ impl SyntaxGrammarSpec {
             .chain(self.suppressions.iter().flat_map(|s| s.kinds()))
             .chain(self.special_case.iter().flat_map(|s| s.kinds()))
             .chain(self.stub_equality.iter().flat_map(|s| s.kinds()))
-            .chain(self.error_handling.iter().flat_map(|e| e.kinds()));
+            .chain(self.error_handling.iter().flat_map(|e| e.kinds()))
+            .chain(self.value_position.iter().flat_map(|v| v.kinds()));
         for name in integrity {
             kind(name)?;
+        }
+        if let Some(vp) = self.value_position {
+            vp.validate_fields(grammar)?;
         }
         for (name, visibility) in self.visibility_modifiers {
             let compiled = compiled_kinds[usize::from(kind(name)?)].get_or_insert_default();
@@ -957,6 +965,7 @@ impl SyntaxGrammarSpec {
             suppressions: self.suppressions,
             stub_equality: self.stub_equality,
             error_handling: self.error_handling,
+            value_position: self.value_position,
             loop_callbacks: self.metrics.map_or(&[][..], |m| m.loop_callbacks),
         })
     }
