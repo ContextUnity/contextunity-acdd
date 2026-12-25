@@ -1,7 +1,7 @@
 use super::*;
 use std::path::PathBuf;
 
-const LINKED_ACDD_YAML: &str = "state_db: .acdd/foreign.sqlite\nworkflows_dirs: [workflows]\nspecs:\n  custom: {path: work}\nlinked_workspaces:\n  - name: configured\n    path: .\n";
+const LINKED_ACDD_YAML: &str = "state_db: .acdd/foreign.sqlite\nworkflows_dirs: [workflows]\nspecs:\n  custom: {path: work}\nlinked_workspaces:\n  - name: configured\n    path: .worktrees/linked\n";
 
 /// Primary repository plus a linked checkout that owns specs, workflows and an archived producer run.
 struct Checkout {

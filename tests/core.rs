@@ -147,6 +147,8 @@ mod incremental {
     mod directory_slice;
     #[path = "../incremental/doc_parity.rs"]
     mod doc_parity;
+    #[path = "../incremental/linked_overlay_parity.rs"]
+    mod linked_overlay_parity;
     #[path = "../incremental/module_scope.rs"]
     mod module_scope;
     #[path = "../incremental/resolution_identity.rs"]

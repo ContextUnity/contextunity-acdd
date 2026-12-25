@@ -1037,3 +1037,93 @@ fn validate_routes_provider_owned_config_matrix() {
     let ws_none = validate_workspace(root, None, None, &none).unwrap();
     assert_eq!(ws_none.summary.warnings, 0, "{ws_none:?}");
 }
+
+#[test]
+fn validate_workspace_worktree_primary_anchored_linked_workspace() {
+    let providers = full_providers();
+    let container = tempfile::tempdir().unwrap();
+    let primary_root = container.path().join("primary");
+    let sibling_root = container.path().join("sibling");
+    fs::create_dir_all(primary_root.join("src")).unwrap();
+    fs::create_dir_all(&sibling_root).unwrap();
+    write_acdd_yaml(
+        &primary_root,
+        "modules:\n  code: true\n  docs: true\n  state: false\nlinked_workspaces:\n  - name: sibling\n    path: \"../sibling\"\n",
+    );
+    fs::write(primary_root.join("src/lib.rs"), "pub fn ok() {}\n").unwrap();
+
+    let git = |dir: &Path, args: &[&str]| {
+        let mut full_args = vec![
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+        ];
+        full_args.extend_from_slice(args);
+        let out = git_command(dir, &full_args).expect("run git");
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&primary_root, &["init", "-b", "main"]);
+    git(&primary_root, &["add", "-A"]);
+    git(&primary_root, &["commit", "-m", "initial"]);
+
+    let wt_dir = primary_root.join(".worktrees/wt-validate");
+    fs::create_dir_all(wt_dir.parent().unwrap()).unwrap();
+    git(
+        &primary_root,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "wt-validate",
+            wt_dir.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+    assert!(
+        !wt_dir.join("../sibling").exists(),
+        "checkout-relative ../sibling must not exist from linked worktree"
+    );
+
+    // Worktree and primary both validate cleanly with no linked-workspace failure/warning.
+    for (label, root) in [("primary", &primary_root), ("worktree", &wt_dir)] {
+        let resp = validate_workspace(root, None, None, &providers).unwrap();
+        assert!(resp.valid, "{label} should be valid: {resp:?}");
+        assert_eq!(resp.summary.failed, 0, "{label}: {resp:?}");
+        assert_eq!(resp.summary.warnings, 0, "{label}: {resp:?}");
+        assert!(
+            resp.diagnostics
+                .iter()
+                .all(|d| d.code != ErrorCode::WorkflowSchemaInvalid.as_str()),
+            "{label} must not emit workflow schema error: {resp:?}"
+        );
+        assert!(
+            resp.diagnostics
+                .iter()
+                .any(|d| d.code == "CONFIG_VALID" && d.message.contains("1 linked workspaces")),
+            "{label} expected 1 linked workspaces in CONFIG_VALID diagnostic: {resp:?}"
+        );
+    }
+
+    // Removing the sibling target fails closed on both worktree and primary roots.
+    fs::remove_dir_all(&sibling_root).unwrap();
+    for (label, root) in [("primary", &primary_root), ("worktree", &wt_dir)] {
+        let resp = validate_workspace(root, None, None, &providers).unwrap();
+        assert!(
+            !resp.valid,
+            "{label} should fail when sibling removed: {resp:?}"
+        );
+        assert!(
+            resp.diagnostics
+                .iter()
+                .any(|d| d.code == ErrorCode::WorkflowSchemaInvalid.as_str()),
+            "{label} expected ACDD_WORKFLOW_SCHEMA_INVALID: {resp:?}"
+        );
+    }
+}
