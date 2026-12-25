@@ -179,7 +179,7 @@ fn npm_lockfile_imports_record_manifest_external_origin_in_build() {
     let axios = coverage_for_expression(&conn, "consumer.ts", "default", None);
     let local = coverage_for_expression(&conn, "consumer.ts", "default", Some(3));
     for (rows, subject, line) in [
-        (&runtime, "@vue.runtime-core", 1),
+        (&runtime, "@vue/runtime-core", 1),
         (&axios, "axios", 2),
         (&local, "local-link", 3),
     ] {

@@ -118,6 +118,7 @@ pub(crate) fn has(vocab: Vocab, value: &str) -> bool {
             contains(generated::TS_STDLIB, value)
                 || value
                     .strip_prefix("node:")
+                    .filter(|bare| !bare.starts_with("node:"))
                     .is_some_and(|bare| contains(generated::TS_STDLIB, bare))
         }
         #[cfg(feature = "lang-typescript")]

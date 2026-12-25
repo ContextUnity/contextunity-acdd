@@ -47,14 +47,12 @@ impl DependencyRegistry {
                 .get(&profile.family())
                 .and_then(|scopes| scopes.get(directory))
             {
-                let origin = origins.get(module).or_else(|| {
-                    module.char_indices().rev().find_map(|(index, character)| {
-                        matches!(character, '.' | '/' | ':')
-                            .then(|| origins.get(&module[..index]))
-                            .flatten()
-                    })
-                });
-                if let Some(origin) = origin {
+                if let Some(origin) =
+                    crate::languages::dependency_registry::provenance::find_package_prefix(
+                        module,
+                        |prefix| origins.get(prefix).map(String::as_str),
+                    )
+                {
                     return Some(format!("external dependency (manifest: {origin})"));
                 }
             }
@@ -88,10 +86,10 @@ impl DependencyRegistry {
     }
 }
 
-/// Whether `packages` names `module` or the package prefix of a dotted, slashed, or `::`-separated `module`.
+/// Whether `packages` names `module` or a package prefix of `module` across canonical boundaries.
 fn declares_module(packages: &HashSet<String>, module: &str) -> bool {
-    packages.contains(module)
-        || module.char_indices().any(|(index, character)| {
-            matches!(character, '.' | '/' | ':') && packages.contains(&module[..index])
-        })
+    crate::languages::dependency_registry::provenance::find_package_prefix(module, |prefix| {
+        packages.contains(prefix).then_some(())
+    })
+    .is_some()
 }

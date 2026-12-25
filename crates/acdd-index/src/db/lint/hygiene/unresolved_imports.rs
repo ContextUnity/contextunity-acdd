@@ -6,6 +6,7 @@ use crate::languages::dependency_registry::{
     provenance::{ImportProvenance, ModuleDefinition},
     DependencyRegistry,
 };
+use crate::languages::profile::imports::normalize_import_with_prefixes;
 use crate::languages::types::{workspace_path, Ecosystem, LanguageFamily};
 use acdd_lint::{ArchitectureConfig, BuiltinRuleId};
 use anyhow::Result;
@@ -52,7 +53,11 @@ pub(in crate::db::lint) fn collect_unresolved_import_violations(
             Some(node.name.as_str())
         };
         let segments = local.split('/').filter(|_| is_file).chain(declared);
-        for head in segments.filter_map(|segment| segment.split('.').next()) {
+        for head in segments.filter_map(|segment| {
+            segment
+                .split(['.', '/', ':', '\\'])
+                .find(|part| !part.is_empty())
+        }) {
             let family = (profile.family(), head);
             let definition = ModuleDefinition { path, declared };
             definitions.entry(family).or_default().push(definition);
@@ -69,14 +74,6 @@ pub(in crate::db::lint) fn collect_unresolved_import_violations(
             continue;
         };
         let family = profile.family();
-        let separator = profile.type_syntax().separator;
-        // Indexed modules are dot-joined; restore the language's separator only when its symbol spells it.
-        let restored = occurrence
-            .symbol
-            .contains(separator)
-            .then(|| module.replace('.', separator));
-        let module = restored.as_deref().unwrap_or(module);
-        let head = module.split(['.', '/', ':']).next().unwrap_or(module);
         if !index.scope.in_scope(path)
             || index.is_test_location(path, occurrence.line.unwrap_or(1))
             || Ecosystem::from_family(family.0).is_none()
@@ -85,13 +82,56 @@ pub(in crate::db::lint) fn collect_unresolved_import_violations(
         {
             continue;
         }
-        let defined = definitions
-            .get(&(family, head))
-            .map_or(&[][..], Vec::as_slice);
+        let unmapped = profile
+            .normalize_import_with_root(root, path, module)
+            .map(|ip| ip.namespace);
+        let mapped = normalize_import_with_prefixes(profile, path, module, root, registry)
+            .map(|ip| ip.namespace);
+        let fallback_coord;
+        let declared_coord = match unmapped.as_deref() {
+            Some(ns) => ns,
+            None => {
+                fallback_coord = module
+                    .trim_start_matches('\\')
+                    .replace("::", ".")
+                    .replace(['/', '\\'], ".");
+                fallback_coord.as_str()
+            }
+        };
+        let coordinate = mapped.as_deref().unwrap_or(declared_coord);
+        fn head_of<'a>(coord: &'a str, fallback: &'a str) -> &'a str {
+            coord
+                .split(['.', '/', ':', '\\'])
+                .find(|seg| !seg.is_empty())
+                .unwrap_or(fallback)
+        }
+        let mapped_head = head_of(coordinate, module);
+        let declared_head = head_of(declared_coord, module);
+        let defined_buf;
+        let defined = if declared_head == mapped_head {
+            definitions
+                .get(&(family, mapped_head))
+                .map_or(&[][..], Vec::as_slice)
+        } else {
+            defined_buf = definitions
+                .get(&(family, mapped_head))
+                .into_iter()
+                .flatten()
+                .chain(
+                    definitions
+                        .get(&(family, declared_head))
+                        .into_iter()
+                        .flatten(),
+                )
+                .copied()
+                .collect::<Vec<_>>();
+            defined_buf.as_slice()
+        };
         let ImportProvenance::Unresolved(manifest) = registry.import_provenance(
             family,
             |file| profile.module_name(file),
             module,
+            (coordinate, declared_coord),
             path,
             defined,
         ) else {

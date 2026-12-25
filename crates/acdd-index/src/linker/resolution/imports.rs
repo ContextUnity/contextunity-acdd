@@ -21,6 +21,7 @@ struct ImportItem<'a, 'file, 'norm> {
     r: &'a Reference,
     profile: Option<&'static dyn LanguageProfile>,
     normalized: Option<&'norm crate::languages::ImportPath>,
+    raw_specifier: &'a str,
     symbol: String,
     scope: &'file str,
     modules: Vec<&'a Node>,
@@ -331,7 +332,7 @@ fn import_coverage_evidence(
     } else if item.external.is_some() || item.modules.is_empty() {
         (
             UnresolvedReason::MissingIndexedImport,
-            item.symbol.to_owned().into(),
+            item.raw_specifier.to_owned().into(),
         )
     } else if item.modules.len() == 1 && item.candidates.is_empty() {
         (
@@ -436,6 +437,19 @@ fn emit_secondary_import_edges<'a, 'file>(
     }
 }
 
+fn raw_import_specifier(r: &Reference) -> &str {
+    let raw = r.module.as_deref().unwrap_or(&r.expression).trim();
+    let inner = match (raw.as_bytes().first(), raw.as_bytes().last()) {
+        (Some(b'<'), Some(b'>')) | (Some(b'"'), Some(b'"')) | (Some(b'\''), Some(b'\''))
+            if raw.len() >= 2 =>
+        {
+            &raw[1..raw.len() - 1]
+        }
+        _ => raw,
+    };
+    inner.trim()
+}
+
 pub(super) fn phase_imports<'a, 'file>(resolver: &mut FileResolver<'a, 'file>)
 where
     'a: 'file,
@@ -505,13 +519,12 @@ where
         candidates.dedup_by_key(|n| &n.id);
         candidates.retain(|n| n.kind != NodeKind::Impl);
         crate::linker::traits::filter_stubs_and_overloads(&mut candidates);
+        let raw_specifier = raw_import_specifier(r);
         let external = if modules.is_empty() && normalized.as_ref().is_some_and(|n| !n.relative) {
             profile.and_then(|p| {
-                input.dependency_registry.classification_for_path(
-                    p,
-                    r.module.as_deref().unwrap_or(&r.expression),
-                    path,
-                )
+                input
+                    .dependency_registry
+                    .classification_for_path(p, raw_specifier, path)
             })
         } else {
             None
@@ -549,6 +562,7 @@ where
             r,
             profile,
             normalized,
+            raw_specifier,
             symbol,
             scope,
             modules,

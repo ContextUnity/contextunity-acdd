@@ -25,32 +25,34 @@ pub(crate) enum ImportProvenance<'a> {
     Unresolved(&'a str),
 }
 
-/// Looks `module` up in a scope's `origins` by its own name, then by each package prefix of a dotted,
-/// slashed, or `::`-separated name, longest first. Indexed modules are dot-joined, so a slashed package
-/// (`@scope/pkg`, `github.com/acme/lib`) also matches in that spelling.
+/// Looks up `module` itself, then each package prefix before a `.`, `/`, `\`, or `::` boundary, longest first.
+/// Single `:` is excluded so scheme-prefixed specifiers like `node:fs/nope` cannot match a `"node"` package.
+pub(in crate::languages) fn find_package_prefix<T>(
+    module: &str,
+    mut lookup: impl FnMut(&str) -> Option<T>,
+) -> Option<T> {
+    let module = module.trim_start_matches('\\');
+    if module.is_empty() {
+        return None;
+    }
+    if let Some(hit) = lookup(module) {
+        return Some(hit);
+    }
+    let bytes = module.as_bytes();
+    module.char_indices().rev().find_map(|(index, ch)| {
+        let is_boundary = index > 0
+            && (matches!(ch, '.' | '/' | '\\')
+                || (ch == ':' && bytes.get(index + 1) == Some(&b':')));
+        is_boundary.then(|| lookup(&module[..index])).flatten()
+    })
+}
+
 fn module_origin<'o>(origins: &'o HashMap<String, String>, module: &str) -> Option<&'o str> {
-    std::iter::once(module)
-        .chain(
-            module
-                .char_indices()
-                .rev()
-                .filter(|(_, separator)| matches!(separator, '.' | '/' | ':'))
-                .map(|(index, _)| &module[..index]),
-        )
-        .find_map(|prefix| origins.get(prefix))
-        .or_else(|| {
-            origins
-                .iter()
-                .filter(|(package, _)| {
-                    package.contains('/') && names_module(&package.replace('/', "."), module)
-                })
-                .max_by_key(|(package, _)| package.len())
-                .map(|(_, origin)| origin)
-        })
-        .map(String::as_str)
+    find_package_prefix(module, |prefix| origins.get(prefix).map(String::as_str))
 }
 
 /// An indexed module that may explain an import.
+#[derive(Clone, Copy)]
 pub(crate) struct ModuleDefinition<'a> {
     pub(crate) path: &'a str,
     /// Namespace the source itself declares (`package`, `namespace`, `declare module`) instead of its path.
@@ -65,17 +67,20 @@ fn names_module(coordinate: &str, module: &str) -> bool {
 }
 
 impl DependencyRegistry {
-    /// Explains `module` as imported from `importer` through its nearest manifest scope, a lockfile of an
-    /// ancestor scope, or one of the same-family `definitions` whose complete module coordinate under an import
-    /// root of the importer (or a source root of a linked workspace) is `module` or lies inside it.
+    /// Explains raw specifier `module` as imported from `importer` through its nearest manifest scope, a lockfile
+    /// of an ancestor scope, or one of the same-family `definitions` whose path-derived module coordinate matches
+    /// the prefix-mapped coordinate (`coordinates.0`) or whose declared namespace matches the unmapped coordinate
+    /// (`coordinates.1`).
     pub(crate) fn import_provenance<'a>(
         &'a self,
         family: LanguageFamily,
         module_name: impl Fn(&str) -> String,
         module: &str,
+        coordinates: (&str, &str),
         importer: &str,
         definitions: &[ModuleDefinition<'_>],
     ) -> ImportProvenance<'a> {
+        let (coordinate, declared_coordinate) = coordinates;
         let scope_of = |path: &str| self.nearest_manifest_scope_for_path(family, path);
         let scope = scope_of(importer);
         let origin = scope
@@ -94,14 +99,13 @@ impl DependencyRegistry {
         if self.ancestor_lockfile_attests(family, module, importer) {
             return ImportProvenance::LockfileTransitive;
         }
-        let coordinate = module.replace("::", ".").replace('/', ".");
         let defines = |definition: &ModuleDefinition<'_>, root: &str| {
             relative_under_root(definition.path, root).is_some_and(|relative| {
                 // `src/` below a root is a source root too, as in the linker's module namespaces.
                 [Some(relative), relative.strip_prefix("src/")]
                     .into_iter()
                     .flatten()
-                    .any(|relative| names_module(&coordinate, &module_name(relative)))
+                    .any(|relative| names_module(coordinate, &module_name(relative)))
             })
         };
         let importer_workspace = workspace_path(importer).0;
@@ -111,7 +115,7 @@ impl DependencyRegistry {
             .find_map(|definition| {
                 let declared = definition
                     .declared
-                    .is_some_and(|declared| names_module(&coordinate, declared));
+                    .is_some_and(|declared| names_module(declared_coordinate, declared));
                 let workspace = workspace_path(definition.path).0;
                 if workspace != importer_workspace {
                     let source_roots = || {

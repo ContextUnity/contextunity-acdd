@@ -1342,3 +1342,27 @@ fn must_implement_external_symbols_cannot_bypass_target_languages_or_decorators(
         );
     }
 }
+
+#[test]
+fn external_symbols_prefix_matching_matrix() {
+    for (symbol, prefix, expected) in [
+        ("@scope/pkg/subpath", "@scope/pkg", true),
+        ("@scope/pkg/subpath", "@scope/pkg/subpath", true),
+        ("@scope/pkg-extra/sub", "@scope/pkg", false),
+        ("node:fs/promises", "node:fs", true),
+        ("node:fs/promises", "node", true),
+        ("Acme\\Http\\Client", "Acme\\Http", true),
+        ("\\Acme\\Http\\Client", "Acme", true),
+        ("Acme\\HttpClient", "Acme\\Http", false),
+        ("sys/types.h", "sys/types.h", true),
+        ("sys/types.h", "sys", true),
+        ("sys_extra/types.h", "sys", false),
+        ("std::fs::File", "std::fs", true),
+    ] {
+        assert_eq!(
+            acdd_lint::external_symbol_matches_prefix(symbol, prefix),
+            expected,
+            "symbol={symbol:?} prefix={prefix:?}"
+        );
+    }
+}

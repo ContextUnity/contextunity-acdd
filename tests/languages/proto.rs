@@ -216,19 +216,19 @@ service EventService {
             "google/protobuf/timestamp.proto",
             "external",
             Reason::MissingIndexedImport,
-            "google.protobuf.timestamp",
+            "google/protobuf/timestamp.proto",
         ),
         (
             "google/protobuf/empty.proto",
             "external",
             Reason::MissingIndexedImport,
-            "google.protobuf.empty",
+            "google/protobuf/empty.proto",
         ),
         (
             "custom/missing.proto",
             "external",
             Reason::MissingIndexedImport,
-            "custom.missing",
+            "custom/missing.proto",
         ),
         (
             "google.protobuf.Timestamp",

@@ -152,7 +152,7 @@ ast_pattern:
 For multi-language anti-pattern recipes (error-text matching, canonical classifiers, single-owner I/O, debug-print guards) and the 5-step authoring workflow, see **[Lint Rule Recipes & Anti-Pattern Guards](/docs/lint/rule-recipes/)**.
 
 #### 6. `forbid_cycles`
-Rejects dependency cycles across specified zones/depths (`depth >= 1`):
+Rejects dependency cycles across specified zones/depths (`depth >= 1`). When `confidences` is omitted, `imports` edges follow the same runtime-import filter as `cycles.scc`. That filter excludes proven type-only imports (`if TYPE_CHECKING:`, `import type`) and function- or method-local deferred imports. Exception: set an explicit `confidences` list to disable both filters:
 ```yaml
 - id: ARCH-NO-ZONE-CYCLES
   severity: error

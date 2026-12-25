@@ -362,7 +362,7 @@ fn lockfiles_are_read_independently_of_source_exclusion() {
             ("svc/main.go", "package main\n\nimport (\n\t\"github.com/acme/lib/sub\"\n\t\"github.com/ghost/x\"\n)\n\nfunc main() { sub.A(); x.B() }\n"),
         ],
         "github.com/acme/lib/sub",
-        "github.com.ghost.x",
+        "github.com/ghost/x",
     ));
     for (family, files, module, ghost) in built {
         let [_, (lockfile, _), (importer, _)] = files;
@@ -766,6 +766,147 @@ fn manifest_components_include_root_manifests_and_report_out_of_root_members() {
         ),
     ]);
     assert_eq!(escapes, expected, "{result}");
+}
+
+#[test]
+fn raw_import_specifier_identity_and_precedence_matrix() {
+    type Row<'a> = (&'a str, Vec<(&'a str, &'a str)>, Vec<(&'a str, &'a str)>);
+    let mut rows: Vec<Row<'_>> = Vec::new();
+    #[cfg(feature = "lang-typescript")]
+    rows.extend([
+        (
+            "node stdlib subpaths pass",
+            vec![(
+                "src/io.ts",
+                "import { readFile } from 'node:fs/promises';\nimport { stat } from 'fs/promises';\nimport { ReadableStream } from 'node:stream/web';\nimport { spec } from 'node:test/reporters';\nimport { DatabaseSync } from 'node:sqlite';\nexport const refs = [readFile, stat, ReadableStream, spec, DatabaseSync];\n",
+            )],
+            vec![],
+        ),
+        (
+            "invalid node/scoped subpaths fail with raw slash specifier and node pkg never matches node:",
+            vec![
+                ("package.json", r#"{"dependencies":{"node":"1.0.0"}}"#),
+                (
+                    "src/bad.ts",
+                    "import { a } from 'node:fs/nope';\nimport { b } from 'fs/nope';\nimport { c } from 'node:node:sqlite';\nimport { d } from 'sqlite';\nimport { e } from 'fs-extra/promises';\nimport { f } from '@scope/pkg/subpath';\nexport const refs = [a, b, c, d, e, f];\n",
+                ),
+            ],
+            vec![
+                ("src/bad.ts", "@scope/pkg/subpath"),
+                ("src/bad.ts", "fs-extra/promises"),
+                ("src/bad.ts", "fs/nope"),
+                ("src/bad.ts", "node:fs/nope"),
+                ("src/bad.ts", "node:node:sqlite"),
+                ("src/bad.ts", "sqlite"),
+            ],
+        ),
+        (
+            "workspace fs and stream modules win over stdlib",
+            vec![
+                ("fs.ts", "export const localFs = 1;\n"),
+                ("stream/index.ts", "export const localStream = 2;\n"),
+                (
+                    "src/app.ts",
+                    "import { localFs } from 'fs';\nimport { localStream } from 'stream';\nimport { readFile } from 'node:fs/promises';\nexport const refs = [localFs, localStream, readFile];\n",
+                ),
+            ],
+            vec![],
+        ),
+        (
+            "nested package workspace imports with .js and .vue extensions resolve",
+            vec![
+                ("package.json", r#"{"name":"root"}"#),
+                (
+                    "web/package.json",
+                    r#"{"name":"web","dependencies":{"vue":"3"}}"#,
+                ),
+                ("web/src/lib/foo.ts", "export const foo = 1;\n"),
+                ("web/lib/bar.js", "export const bar = 2;\n"),
+                #[cfg(feature = "lang-vue")]
+                (
+                    "web/components/Foo.vue",
+                    "<script setup lang=\"ts\">export const vueFoo = 3;</script>\n",
+                ),
+                (
+                    "web/src/app.ts",
+                    #[cfg(feature = "lang-vue")]
+                    "import { foo } from 'src/lib/foo.js';\nimport { foo as foo2 } from 'src/lib/foo';\nimport { bar } from 'lib/bar.js';\nimport { bar as bar2 } from 'lib/bar';\nimport Foo from 'components/Foo.vue';\nexport const refs = [foo, foo2, bar, bar2, Foo];\n",
+                    #[cfg(not(feature = "lang-vue"))]
+                    "import { foo } from 'src/lib/foo.js';\nimport { foo as foo2 } from 'src/lib/foo';\nimport { bar } from 'lib/bar.js';\nimport { bar as bar2 } from 'lib/bar';\nexport const refs = [foo, foo2, bar, bar2];\n",
+                ),
+            ],
+            vec![],
+        ),
+    ]);
+    #[cfg(feature = "lang-ruby")]
+    rows.push((
+        "ruby workspace require with .rb extension resolves",
+        vec![
+            ("rb/Gemfile", "source 'https://rubygems.org'\n"),
+            ("rb/lib/util/str.rb", "module Str; end\n"),
+            ("rb/app.rb", "require 'lib/util/str.rb'\n"),
+        ],
+        vec![],
+    ));
+    #[cfg(feature = "lang-csharp")]
+    rows.push((
+        "csharp root csproj RootNamespace block-scoped namespace resolves",
+        vec![
+            (
+                "Acme.csproj",
+                "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><RootNamespace>Acme</RootNamespace></PropertyGroup></Project>\n",
+            ),
+            (
+                "Models/U.cs",
+                "namespace Acme.Models { public class U {} }\n",
+            ),
+            (
+                "M.cs",
+                "using Acme.Models; namespace Acme { class M { U u; } }\n",
+            ),
+        ],
+        vec![],
+    ));
+    #[cfg(feature = "lang-go")]
+    rows.push((
+        "go stdlib passes and missing module keeps slashes",
+        vec![
+            ("go.mod", "module example.com/app\n"),
+            (
+                "main.go",
+                "package main\n\nimport (\n\t\"net/http\"\n\t\"encoding/json\"\n\t\"database/sql\"\n\t\"github.com/acme/missing/sub\"\n)\n\nfunc main() { _, _, _, _ = http.StatusOK, json.Marshal, sql.Open, sub.Run }\n",
+            ),
+        ],
+        vec![("main.go", "github.com/acme/missing/sub")],
+    ));
+    #[cfg(any(feature = "lang-c", feature = "lang-cpp"))]
+    rows.push((
+        "c/cpp system and declared headers pass, undeclared keeps raw slash",
+        vec![
+            ("CMakeLists.txt", "find_package(openssl REQUIRED)\n"),
+            (
+                "src/main.c",
+                "#include <sys/types.h>\n#include <arpa/inet.h>\n#include <openssl/ssl.h>\n#include <missing/foo.h>\n#include \"gone.h\"\nint main(void) { return 0; }\n",
+            ),
+        ],
+        vec![("src/main.c", "missing/foo.h")],
+    ));
+    for (label, files, expected) in rows {
+        let ws = FrameworkHarness::persisted(&files);
+        let expected: Vec<(String, String)> = expected
+            .into_iter()
+            .map(|(p, m)| (p.to_owned(), m.to_owned()))
+            .collect();
+        assert_eq!(unresolved_imports(&ws), expected, "{label}");
+        if label == "workspace fs and stream modules win over stdlib" {
+            let conn = ws.open();
+            let targets = query_rows(
+                &conn,
+                "SELECT DISTINCT dp.path FROM edge_occurrences e JOIN nodes s ON s.node_hash=e.src_hash JOIN path_dictionary sp ON sp.path_id=s.path_id JOIN nodes d ON d.node_hash=e.dst_hash JOIN path_dictionary dp ON dp.path_id=d.path_id WHERE e.kind='imports' AND sp.path='src/app.ts' AND d.kind='module' ORDER BY 1",
+            );
+            assert_eq!(targets, ["fs.ts", "stream/index.ts"], "{label}");
+        }
+    }
 }
 
 /// A primary-workspace template `{% load %}` resolves a tag library exported by a linked workspace; a library the

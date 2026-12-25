@@ -81,7 +81,7 @@ ACDD collects declared dependencies and `ModulePrefix` records from workspace ma
 - **JavaScript / TypeScript**: `package.json`, lockfiles, `pnpm-workspace.yaml`, `tsconfig*.json`
 - **Rust / Go / JVM**: `Cargo.toml`, `go.mod`, `pom.xml`, `build.gradle`, `build.gradle.kts`
 - **PHP / C# / Ruby / C++**: `composer.json` (PSR-4), `*.csproj` (`RootNamespace`), `Gemfile`, `*.gemspec`, `CMakeLists.txt`, `meson.build`
-- **Classification**: standard-library imports (including `google/protobuf/*`) and declared dependencies retain distinct evidence; unindexed absolute imports become external, while relative/local missing symbols retain local resolution evidence.
+- **Classification**: standard-library imports (including `google/protobuf/*`) and declared dependencies retain distinct evidence; unindexed absolute imports become external, while relative/local missing symbols retain local resolution evidence. Standard-library lookup, import provenance, and `arch.unresolved_import` operate on unquoted, angle-bracket-stripped raw specifiers as written in source (workspace module lookup keeps dot-joined namespaces). Manifest package-prefix matching splits on `.`, `/`, `\`, and `::` boundaries (never single `:`, so `node:fs/nope` cannot match a `node` manifest dependency).
 
 - **Manifest discovery**: covers manifests inside admitted roots plus direct workspace-root manifests up to `4 MiB` (see [manifest discovery boundaries](configuration.md#indexing-scope)); edits trigger an index rebuild automatically on MCP reads or `acdd delta`.
 - **CommonJS `require`**: JS/TS recognizes top-level `require(...)` (including destructuring) as import aliases unless shadowed by a local callable.

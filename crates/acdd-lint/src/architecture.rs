@@ -77,16 +77,16 @@ impl ArchitectureConfig {
     }
 }
 
-/// Split an external symbol into non-empty segments on `::`, `.`, `/`, and `:` boundaries.
+/// Split an external symbol into non-empty segments on `::`, `.`, `/`, `\`, and `:` boundaries.
 pub fn normalize_external_symbol_segments(symbol: &str) -> Vec<&str> {
     symbol
         .trim()
-        .split([':', '.', '/'])
+        .split([':', '.', '/', '\\'])
         .filter(|seg| !seg.is_empty())
         .collect()
 }
 
-/// Return `true` when `symbol` matches `prefix` on normalized `::`, `.`, `/`, and `:` segment boundaries.
+/// Return `true` when `symbol` matches `prefix` on normalized `::`, `.`, `/`, `\`, and `:` segment boundaries.
 pub fn external_symbol_matches_prefix(symbol: &str, prefix: &str) -> bool {
     let pre = normalize_external_symbol_segments(prefix);
     if pre.is_empty() {

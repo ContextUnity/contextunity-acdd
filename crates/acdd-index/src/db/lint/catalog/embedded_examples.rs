@@ -750,6 +750,11 @@ fn unresolved_import() -> Fixtures {
                 "src/app.ts",
                 "import { chunk } from 'lodash';\nexport function split(xs: number[]) {\n  return chunk(xs, 2);\n}\n",
             ),
+            single_fixture(
+                "typescript_undeclared_scoped_and_node_subpath",
+                "src/app.ts",
+                "import { x } from '@scope/pkg/subpath';\nimport { nope } from 'node:fs/nope';\nexport const run = () => [x, nope];\n",
+            ),
         ],
         vec![
             row("python_declared_in_pyproject", &[("pyproject.toml", &requests), py_app]),
@@ -757,7 +762,7 @@ fn unresolved_import() -> Fixtures {
             row("python_dynamic_import", &[("app/main.py", "import importlib\ndef load(name):\n    return importlib.import_module('requests')\n")]),
             row("typescript_nested_manifest_declares", &[("package.json", &empty), ("pkg/package.json", &lodash), ts_app]),
             row("rust_standard_library", &[("src/lib.rs", "use std::fs;\npub fn read() {\n    let _ = fs::read_dir(\".\");\n}\n")]),
-            row("cpp_standard_header", &[("src/main.cpp", "#include <stdio.h>\nint main() {\n    return puts(\"x\");\n}\n")]),
+            row("cpp_standard_header", &[("src/main.cpp", "#include <stdio.h>\n#include <sys/types.h>\nint main() {\n    return puts(\"x\");\n}\n")]),
             multi_fixture("python_standard_library_and_workspace", vec![
                 fixture_file("app/util.py", "def helper():\n    return 1\n"),
                 fixture_file("app/main.py", "import os\nfrom app.util import helper\ndef run():\n    return os.getcwd() + str(helper())\n"),
@@ -767,9 +772,14 @@ fn unresolved_import() -> Fixtures {
                 fixture_file("src/app.ts", "import { helper } from './util';\nexport function run() {\n  return helper();\n}\n"),
             ]),
             single_fixture(
+                "typescript_node_stdlib_subpaths",
+                "src/io.ts",
+                "import { readFile } from 'node:fs/promises';\nimport { stat } from 'fs/promises';\nimport { ReadableStream } from 'node:stream/web';\nimport { spec } from 'node:test/reporters';\nimport { DatabaseSync } from 'node:sqlite';\nexport const refs = [readFile, stat, ReadableStream, spec, DatabaseSync];\n",
+            ),
+            single_fixture(
                 "go_standard_library",
                 "main.go",
-                "package main\n\nimport \"fmt\"\n\nfunc main() {\n\tfmt.Println(1)\n}\n",
+                "package main\n\nimport (\n\t\"fmt\"\n\t\"net/http\"\n)\n\nfunc main() {\n\tfmt.Println(http.StatusOK)\n}\n",
             ),
         ],
         Vec::new(),

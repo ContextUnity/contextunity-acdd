@@ -1046,4 +1046,30 @@ fn manifest_parsers_and_module_prefixes_matrix() {
             );
         }
     }
+
+    // Unified package-prefix matcher: `.`, `/`, `\`, and `::` boundaries; never single `:`.
+    let known = std::collections::HashSet::from([
+        "node".to_owned(),
+        "@scope/pkg".to_owned(),
+        "github.com/acme/lib".to_owned(),
+        "Acme\\Http".to_owned(),
+        "std".to_owned(),
+    ]);
+    for (module, expected) in [
+        ("@scope/pkg/subpath", Some("@scope/pkg")),
+        ("@scope/pkg-extra/sub", None),
+        ("github.com/acme/lib/sub", Some("github.com/acme/lib")),
+        ("Acme\\Http\\Client", Some("Acme\\Http")),
+        ("\\Acme\\Http\\Client", Some("Acme\\Http")),
+        ("Acme\\HttpClient", None),
+        ("std::fs::File", Some("std")),
+        ("node:fs/nope", None),
+        ("", None),
+        ("\\\\", None),
+    ] {
+        let hit = super::provenance::find_package_prefix(module, |p| {
+            known.contains(p).then_some(p.to_owned())
+        });
+        assert_eq!(hit.as_deref(), expected, "prefix match for {module:?}");
+    }
 }

@@ -118,7 +118,7 @@ pub(in crate::languages) fn include_path(owner: &str, module: &str) -> Option<Im
     let trimmed = module.trim();
     if let Some(header) = trimmed.strip_prefix('<').and_then(|s| s.strip_suffix('>')) {
         let header = header.trim();
-        return (!header.is_empty()).then(|| ImportPath::absolute(header.replace('/', ".")));
+        return (!header.is_empty()).then(|| ImportPath::absolute(header.to_owned()));
     }
     let path = trimmed.strip_prefix('"')?.strip_suffix('"')?;
     let stripped = module_stem(path);
