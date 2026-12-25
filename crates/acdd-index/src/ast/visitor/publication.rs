@@ -40,6 +40,7 @@ pub(super) struct VisitState<'a, 'flow> {
     pub(super) prepared_scope_bindings: HashMap<usize, ScopeBindings>,
     pub(super) projections: HashMap<String, crate::semantic::types::model::ValueFlowFacts>,
     pub(super) section_marks: crate::languages::types::SectionMarks,
+    pub(super) pending_inline: Vec<super::value_position::PendingInlineCallable>,
 }
 
 impl VisitState<'_, '_> {
@@ -115,6 +116,23 @@ impl VisitState<'_, '_> {
         ) -> R,
     ) -> R {
         step(self.symbols, &mut self.projections)
+    }
+
+    /// Mutable access to deferred inline callable links collected during the walk.
+    pub(super) fn pending_inline_mut(
+        &mut self,
+    ) -> &mut Vec<super::value_position::PendingInlineCallable> {
+        &mut self.pending_inline
+    }
+
+    /// Emits exact edges for deferred inline callable links against registered declarations.
+    pub(super) fn resolve_inline_callables(&self, path: &str, facts: &mut Facts) {
+        super::value_position::resolve_inline_callables(
+            &self.pending_inline,
+            self.symbols,
+            path,
+            facts,
+        );
     }
 
     fn drain_scope_projections(

@@ -935,6 +935,16 @@ fn liveness_owner_flow_fail_open_and_generated_owners() -> Result<()> {
         ("const_helper", "function", "const_helper", 1, 0, 0),
         ("top_hooks", "constant", "TOP_HOOKS", 1, 0, 0),
         ("top_hook_fn", "function", "top_hook_fn", 1, 0, 0),
+        ("live_obj", "object", "LIVE_OBJ", 1, 0, 0),
+        ("obj_inner", "function", "obj_inner", 1, 0, 0),
+        ("obj_held", "function", "obj_held", 1, 0, 0),
+        ("obj_helper", "function", "obj_helper", 1, 0, 0),
+        ("dead_with_obj", "function", "dead_with_obj", 1, 0, 0),
+        ("dead_obj", "object", "DEAD_OBJ", 1, 0, 0),
+        ("dead_obj_fn", "function", "dead_obj_fn", 1, 0, 0),
+        ("dead_obj_helper", "function", "dead_obj_helper", 1, 0, 0),
+        ("svc_cls", "class", "Svc", 1, 0, 0),
+        ("svc_unused_method", "method", "svc_unused_method", 1, 0, 0),
         ("gen_prod", "function", "gen_prod", 1, 0, 1),
         ("hand_gen_live", "function", "hand_gen_live", 1, 0, 0),
         ("gen_test", "function", "gen_test", 2, 1, 1),
@@ -953,6 +963,13 @@ fn liveness_owner_flow_fail_open_and_generated_owners() -> Result<()> {
         ("dead_with_const", "local_const", "contains", 1),
         ("local_const", "const_helper", "references", 1),
         ("top_hooks", "top_hook_fn", "references", 1),
+        ("live_obj", "obj_inner", "contains", 1),
+        ("live_obj", "obj_held", "contains", 1),
+        ("obj_inner", "obj_helper", "calls", 1),
+        ("dead_with_obj", "dead_obj", "contains", 1),
+        ("dead_obj", "dead_obj_fn", "contains", 1),
+        ("dead_obj_fn", "dead_obj_helper", "calls", 1),
+        ("svc_cls", "svc_unused_method", "contains", 1),
         ("gen_prod", "hand_gen_live", "calls", 1),
         ("gen_test", "hand_gen_phantom", "calls", 2),
     ] {
@@ -987,12 +1004,242 @@ fn liveness_owner_flow_fail_open_and_generated_owners() -> Result<()> {
         dead,
         vec![
             "const_helper",
+            "dead_obj_helper",
             "dead_owner",
             "dead_with_const",
+            "dead_with_obj",
             "mod_unused_fn",
             "only_dead_ref",
+            "svc_unused_method",
         ]
     );
     assert_eq!(item_names("phantom_tested"), vec!["hand_gen_phantom"]);
+    Ok(())
+}
+
+#[test]
+#[cfg(feature = "lang-typescript")]
+fn dead_tails_keeps_multiline_ts_js_data_owner_callables_live() -> Result<()> {
+    let workspace = Workspace::new();
+    workspace.write(
+        "a.ts",
+        r#"
+export const A = {
+  aCalled: function () {
+    A.aInner();
+  },
+  aInner: function () {
+    aHelper();
+  },
+  aHeld: () => 1,
+};
+
+function aHelper() {}
+
+A.aCalled();
+
+export const FROZEN = Object.freeze({
+  eHeld: () => eLater(),
+});
+
+function eLater() {
+  return 2;
+}
+
+class Svc {
+  static hooks = {
+    sHeld: () => sHelper(),
+  };
+  unusedMethod() {}
+}
+
+function sHelper() {
+  return 3;
+}
+
+function dead() {
+  return {
+    k: () => deadHelper(),
+  };
+}
+
+function deadFrozen() {
+  return Object.freeze({
+    kf: () => deadFrozenHelper(),
+  });
+}
+
+function deadHelper() {
+  return 4;
+}
+
+function deadFrozenHelper() {
+  return 5;
+}
+
+export const useSvc = Svc;
+"#,
+    );
+    workspace.write(
+        "b.js",
+        r#"
+const B = {
+  bHeld: () => bHelper(),
+};
+
+function bHelper() {
+  return 1;
+}
+
+var App = {
+  init: function () {
+    App.start();
+  },
+  start: function () {
+    varHelper();
+  },
+  held: () => 1,
+  shorthand() {
+    shorthandHelper();
+  },
+};
+
+function varHelper() {
+  return 2;
+}
+
+function shorthandHelper() {
+  return 3;
+}
+
+App.init();
+
+class JsPanel {
+  handlers = {
+    jsOnField: () => {
+      jsFieldHelper();
+    },
+  };
+  unusedJsMethod() {}
+}
+
+function jsFieldHelper() {
+  return 4;
+}
+
+module.exports = { B, App, JsPanel };
+"#,
+    );
+    workspace.write(
+        "l.ts",
+        r#"
+export let Hooks = {
+  onLet: () => {
+    letHelper();
+  },
+};
+
+function letHelper() {
+  return 1;
+}
+
+function shadowedByInlineKey() {
+  return 2;
+}
+
+export const collision = {
+  shadowedByInlineKey: () => 3,
+};
+
+function deadVar() {
+  var x = {
+    k: () => deadVarHelper(),
+  };
+  return x;
+}
+
+function deadVarHelper() {
+  return 4;
+}
+"#,
+    );
+    workspace.write(
+        "f.ts",
+        r#"
+export class Panel {
+  handlers = {
+    onField: () => {
+      fieldHelper();
+    },
+  };
+  run() {
+    this.handlers.onField();
+  }
+  unusedPanelMethod() {}
+}
+
+function fieldHelper() {
+  return 1;
+}
+
+new Panel().run();
+"#,
+    );
+    let mut flat_items = String::new();
+    for i in 0..270 {
+        flat_items.push_str(&format!("\"s{i}\", "));
+    }
+    workspace.write(
+        "flat.ts",
+        &format!(
+            "export const flat = [{flat_items}lastFlat];\nfunction lastFlat() {{ return 1; }}\n"
+        ),
+    );
+    let mut table_rows = String::new();
+    let mut table_handlers = String::new();
+    for i in 0..100 {
+        table_rows.push_str(&format!(
+            "  {{ path: \"/p{i}\", name: \"n{i}\", title: \"t{i}\", handler: h{i} }},\n"
+        ));
+        table_handlers.push_str(&format!("function h{i}() {{ return {i}; }}\n"));
+    }
+    workspace.write(
+        "table.ts",
+        &format!("export const routes = [\n{table_rows}];\n{table_handlers}"),
+    );
+    workspace.build();
+    let conn = workspace.open();
+    let page = options(50, 0, Detail::Compact)?;
+    let resp = crate::query_op(
+        &conn,
+        "dead_tails",
+        None,
+        None,
+        1,
+        traversal::ImpactDirection::Inbound,
+        &page,
+    )?;
+    let mut dead: Vec<String> = resp["dead_tails"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["name"].as_str().unwrap().to_owned())
+        .collect();
+    dead.sort();
+    assert_eq!(
+        dead,
+        vec![
+            "dead",
+            "deadFrozen",
+            "deadFrozenHelper",
+            "deadHelper",
+            "deadVar",
+            "deadVarHelper",
+            "shadowedByInlineKey",
+            "unusedJsMethod",
+            "unusedMethod",
+            "unusedPanelMethod",
+        ]
+    );
     Ok(())
 }

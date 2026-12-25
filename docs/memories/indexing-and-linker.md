@@ -35,13 +35,14 @@ symbols:
   - LanguageLinker
   - identifier_keys
   - resolve_imported_member
-  - emit_callable_arg
-statement: Keep language hooks behind LanguageLinker (no language literals in universal linker/lint), canonicalize SQL keys via identifier_keys, drop single-element fallbacks in resolve_imported_member, and skip emit_callable_arg calls on &var.
+  - ValuePositionSyntax
+statement: Keep language hooks behind LanguageLinker (no language literals in universal linker/lint), canonicalize SQL keys via identifier_keys, drop single-element fallbacks in resolve_imported_member, and extract value-position callables declaratively through ValuePositionSyntax.
 status: active
 evidence:
   - AR-005-typed-graph-core-linker-traits-and-idiomatic-cleanup
   - UX-003-knapsack-context-rrf-search-and-sql-callers
   - LS-004-rust-entrypoints-and-inline-module-exports
+  - LS-016-value-position-references-and-unified-liveness
 ```
 
 ### rule: rrf-paging-pulse-isolation-selectors-and-fts-rowid

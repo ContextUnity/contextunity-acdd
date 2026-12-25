@@ -51,6 +51,23 @@ pub(super) fn is_dead_tail_callable_kind(kind: &str) -> bool {
     )
 }
 
+pub(super) fn is_data_container_kind(kind: &str) -> bool {
+    matches!(
+        NodeKind::parse(kind),
+        Some(
+            NodeKind::Constant
+                | NodeKind::Variable
+                | NodeKind::Object
+                | NodeKind::Field
+                | NodeKind::Property
+        )
+    )
+}
+
+pub(super) fn follows_contains(kind: &str) -> bool {
+    is_dead_tail_callable_kind(kind) || is_data_container_kind(kind)
+}
+
 fn is_registration_kind(kind: &str) -> bool {
     matches!(
         NodeKind::parse(kind),
@@ -386,6 +403,50 @@ impl Liveness {
     }
 }
 
+fn propagate_owner_contains(
+    (outer, outer_is_callable): (i64, bool),
+    children: &[i64],
+    contains_children: &HashMap<i64, Vec<i64>>,
+    nodes: &HashMap<i64, LivenessNode>,
+    candidates: &HashSet<i64>,
+    edges: &mut LoadedLivenessEdges,
+    enclosing: &mut HashMap<i64, i64>,
+) {
+    let mut seen = HashSet::new();
+    let mut queue: VecDeque<i64> = children.iter().copied().collect();
+    while let Some(child_hash) = queue.pop_front() {
+        if !seen.insert(child_hash) {
+            continue;
+        }
+        if candidates.contains(&child_hash) {
+            edges.push_edge(
+                outer,
+                child_hash,
+                LivenessEdgeKind::Contains,
+                EdgeStrength::Proven,
+            );
+            if outer_is_callable {
+                enclosing.insert(child_hash, outer);
+            }
+            continue;
+        }
+        let Some(child) = nodes.get(&child_hash).filter(|c| !c.is_test_ctx) else {
+            continue;
+        };
+        if !is_dead_tail_callable_kind(&child.kind) {
+            edges.push_edge(
+                outer,
+                child_hash,
+                LivenessEdgeKind::Contains,
+                EdgeStrength::Proven,
+            );
+        }
+        if let Some(nested) = contains_children.get(&child_hash) {
+            queue.extend(nested.iter().copied());
+        }
+    }
+}
+
 fn propagate_nested_contains(
     nodes: &HashMap<i64, LivenessNode>,
     candidates: &HashSet<i64>,
@@ -393,43 +454,26 @@ fn propagate_nested_contains(
 ) -> HashMap<i64, i64> {
     let mut enclosing = HashMap::new();
     let contains_children = std::mem::take(&mut edges.contains_children);
-    for &outer in candidates {
-        let Some(children) = contains_children.get(&outer) else {
-            continue;
-        };
-        let mut seen = HashSet::new();
-        let mut queue: VecDeque<i64> = children.iter().copied().collect();
-        while let Some(child_hash) = queue.pop_front() {
-            if !seen.insert(child_hash) {
-                continue;
-            }
-            if candidates.contains(&child_hash) {
-                edges.push_edge(
-                    outer,
-                    child_hash,
-                    LivenessEdgeKind::Contains,
-                    EdgeStrength::Proven,
-                );
-                enclosing.insert(child_hash, outer);
-                continue;
-            }
-            let Some(child) = nodes.get(&child_hash) else {
-                continue;
-            };
-            if child.is_test_ctx {
-                continue;
-            }
-            if !is_dead_tail_callable_kind(&child.kind) {
-                edges.push_edge(
-                    outer,
-                    child_hash,
-                    LivenessEdgeKind::Contains,
-                    EdgeStrength::Proven,
-                );
-            }
-            if let Some(nested) = contains_children.get(&child_hash) {
-                queue.extend(nested.iter().copied());
-            }
+    let data_containers: Vec<i64> = nodes
+        .values()
+        .filter(|n| !n.is_test_ctx && is_data_container_kind(&n.kind))
+        .map(|n| n.hash)
+        .collect();
+    for owner in candidates
+        .iter()
+        .map(|&h| (h, true))
+        .chain(data_containers.into_iter().map(|h| (h, false)))
+    {
+        if let Some(children) = contains_children.get(&owner.0) {
+            propagate_owner_contains(
+                owner,
+                children,
+                &contains_children,
+                nodes,
+                candidates,
+                edges,
+                &mut enclosing,
+            );
         }
     }
     enclosing

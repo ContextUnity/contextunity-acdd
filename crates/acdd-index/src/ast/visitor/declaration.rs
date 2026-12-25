@@ -289,10 +289,10 @@ pub(super) fn emit_node_references<'a>(
     context: &VisitContext<'a>,
     event: VisitedNode<'a, '_>,
     syntax_kind: Option<CompiledSyntaxKind>,
-    node_owner: &str,
-    owner_receiver: Option<&str>,
+    (node_owner, owner_receiver): (&str, Option<&str>),
     places: PlaceScopes<'_, ScopeFrame<'a>>,
     facts: &mut Facts,
+    pending_inline: &mut Vec<super::value_position::PendingInlineCallable>,
 ) {
     let (node, node_kind) = (event.node, event.kind);
     let ctx = SyntaxContext::with_traversal(
@@ -346,6 +346,7 @@ pub(super) fn emit_node_references<'a>(
             event.ancestors,
             (context.source, node_owner, context.offset),
             facts,
+            pending_inline,
         );
     }
     if context

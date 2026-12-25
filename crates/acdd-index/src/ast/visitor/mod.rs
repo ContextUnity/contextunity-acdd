@@ -97,6 +97,7 @@ impl<'src> SinglePassExtractor<'src> {
             prepared_scope_bindings,
             projections: HashMap::new(),
             section_marks: HashMap::new(),
+            pending_inline: Vec::new(),
         };
         let mut scope_traversal = ScopeTraversal {
             frames: Vec::new(),
@@ -178,6 +179,7 @@ impl<'src> SinglePassExtractor<'src> {
             *state.symbols = symbols;
             state.projections = projections;
         }
+        state.resolve_inline_callables(context.path, facts);
         self.profile
             .finalize_visit_projections(facts, state.flows.as_deref_mut(), context.file);
         state.root_summary.unwrap_or(ScopeBindings {
@@ -432,10 +434,10 @@ impl<'a> ScopeTraversal<'_, 'a> {
             context,
             event,
             syntax_kind,
-            node_owner,
-            owner_receiver.as_deref(),
+            (node_owner, owner_receiver.as_deref()),
             places,
             facts,
+            state.pending_inline_mut(),
         );
         if let Some(frame) = self.frames.last() {
             frame.stamp_loop_context(node.id(), &mut facts.references[refs_start..]);

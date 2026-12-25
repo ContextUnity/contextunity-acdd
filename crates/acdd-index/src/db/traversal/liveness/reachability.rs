@@ -1,4 +1,4 @@
-use super::graph::is_dead_tail_callable_kind;
+use super::graph::follows_contains;
 use super::types::{
     EdgeStrength, Liveness, LivenessEdgeKind, RootReason, RootReasons, SeedClosure,
 };
@@ -71,10 +71,10 @@ pub(super) fn compute_live_from(
         if dist.get(&u).is_some_and(|&best| du > best) {
             continue;
         }
-        let u_is_callable = liveness
+        let follow_contains = liveness
             .nodes
             .get(&u)
-            .is_some_and(|n| is_dead_tail_callable_kind(&n.kind));
+            .is_some_and(|n| follows_contains(&n.kind));
         enqueue_qualname_siblings(
             liveness,
             &siblings_by_qualname,
@@ -86,7 +86,7 @@ pub(super) fn compute_live_from(
         for edge in liveness.edges.get(&u).into_iter().flatten() {
             let follow = match edge.kind {
                 LivenessEdgeKind::Calls | LivenessEdgeKind::References => true,
-                LivenessEdgeKind::Contains => u_is_callable,
+                LivenessEdgeKind::Contains => follow_contains,
                 LivenessEdgeKind::Other => false,
             };
             if !follow {
@@ -228,7 +228,7 @@ impl Liveness {
             if stop_paths.is_some_and(|paths| u_node.is_some_and(|n| paths.contains(&n.path))) {
                 continue;
             }
-            let u_is_callable = u_node.is_some_and(|n| is_dead_tail_callable_kind(&n.kind));
+            let follow_contains = u_node.is_some_and(|n| follows_contains(&n.kind));
             for edge in self.edges.get(&u).into_iter().flatten() {
                 if edge.strength == EdgeStrength::Possible {
                     has_possible = true;
@@ -237,7 +237,7 @@ impl Liveness {
                     }
                 }
                 if (kind_mask & edge.kind.bit()) != 0
-                    && (edge.kind != LivenessEdgeKind::Contains || u_is_callable)
+                    && (edge.kind != LivenessEdgeKind::Contains || follow_contains)
                     && edge.dst != seed
                     && allowed(&edge.dst)
                     && seen.insert(edge.dst)

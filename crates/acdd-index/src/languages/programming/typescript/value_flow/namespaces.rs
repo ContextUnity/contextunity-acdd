@@ -41,15 +41,81 @@ fn owns_callables(object: Syntax<'_>, source: &str) -> bool {
     callables
 }
 
+fn is_object_freeze_or_seal(call: Syntax<'_>, source: &str) -> bool {
+    if call.kind() != "call_expression" {
+        return false;
+    }
+    let Some(func) = call
+        .child_by_field_name("function")
+        .filter(|f| f.kind() == "member_expression")
+    else {
+        return false;
+    };
+    let is_object = func
+        .child_by_field_name("object")
+        .is_some_and(|o| o.kind() == "identifier" && text(o, source) == "Object");
+    let is_freeze_or_seal = func.child_by_field_name("property").is_some_and(|p| {
+        p.kind() == "property_identifier" && matches!(text(p, source), "freeze" | "seal")
+    });
+    is_object && is_freeze_or_seal
+}
+
+fn unwrap_object_value<'t>(value: Syntax<'t>, source: &str) -> Option<Syntax<'t>> {
+    if value.kind() == "object" {
+        return Some(value);
+    }
+    if !is_object_freeze_or_seal(value, source) {
+        return None;
+    }
+    let args = value.child_by_field_name("arguments")?;
+    let mut cursor = args.walk();
+    let mut named = args.named_children(&mut cursor);
+    let only = named.next()?;
+    (named.next().is_none() && only.kind() == "object").then_some(only)
+}
+
+fn object_holder<'t>(object: Syntax<'t>, source: &str) -> Option<Syntax<'t>> {
+    if object.kind() != "object" {
+        return None;
+    }
+    let parent = object.parent()?;
+    if parent.child_by_field_name("value") == Some(object) {
+        return Some(parent);
+    }
+    if parent.kind() == "arguments" && parent.named_child_count() == 1 {
+        let call = parent.parent()?;
+        if is_object_freeze_or_seal(call, source) {
+            let holder = call.parent()?;
+            if holder.child_by_field_name("value") == Some(call) {
+                return Some(holder);
+            }
+        }
+    }
+    None
+}
+
+fn is_static_class_field(node: Syntax<'_>, source: &str) -> bool {
+    if node.kind() != "public_field_definition" {
+        return false;
+    }
+    let mut cursor = node.walk();
+    let is_static = node
+        .children(&mut cursor)
+        .take_while(|child| child.kind() != "property_identifier")
+        .any(|child| text(child, source) == "static");
+    is_static
+}
+
 /// The name under which `object` would own its callables, judged from the literal and its holder
 /// alone; [`is_value_namespace`] also accounts for the literals around it.
 pub(in super::super) fn namespace_name<'s>(object: Syntax<'_>, source: &'s str) -> Option<&'s str> {
-    let holder = object.parent().filter(|node| {
-        object.kind() == "object" && node.child_by_field_name("value") == Some(object)
-    })?;
+    let holder = object_holder(object, source)?;
     let name = match holder.kind() {
         "pair" => holder.child_by_field_name("key"),
         "variable_declarator" if field(holder.parent()?, source, "kind") == Some("const") => {
+            holder.child_by_field_name("name")
+        }
+        "public_field_definition" if is_static_class_field(holder, source) => {
             holder.child_by_field_name("name")
         }
         _ => None,
@@ -65,6 +131,16 @@ fn module_namespaces<'s, 't>(root: Syntax<'t>, source: &'s str) -> Vec<(&'s str,
         let declaration = statement
             .child_by_field_name("declaration")
             .unwrap_or(statement);
+        if declaration.kind() == "class_declaration" {
+            if let Some(body) = declaration.child_by_field_name("body") {
+                for member in body.named_children(&mut body.walk()) {
+                    if is_static_class_field(member, source) {
+                        push_namespace(member, source, &mut found);
+                    }
+                }
+            }
+            continue;
+        }
         for declarator in declaration.named_children(&mut declaration.walk()) {
             if declarator.kind() == "variable_declarator" {
                 push_namespace(declarator, source, &mut found);
@@ -79,7 +155,10 @@ fn push_namespace<'s, 't>(
     source: &'s str,
     found: &mut Vec<(&'s str, Syntax<'t>)>,
 ) {
-    if let Some(object) = holder.child_by_field_name("value") {
+    if let Some(object) = holder
+        .child_by_field_name("value")
+        .and_then(|value| unwrap_object_value(value, source))
+    {
         found.extend(namespace_name(object, source).map(|name| (name, object)));
     }
 }

@@ -5,7 +5,8 @@ use crate::languages::types::{
     CallableRefSyntax, QualifiedPathSyntax, ValueChild, ValuePositionSyntax, ValueSlotSyntax,
     ValueWrapperChildren,
 };
-use crate::models::{Facts, ReceiverHint, Reference};
+use crate::models::{tags::NodeKind, Edge, Facts, ReceiverHint, Reference};
+use std::collections::{HashMap, HashSet};
 
 /// Hard cap on value-position references emitted from one root expression or call.
 pub(crate) const MAX_VALUE_POSITION_REFS: usize = 256;
@@ -107,12 +108,21 @@ fn unwrap_tail_stmt<'t>(
         .flatten()
 }
 
+/// Deferred same-file link from an enclosing owner to an inline callable declaration.
+pub(super) struct PendingInlineCallable {
+    owner: String,
+    syntax_id: usize,
+    kind: &'static str,
+    line: usize,
+}
+
 struct Walker<'a> {
     spec: &'a ValuePositionSyntax,
     source: &'a str,
     owner: &'a str,
     line_offset: usize,
     facts: &'a mut Facts,
+    pending_inline: &'a mut Vec<PendingInlineCallable>,
     emitted: usize,
     visited: usize,
 }
@@ -218,7 +228,7 @@ impl Walker<'_> {
         node
     }
 
-    fn walk_expr(&mut self, node: Syntax<'_>, kind: &str, depth: usize) {
+    fn walk_expr(&mut self, node: Syntax<'_>, kind: &'static str, depth: usize) {
         if depth > MAX_VALUE_POSITION_DEPTH || self.budget_exhausted() {
             return;
         }
@@ -270,8 +280,26 @@ impl Walker<'_> {
         self.walk_wrapper(node, node_kind, kind, depth);
     }
 
-    fn walk_wrapper(&mut self, node: Syntax<'_>, node_kind: &str, kind: &str, depth: usize) {
+    fn record_inline(&mut self, node: Syntax<'_>, kind: &'static str) {
+        self.pending_inline.push(PendingInlineCallable {
+            owner: self.owner.into(),
+            syntax_id: node.id(),
+            kind,
+            line: node.start_position().row + self.line_offset + 1,
+        });
+    }
+
+    fn walk_wrapper(
+        &mut self,
+        node: Syntax<'_>,
+        node_kind: &str,
+        kind: &'static str,
+        depth: usize,
+    ) {
         let Some(wrapper) = self.spec.find_wrapper(node_kind) else {
+            if depth > 0 {
+                self.record_inline(node, kind);
+            }
             return;
         };
         match wrapper.children {
@@ -297,7 +325,7 @@ impl Walker<'_> {
         }
     }
 
-    fn walk_children(&mut self, parent: Syntax<'_>, kind: &str, depth: usize) {
+    fn walk_children(&mut self, parent: Syntax<'_>, kind: &'static str, depth: usize) {
         let mut cursor = parent.walk();
         for child in parent.named_children(&mut cursor) {
             if self.budget_exhausted() {
@@ -422,6 +450,7 @@ pub(super) fn extract(
     ancestors: &[Syntax<'_>],
     (source, owner, line_offset): (&str, &str, usize),
     facts: &mut Facts,
+    pending_inline: &mut Vec<PendingInlineCallable>,
 ) {
     let mut walker = Walker {
         spec,
@@ -429,6 +458,7 @@ pub(super) fn extract(
         owner,
         line_offset,
         facts,
+        pending_inline,
         emitted: 0,
         visited: 0,
     };
@@ -451,6 +481,69 @@ pub(super) fn extract(
         && !is_owned_by_enclosing_walk(spec, source, ancestors)
     {
         walker.walk_expr(node, "references", 0);
+    }
+}
+
+/// Resolves deferred inline callable references against registered same-file declarations.
+pub(super) fn resolve_inline_callables(
+    pending: &[PendingInlineCallable],
+    symbols: &HashMap<usize, String>,
+    path: &str,
+    facts: &mut Facts,
+) {
+    if pending.is_empty() {
+        return;
+    }
+    let callable_ids: HashSet<String> = facts
+        .nodes
+        .iter()
+        .filter(|n| matches!(n.kind, NodeKind::Function | NodeKind::Method))
+        .map(|n| n.id.clone())
+        .collect();
+    if callable_ids.is_empty() {
+        return;
+    }
+    let mut seen: HashSet<(String, String, &'static str)> = facts
+        .edges
+        .iter()
+        .filter_map(|e| {
+            let k = match e.kind.as_str() {
+                "references" => "references",
+                "possible_calls" => "possible_calls",
+                _ => return None,
+            };
+            Some((e.src.clone(), e.dst.clone(), k))
+        })
+        .collect();
+    let mut new_edges = Vec::new();
+    let mut emitted_by_owner: HashMap<&str, usize> = HashMap::new();
+    for item in pending {
+        let Some(target) = symbols.get(&item.syntax_id) else {
+            continue;
+        };
+        if target == &item.owner || !callable_ids.contains(target) {
+            continue;
+        }
+        let count = emitted_by_owner.entry(item.owner.as_str()).or_default();
+        if *count >= MAX_VALUE_POSITION_REFS {
+            continue;
+        }
+        if seen.insert((item.owner.clone(), target.clone(), item.kind)) {
+            *count += 1;
+            new_edges.push(Edge {
+                src: item.owner.clone(),
+                dst: target.clone(),
+                kind: item.kind.into(),
+                path: path.into(),
+                line: item.line,
+                evidence: "value_position".into(),
+                confidence: "exact".into(),
+                in_loop: false,
+            });
+        }
+    }
+    for edge in new_edges {
+        facts.push_edge(edge);
     }
 }
 
@@ -483,6 +576,7 @@ mod tests {
         let tree = parser.parse(&source, None).expect("parsed");
         let const_node = tree.root_node().named_child(0).expect("const_item");
         let mut facts = Facts::default();
+        let mut pending = Vec::new();
         extract(
             &SPEC,
             const_node,
@@ -490,6 +584,7 @@ mod tests {
             &[],
             (&source, "owner", 0),
             &mut facts,
+            &mut pending,
         );
         assert_eq!(facts.references.len(), MAX_VALUE_POSITION_REFS);
     }
