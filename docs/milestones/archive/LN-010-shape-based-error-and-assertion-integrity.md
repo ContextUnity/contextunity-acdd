@@ -170,7 +170,7 @@ Two integrity rules currently rely on closed lists of node kinds or method names
 |---|---|
 | [ADR 0011](../../adr/0011-language-linkers-and-framework-manifests.md) | Error-handler shapes and assertion callee shapes belong in `ErrorHandlingSpec` and `TestFactSpec`, never hardcoded in generic evaluators. |
 | [LS-017](LS-017-import-specifier-identity-and-runtime-phase.md) | Runs before `LN-010` so `tests/core/arch_lint/primitives_and_hygiene.rs` and `docs/reference/languages.md` have linear edits. |
-| [LS-016](../LS-016-value-position-references-and-unified-liveness.md) | Runs after `LN-010` so grammar and `hygiene/` edits never collide. |
+| [LS-016](LS-016-value-position-references-and-unified-liveness.md) | Runs after `LN-010` so grammar and `hygiene/` edits never collide. |
 
 This milestone changes no ADR text and requires no SQLite schema version bump.
 

@@ -63,7 +63,7 @@ Polymorphic contract dispatch in `crates/acdd-index/src/linker/` already emits b
 | [ADR 0009](../adr/0009-incremental-delta-and-transitive-relinking.md) | `acdd delta` must match cold `acdd build` identically (`INV-POLYMORPHIC-DELTA-PARITY`). |
 | [ADR 0010](../adr/0010-static-value-flow-and-receiver-resolution.md) | Candidate fan-out stays strictly bounded by `MAX_CANDIDATE_BRANCH_JOINS` (`8`) with deterministic ordering. |
 | [ADR 0011](../adr/0011-language-linkers-and-framework-manifests.md) | Structural satisfaction is language-level typing in `linker/` (zero framework pack entries, zero hardcoded language checks in generic traversal). |
-| [LS-016](LS-016-value-position-references-and-unified-liveness.md) | Runs before `LS-018` so `linker/` and `docs/reference/languages.md` have linear edits and structural `PossibleCalls` tests run directly on unified `Liveness`. |
+| [LS-016](archive/LS-016-value-position-references-and-unified-liveness.md) | Runs before `LS-018` so `linker/` and `docs/reference/languages.md` have linear edits and structural `PossibleCalls` tests run directly on unified `Liveness`. |
 
 This milestone changes no ADR text and requires no SQLite schema version bump. Adding `NodeDetailKey::IS_OPTIONAL` in `acdd-core` affects freshly extracted facts; require `acdd build` (or bump `ENGINE_SCHEMA_VERSION` if full delta auto-invalidation of pre-existing TS interfaces is needed — verified in Task 4).
 

@@ -91,7 +91,7 @@ Additional verified evidence from `grid-view-spec`, `traverse-pim`, and `context
 | [ADR 0011](../adr/0011-language-linkers-and-framework-manifests.md) | Framework behavior is typed, strictly parsed pack data; manifests do not depend on `db` or `linker/resolution` (`ARCH-MANIFEST-NO-DB-OR-LINKER-RES`). |
 | [ADR 0016](../adr/0016-subsystem-boundaries-lint-contract-crate-and-compile-time-features.md) | `CallableRole`, `ClassAncestry`, and `FrameworkConventions` live in `db/traversal/` (outside `lint`-gated `db/lint/`). Rule options (`public_surface_roots`) live in `crates/acdd-lint/src/settings/` and enter `db/traversal/` as plain `&[String]`. |
 | [Framework data boundary](../architecture/modularity.md#framework-data-boundary) | `INV-FRAMEWORK-DATA-BOUNDARY`: `BaseModel` and `models.Model` leave `Python::attribute_roles` for packs. |
-| [LS-016](LS-016-value-position-references-and-unified-liveness.md) | Provides the single cached `Liveness` graph with typed `RootReason` consumed by `dead_tails`, `unused_public_api`, `production_paths`, and `docs_lint`. |
+| [LS-016](archive/LS-016-value-position-references-and-unified-liveness.md) | Provides the single cached `Liveness` graph with typed `RootReason` consumed by `dead_tails`, `unused_public_api`, `production_paths`, and `docs_lint`. |
 
 This milestone changes no ADR text and requires no SQLite schema version bump.
 
