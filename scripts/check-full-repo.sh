@@ -6,6 +6,7 @@ set -euo pipefail
 # Intended for `.acdd/workflows/default.yaml`'s `check_full_repo` (`run_tests`) command.
 
 linux_pid=""
+run_tmp=""
 
 terminate_tree() {
     local pid="$1"
@@ -57,6 +58,10 @@ cleanup() {
     for child in $children; do
         stop_process_tree "$child"
     done
+    if [ -n "$run_tmp" ] && [ -d "$run_tmp" ]; then
+        rm -rf "$run_tmp" 2>/dev/null || true
+        run_tmp=""
+    fi
     return "$exit_code"
 }
 trap cleanup EXIT
@@ -91,25 +96,33 @@ case "$full_test_threads" in
         ;;
 esac
 
-count_local_tmp_leaks() {
-    local tmp_check_dir="${TMPDIR:-/tmp}"
-    tmp_check_dir="${tmp_check_dir%/}"
-    if [ -z "$tmp_check_dir" ] || [ "$tmp_check_dir" = "/tmp" ]; then
-        find /tmp -maxdepth 1 -name "contextunity-test-*" 2>/dev/null | wc -l | tr -d " "
-    else
-        find /tmp "$tmp_check_dir" -maxdepth 1 -name "contextunity-test-*" 2>/dev/null | wc -l | tr -d " "
+count_tmp_leaks_in_dir() {
+    local dir="${1%/}"
+    if [ -z "$dir" ] || [ ! -d "$dir" ]; then
+        printf '0\n'
+        return 0
     fi
+    local matches=()
+    shopt -s nullglob
+    matches=("$dir"/contextunity-test-*)
+    shopt -u nullglob
+    printf '%s\n' "${#matches[@]}"
 }
 
+base_tmp="${TMPDIR:-/tmp}"
+base_tmp="${base_tmp%/}"
+[ -n "$base_tmp" ] || base_tmp="/tmp"
+run_tmp="$(mktemp -d "${base_tmp}/acdd-run-tests.XXXXXX")"
+
 echo "Full repo verification caps: CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS}, ACDD_FULL_TEST_THREADS=${full_test_threads}"
-before_tmp="$(count_local_tmp_leaks)"
+before_tmp="$(count_tmp_leaks_in_dir "$run_tmp")"
 
 # Phase 1: fast sequential fail-closed gates before spinning up full suites / SSH.
 cargo fmt --all -- --check
 # `cargo fmt` skips modules reached only via build-script `include!` files; the pre-commit
 # hook formats each staged file with `rustfmt --edition 2021`, so check every tracked file alike.
 git ls-files -z -- '*.rs' | xargs -0 rustfmt --edition 2021 --check --
-cargo test --test commitment_integrity
+TMPDIR="$run_tmp" cargo test --test commitment_integrity
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo check -p acdd-index --no-default-features
 for feat in "lang-rust" "lang-rust,lint" "lang-python" "lang-python,lint"; do
@@ -120,7 +133,7 @@ cargo run -q -- validate
 
 # Phase 2: run Linux full workspace tests (streaming to stdout) concurrently
 # with remote macOS SSH verification (captured in memory via anonymous pipe).
-cargo test --workspace --all-targets -- --test-threads="$full_test_threads" &
+TMPDIR="$run_tmp" cargo test --workspace --all-targets -- --test-threads="$full_test_threads" &
 linux_pid=$!
 
 macos_rc=0
@@ -134,7 +147,7 @@ linux_rc=0
 wait "$linux_pid" || linux_rc=$?
 linux_pid=""
 
-after_tmp="$(count_local_tmp_leaks)"
+after_tmp="$(count_tmp_leaks_in_dir "$run_tmp")"
 
 echo "=== macOS SSH Verification (exit=$macos_rc) ==="
 if [ -n "$macos_out" ]; then

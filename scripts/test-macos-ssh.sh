@@ -427,9 +427,25 @@ export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 
 cd "$remote_abs"
 
-tmp_check_dir="${TMPDIR:-/tmp}"
-tmp_check_dir="${tmp_check_dir%/}"
-before_tmp=$(find /tmp "$tmp_check_dir" -maxdepth 1 -name "contextunity-test-*" 2>/dev/null | wc -l | tr -d " ")
+count_tmp_leaks_in_dir() {
+    local dir="${1%/}"
+    if [ -z "$dir" ] || [ ! -d "$dir" ]; then
+        printf '0\n'
+        return 0
+    fi
+    local matches=()
+    shopt -s nullglob
+    matches=("$dir"/contextunity-test-*)
+    shopt -u nullglob
+    printf '%s\n' "${#matches[@]}"
+}
+
+base_tmp="${TMPDIR:-/tmp}"
+base_tmp="${base_tmp%/}"
+[ -n "$base_tmp" ] || base_tmp="/tmp"
+run_tmp="$(mktemp -d "${base_tmp}/acdd-macos-tests.XXXXXX")"
+trap 'rm -rf "$run_tmp" 2>/dev/null || true' EXIT
+before_tmp="$(count_tmp_leaks_in_dir "$run_tmp")"
 
 set +e
 rc=0
@@ -459,7 +475,7 @@ for tgt in "${targets[@]}"; do
         fi
     fi
     echo "+ ${test_cmd[*]}"
-    "${test_cmd[@]}"
+    TMPDIR="$run_tmp" "${test_cmd[@]}"
     rc=$?
     if [ "$rc" -ne 0 ]; then
         break
@@ -467,7 +483,7 @@ for tgt in "${targets[@]}"; do
 done
 set -e
 
-after_tmp=$(find /tmp "$tmp_check_dir" -maxdepth 1 -name "contextunity-test-*" 2>/dev/null | wc -l | tr -d " ")
+after_tmp="$(count_tmp_leaks_in_dir "$run_tmp")"
 echo "macOS verification complete: exit=$rc tmp_leaks_before=$before_tmp tmp_leaks_after=$after_tmp"
 if [ "$rc" -ne 0 ]; then
     exit "$rc"
