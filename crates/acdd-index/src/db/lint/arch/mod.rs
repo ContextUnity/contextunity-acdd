@@ -19,6 +19,7 @@ use super::catalog::rules::LoadedRule;
 use super::docs_lint::{evaluate_doc_integrity_rule, DocIntegrityFinding};
 use super::types::{ArchSourceProvider, LintIndexData, LintViolation};
 use crate::db::source::VerifiedSourceCache;
+use crate::models::tags::EdgeKind;
 use acdd_lint::{ArchRuleKind, ArchitectureConfig, ZoneSelector};
 use anyhow::Result;
 use contracts::{eval_boundary_entry, eval_must_implement};
@@ -88,13 +89,23 @@ pub(super) fn evaluate_arch_rules(
     if needs_external {
         index.ensure_external(conn)?;
     }
+    let needs_runtime_imports = rules.iter().any(|r| {
+        r.spec.kind == ArchRuleKind::ForbidCycles
+            && r.spec.confidences.is_empty()
+            && (r.spec.edge_kinds.is_empty() || r.spec.edge_kinds.contains(&EdgeKind::Imports))
+    });
     let in_loop = if needs_in_loop {
         index.ensure_call_occurrences(conn)?;
         Some(InLoopIndex::load(index))
     } else {
         None
     };
-    let graph = needs_graph.then(|| ArchGraph::build(index, in_loop));
+    let runtime_imports = if needs_runtime_imports {
+        Some(crate::db::traversal::cycles::runtime_import_edges(conn)?)
+    } else {
+        None
+    };
+    let graph = needs_graph.then(|| ArchGraph::build(index, in_loop, runtime_imports));
 
     let mut source_cache = VerifiedSourceCache::new();
     let mut ast_rules: Vec<&LoadedRule> = Vec::new();

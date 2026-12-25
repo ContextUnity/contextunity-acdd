@@ -21,6 +21,34 @@ where
     output
 }
 
+/// Import edges `(src_hash, dst_hash)` with at least one runtime (non-type-only, non-deferred)
+/// occurrence in `edge_occurrences`. Test edges remain included so callers apply their own policy.
+pub(in crate::db) fn runtime_import_edges(conn: &Connection) -> Result<HashSet<(i64, i64)>> {
+    let budget = QueryBudget::new(conn);
+    let sql = format!(
+        "SELECT DISTINCT o.src_hash, o.dst_hash
+         FROM edge_occurrences o
+         JOIN nodes src_n ON src_n.node_hash = o.src_hash
+         JOIN coverage_evidence c ON c.evidence_id = o.confidence_id
+         WHERE o.kind = 'imports'
+           AND src_n.kind NOT IN ('function', 'method')
+           AND c.evidence <> '{type_only}'
+         LIMIT 500001",
+        type_only = acdd_core::contracts::facts::EdgeConfidence::Inferred
+    );
+    let mut statement = conn.prepare(&sql)?;
+    let rows = statement.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?;
+    let mut output = HashSet::new();
+    for (count, row) in rows.enumerate() {
+        if count == 500_000 {
+            bail!("runtime import analysis exceeds 500000 edge budget");
+        }
+        budget.check()?;
+        output.insert(row?);
+    }
+    Ok(output)
+}
+
 fn collect_cycle_components_filtered(
     conn: &Connection,
     filter_path: Option<&str>,
@@ -48,8 +76,9 @@ fn collect_cycle_components_filtered(
         None
     };
 
+    let runtime_imports = runtime_import_edges(conn)?;
     let sql = format!(
-        "SELECT e.src_hash, e.dst_hash, src_n.details, dst_n.details
+        "SELECT e.src_hash, e.dst_hash, e.kind, src_n.details, dst_n.details
          FROM edges e
          JOIN nodes src_n ON src_n.node_hash = e.src_hash
          JOIN nodes dst_n ON dst_n.node_hash = e.dst_hash
@@ -59,15 +88,11 @@ fn collect_cycle_components_filtered(
          LEFT JOIN files dst_f ON dst_f.path = dst_p.path
          WHERE e.kind IN {kinds_sql}
            AND src_n.is_test = 0 AND dst_n.is_test = 0
-           AND NOT (e.kind = 'imports' AND (src_n.kind IN ('function', 'method') OR NOT EXISTS (\
-             SELECT 1 FROM edge_occurrences o JOIN coverage_evidence c ON c.evidence_id = o.confidence_id \
-             WHERE o.src_hash = e.src_hash AND o.dst_hash = e.dst_hash AND o.kind = e.kind AND c.evidence <> '{type_only}')))
            AND src_n.generated = 0 AND dst_n.generated = 0
            AND COALESCE(src_f.is_test, 0) = 0 AND COALESCE(dst_f.is_test, 0) = 0
            AND COALESCE(src_f.file_role, '') <> '{archive}' AND COALESCE(dst_f.file_role, '') <> '{archive}'
          LIMIT 500001",
-        archive = acdd_core::contracts::facts::FileRole::Archive,
-        type_only = acdd_core::contracts::facts::EdgeConfidence::Inferred
+        archive = acdd_core::contracts::facts::FileRole::Archive
     );
     let mut statement = conn.prepare(&sql)?;
     let edges = statement.query_map([], |r| {
@@ -76,6 +101,7 @@ fn collect_cycle_components_filtered(
             r.get::<_, i64>(1)?,
             r.get::<_, String>(2)?,
             r.get::<_, String>(3)?,
+            r.get::<_, String>(4)?,
         ))
     })?;
     let mut graph = DiGraphMap::<i64, ()>::new();
@@ -83,8 +109,11 @@ fn collect_cycle_components_filtered(
         if count == 500_000 {
             bail!("cycle analysis exceeds 500000 edge budget");
         }
-        let (src, dst, src_details, dst_details) = edge?;
+        let (src, dst, kind, src_details, dst_details) = edge?;
         budget.check()?;
+        if kind == "imports" && !runtime_imports.contains(&(src, dst)) {
+            continue;
+        }
         if NodeDetailFlags::from_json(&src_details).has_cfg_test
             || NodeDetailFlags::from_json(&dst_details).has_cfg_test
         {

@@ -24,6 +24,9 @@ owners:
   - crates/acdd-index/src/db/lint/catalog/embedded_examples.rs
   - tests/linker/
   - tests/framework_manifests/manifest_coordinates.rs
+  - tests/framework_manifests/dependency_discovery.rs
+  - tests/languages/proto.rs
+  - tests/languages/profiles/popular.rs
   - tests/core/arch_lint/primitives_and_hygiene.rs
   - tests/core/arch_lint/complexity_and_rules.rs
   - docs/reference/languages.md
@@ -110,6 +113,9 @@ scope:
   - crates/acdd-index/src/db/lint/catalog/embedded_examples.rs
   - tests/linker/
   - tests/framework_manifests/manifest_coordinates.rs
+  - tests/framework_manifests/dependency_discovery.rs
+  - tests/languages/proto.rs
+  - tests/languages/profiles/popular.rs
   - tests/core/arch_lint/primitives_and_hygiene.rs
   - docs/reference/languages.md
 invariants:
@@ -126,7 +132,7 @@ subtasks:
   - subtask_ref: single-prefix-matcher-and-c-php
     title: "Unify manifest prefix matching between provenance.rs and dependency_classification.rs, add backslash splitting in architecture.rs, and keep C/C++ header lookup slash-clean"
   - subtask_ref: specifier-identity-corpus
-    title: "Add linker corpus, manifest_coordinates updates, arch_lint external_symbols slash/PHP/C test, Go/C feature tests, and lint eval examples"
+    title: "Add linker corpus, update raw-specifier assertions (manifest_coordinates, dependency_discovery, proto, popular), add arch_lint external_symbols slash/PHP/C test, Go/C feature tests, and lint eval examples"
 ```
 
 - **Wave**: `0` | **Budget**: `~80` net production LOC (expected near-zero net after deleting duplicate prefix code and separator restoration).
@@ -169,7 +175,7 @@ subtasks:
 
 ## Verification
 
-`acdd build && acdd validate && acdd docs check && acdd lint --categories all && acdd lint eval`, plus `cargo test --features lang-go,lang-c,lang-cpp,lang-php` on Go/C/C++/PHP linker and unresolved-import tests and full `tests/linker/`, `tests/framework_manifests/manifest_coordinates.rs`, and `tests/core/arch_lint/`.
+`acdd build && acdd validate && acdd docs check && acdd lint --categories all && acdd lint eval`, plus `cargo test --features lang-go,lang-c,lang-cpp,lang-php,lang-ruby` on Go/C/C++/PHP/Ruby linker, profile (`tests/languages/profiles/popular.rs`), and unresolved-import tests and full `tests/linker/`, `tests/framework_manifests/manifest_coordinates.rs`, `tests/framework_manifests/dependency_discovery.rs`, `tests/languages/proto.rs`, and `tests/core/arch_lint/`.
 
 ## Risks
 

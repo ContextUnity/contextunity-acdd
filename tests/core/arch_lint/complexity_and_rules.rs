@@ -946,3 +946,144 @@ fn lint_report_cache_superset_persisted_parity_and_invalidation_matrix() {
         "config change invalidates"
     );
 }
+
+#[cfg(all(feature = "lang-python", feature = "lang-typescript"))]
+#[test]
+fn runtime_import_phase_parity_between_cycles_scc_and_forbid_cycles_matrix() {
+    let ws = Workspace::new();
+    for (path, body) in [
+        (
+            "py_tc/overlay.py",
+            "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from py_tc.spec import Spec\nclass Overlay: pass\n",
+        ),
+        ("py_tc/spec.py", "from py_tc.blocks import Block\nclass Spec: pass\n"),
+        ("py_tc/blocks.py", "from py_tc.overlay import Overlay\nclass Block: pass\n"),
+        (
+            "py_deferred/a.py",
+            "class A: pass\ndef f():\n    from py_deferred.b import B\n    return B\n",
+        ),
+        ("py_deferred/b.py", "from py_deferred.a import A\nclass B: pass\n"),
+        ("py_runtime/a.py", "from py_runtime.b import B\nclass A: pass\n"),
+        ("py_runtime/b.py", "from py_runtime.a import A\nclass B: pass\n"),
+        (
+            "py_mixed/a.py",
+            "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from py_mixed.b import B\nelse:\n    from py_mixed.b import B\nclass A: pass\n",
+        ),
+        ("py_mixed/b.py", "from py_mixed.a import A\nclass B: pass\n"),
+        ("py_class/a.py", "class A:\n    from py_class.b import B\n"),
+        ("py_class/b.py", "from py_class.a import A\nclass B: pass\n"),
+        ("ts_type/a.ts", "import type { B } from \"./b\";\nexport class A { b?: B; }\n"),
+        ("ts_type/b.ts", "import { A } from \"./a\";\nexport interface B { a?: A; }\n"),
+        ("ts_inline/a.ts", "import { type B } from \"./b\";\nexport class A { b?: B; }\n"),
+        ("ts_inline/b.ts", "import { A } from \"./a\";\nexport interface B { a?: A; }\n"),
+        (
+            "zone_a/mod.py",
+            "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from zone_b.mod import B\nclass A: pass\n",
+        ),
+        (
+            "zone_b/mod.py",
+            "def f():\n    from zone_a.mod import A\n    return A\nclass B: pass\n",
+        ),
+        ("tests/py_test_rt/a.py", "from tests.py_test_rt.b import B\nclass A: pass\n"),
+        ("tests/py_test_rt/b.py", "from tests.py_test_rt.a import A\nclass B: pass\n"),
+        (
+            "tests/py_test_tc/a.py",
+            "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from tests.py_test_tc.b import B\nclass A: pass\n",
+        ),
+        ("tests/py_test_tc/b.py", "from tests.py_test_tc.a import A\nclass B: pass\n"),
+    ] {
+        ws.write(path, body);
+    }
+    ws.build();
+    let conn = ws.open();
+    let opts = page(20, 0, None);
+
+    let run_arch = |yaml: &str| {
+        let cfg: acdd_lint::ArchitectureConfig = serde_yaml::from_str(yaml).unwrap();
+        crate::LintQuery::new(&conn, Some(ws.root()), &opts)
+            .categories(&[LintCategory::Arch])
+            .min_severity(LintSeverity::Error)
+            .arch(&cfg)
+            .run()
+            .unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    let count_rule =
+        |items: &[serde_json::Value], id: &str| items.iter().filter(|i| i["rule_id"] == id).count();
+
+    // 1. Parity between cycles.scc and default forbid_cycles (edge_kinds: [imports]).
+    let mut rules_yaml = String::from("rules:\n");
+    let cases = [
+        ("py_tc", 0),
+        ("py_deferred", 0),
+        ("ts_type", 0),
+        ("ts_inline", 0),
+        ("py_runtime", 1),
+        ("py_mixed", 1),
+        ("py_class", 1),
+    ];
+    for (dir, expected) in cases {
+        let cyc = crate::LintQuery::new(&conn, Some(ws.root()), &opts)
+            .target(Some(dir))
+            .categories(&[LintCategory::Cycles])
+            .run()
+            .unwrap();
+        let cyc_len = cyc["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|i| i["rule_id"] == "cycles.scc")
+            .count();
+        assert_eq!(cyc_len, expected, "cycles.scc mismatch for {dir}: {cyc}");
+        rules_yaml.push_str(&format!(
+            "  - id: CYC-{dir}\n    kind: forbid_cycles\n    from: {{ paths: [\"{dir}/**\"] }}\n    edge_kinds: [imports]\n"
+        ));
+    }
+    // 2. Explicit confidences: [exact, inferred] disables both type-only and deferred filters.
+    for dir in ["py_tc", "py_deferred", "ts_type", "ts_inline"] {
+        rules_yaml.push_str(&format!(
+            "  - id: EXP-{dir}\n    kind: forbid_cycles\n    from: {{ paths: [\"{dir}/**\"] }}\n    edge_kinds: [imports]\n    confidences: [exact, inferred]\n"
+        ));
+    }
+    // 3. include_tests: true keeps runtime test cycles and excludes TYPE_CHECKING test cycles.
+    for dir in ["tests/py_test_rt", "tests/py_test_tc"] {
+        let id = dir.replace('/', "_");
+        rules_yaml.push_str(&format!(
+            "  - id: TST-{id}\n    kind: forbid_cycles\n    from: {{ paths: [\"{dir}/**\"] }}\n    edge_kinds: [imports]\n    include_tests: true\n"
+        ));
+    }
+    // 4. forbid_dependency stays unaffected on type-only imports.
+    rules_yaml.push_str(
+        "  - id: DEP-PY-TC\n    kind: forbid_dependency\n    from: { paths: [\"py_tc/overlay.py\"] }\n    to: { paths: [\"py_tc/spec.py\"] }\n",
+    );
+    rules_yaml.push_str(
+        "  - id: DEP-TS-TYPE\n    kind: forbid_dependency\n    from: { paths: [\"ts_type/a.ts\"] }\n    to: { paths: [\"ts_type/b.ts\"] }\n",
+    );
+    let items = run_arch(&rules_yaml);
+    for (dir, expected) in cases {
+        assert_eq!(
+            count_rule(&items, &format!("CYC-{dir}")),
+            expected,
+            "forbid_cycles mismatch for {dir}: {items:?}"
+        );
+    }
+    for dir in ["py_tc", "py_deferred", "ts_type", "ts_inline"] {
+        assert_eq!(
+            count_rule(&items, &format!("EXP-{dir}")),
+            1,
+            "explicit confidences mismatch for {dir}: {items:?}"
+        );
+    }
+    assert_eq!(count_rule(&items, "TST-tests_py_test_rt"), 1, "{items:?}");
+    assert_eq!(count_rule(&items, "TST-tests_py_test_tc"), 0, "{items:?}");
+    assert!(count_rule(&items, "DEP-PY-TC") >= 1, "{items:?}");
+    assert!(count_rule(&items, "DEP-TS-TYPE") >= 1, "{items:?}");
+
+    // 5. Zone-level forbid_cycles across type-only and deferred edges reports 0 findings.
+    let zone_items = run_arch(
+        "zones:\n  za: [\"zone_a/**\"]\n  zb: [\"zone_b/**\"]\nrules:\n  - id: Z-CYC\n    kind: forbid_cycles\n    zones: [za, zb]\n    edge_kinds: [imports]\n",
+    );
+    assert_eq!(count_rule(&zone_items, "Z-CYC"), 0, "{zone_items:?}");
+}

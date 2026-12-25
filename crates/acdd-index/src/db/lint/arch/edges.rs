@@ -16,7 +16,7 @@ use crate::db::lint::types::{
 use crate::models::tags::{EdgeKind, NodeKind};
 use crate::semantic::types::primitives::TypeExpr;
 use acdd_lint::{ArchRuleSpec, ArchitectureConfig};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 pub(super) fn push_edge_violation(
     violations: &mut Vec<LintViolation>,
@@ -285,12 +285,18 @@ pub(super) struct ArchGraph<'a> {
     externals: Vec<(&'a ExternalOccurrence, bool)>,
     /// Optional `in_loop` index loaded only when at least one rule sets `in_loop`.
     in_loop: Option<InLoopIndex>,
+    /// Optional preloaded runtime import edges `(src_hash, dst_hash)` for default `forbid_cycles`.
+    runtime_imports: Option<HashSet<(i64, i64)>>,
     /// Direct outgoing edges by source node hash (for 1-hop loop dependency checks).
     outgoing_by_src: HashMap<i64, Vec<(&'a IndexedEdge, &'a IndexedNode)>>,
 }
 
 impl<'a> ArchGraph<'a> {
-    pub(super) fn build(index: &'a LintIndexData, in_loop: Option<InLoopIndex>) -> Self {
+    pub(super) fn build(
+        index: &'a LintIndexData,
+        in_loop: Option<InLoopIndex>,
+        runtime_imports: Option<HashSet<(i64, i64)>>,
+    ) -> Self {
         let nodes = index.nodes.as_ref().expect("nodes loaded");
         let edges = index.edges.as_deref().expect("edges loaded");
         let mut pair_ids: HashMap<(&str, &str), usize> = HashMap::new();
@@ -350,8 +356,15 @@ impl<'a> ArchGraph<'a> {
             pairs,
             externals,
             in_loop,
+            runtime_imports,
             outgoing_by_src,
         }
+    }
+
+    pub(super) fn is_runtime_import(&self, src_hash: i64, dst_hash: i64) -> bool {
+        self.runtime_imports
+            .as_ref()
+            .is_none_or(|set| set.contains(&(src_hash, dst_hash)))
     }
 
     /// External occurrences admitted by `spec`'s test policy, in index order.
@@ -787,7 +800,7 @@ mod tests {
             spec: arch.rules[0].clone(),
             source: None,
         };
-        let graph = ArchGraph::build(&index, None);
+        let graph = ArchGraph::build(&index, None, None);
         let mut violations = Vec::new();
         eval_table_single_writer(&index, &arch, &graph, &loaded, &mut violations);
         assert_eq!(violations.len(), 1);

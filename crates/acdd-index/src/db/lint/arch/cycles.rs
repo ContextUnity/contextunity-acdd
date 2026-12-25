@@ -5,6 +5,7 @@ use crate::db::lint::catalog::membership::SelectorPaths;
 use crate::db::lint::catalog::rules::{push_arch_violation, LoadedRule};
 use crate::db::lint::types::{LintIndexData, LintViolation};
 use crate::db::traversal::cycles::kosaraju_cycle_sccs;
+use crate::models::tags::EdgeKind;
 use acdd_core::path_policy::{normalize_rel_path, CompiledGlob};
 use acdd_lint::{ArchRuleSpec, ArchitectureConfig};
 use petgraph::graphmap::DiGraphMap;
@@ -124,9 +125,16 @@ fn build_cycle_graph(
     let mut graph = DiGraphMap::<usize, ()>::new();
     let mut sample_edges: HashMap<(usize, usize), (String, usize, bool)> = HashMap::new();
 
+    let filter_runtime_imports = spec.confidences.is_empty();
     let from = (spec.from.as_ref()).map(|sel| SelectorPaths::new(sel, &arch.zones));
     let admits = |s: &str, _: &str| from.as_ref().is_none_or(|m| m.paths.admits(s));
     for (edge, src, dst) in arch_graph.rule_edges(spec, false, admits) {
+        if filter_runtime_imports
+            && edge.kind == EdgeKind::Imports
+            && !arch_graph.is_runtime_import(edge.src_hash, edge.dst_hash)
+        {
+            continue;
+        }
         if (from.as_ref())
             .is_some_and(|from| !from.matches_node(src, index.file_language(&src.path)))
         {
