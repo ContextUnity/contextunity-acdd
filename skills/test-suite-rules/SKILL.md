@@ -41,7 +41,10 @@ and rejected-operation **non-mutation**.
 | `brittle-structural` | Private internals, call counts, setter echoes, or config substrings | Refactor / remove candidate |
 
 For every material behavior scenario, name and confirm at least one plausible
-contract-breaking mutation that the test rejects.
+contract-breaking mutation that the test rejects. Confirm by running it: apply
+the mutation to production code, run the narrowest target, see the named test
+fail, restore the file. A reviewer repeats this per acceptance criterion and
+rejects on a surviving mutation; reading the test is not confirmation.
 
 ## 3. Table-Driven Matrices vs. Domain Boundaries
 
@@ -75,7 +78,9 @@ contract-breaking mutation that the test rejects.
 
 - **Reuse existing harnesses first**: Inspect shared test support before adding
   any helper. Only extract a new helper when `>= 2` callers share the setup on
-  one coherent domain ownership seam.
+  one coherent domain ownership seam. When a second test file needs a helper
+  that is private to another file, move it to shared support in the same diff
+  and delete the copy; near-identical private helpers across files are a defect.
 - **Helpers build state; tests assert**: Keep scenario-specific mutations and all
   contract assertions visible inside the test function. Ban single-caller wrapper
   functions, one-off observation structs returned from huge blocks, unrelated

@@ -65,6 +65,30 @@ acdd start docs/milestones/AC-001-jwt-rotation.md --worktree
 | **Lint** | same graph | Built-in rule pack + your rules in one pass; diff-scoped (`--staged`, `--changed`, `--base`), fixture-tested (`acdd lint eval`), legacy findings baselined in `allow.yaml`, and a read-only `--live-edit` pulse for agent hooks |
 | **State** | `.acdd/state.sqlite` | Specs and `--goal` tasks become DAG runs: claim a 6-tier budgeted contract, verify, submit, review independently, and deliver atomic commits in managed worktrees |
 
+### Graph Tools, Linked Workspaces & Universal Specs
+
+- **Graph tools instead of `grep` loops** — query verified AST relationships directly from the SQLite graph: callers and blast radius (`impact`), full edge inspection (`explain`), covering tests (`query tests`), static removal checks (`query remove`), clone and dead-code sweeps (`query run duplicates | dead_tails`), PageRank hotspots, diff impact, file-domain cohesion (`analyze --mode hotspots | diff_impact | cochange | file_domains`), and bounded read-only SQL (`query sql`).
+- **Linked workspaces** — add sibling repositories under `linked_workspaces` in `acdd.yaml` so search, `inspect`, `explain`, and `impact` cross repository boundaries in one graph, with opt-in `lint: true` per linked repo.
+- **Universal specs & gates** — declare any Markdown collection under `specs:` (milestones, plans, memories, retrospectives, RFCs, incidents) with typed fields, items, ID prefixes, and default workflows. Customize gate DAGs in YAML (`inherit:`, `gates_patch:`, `swarm:`, `context:` lenses, `proof:` schemas):
+
+```yaml
+# acdd.yaml (excerpt)
+linked_workspaces:
+  - path: ../shared-lib
+    lint: false
+specs:
+  incidents:
+    path: docs/incidents
+    prefixes: [INC]
+    workflow: hotfix
+```
+
+```bash
+acdd query impact "src/auth.rs:verify_token" --depth 2   # Inbound blast radius across files & linked repos
+acdd query tests "src/auth.rs:verify_token"                # Verified test paths reaching the symbol
+acdd query analyze --mode file_domains src/cli/            # Domain cohesion clusters for splitting large files
+```
+
 Lint example — keep a machine-checked rule next to the invariant it enforces:
 
 ````markdown

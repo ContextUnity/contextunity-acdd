@@ -24,6 +24,14 @@ Before a review repair, limit edits strictly to the unresolved findings; do not 
 2. **Respect layer boundaries**: Keep leaf core, index, state, and host transport strictly separated with zero circular dependencies.
 3. **Deep modules, narrow interfaces**: Decompose by the knowledge each module hides, not by execution order or layer; a task split into read, process, and render steps that share one format leaks that knowledge across all of them. Give each module the narrowest interface that hides the most, reject pass-through layers, weigh at least two designs and record each rejected option in `proofs.blueprint.rejected_alternatives` (`option`, strongest `steelman_strength`, grounded `killer_evidence`, `revisit_when`), and prefer designs that define edge cases out of existence over handling each one downstream.
 4. **Contain scope creep**: When a feature uncovers a missing capability in an unrelated upstream subsystem (such as a new language extractor/linker projection), split it into its own milestone or escalate an `AUTHORITY_GAP` instead of inflating the current task.
+5. **Typed seams & clean code**: Design every public seam with named types from the first task; never plan loose shapes for later cleanup.
+   - **Framework first**: Use the platform or framework mechanism that already solves the problem (constraints, validators, permissions, admin, transactions) before planning custom code; never plan a registry, validation layer, or wrapper that duplicates it.
+   - **Named types where they carry meaning**: Give multi-field inputs and results immutable value types and closed sets enums. Pass no untyped maps, positional tuples, or boolean flags between layers. Do not wrap a single primitive in a type that adds no behavior.
+   - **Domain before plumbing**: Plan foundation code only for a consumer inside the same milestone; schedule cross-cutting infrastructure with the first feature that needs it.
+   - **One responsibility per module and type**: Keep constraints, writes, and queries with their separate owners. Plan no catch-all `utils`/`helpers` module, and define each literal (code, name, limit) once.
+   - **Specific errors**: Name one error type with a stable code per failure class, defined by one owner. Never raise a generic base error with an ad-hoc message at a call site.
+   - **No speculative abstraction**: Give every type, class, and interface a production caller inside the milestone (rule 4 in section 3).
+   Reviewers reject a blueprint or build that misses any of these.
 
 ## 3. Behavioral `AC-*`, Boundaries & Budgets
 
