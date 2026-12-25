@@ -429,6 +429,7 @@ fn cas_trace_transition_plan_pagination_and_archive_prune() {
                 failed_tests: Vec::new(),
                 check_results: Vec::new(),
                 candidate_tree_after: Some(oid_tree('b')),
+                execution_digest: None,
                 finished_at: "2026-11-17T10:02:05.000Z".to_owned(),
             })
         })

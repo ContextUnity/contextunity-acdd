@@ -28,16 +28,98 @@ pub(super) fn run_gate_checks(
         .iter()
         .map(|chk| run_check(provider, &chk.check, &chk.with, req))
         .collect::<Result<Vec<_>, _>>()?;
+    let (combined_index_gen, combined_salt) =
+        collect_check_observations(provider, gate_def, req, &mut results, true)?;
+    Ok((results, combined_index_gen, combined_salt))
+}
+
+/// Observes post-command freshness for every passed check directly from the provider
+/// (never reusing pre-command cached salts for `docs.specs`, `docs.links`, or `spec.deltas_applied`).
+pub(super) fn observe_gate_freshness(
+    provider: &CompositeDomainProvider,
+    gate_def: &GateDef,
+    req: &DomainCheckReq,
+    results: &[CheckResultRecord],
+) -> Result<(Option<String>, Option<String>), AcddError> {
+    let mut observed = results.to_vec();
+    collect_check_observations(provider, gate_def, req, &mut observed, false)
+}
+
+/// Context for re-running domain checks after a succeeding `command:` refreshes the index.
+pub(super) struct PostCommandRefreshCtx<'a> {
+    pub(super) config: &'a crate::usecases::config::StateEngineConfig,
+    pub(super) backend: &'a dyn crate::store::traits::StateBackend,
+    pub(super) provider: &'a CompositeDomainProvider,
+    pub(super) gate_def: &'a GateDef,
+    pub(super) check_req: &'a DomainCheckReq,
+    pub(super) cmd_outcome: Option<&'a crate::runner::command::CommandExecOutcome>,
+    pub(super) skip_git_tree: bool,
+    pub(super) before_tree: &'a acdd_core::contracts::ids::TreeOid,
+}
+
+/// When `command:` succeeded on an unchanged working tree and post-command freshness differs
+/// from pre-command `(index_generation, live_files_digest)`, re-run checks and memory evidence
+/// on the refreshed index (still outside `repo.lock`).
+pub(super) fn refresh_checks_if_stale(
+    ctx: PostCommandRefreshCtx<'_>,
+    check_results: &mut Vec<CheckResultRecord>,
+    index_generation: &mut Option<String>,
+    live_files_digest: &mut Option<String>,
+) -> Result<(), AcddError> {
+    let command_succeeded = ctx
+        .cmd_outcome
+        .is_some_and(|c| !c.timed_out && !c.aborted && c.exit_code == Some(0));
+    if !command_succeeded
+        || ctx.gate_def.checks.is_empty()
+        || !check_results.iter().all(|r| r.passed)
+    {
+        return Ok(());
+    }
+    if !ctx.skip_git_tree
+        && crate::git_ops::snapshot::current_scope_tree(
+            &ctx.check_req.worktree,
+            None,
+            &ctx.check_req.path_policy,
+        )? != *ctx.before_tree
+    {
+        return Ok(());
+    }
+    let (post_index_gen, post_live_digest) =
+        observe_gate_freshness(ctx.provider, ctx.gate_def, ctx.check_req, check_results)?;
+    if post_index_gen == *index_generation && post_live_digest == *live_files_digest {
+        return Ok(());
+    }
+    (*check_results, *index_generation, *live_files_digest) =
+        run_gate_checks(ctx.provider, ctx.gate_def, ctx.check_req)?;
+    super::memory_evidence::verify_memory_spec_evidence(
+        ctx.config,
+        ctx.backend,
+        ctx.provider,
+        ctx.check_req,
+        ctx.gate_def,
+        check_results,
+    )
+}
+
+fn collect_check_observations(
+    provider: &CompositeDomainProvider,
+    gate_def: &GateDef,
+    req: &DomainCheckReq,
+    results: &mut [CheckResultRecord],
+    reuse_cached_salt: bool,
+) -> Result<(Option<String>, Option<String>), AcddError> {
     let mut index_generations = Vec::new();
     let mut salts = Vec::new();
-    for (chk, result) in gate_def.checks.iter().zip(&mut results) {
+    for (chk, result) in gate_def.checks.iter().zip(results.iter_mut()) {
         if !result.passed {
             continue;
         }
-        if matches!(
-            chk.check.as_str(),
-            "docs.specs" | "docs.links" | "spec.deltas_applied"
-        ) {
+        if reuse_cached_salt
+            && matches!(
+                chk.check.as_str(),
+                "docs.specs" | "docs.links" | "spec.deltas_applied"
+            )
+        {
             if let Some(ref salt) = result.execution_digest_salt {
                 salts.push(format!("{}:{salt}", chk.check));
                 continue;
@@ -54,9 +136,10 @@ pub(super) fn run_gate_checks(
         result.execution_digest_salt = salt;
     }
 
-    let combined_index_gen = combine_check_observations(&index_generations);
-    let combined_salt = combine_check_observations(&salts);
-    Ok((results, combined_index_gen, combined_salt))
+    Ok((
+        combine_check_observations(&index_generations),
+        combine_check_observations(&salts),
+    ))
 }
 
 /// Runs one qualified domain check into its result record; provider errors fail the gate.

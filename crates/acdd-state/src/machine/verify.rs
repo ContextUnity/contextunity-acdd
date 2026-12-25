@@ -127,6 +127,7 @@ pub fn evaluate_verify(
         failed_tests: Vec::new(),
         check_results: input.exec_obs.check_results.clone(),
         candidate_tree_after: input.exec_obs.candidate_tree_after.clone(),
+        execution_digest: Some(execution_digest.clone()),
         finished_at: obs.now_utc.clone(),
     };
 

@@ -39,8 +39,8 @@ pub(crate) mod claims;
 mod memory_evidence;
 
 use action::{mark_trace_failed_if_contract_error, recover_running_mutating_trace};
-use checks::run_gate_checks;
 pub(crate) use checks::split_qualified_check;
+use checks::{refresh_checks_if_stale, run_gate_checks, PostCommandRefreshCtx};
 use memory_evidence::verify_memory_spec_evidence;
 
 struct CapturedVerifyClaim {
@@ -492,6 +492,7 @@ impl VerifyEnv<'_> {
                     failed_tests: Vec::new(),
                     check_results: Vec::new(),
                     candidate_tree_after: Some(g.candidate_tree_before.clone()),
+                    execution_digest: None,
                     finished_at: acdd_core::platform::telemetry::now_utc_iso_ms(),
                 })?;
             }
@@ -767,7 +768,7 @@ pub(crate) fn handle_verify_with_failure_return(
             node,
         ),
     };
-    let (mut check_results, index_generation, live_files_digest) =
+    let (mut check_results, mut index_generation, mut live_files_digest) =
         run_gate_checks(provider, &gate_def, &check_req)?;
     verify_memory_spec_evidence(
         config,
@@ -826,6 +827,21 @@ pub(crate) fn handle_verify_with_failure_return(
     } else {
         env.execute_command(&run, &loaded.profile)?
     };
+    refresh_checks_if_stale(
+        PostCommandRefreshCtx {
+            config,
+            backend,
+            provider,
+            gate_def: &gate_def,
+            check_req: &check_req,
+            cmd_outcome: cmd_outcome.as_ref(),
+            skip_git_tree: scope.skip_git_tree,
+            before_tree: &scope.before.tree,
+        },
+        &mut check_results,
+        &mut index_generation,
+        &mut live_files_digest,
+    )?;
 
     // Phase 3 (re-acquire `repo.lock` unless `save: none`): CAS-check node state, re-capture post-execution tree, persist trace.
     let post_lock = if is_save_none {

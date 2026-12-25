@@ -62,6 +62,7 @@ pub(super) fn mark_trace_failed_if_contract_error(
                     failed_tests: Vec::new(),
                     check_results: Vec::new(),
                     candidate_tree_after: Some(candidate_tree_before.clone()),
+                    execution_digest: None,
                     finished_at: acdd_core::platform::telemetry::now_utc_iso_ms(),
                 })
             }) {

@@ -266,8 +266,9 @@ impl StateTx for SqliteTx<'_> {
                     failed_tests_json = ?4,
                     check_results_json = ?5,
                     candidate_tree_after = ?6,
-                    finished_at = ?7
-                 WHERE trace_row_id = ?8 AND status = 'running'",
+                    finished_at = ?7,
+                    execution_digest = COALESCE(?8, execution_digest)
+                 WHERE trace_row_id = ?9 AND status = 'running'",
                 params![
                     input.status.as_str(),
                     input.exit_code,
@@ -276,6 +277,7 @@ impl StateTx for SqliteTx<'_> {
                     check_results_json,
                     input.candidate_tree_after.as_ref().map(|t| t.as_str()),
                     input.finished_at,
+                    input.execution_digest.as_deref(),
                     input.trace_row_id,
                 ],
             )

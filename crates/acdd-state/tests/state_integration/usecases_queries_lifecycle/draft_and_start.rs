@@ -400,6 +400,7 @@ gates:
                 failed_tests: Vec::new(),
                 check_results: Vec::new(),
                 candidate_tree_after: None,
+                execution_digest: None,
                 finished_at: "2026-11-18T00:01:00.000Z".to_owned(),
             })
         })

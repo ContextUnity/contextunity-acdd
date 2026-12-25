@@ -749,3 +749,433 @@ fn verify_post_commit_trace_append_failure_preserves_transition_and_warns() {
         "expected post-commit trace failure warning on submit, got empty warnings"
     );
 }
+
+#[test]
+fn seam_verify_post_command_index_refresh_matrix() {
+    use acdd_core::contracts::ids::WorkerId;
+    use acdd_core::contracts::schema::SchemaDef;
+    use acdd_core::errors::ErrorCode;
+    use acdd_core::ports::{
+        ActionCapability, CheckCapability, CompositeDomainProvider, DomainActionReq,
+        DomainActionResult, DomainCapabilities, DomainCheckOutcome, DomainCheckReq,
+        DomainContextReq, DomainProvider, FreshnessObservation,
+    };
+    use acdd_state::harness::RunHarness;
+    use acdd_state::types::{SubmitAction, TraceStatus};
+    use acdd_state::usecases::dto::{
+        ClaimReq, StartReq, StateCommand, StateCommandOutput, SubmitReq, VerifyReq,
+    };
+    use serde_json::Value;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct RefreshProbeProvider {
+        domain: &'static str,
+        check_name: &'static str,
+        salt_only: bool,
+        run_check_calls: AtomicUsize,
+        action_calls: AtomicUsize,
+    }
+
+    impl RefreshProbeProvider {
+        fn new(domain: &'static str, check_name: &'static str, salt_only: bool) -> Self {
+            Self {
+                domain,
+                check_name,
+                salt_only,
+                run_check_calls: AtomicUsize::new(0),
+                action_calls: AtomicUsize::new(0),
+            }
+        }
+
+        fn gen_for(req: &DomainCheckReq) -> &'static str {
+            if req.worktree.join(".acdd/index-refreshed").exists() {
+                "gen-2"
+            } else {
+                "gen-1"
+            }
+        }
+    }
+
+    impl DomainProvider for RefreshProbeProvider {
+        fn domain_id(&self) -> &str {
+            self.domain
+        }
+
+        fn capabilities(&self) -> DomainCapabilities {
+            DomainCapabilities {
+                actions: if self.domain == "lint" {
+                    vec![ActionCapability {
+                        name: "act".to_owned(),
+                        mutating: true,
+                        supports_result_lookup: true,
+                        input_schema: SchemaDef::object(),
+                    }]
+                } else {
+                    Vec::new()
+                },
+                checks: vec![CheckCapability {
+                    name: self.check_name.to_owned(),
+                    input_schema: SchemaDef::object(),
+                    observes_changed_paths: false,
+                }],
+                context: Vec::new(),
+                supports_collection_context: false,
+                tools: Vec::new(),
+            }
+        }
+
+        fn execute_action(
+            &self,
+            action: &str,
+            _params: &Value,
+            _idempotency_key: &str,
+            _req: &DomainActionReq,
+        ) -> anyhow::Result<DomainActionResult> {
+            assert_eq!(action, "act");
+            self.action_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(DomainActionResult {
+                summary: "mutating action ok".to_owned(),
+                output: json!({}),
+            })
+        }
+
+        fn lookup_action_result(
+            &self,
+            _action: &str,
+            _idempotency_key: &str,
+        ) -> anyhow::Result<Option<DomainActionResult>> {
+            Ok(None)
+        }
+
+        fn run_check(
+            &self,
+            check: &str,
+            _params: &Value,
+            req: &DomainCheckReq,
+        ) -> anyhow::Result<DomainCheckOutcome> {
+            assert_eq!(check, self.check_name);
+            self.run_check_calls.fetch_add(1, Ordering::SeqCst);
+            if req.worktree.join(".acdd/lint-fail").exists() {
+                Ok(DomainCheckOutcome::Failed {
+                    summary: "lint failed on refreshed index".to_owned(),
+                    diagnostics: vec!["ERR post-command lint failure".to_owned()],
+                })
+            } else {
+                let gen = Self::gen_for(req);
+                Ok(DomainCheckOutcome::Passed {
+                    summary: format!("{} passed", self.check_name),
+                    diagnostics: Vec::new(),
+                    execution_digest_salt: self.salt_only.then(|| format!("salt-{gen}")),
+                })
+            }
+        }
+
+        fn observe_freshness(
+            &self,
+            check: &str,
+            _params: &Value,
+            req: &DomainCheckReq,
+        ) -> anyhow::Result<FreshnessObservation> {
+            assert_eq!(check, self.check_name);
+            let gen = Self::gen_for(req);
+            Ok(FreshnessObservation::Passed {
+                index_generation: (!self.salt_only).then(|| gen.to_owned()),
+                execution_digest_salt: Some(format!("salt-{gen}")),
+            })
+        }
+
+        fn provide_context(&self, lens: &str, _req: &DomainContextReq) -> anyhow::Result<Value> {
+            anyhow::bail!("unsupported lens '{lens}'")
+        }
+    }
+
+    struct Case {
+        name: &'static str,
+        command: &'static str,
+        domain: &'static str,
+        check_name: &'static str,
+        salt_only: bool,
+        with_call: bool,
+        expected_check_calls: usize,
+        expected_verify_err: Option<ErrorCode>,
+        expected_trace_status: Option<TraceStatus>,
+        submit_should_pass: bool,
+    }
+
+    let cases = [
+        Case {
+            name: "unchanged_index_skips_rerun",
+            command: "true",
+            domain: "lint",
+            check_name: "lint",
+            salt_only: false,
+            with_call: false,
+            expected_check_calls: 1,
+            expected_verify_err: None,
+            expected_trace_status: Some(TraceStatus::Passed),
+            submit_should_pass: true,
+        },
+        Case {
+            name: "refreshed_index_unchanged_tree_reruns_and_submits",
+            command: "touch .acdd/index-refreshed",
+            domain: "lint",
+            check_name: "lint",
+            salt_only: false,
+            with_call: false,
+            expected_check_calls: 2,
+            expected_verify_err: None,
+            expected_trace_status: Some(TraceStatus::Passed),
+            submit_should_pass: true,
+        },
+        Case {
+            name: "refreshed_index_surfaces_lint_failure_fails_closed",
+            command: "touch .acdd/index-refreshed .acdd/lint-fail",
+            domain: "lint",
+            check_name: "lint",
+            salt_only: false,
+            with_call: false,
+            expected_check_calls: 2,
+            expected_verify_err: Some(ErrorCode::GateVerificationFailed),
+            expected_trace_status: Some(TraceStatus::CheckFailed),
+            submit_should_pass: false,
+        },
+        Case {
+            name: "mutated_working_tree_fails_closed_on_drift",
+            command: "sh -c 'touch .acdd/index-refreshed && echo drifted >> src/lib.rs'",
+            domain: "lint",
+            check_name: "lint",
+            salt_only: false,
+            with_call: false,
+            expected_check_calls: 1,
+            expected_verify_err: None,
+            expected_trace_status: Some(TraceStatus::Passed),
+            submit_should_pass: false,
+        },
+        Case {
+            name: "call_command_checks_refreshes_digest_and_preserves_idempotency_key",
+            command: "touch .acdd/index-refreshed",
+            domain: "lint",
+            check_name: "lint",
+            salt_only: false,
+            with_call: true,
+            expected_check_calls: 2,
+            expected_verify_err: None,
+            expected_trace_status: Some(TraceStatus::Passed),
+            submit_should_pass: true,
+        },
+        Case {
+            name: "docs_specs_salt_only_refresh_reruns_and_submits",
+            command: "touch .acdd/index-refreshed",
+            domain: "docs",
+            check_name: "specs",
+            salt_only: true,
+            with_call: false,
+            expected_check_calls: 2,
+            expected_verify_err: None,
+            expected_trace_status: Some(TraceStatus::Passed),
+            submit_should_pass: true,
+        },
+    ];
+
+    for case in cases {
+        let tmp = make_temp_dir(case.name);
+        let root = tmp.path();
+        init_git_repo(root, "main");
+        let cfg = base_config(root);
+        let probe = Arc::new(RefreshProbeProvider::new(
+            case.domain,
+            case.check_name,
+            case.salt_only,
+        ));
+        let provider = CompositeDomainProvider::with_module_flags(
+            vec![probe.clone() as Arc<dyn DomainProvider>],
+            std::collections::BTreeMap::from([(case.domain.to_owned(), true)]),
+        )
+        .unwrap();
+        let call_line = if case.with_call {
+            "    call: lint.act\n"
+        } else {
+            ""
+        };
+        let profile = write_profile(
+            root,
+            "verify-refresh.yaml",
+            &format!(
+                r#"version: 2
+inherit: base
+agents:
+  builder: {{ mode: subagent }}
+commands:
+  refresh: {{ command: "{}" }}
+gates:
+  - id: build
+    proof: command
+    command: refresh
+{call_line}    save: commit
+    checks:
+      - {}.{}
+    agent: builder
+    pass: handoff
+  - id: handoff
+    proof: none
+"#,
+                case.command, case.domain, case.check_name
+            ),
+        );
+        let harness = RunHarness::in_memory().unwrap();
+        let StateCommandOutput::Start(started) = harness
+            .execute(
+                &cfg,
+                &provider,
+                StateCommand::Start(StartReq {
+                    goal: Some("Refresh index on verify".to_owned()),
+                    workflow: Some(profile),
+                    in_place: true,
+                    ..StartReq::default()
+                }),
+            )
+            .unwrap()
+        else {
+            panic!("expected Start output for {}", case.name);
+        };
+        let run_id = &started.run.run_id;
+        let worker = WorkerId::new("builder-1").unwrap();
+        let StateCommandOutput::Claim(claim) = harness
+            .execute(
+                &cfg,
+                &provider,
+                StateCommand::Claim(ClaimReq {
+                    run: Some(run_id.to_string()),
+                    node: Some("build".to_owned()),
+                    worker_id: worker.clone(),
+                    session_fingerprint: None,
+                    force: false,
+                    steal_remote: false,
+                    worktree: None,
+                    detail: acdd_core::response::Detail::Compact,
+                }),
+            )
+            .unwrap()
+        else {
+            panic!("expected Claim output for {}", case.name);
+        };
+
+        let verify_res = harness.execute(
+            &cfg,
+            &provider,
+            StateCommand::Verify(VerifyReq {
+                run: Some(run_id.to_string()),
+                node: "build".to_owned(),
+                worker_id: Some(worker.clone()),
+                test_target: None,
+                claim_revision: Some(claim.claim_revision),
+                worktree: None,
+            }),
+        );
+        assert_eq!(
+            probe.run_check_calls.load(Ordering::SeqCst),
+            case.expected_check_calls,
+            "{}",
+            case.name
+        );
+        let verify_digest = match case.expected_verify_err {
+            Some(expected_code) => {
+                let err = verify_res.expect_err(case.name);
+                assert_eq!(err.code, expected_code, "{}", case.name);
+                None
+            }
+            None => {
+                let StateCommandOutput::Verify(resp) = verify_res.expect(case.name) else {
+                    panic!("expected Verify output for {}", case.name);
+                };
+                assert!(resp.passed, "{}", case.name);
+                assert_eq!(Some(resp.trace_status), case.expected_trace_status);
+                Some(resp.execution_digest)
+            }
+        };
+        let trace = harness
+            .latest_trace(run_id, "root:build", claim.claim_revision)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            Some(trace.status),
+            case.expected_trace_status,
+            "{}",
+            case.name
+        );
+        if let Some(expected_digest) = verify_digest {
+            assert_eq!(trace.execution_digest, expected_digest, "{}", case.name);
+        }
+        if case.with_call {
+            assert_eq!(
+                probe.action_calls.load(Ordering::SeqCst),
+                1,
+                "{}",
+                case.name
+            );
+            let key = trace
+                .idempotency_key
+                .as_deref()
+                .expect("call gate must preserve idempotency_key");
+            assert!(
+                !key.ends_with(&trace.execution_digest),
+                "idempotency_key must keep the original pre-refresh digest, got {key}"
+            );
+        }
+        if case.salt_only {
+            assert_eq!(
+                trace.check_results[0].execution_digest_salt.as_deref(),
+                Some("salt-gen-2"),
+                "{}",
+                case.name
+            );
+        }
+
+        let submit_res = harness.execute(
+            &cfg,
+            &provider,
+            StateCommand::Submit(Box::new(SubmitReq {
+                run: Some(run_id.to_string()),
+                node: "build".to_owned(),
+                action: SubmitAction::Pass,
+                worker_id: worker,
+                claim_revision: Some(claim.claim_revision),
+                test_target: None,
+                rejection_findings: None,
+                custom_evidence: None,
+                verified_invariants: Vec::new(),
+                summary: None,
+                allow_main: false,
+                worktree: None,
+            })),
+        );
+        if case.submit_should_pass {
+            submit_res.expect(case.name);
+            if case.with_call {
+                assert_eq!(
+                    probe.action_calls.load(Ordering::SeqCst),
+                    1,
+                    "{}",
+                    case.name
+                );
+            }
+        } else {
+            let err = submit_res.expect_err(case.name);
+            if case.name == "mutated_working_tree_fails_closed_on_drift" {
+                assert_ne!(
+                    Some(&trace.candidate_tree_before),
+                    trace.candidate_tree_after.as_ref(),
+                    "expected mutated tree to be recorded on trace"
+                );
+                assert!(
+                    matches!(
+                        err.code,
+                        ErrorCode::TaskCandidateMismatch | ErrorCode::TaskProofUnobserved
+                    ),
+                    "unexpected error code for mutated tree submit: {:?}",
+                    err
+                );
+            }
+        }
+    }
+}

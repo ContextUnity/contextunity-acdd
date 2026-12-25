@@ -453,6 +453,10 @@ pub struct TraceFinishInput {
     pub check_results: Vec<CheckResultRecord>,
     /// Candidate tree OID captured after execution.
     pub candidate_tree_after: Option<TreeOid>,
+    /// Refreshed `execution_digest` to overwrite on the trace row when `Some`
+    /// (preserves the original `idempotency_key` for crash recovery).
+    #[serde(default)]
+    pub execution_digest: Option<String>,
     /// UTC ISO-8601 finish timestamp.
     pub finished_at: String,
 }
