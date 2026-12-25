@@ -35,6 +35,7 @@ These are protective ceilings, not latency promises. A query may finish earlier,
 - **MCP freshness vs. CLI**: MCP validates workspace identity and `adapter.digest` per call and auto-runs `delta` or `build` (reusing warm inventory checks for up to 5 seconds), whereas CLI queries read the on-disk index until you run `build` or `delta`.
 - **Digest staleness**: `acdd_read` snippet mode fails closed when on-disk source differs from the indexed digest (core text modes still read live files).
 - **What triggers reindexing**: changes to `roots`, `specs.*.path`, `linked_workspaces`, `modules.code`, `modules.docs`, or language profiles change `adapter.digest` and trigger rebuilds; changes to `response.*`, `state_db`, `retain_traces`, `workflows_dirs`, `preset`, or `modules.state` do not.
+- **Cross-repo cleanup locks**: `refs/acdd/*` cleanup skips locking idle linked repositories with zero matching refs and uses bounded retry (`BACKEND_CONFLICT` if busy); see [linked repository tasks](../reference/tasks.md#linked-repository-tasks).
 
 ### `OVERLAY_POLICY_DRIFT`
 
@@ -47,7 +48,6 @@ Worktree delta overlay updates fail closed with `OVERLAY_POLICY_DRIFT` when the 
 - **Recovery**:
   - Revert unintended worktree edits to `acdd.yaml` or dependency manifests, or restore a missing sibling linked workspace.
   - When the change is intentional, apply the matching `acdd.yaml`, lint zone, or dependency manifest change in the primary checkout first, run `acdd build` there, and retry the worktree delta. If the primary checkout already holds matching inputs and its index is older, run `acdd build` there and retry.
-- **Cross-repo cleanup locks**: `refs/acdd/*` cleanup skips locking idle linked repositories with zero matching refs and uses bounded retry (`BACKEND_CONFLICT` if busy); see [linked repository tasks](../reference/tasks.md#linked-repository-tasks).
 
 ## Query and source safety
 
