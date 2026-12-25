@@ -1366,3 +1366,53 @@ fn external_symbols_prefix_matching_matrix() {
         );
     }
 }
+
+#[test]
+fn swallowed_error_callback_anchor_and_suppression_matrix() {
+    let ws = Workspace::new();
+    ws.write(
+        "app/chain.ts",
+        concat!(
+            "export function c(p: Promise<void>, ok: () => void, s: { error: (e: unknown) => void }): void {\n",
+            "  p.then(ok)\n    // allow-discard\n    .catch(() => {});\n",
+            "  p.then(ok)\n    // allow-discard: expected abort\n    .catch(() => {});\n",
+            "  p.catch(() => {}); // allow-discard: trailing reason\n",
+            "  p.then(ok)\n    .catch(console.error);\n",
+            "  p.catch((e) => { s.error(e); });\n  p.catch(() => undefined);\n",
+            "  p.catch(() => void 0);\n  p.then(ok, () => {});\n",
+            "  try { ok(); } catch { ; }\n  p.catch(() => { return; });\n  p.catch(() => []);\n}\n",
+        ),
+    );
+    ws.write(
+        "app/chain.js",
+        "export function f(p) {\n  p.catch(() => {});\n}\n",
+    );
+    ws.build();
+    let conn = ws.open();
+    let res = crate::LintQuery::new(&conn, Some(ws.root()), &page(50, 0, None))
+        .categories(&[LintCategory::Syntax])
+        .rule_ids(&["syntax.swallowed_error".to_owned()])
+        .run()
+        .unwrap();
+    let mut got: Vec<(&str, u64)> = res["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| (v["path"].as_str().unwrap(), v["line"].as_u64().unwrap()))
+        .collect();
+    got.sort();
+    assert_eq!(
+        got,
+        vec![
+            ("app/chain.js", 2),
+            ("app/chain.ts", 4),
+            ("app/chain.ts", 10),
+            ("app/chain.ts", 12),
+            ("app/chain.ts", 13),
+            ("app/chain.ts", 14),
+            ("app/chain.ts", 15),
+            ("app/chain.ts", 16),
+        ],
+        "unexpected swallowed_error sites: {res}"
+    );
+}

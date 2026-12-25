@@ -196,6 +196,17 @@ impl StubEqualitySpec {
     }
 }
 
+/// Declarative callback error-handler method shape (e.g. `.catch(fn)`, `.then(onOk, onErr)`).
+#[derive(Clone, Copy, Debug)]
+pub struct ErrorCallback {
+    /// Method name whose callback argument handles errors.
+    pub method: &'static str,
+    /// 0-based argument index holding the error-handler callback.
+    pub arg_index: usize,
+    /// Require a member call (`recv.method(...)`) rather than a bare call.
+    pub require_member: bool,
+}
+
 /// Profile-declared fallible return types, discard forms, cleanup callees, and handler shapes.
 #[derive(Clone, Copy, Debug)]
 pub struct ErrorHandlingSpec {
@@ -221,12 +232,22 @@ pub struct ErrorHandlingSpec {
     pub match_arm_kinds: &'static [&'static str],
     /// Exception handler kinds checked for empty/pass/log-only bodies.
     pub handler_kinds: &'static [&'static str],
+    /// Declarative callback error-handler methods (`p.catch(fn)`, `p.then(onOk, onErr)`).
+    pub callback_handlers: &'static [ErrorCallback],
     /// Statement kinds treated as no-ops inside handlers (`pass_statement`).
     pub noop_statements: &'static [&'static str],
     /// Statement kinds that propagate or return a value inside a handler.
     pub propagate_statements: &'static [&'static str],
+    /// Return-statement kinds treated as no-ops when they carry no operand (`return;`).
+    pub bare_return_kinds: &'static [&'static str],
+    /// Unary `(node_kind, operator)` pairs treated as no-op expressions (`void 0`).
+    pub void_unary_operators: &'static [(&'static str, &'static str)],
+    /// Identifier texts treated as no-op expression bodies (`undefined`).
+    pub noop_identifiers: &'static [&'static str],
     /// Callee names treated as logging-only inside handlers or error arms.
     pub log_callees: &'static [&'static str],
+    /// Receiver names constraining log-only calls when non-empty (`console`, `logger`, `log`).
+    pub log_receivers: &'static [&'static str],
     /// Cleanup callees whose discarded errors are exempt (`remove_file`, `kill`, `unlink`).
     pub cleanup_callees: &'static [&'static str],
     /// Pattern node kinds representing wildcards or ignored bindings (`wildcard_pattern`).
@@ -253,9 +274,14 @@ impl ErrorHandlingSpec {
         result_arms: None,
         match_arm_kinds: &[],
         handler_kinds: &[],
+        callback_handlers: &[],
         noop_statements: &[],
         propagate_statements: &[],
+        bare_return_kinds: &[],
+        void_unary_operators: &[],
+        noop_identifiers: &[],
         log_callees: &[],
+        log_receivers: &[],
         cleanup_callees: &[],
         wildcard_pattern_kinds: &[],
         ignored_binding_prefix: "",
@@ -275,6 +301,8 @@ impl ErrorHandlingSpec {
             .chain(self.handler_kinds)
             .chain(self.noop_statements)
             .chain(self.propagate_statements)
+            .chain(self.bare_return_kinds)
             .copied()
+            .chain(self.void_unary_operators.iter().map(|(kind, _)| *kind))
     }
 }

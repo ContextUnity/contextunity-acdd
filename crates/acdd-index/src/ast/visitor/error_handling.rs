@@ -141,6 +141,15 @@ impl ErrorHandlingTracker {
             }
             return;
         }
+        if let Some((hk, anchor)) =
+            classify_callback_handler(node, kind, (spec, syntax), (source, offset))
+        {
+            self.facts.push_handler(ErrorHandlerSite {
+                kind: hk,
+                line: anchor,
+            });
+            return;
+        }
         if let Some(site) = classify_discard_node(node, kind, (spec, syntax), (source, offset)) {
             self.facts.push_discard(site);
         }
@@ -242,7 +251,7 @@ fn closure_ignores_error(
 ) -> bool {
     let Some(arg) = node
         .child_by_field_name(call.arguments)
-        .and_then(|args| args.named_child(0))
+        .and_then(|args| nth_non_comment_child(args, 0, syntax))
         .filter(|a| spec.closure_kinds.contains(&a.kind()))
     else {
         return false;
@@ -426,6 +435,92 @@ fn classify_catch_all_arm(
     })
 }
 
+fn nth_non_comment_child<'a>(
+    node: Syntax<'a>,
+    index: usize,
+    syntax: &CompiledSyntaxGrammar,
+) -> Option<Syntax<'a>> {
+    let mut cursor = node.walk();
+    let found = node
+        .named_children(&mut cursor)
+        .filter(|c| !is_comment_node(*c, syntax))
+        .nth(index);
+    found
+}
+
+fn member_receiver<'a>(node: Syntax<'a>) -> Option<Syntax<'a>> {
+    node.child_by_field_name("object")
+        .or_else(|| node.child_by_field_name("value"))
+}
+
+fn callee_is_log_only(
+    target: Syntax<'_>,
+    spec: &ErrorHandlingSpec,
+    source: &str,
+    require_receiver: bool,
+) -> bool {
+    let Some(name) = crate::ast::fingerprints::last_name(target, source) else {
+        return false;
+    };
+    if !spec.log_callees.contains(&name) {
+        return false;
+    }
+    if spec.log_receivers.is_empty() {
+        return true;
+    }
+    match member_receiver(target) {
+        Some(recv) => {
+            let recv_name = crate::languages::types::last_any(text(recv, source).trim());
+            spec.log_receivers.contains(&recv_name)
+        }
+        None => !require_receiver,
+    }
+}
+
+fn is_noop_expr(
+    mut expr: Syntax<'_>,
+    spec: &ErrorHandlingSpec,
+    syntax: &CompiledSyntaxGrammar,
+    source: &str,
+) -> bool {
+    for _ in 0..4 {
+        if !spec.wrapper_expr_kinds.contains(&expr.kind()) {
+            break;
+        }
+        let Some(next) = nth_non_comment_child(expr, 0, syntax) else {
+            return false;
+        };
+        expr = next;
+    }
+    if spec.noop_statements.contains(&expr.kind()) {
+        return true;
+    }
+    if expr.named_child_count() == 0 && spec.noop_identifiers.contains(&text(expr, source).trim()) {
+        return true;
+    }
+    let op = expr
+        .child_by_field_name("operator")
+        .map(|o| text(o, source).trim());
+    op.is_some_and(|o| spec.void_unary_operators.contains(&(expr.kind(), o)))
+}
+
+fn is_noop_stmt(
+    stmt: Syntax<'_>,
+    spec: &ErrorHandlingSpec,
+    syntax: &CompiledSyntaxGrammar,
+) -> bool {
+    if spec.noop_statements.contains(&stmt.kind()) {
+        return true;
+    }
+    if spec.bare_return_kinds.contains(&stmt.kind()) {
+        let mut c = stmt.walk();
+        return stmt
+            .named_children(&mut c)
+            .all(|ch| is_comment_node(ch, syntax));
+    }
+    false
+}
+
 fn stmt_is_log_only(
     node: Syntax<'_>,
     spec: &ErrorHandlingSpec,
@@ -447,9 +542,7 @@ fn stmt_is_log_only(
     } else {
         return false;
     };
-    target
-        .and_then(|c| crate::ast::fingerprints::last_name(c, source))
-        .is_some_and(|name| spec.log_callees.contains(&name))
+    target.is_some_and(|c| callee_is_log_only(c, spec, source, false))
 }
 
 fn body_is_empty_or_log_only(
@@ -459,7 +552,7 @@ fn body_is_empty_or_log_only(
     source: &str,
 ) -> bool {
     if !syntax.has_flag(body.kind_id(), KindFlag::SignatureBody) {
-        return spec.noop_statements.contains(&body.kind())
+        return is_noop_expr(body, spec, syntax, source)
             || stmt_is_log_only(body, spec, syntax, source);
     }
     let mut cursor = body.walk();
@@ -468,9 +561,38 @@ fn body_is_empty_or_log_only(
         .filter(|c| !is_comment_node(*c, syntax))
         .collect();
     stmts.is_empty()
-        || stmts.iter().all(|s| {
-            spec.noop_statements.contains(&s.kind()) || stmt_is_log_only(*s, spec, syntax, source)
-        })
+        || stmts
+            .iter()
+            .all(|s| is_noop_stmt(*s, spec, syntax) || stmt_is_log_only(*s, spec, syntax, source))
+}
+
+fn classify_block_body(
+    body: Syntax<'_>,
+    spec: &ErrorHandlingSpec,
+    syntax: &CompiledSyntaxGrammar,
+    source: &str,
+) -> Option<ErrorHandlerKind> {
+    let mut cursor = body.walk();
+    let stmts: Vec<_> = body
+        .named_children(&mut cursor)
+        .filter(|c| !is_comment_node(*c, syntax))
+        .collect();
+    if stmts.is_empty() || stmts.iter().all(|s| is_noop_stmt(*s, spec, syntax)) {
+        return Some(ErrorHandlerKind::EmptyHandler);
+    }
+    if stmts
+        .iter()
+        .any(|s| spec.propagate_statements.contains(&s.kind()) && !is_noop_stmt(*s, spec, syntax))
+    {
+        return None;
+    }
+    if stmts
+        .iter()
+        .all(|s| is_noop_stmt(*s, spec, syntax) || stmt_is_log_only(*s, spec, syntax, source))
+    {
+        return Some(ErrorHandlerKind::LogOnlyHandler);
+    }
+    None
 }
 
 fn classify_handler_body(
@@ -486,28 +608,51 @@ fn classify_handler_body(
             .find(|ch| syntax.has_flag(ch.kind_id(), KindFlag::SignatureBody));
         found
     })?;
-    let mut cursor = body.walk();
-    let stmts: Vec<_> = body
-        .named_children(&mut cursor)
-        .filter(|c| !is_comment_node(*c, syntax))
-        .collect();
-    if stmts.is_empty()
-        || stmts
-            .iter()
-            .all(|s| spec.noop_statements.contains(&s.kind()))
-    {
+    if syntax.has_flag(body.kind_id(), KindFlag::SignatureBody) {
+        return classify_block_body(body, spec, syntax, source);
+    }
+    if is_noop_expr(body, spec, syntax, source) {
         return Some(ErrorHandlerKind::EmptyHandler);
     }
-    if stmts
-        .iter()
-        .any(|s| spec.propagate_statements.contains(&s.kind()))
-    {
-        return None;
-    }
-    if stmts.iter().all(|s| {
-        spec.noop_statements.contains(&s.kind()) || stmt_is_log_only(*s, spec, syntax, source)
-    }) {
+    if stmt_is_log_only(body, spec, syntax, source) {
         return Some(ErrorHandlerKind::LogOnlyHandler);
     }
     None
+}
+
+fn classify_callback_handler(
+    node: Syntax<'_>,
+    kind: &str,
+    (spec, syntax): (&ErrorHandlingSpec, &CompiledSyntaxGrammar),
+    (source, offset): (&str, usize),
+) -> Option<(ErrorHandlerKind, usize)> {
+    if spec.callback_handlers.is_empty() {
+        return None;
+    }
+    let call = syntax.call_syntax(kind)?;
+    let callee = crate::ast::fingerprints::callee_node(node, call, syntax)?;
+    let method = crate::ast::fingerprints::last_name(callee, source)?;
+    let cb = spec.callback_handlers.iter().find(|c| c.method == method)?;
+    if cb.require_member && member_receiver(callee).is_none() {
+        return None;
+    }
+    let arg = node
+        .child_by_field_name(call.arguments)
+        .and_then(|args| nth_non_comment_child(args, cb.arg_index, syntax))?;
+    let hk = if spec.closure_kinds.contains(&arg.kind()) {
+        classify_handler_body(arg, spec, syntax, source)?
+    } else if !spec.log_receivers.is_empty() && callee_is_log_only(arg, spec, source, true) {
+        ErrorHandlerKind::LogOnlyHandler
+    } else {
+        return None;
+    };
+    let anchor = callee
+        .child_by_field_name("property")
+        .or_else(|| callee.child_by_field_name("field"))
+        .unwrap_or(callee)
+        .start_position()
+        .row
+        + offset
+        + 1;
+    Some((hk, anchor))
 }

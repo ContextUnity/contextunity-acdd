@@ -170,14 +170,32 @@ const JS_TS_STUB_EQUALITY: crate::languages::types::StubEqualitySpec =
 
 const JS_TS_ERROR_HANDLING: crate::languages::types::ErrorHandlingSpec =
     crate::languages::types::ErrorHandlingSpec {
+        closure_kinds: &["arrow_function", "function_expression"],
         wrapper_expr_kinds: &[
             "parenthesized_expression",
             "expression_statement",
             "await_expression",
         ],
         handler_kinds: &["catch_clause"],
+        callback_handlers: &[
+            crate::languages::types::ErrorCallback {
+                method: "catch",
+                arg_index: 0,
+                require_member: true,
+            },
+            crate::languages::types::ErrorCallback {
+                method: "then",
+                arg_index: 1,
+                require_member: true,
+            },
+        ],
+        noop_statements: &["empty_statement"],
         propagate_statements: &["throw_statement", "return_statement"],
+        bare_return_kinds: &["return_statement"],
+        void_unary_operators: &[("unary_expression", "void")],
+        noop_identifiers: &["undefined"],
         log_callees: &["log", "warn", "error", "debug", "info", "trace"],
+        log_receivers: &["console", "logger", "log"],
         explicit_discard_markers: &["allow-discard", "ignore-error"],
         explicit_discard_separator: ":",
         ..crate::languages::types::ErrorHandlingSpec::NONE

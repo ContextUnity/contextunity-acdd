@@ -16,6 +16,7 @@ owners:
   - crates/acdd-index/src/languages/programming/python/syntax_operations/grammar.rs
   - crates/acdd-index/src/db/lint/hygiene/test_strength.rs
   - crates/acdd-index/src/db/lint/hygiene/integrity_rules.rs
+  - crates/acdd-index/src/db/lint/hygiene/revision_scopes.rs
   - crates/acdd-index/src/db/lint/catalog/error_handling_examples.rs
   - crates/acdd-index/src/db/lint/catalog/test_strength_examples.rs
   - tests/core/arch_lint/primitives_and_hygiene.rs
@@ -121,7 +122,7 @@ subtasks:
 ```yaml
 task_ref: assertion-callee-patterns
 target: "Add shape-based assertion callee patterns (external/unresolved assert* prefixes via AssertionCandidate facts and fluent expect(...).<matcher> chains) to TestFactSpec, test_strength.rs, and integrity_rules.rs with baseline weakened_assertion parity"
-contract_revision: 1
+contract_revision: 2
 depends_on:
   - callback-error-handlers
 tags:
@@ -133,6 +134,7 @@ scope:
   - crates/acdd-index/src/languages/programming/typescript/grammar.rs
   - crates/acdd-index/src/db/lint/hygiene/test_strength.rs
   - crates/acdd-index/src/db/lint/hygiene/integrity_rules.rs
+  - crates/acdd-index/src/db/lint/hygiene/revision_scopes.rs
   - crates/acdd-index/src/db/lint/catalog/test_strength_examples.rs
   - tests/core/arch_lint/primitives_and_hygiene.rs
   - docs/reference/languages.md
