@@ -206,6 +206,19 @@ pub(super) fn resolve_linked_workspaces(
     let mut linked_workspaces = Vec::new();
     let mut linked_workspace_errors = Vec::new();
     let mut seen_lw_names = BTreeSet::new();
+    let needs_primary_anchor = configs.iter().any(|lw_cfg| {
+        !lw_cfg.name.trim().is_empty()
+            && lw_cfg.enabled.unwrap_or(true)
+            && !lw_cfg.path.trim().is_empty()
+            && Path::new(&lw_cfg.path).is_relative()
+    });
+    let anchor_root = if needs_primary_anchor {
+        crate::git::primary_worktree_root(canonical_root)
+            .filter(|primary| primary.join(".git").exists())
+            .unwrap_or_else(|| canonical_root.to_path_buf())
+    } else {
+        canonical_root.to_path_buf()
+    };
 
     for lw_cfg in configs {
         let trimmed_name = lw_cfg.name.trim();
@@ -223,7 +236,7 @@ pub(super) fn resolve_linked_workspaces(
         }
 
         let canonical_ws =
-            match validate_linked_workspace_target(canonical_root, trimmed_name, &lw_cfg.path) {
+            match validate_linked_workspace_target(&anchor_root, trimmed_name, &lw_cfg.path) {
                 Ok(p) => p,
                 Err(err) => {
                     linked_workspace_errors.push(err.message);

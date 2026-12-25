@@ -9,6 +9,7 @@ guidance:
   hitl: pro
 owners:
   - crates/acdd-core/src/config/
+  - crates/acdd-core/src/git/mod.rs
   - crates/acdd-state/src/git_ops/ref_cleanup.rs
   - crates/acdd-state/src/usecases/submit/post_save.rs
   - crates/acdd-state/src/usecases/commands/task_ops.rs
@@ -139,6 +140,7 @@ tags:
 scope:
   - crates/acdd-core/src/config/linked.rs
   - crates/acdd-core/src/config/loader.rs
+  - crates/acdd-core/src/git/mod.rs
   - tests/core/config_adapters.rs
   - docs/reference/configuration.md
 invariants:

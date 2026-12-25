@@ -106,7 +106,7 @@ roadmap:
 Federate sibling repositories into the same code and documentation graph:
 
 - **`name`**: unique non-empty logical workspace identifier (`acdd validate` rejects empty or duplicate names).
-- **`path`**: existing directory path (missing, non-directory, or symlink-escaped targets fail validation).
+- **`path`**: existing directory path (missing, non-directory, or symlink-escaped targets fail validation). Relative paths resolve against the primary worktree root when loaded from a linked Git worktree, with no existence fallback to the linked checkout; symlink and confinement checks run against that same anchor root. When the primary checkout cannot be resolved (for example, bare common directories, linked worktrees of a `--separate-git-dir` repository, or damaged `.git` pointers), resolution falls back to the loaded checkout root. Because of the primary-anchor rule, a relative path that stays inside the checkout also resolves to the primary checkout's directory (read-only relative to the linked worktree). Package-manager path resolution (such as `uv` or Cargo workspaces) is outside the scope of `linked_workspaces`.
 - **`enabled`**: boolean toggle (`true` by default when omitted; `false` skips the workspace).
 - **`lint`**: boolean toggle (`false` by default when omitted; when `false`, linked files stay indexed for `get_doc`, `acdd_search(scope="docs")`, `code_map_*`, and `acdd-rule` discovery while `acdd lint` suppresses diagnostics originating inside that linked workspace; set `true` to lint linked files).
 - **`roots` / `docs` / `ignore`**: per-workspace scan scope; a linked entry does not inherit the target repo's own `acdd.yaml`.

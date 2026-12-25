@@ -201,13 +201,24 @@ fn parse_worktree_porcelain_attrs<'a>(
     (head, branch)
 }
 
+/// Reads a regular-file `.git` pointer (`gitdir:`) without following symlinks.
+fn read_gitdir_pointer(root: &Path) -> Option<PathBuf> {
+    let dot_git = root.join(".git");
+    if !std::fs::symlink_metadata(&dot_git)
+        .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+    {
+        return None;
+    }
+    let pointer = std::fs::read_to_string(&dot_git).ok()?;
+    let gitdir = Path::new(pointer.lines().next()?.strip_prefix("gitdir:")?.trim());
+    Some(root.join(gitdir))
+}
+
 /// Common Git directory behind a `.git` pointer file (`gitdir:`), without spawning Git: the gitdir's `commondir`
 /// target for a linked worktree, or `<root>/.git` (so `root` is the primary checkout) for a `--separate-git-dir`
 /// checkout whose gitdir has no `commondir`; `None` when the pointer is absent or malformed.
 fn linked_common_dir(root: &Path) -> Option<PathBuf> {
-    let pointer = std::fs::read_to_string(root.join(".git")).ok()?;
-    let gitdir = Path::new(pointer.lines().next()?.strip_prefix("gitdir:")?.trim());
-    let gitdir = root.join(gitdir);
+    let gitdir = read_gitdir_pointer(root)?;
     let Ok(common) = std::fs::read_to_string(gitdir.join("commondir")) else {
         return gitdir.is_dir().then(|| root.join(".git"));
     };
@@ -215,6 +226,15 @@ fn linked_common_dir(root: &Path) -> Option<PathBuf> {
         .join(common.trim_end_matches(['\r', '\n']))
         .canonicalize()
         .ok()
+}
+
+/// Returns `true` when `root` is a primary Git checkout (real `.git` directory or a
+/// `--separate-git-dir` pointer whose target has no `commondir`), and `false` for linked
+/// worktrees, bare common directories, symlinks, or malformed `.git` pointers.
+fn is_primary_checkout(root: &Path) -> bool {
+    is_real_git_dir(root)
+        || read_gitdir_pointer(root)
+            .is_some_and(|gitdir| gitdir.is_dir() && !gitdir.join("commondir").exists())
 }
 
 /// Resolves the primary worktree root for a repository or linked worktree.
@@ -238,7 +258,7 @@ pub fn primary_worktree_root(root: &Path) -> Option<PathBuf> {
         }
         return list_owned_worktrees(root) // allow-discard: fall back to common_dir when worktree list is unavailable
             .ok()
-            .and_then(|v| v.into_iter().next())
+            .and_then(|v| v.into_iter().find(|p| is_primary_checkout(p)))
             .or(Some(common_dir));
     }
     None

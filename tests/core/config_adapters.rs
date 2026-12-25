@@ -630,3 +630,319 @@ fn lint_only_edit_is_incremental_and_read_live_while_zone_edit_rebuilds_once() {
     );
     assert!(incremental(ws.delta(&["src/lib.rs"])));
 }
+
+#[test]
+fn linked_workspace_paths_anchor_to_primary_worktree_and_keep_confinement_matrix() {
+    let parent = Workspace::new();
+    let parent_root = parent.canonical_root();
+    let primary = parent_root.join("repo");
+    let sibling = parent_root.join("sibling");
+    let abs_target = parent_root.join("abs_target");
+    let wt_inside = primary.join(".worktrees/feature-a");
+    let wt_outside = parent_root.join("wt-outside");
+    let non_git = parent_root.join("non-git");
+    let damaged = parent_root.join("damaged-git");
+
+    for dir in [
+        &primary,
+        &primary.join("vendor/lib"),
+        &sibling,
+        &abs_target,
+        &non_git,
+        &non_git.join("vendor/lib"),
+        &damaged,
+        &damaged.join("vendor/lib"),
+    ] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::fs::write(primary.join("primary_file.txt"), "file").unwrap();
+    std::fs::write(non_git.join("primary_file.txt"), "file").unwrap();
+    std::fs::write(damaged.join("primary_file.txt"), "file").unwrap();
+    std::fs::write(damaged.join(".git"), "gitdir: /nonexistent/gitdir\n").unwrap();
+    std::fs::write(primary.join("README.md"), "repo\n").unwrap();
+
+    for args in [
+        vec!["init", "-q"],
+        vec!["add", "-A"],
+        vec![
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.test",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "baseline",
+        ],
+    ] {
+        let out = acdd_core::git::git_command(&primary, &args).unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    for (wt, branch) in [(&wt_inside, "wt-in"), (&wt_outside, "wt-out")] {
+        let wt_str = wt.to_string_lossy();
+        let out =
+            acdd_core::git::git_command(&primary, &["worktree", "add", "-qb", branch, &wt_str])
+                .unwrap();
+        assert!(
+            out.status.success(),
+            "git worktree add {branch} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    // Separate-git-dir primary checkout is classified as a primary checkout while its linked worktree is not.
+    let sep_primary = parent_root.join("sep-primary");
+    let sep_gitdir = parent_root.join("sep-ext.git");
+    let sep_wt = sep_primary.join(".worktrees/feat");
+    std::fs::create_dir_all(&sep_primary).unwrap();
+    std::fs::create_dir_all(sep_primary.join("vendor/lib")).unwrap();
+    std::fs::write(sep_primary.join("README.md"), "sep\n").unwrap();
+    for args in [
+        vec![
+            "init",
+            "-q",
+            "--separate-git-dir",
+            sep_gitdir.to_str().unwrap(),
+        ],
+        vec!["add", "-A"],
+        vec![
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.test",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "baseline",
+        ],
+    ] {
+        let out = acdd_core::git::git_command(&sep_primary, &args).unwrap();
+        assert!(
+            out.status.success(),
+            "git sep {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let sep_wt_str = sep_wt.to_string_lossy();
+    let out = acdd_core::git::git_command(
+        &sep_primary,
+        &["worktree", "add", "-qb", "sep-feat", &sep_wt_str],
+    )
+    .unwrap();
+    assert!(
+        out.status.success(),
+        "git sep worktree add failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    std::fs::create_dir_all(sep_wt.join("vendor/lib")).unwrap();
+    std::fs::create_dir_all(sep_primary.join(".worktrees/sibling")).unwrap();
+    assert_eq!(
+        acdd_core::git::primary_worktree_root(&sep_primary),
+        Some(sep_primary.canonicalize().unwrap())
+    );
+    // Git does not record the primary checkout path inside a separate git dir.
+    assert_eq!(
+        acdd_core::git::primary_worktree_root(&sep_wt),
+        Some(sep_gitdir.canonicalize().unwrap())
+    );
+    assert_eq!(
+        acdd_core::git::primary_worktree_root(&wt_inside),
+        Some(primary.canonicalize().unwrap())
+    );
+    assert_eq!(acdd_core::git::primary_worktree_root(&damaged), None);
+
+    // Bare repository with two worktrees in different parent directories: must fall back to checkout root.
+    let bare_repo = parent_root.join("bare.git");
+    let bare_wt_a = parent_root.join("bare-a/wt");
+    let bare_wt_b = parent_root.join("bare-b/wt");
+    std::fs::create_dir_all(parent_root.join("bare-a")).unwrap();
+    std::fs::create_dir_all(parent_root.join("bare-b/sibling")).unwrap();
+    let out = acdd_core::git::git_command(
+        &parent_root,
+        &[
+            "clone",
+            "--bare",
+            "-q",
+            &primary.to_string_lossy(),
+            &bare_repo.to_string_lossy(),
+        ],
+    )
+    .unwrap();
+    assert!(
+        out.status.success(),
+        "git clone --bare failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    for (wt, branch) in [(&bare_wt_a, "bare-a"), (&bare_wt_b, "bare-b")] {
+        let wt_str = wt.to_string_lossy();
+        let out =
+            acdd_core::git::git_command(&bare_repo, &["worktree", "add", "-qb", branch, &wt_str])
+                .unwrap();
+        assert!(
+            out.status.success(),
+            "git bare worktree add {branch} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    std::fs::create_dir_all(bare_wt_b.join("vendor/lib")).unwrap();
+    // primary_worktree_root must never return the sibling linked worktree bare_wt_a.
+    assert_eq!(
+        acdd_core::git::primary_worktree_root(&bare_wt_b),
+        Some(bare_repo.canonicalize().unwrap())
+    );
+
+    // Decoys at worktree-relative locations must be ignored in favor of primary-relative targets.
+    std::fs::create_dir_all(primary.join(".worktrees/sibling")).unwrap();
+    std::fs::create_dir_all(wt_inside.join("vendor/lib")).unwrap();
+    std::fs::create_dir_all(wt_outside.join("vendor/lib")).unwrap();
+
+    let canonical_sibling = sibling.canonicalize().unwrap();
+    let canonical_primary_vendor = primary.join("vendor/lib").canonicalize().unwrap();
+    let canonical_abs = abs_target.canonicalize().unwrap();
+    let abs_str = abs_target.to_string_lossy();
+
+    let positive_yaml = format!(
+        "linked_workspaces:\n  - name: sib\n    path: ../sibling\n  - name: vendor\n    path: vendor/lib\n  - name: abs\n    path: {abs_str}\n"
+    );
+    let expected_primary = vec![
+        ("sib", canonical_sibling.clone()),
+        ("vendor", canonical_primary_vendor.clone()),
+        ("abs", canonical_abs.clone()),
+    ];
+
+    for (label, checkout, expected) in [
+        ("primary", &primary, expected_primary.clone()),
+        ("wt_inside", &wt_inside, expected_primary.clone()),
+        ("wt_outside", &wt_outside, expected_primary.clone()),
+        (
+            "sep_primary",
+            &sep_primary,
+            vec![
+                ("sib", canonical_sibling.clone()),
+                (
+                    "vendor",
+                    sep_primary.join("vendor/lib").canonicalize().unwrap(),
+                ),
+                ("abs", canonical_abs.clone()),
+            ],
+        ),
+        (
+            "sep_wt",
+            &sep_wt,
+            vec![
+                (
+                    "sib",
+                    sep_primary
+                        .join(".worktrees/sibling")
+                        .canonicalize()
+                        .unwrap(),
+                ),
+                ("vendor", sep_wt.join("vendor/lib").canonicalize().unwrap()),
+                ("abs", canonical_abs.clone()),
+            ],
+        ),
+        (
+            "bare_wt_b",
+            &bare_wt_b,
+            vec![
+                (
+                    "sib",
+                    parent_root.join("bare-b/sibling").canonicalize().unwrap(),
+                ),
+                (
+                    "vendor",
+                    bare_wt_b.join("vendor/lib").canonicalize().unwrap(),
+                ),
+                ("abs", canonical_abs.clone()),
+            ],
+        ),
+        (
+            "non_git",
+            &non_git,
+            vec![
+                ("sib", canonical_sibling.clone()),
+                ("vendor", non_git.join("vendor/lib").canonicalize().unwrap()),
+                ("abs", canonical_abs.clone()),
+            ],
+        ),
+        (
+            "damaged_git",
+            &damaged,
+            vec![
+                ("sib", canonical_sibling.clone()),
+                ("vendor", damaged.join("vendor/lib").canonicalize().unwrap()),
+                ("abs", canonical_abs.clone()),
+            ],
+        ),
+    ] {
+        std::fs::write(checkout.join(ACDD_CONFIG_FILE), &positive_yaml).unwrap();
+        let report = load_adapter_report(checkout, None).unwrap();
+        assert!(
+            report.linked_workspace_errors.is_empty(),
+            "{label}: unexpected errors: {:?}",
+            report.linked_workspace_errors
+        );
+        let actual: Vec<(&str, std::path::PathBuf)> = report
+            .adapter
+            .linked_workspaces
+            .iter()
+            .map(|lw| (lw.name.as_str(), lw.path.clone()))
+            .collect();
+        assert_eq!(actual, expected, "{label}: resolved linked workspaces");
+    }
+
+    // Explicit adapter_path in a linked worktree follows the same primary-anchor rule.
+    let explicit_cfg = wt_inside.join("custom-acdd.yaml");
+    std::fs::write(&explicit_cfg, &positive_yaml).unwrap();
+    let explicit = load_adapter(&wt_inside, Some(&explicit_cfg)).unwrap();
+    let explicit_actual: Vec<(&str, std::path::PathBuf)> = explicit
+        .linked_workspaces
+        .iter()
+        .map(|lw| (lw.name.as_str(), lw.path.clone()))
+        .collect();
+    assert_eq!(explicit_actual, expected_primary, "explicit adapter_path");
+
+    // Fault matrix: confinement & validation errors stay identical in a linked worktree.
+    let mut faults = vec![
+        ("missing", "missing_dir", "does not exist"),
+        ("file_target", "primary_file.txt", "is not a directory"),
+    ];
+    #[cfg(unix)]
+    {
+        let outside = Workspace::new();
+        std::os::unix::fs::symlink(outside.root(), primary.join("sym_dir")).unwrap();
+        std::os::unix::fs::symlink(outside.root(), parent_root.join("sym_sib")).unwrap();
+        let sym_parent = parent_root.join("sym_parent");
+        std::fs::create_dir_all(outside.root().join("leaf")).unwrap();
+        std::os::unix::fs::symlink(outside.root(), &sym_parent).unwrap();
+        faults.push(("sym_comp", "sym_dir", "traverses or targets a symlink"));
+        faults.push(("sym_leaf", "../sym_sib", "must not be a symlink"));
+        faults.push(("sym_anc", "../sym_parent/leaf", "traverses a symlink"));
+    }
+
+    let mut fault_yaml = String::from("linked_workspaces:\n");
+    for (name, path, _) in &faults {
+        fault_yaml.push_str(&format!("  - name: {name}\n    path: {path}\n"));
+    }
+    std::fs::write(primary.join(ACDD_CONFIG_FILE), &fault_yaml).unwrap();
+    std::fs::write(wt_inside.join(ACDD_CONFIG_FILE), &fault_yaml).unwrap();
+    let primary_faults = load_adapter_report(&primary, None)
+        .unwrap()
+        .linked_workspace_errors;
+    let wt_faults = load_adapter_report(&wt_inside, None)
+        .unwrap()
+        .linked_workspace_errors;
+    assert_eq!(wt_faults, primary_faults, "fault diagnostics must match");
+    assert_eq!(wt_faults.len(), faults.len(), "{wt_faults:?}");
+    for ((name, raw_path, expected_substr), msg) in faults.iter().zip(wt_faults.iter()) {
+        assert!(
+            msg.contains(name) && msg.contains(raw_path) && msg.contains(expected_substr),
+            "fault '{name}': expected '{raw_path}' + '{expected_substr}' in '{msg}'"
+        );
+    }
+}
