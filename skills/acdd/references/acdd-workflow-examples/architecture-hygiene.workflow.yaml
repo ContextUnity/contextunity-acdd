@@ -21,13 +21,34 @@ gates_patch:
       - docs.invariants
       - code.symbols
 
-  - id: analyze
+  - id: analyze.metrics_hygiene
     contours:
-      - architecture
       - correctness
       - tests
     guidance:
-      - audit.analyze
+      - audit.analyze.metrics
+      - audit.hygiene
+      - code.principles
+      - code.tools
+      - hitl.pro
+
+  - id: analyze.logic_duplication
+    contours:
+      - correctness
+      - architecture
+    guidance:
+      - audit.analyze.duplication
+      - audit.hygiene
+      - code.principles
+      - code.tools
+      - hitl.pro
+
+  - id: analyze.architecture_contracts
+    contours:
+      - architecture
+      - tests
+    guidance:
+      - audit.analyze.architecture
       - audit.hygiene
       - code.principles
       - code.tools

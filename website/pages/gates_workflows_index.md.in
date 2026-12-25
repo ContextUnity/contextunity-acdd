@@ -24,6 +24,6 @@
 - **[Built-in Workflow: `code`](/docs/workflows/builtin-code/)** — Gate-by-gate `ClaimResp` context walkthrough, real Markdown example, and full verbatim embedded `code.yaml`.
 - **[Built-in Workflow: `base`](/docs/workflows/builtin-base/)** — Embedded foundation defaults and full verbatim `base.yaml`.
 - **[Built-in Workflow: `documentation`](/docs/workflows/builtin-documentation/)** — Embedded living docs & `acdd-rule` workflow and full verbatim `documentation.yaml`.
-- **[Built-in Workflow: `debloat`](/docs/workflows/builtin-debloat/)** — Embedded six-stage cleanup and rule lock-in workflow and full verbatim `debloat.yaml`.
-- **[Workflow Example: `audit`](/docs/workflows/example-audit/)** — Reference read-only 3-phase audit template (`skills/acdd/references/acdd-workflow-examples/audit.yaml`).
+- **[Built-in Workflow: `debloat`](/docs/workflows/builtin-debloat/)** — Embedded parallel audit, adversarial triage, remediation, and rule lock-in workflow with full verbatim `debloat.yaml`.
+- **[Workflow Example: `audit`](/docs/workflows/example-audit/)** — Reference read-only parallel audit and triage template (`skills/acdd/references/acdd-workflow-examples/audit.yaml`).
 - **[Workflow Example: `spec_planning`](/docs/workflows/example-spec-planning/)** — Reference architectural planning & wave verification template (`skills/acdd/references/acdd-workflow-examples/spec_planning.yaml`).

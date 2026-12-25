@@ -99,7 +99,7 @@ by `WorkflowDef` `git:` and `save:` policies:
 | **`base`** | Any spec or `--goal` | `git.isolation: worktree`, `save: commit` | Domain-pure baseline (`gates: []`) for custom overlays |
 | **`code`** (default) | `docs/milestones/*.md` or custom spec | `git.isolation: worktree`, `save: commit` | Multi-task milestones with `blueprint_synthesis`, task worktrees, and verified `handoff` |
 | **`documentation`** | Any spec or `--goal` | `git.isolation: worktree`, `save: commit` | Compiler-free documentation and `acdd-rule` authoring gated on `docs.links` and `lint.lint` (`[arch, docs]`) |
-| **`debloat`** | Any spec or `--goal` | `git.isolation: worktree`, `save: commit` | Six-stage cleanup pipeline (`audit -> plan -> remediate -> lock_rules -> verify_score -> handoff`) gated on `lint.lint`, `code.score` (`min_delta: 0.0`), and `verify_all` |
+| **`debloat`** | Any spec or `--goal` | `git.isolation: worktree`, `save: commit` | Parallel audit and cleanup pipeline (`audit.{metrics_hygiene,logic_duplication,security_boundaries,architecture_contracts} -> triage -> plan -> remediate -> lock_rules -> review -> verify_score -> handoff`) gated on `lint.lint`, `code.score` (`min_delta: 0.0`), and `verify_all` |
 | **Templates (`audit`, `spec_planning`, `hotfix`)** | Any spec or `--goal` | `in_place` / `worktree` (`skills/acdd/references/acdd-workflow-examples/`) | Copyable overlays for read-only audits, spec synthesis, or localized bugfixes |
 | **In-place / `--goal`** | Materialized `.acdd/run/<run_id>/spec.md` + `--scope` | Defaults to `code` (`worktree`) unless `--in-place` (`save: none`) or `--workflow` overlay | Taskless goal sweeps, autonomous QA, and single-branch runs |
 

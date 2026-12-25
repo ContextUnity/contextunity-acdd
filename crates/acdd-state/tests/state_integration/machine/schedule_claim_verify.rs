@@ -1314,3 +1314,151 @@ fn ac06_error_propagation_matrix() {
     assert_eq!(err.code, ErrorCode::WorkflowSchemaInvalid);
     assert!(err.message.contains("missing-parent-container"));
 }
+
+#[test]
+fn triage_reject_reactivates_parallel_container_respecting_max_concurrency() {
+    use acdd_core::contracts::ids::GateId;
+    use acdd_core::GateMode;
+    use acdd_state::machine::inputs::SubmitEvaluation;
+    use acdd_state::machine::inputs::{MachineFailRouting, MachineGateDef, MachineProofKind};
+    use acdd_state::machine::submit::evaluate_submit;
+    use acdd_state::types::{
+        ClaimOutcome, FindingItem, GateClaimRecord, RejectionFindings, SubmitAction,
+    };
+    use acdd_state::workflow::SavePolicy;
+
+    let (mut profile, _) = RunHarness::build_machine_sample_graph(IsolationMode::InPlace, false);
+    profile.gates = vec![
+        MachineGateDef {
+            mode: GateMode::Parallel,
+            max_concurrency: Some(2),
+            pass: Some("triage".to_owned()),
+            children: ["m", "d", "s", "a"]
+                .into_iter()
+                .map(|id| MachineGateDef {
+                    agent: Some("auditor".to_owned()),
+                    save: SavePolicy::None,
+                    ..MachineGateDef::minimal(GateId::new(id).unwrap())
+                })
+                .collect(),
+            ..MachineGateDef::minimal(GateId::new("audit").unwrap())
+        },
+        MachineGateDef {
+            agent: Some("independent_reviewer".to_owned()),
+            proof: MachineProofKind::None,
+            fail: Some(MachineFailRouting::Scalar("audit".to_owned())),
+            max_attempts: 3,
+            save: SavePolicy::None,
+            ..MachineGateDef::minimal(GateId::new("triage").unwrap())
+        },
+    ];
+
+    let run_id = RunId::new("run-par-reject").unwrap();
+    let t_oid = TreeOid::new("a".repeat(40)).unwrap();
+    let mut snap = build_initial_run_graph(
+        &profile,
+        &BuildGraphInput {
+            run_id: run_id.clone(),
+            run_name: RunName::new("AC-PAR-REJ").unwrap(),
+            collection: None,
+            workspace: "/repo".to_owned(),
+            spec_path: None,
+            is_ephemeral: true,
+            target_base: None,
+            target_base_commit: None,
+            branch: None,
+            worktree: None,
+            trace_id: "0123456789abcdef0123456789abcdef".parse().unwrap(),
+            created_at: "2026-12-25T00:00:00Z".to_owned(),
+            spec: MachineSpecInput {
+                tasks: Vec::new(),
+                spec_digest: "d".to_owned(),
+            },
+        },
+    )
+    .unwrap();
+
+    for (id, status) in [
+        ("root:audit", NodeStatus::Completed),
+        ("root:audit.m", NodeStatus::Completed),
+        ("root:audit.d", NodeStatus::Completed),
+        ("root:audit.s", NodeStatus::Completed),
+        ("root:audit.a", NodeStatus::Completed),
+        ("root:triage", NodeStatus::InProgress),
+    ] {
+        let node = snap
+            .nodes
+            .iter_mut()
+            .find(|n| n.node_id.as_str() == id)
+            .unwrap();
+        node.status = status;
+        node.claim_revision = 1;
+        if id == "root:triage" {
+            node.worker_id = Some(WorkerId::new("w-triage").unwrap());
+            node.claim_tree = Some(t_oid.clone());
+        }
+    }
+    snap.claims.push(GateClaimRecord {
+        claim_id: Some(1),
+        run_id,
+        node_id: acdd_core::contracts::ids::NodeId::new("root:triage").unwrap(),
+        claim_revision: 1,
+        worker_id: WorkerId::new("w-triage").unwrap(),
+        session_fingerprint: None,
+        worktree: "/repo".to_owned(),
+        span_id: "0123456789abcdef".parse().unwrap(),
+        claim_tree: t_oid.clone(),
+        claimed_at: "2026-12-25T00:00:01Z".to_owned(),
+        ended_at: None,
+        outcome: ClaimOutcome::Active,
+    });
+
+    let obs = obs_with_tree(t_oid);
+    let plan = match evaluate_submit(
+        &snap,
+        &profile,
+        &obs,
+        &SubmitInput {
+            node_cursor: NodeCursor::root(vec![GateId::new("triage").unwrap()]).unwrap(),
+            action: SubmitAction::Reject,
+            worker_id: WorkerId::new("w-triage").unwrap(),
+            claim_revision: Some(1),
+            expected_execution_digest: None,
+            rejection_findings: Some(RejectionFindings {
+                summary: "need deeper audit proof".to_owned(),
+                kind: acdd_state::types::RejectionKind::defect(),
+                blackboard_message_id: None,
+                items: vec![FindingItem {
+                    severity: acdd_state::types::FindingSeverity::High,
+                    path: None,
+                    message: "missing trace".to_owned(),
+                    remediation: "re-run audit".to_owned(),
+                }],
+            }),
+            custom_evidence: None,
+            verified_invariants: Vec::new(),
+            snapshot_commit: None,
+            summary: None,
+        },
+    )
+    .expect("triage reject back to parallel container must succeed")
+    {
+        SubmitEvaluation::Apply(p) => p,
+        other => panic!("expected Apply, got {other:?}"),
+    };
+
+    let status_of = |id: &str| {
+        plan.node_patches
+            .iter()
+            .rev()
+            .find(|p| p.node_id.as_str() == id)
+            .map(|p| p.new_status)
+            .unwrap_or_else(|| panic!("missing patch for {id}: {:?}", plan.node_patches))
+    };
+    assert_eq!(status_of("root:audit"), NodeStatus::Ready);
+    assert_eq!(status_of("root:audit.m"), NodeStatus::Ready);
+    assert_eq!(status_of("root:audit.d"), NodeStatus::Ready);
+    assert_eq!(status_of("root:audit.s"), NodeStatus::Pending);
+    assert_eq!(status_of("root:audit.a"), NodeStatus::Pending);
+    assert_eq!(status_of("root:triage"), NodeStatus::Pending);
+}

@@ -250,6 +250,7 @@ pub(super) fn evaluate_reject(
     } else if let Some(ref resolved) = resolved_route {
         let target = crate::machine::verify::reset_fail_target_and_intermediates(
             snapshot,
+            profile,
             node,
             resolved.fail_id.as_str(),
             true,

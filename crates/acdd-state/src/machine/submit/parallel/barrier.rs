@@ -530,6 +530,7 @@ pub(crate) fn finalize_parallel_barrier_failure(
             let (watch_ids, plan) = sink.split();
             crate::machine::verify::reset_fail_target_and_intermediates(
                 snapshot,
+                profile,
                 reset_anchor,
                 resolved.fail_id.as_str(),
                 true,

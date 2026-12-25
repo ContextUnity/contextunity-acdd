@@ -61,14 +61,17 @@ ACDD resolves the active workflow reference (`--workflow`, `ACDD_WORKFLOW`, spec
      enforcing `docs.links` and `lint.lint` (`with: { categories: [arch, docs] }`)
      without code-compilation commands.
    - `debloat` ([`debloat.yaml`](../../crates/acdd-state/src/workflow/embedded/debloat.yaml)):
-     six-stage cleanup and rule lock-in pipeline inheriting `base` with
+     parallel audit and rule lock-in pipeline inheriting `base` with
      `modules: { required: [code, docs] }`, `tags: [default, docs]`, roles
      (`auditor`, `architect`, `builder`, `independent_reviewer`), and gates
-     `audit -> plan -> remediate -> lock_rules -> verify_score -> handoff`:
+     `audit` (`mode: parallel`: `metrics_hygiene`, `logic_duplication`,
+     `security_boundaries`, `architecture_contracts`) -> `triage` (fresh
+     `independent_reviewer`, `independent_from` all four `audit.*` children)
+     -> `plan -> remediate -> lock_rules -> review -> verify_score -> handoff`.
      `lock_rules` verifies installed/tightened `.acdd/lint/` rules via
-     `lint.lint` (`[arch, syntax, docs, duplicates]`), `verify_score` enforces
-     `code.score` (`min_delta: 0.0` against the run's `target_base_commit`,
-     carried into the handoff receipt via
+     `lint.lint` (`[arch, syntax, docs, duplicates, dead_tails, cycles]`),
+     `verify_score` enforces `code.score` (`min_delta: 0.0` against the run's
+     `target_base_commit`, carried into the handoff receipt via
      `need_proofs.verify_score.check_results`) alongside unbound `verify_all`,
      and `handoff` requires an independent reviewer distinct from `remediate`
      and `lock_rules`.

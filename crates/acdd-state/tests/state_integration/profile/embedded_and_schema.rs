@@ -117,6 +117,113 @@ fn embedded_workflows_resolve_and_validate_matrix() {
             }
         }
     }
+
+    // 2. Embedded `debloat` parallel audit container + independent triage shape.
+    let debloat = resolve_workflow_ref_with_dirs("debloat", None, None, None).unwrap();
+    let debloat_audit = debloat.gates.iter().find(|g| g.id == "audit").unwrap();
+    assert_eq!(debloat_audit.mode, acdd_core::GateMode::Parallel);
+    let debloat_audit_children: Vec<&str> =
+        debloat_audit.gates.iter().map(|g| g.id.as_str()).collect();
+    assert_eq!(
+        debloat_audit_children,
+        vec![
+            "metrics_hygiene",
+            "logic_duplication",
+            "security_boundaries",
+            "architecture_contracts",
+        ]
+    );
+    let debloat_triage = debloat.gates.iter().find(|g| g.id == "triage").unwrap();
+    assert_eq!(
+        debloat_triage.agent.as_deref(),
+        Some("independent_reviewer")
+    );
+    assert_eq!(
+        debloat_triage
+            .independent_from
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        vec![
+            "audit.metrics_hygiene",
+            "audit.logic_duplication",
+            "audit.security_boundaries",
+            "audit.architecture_contracts",
+        ]
+    );
+
+    // 3. Live `skills/acdd/references/acdd-workflow-examples/audit.yaml` parses and validates cleanly.
+    let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let audit_example = resolve_workflow_ref_with_dirs(
+        "skills/acdd/references/acdd-workflow-examples/audit.yaml",
+        Some(&repo_root),
+        None,
+        None,
+    )
+    .expect("live audit.yaml example must resolve");
+    validate_workflow(&audit_example, &validation_opts(&providers, true))
+        .expect("live audit.yaml example must validate");
+    let ex_analyze = audit_example
+        .gates
+        .iter()
+        .find(|g| g.id == "analyze")
+        .unwrap();
+    assert_eq!(ex_analyze.mode, acdd_core::GateMode::Parallel);
+    let ex_children: Vec<&str> = ex_analyze.gates.iter().map(|g| g.id.as_str()).collect();
+    assert_eq!(
+        ex_children,
+        vec![
+            "metrics_hygiene",
+            "logic_duplication",
+            "security_boundaries",
+            "architecture_contracts",
+        ]
+    );
+    let ex_triage = audit_example
+        .gates
+        .iter()
+        .find(|g| g.id == "triage")
+        .unwrap();
+    assert_eq!(
+        ex_triage
+            .independent_from
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        vec![
+            "analyze.metrics_hygiene",
+            "analyze.logic_duplication",
+            "analyze.security_boundaries",
+            "analyze.architecture_contracts",
+        ]
+    );
+
+    // 4. All three `inherit: audit` example overlays resolve and validate with `audit.yaml` present.
+    let ex_dir = repo_root.join("skills/acdd/references/acdd-workflow-examples");
+    let tmp = acdd_core::fs::temp::ScopedTempDir::create("contextunity-test-audit-overlays")
+        .expect("temp dir");
+    let wf_dir = tmp.path().join(".acdd/workflows");
+    std::fs::create_dir_all(&wf_dir).unwrap();
+    std::fs::copy(ex_dir.join("audit.yaml"), wf_dir.join("audit.yaml")).unwrap();
+    for overlay in [
+        "security-sast.workflow.yaml",
+        "pr-code-review.workflow.yaml",
+        "architecture-hygiene.workflow.yaml",
+    ] {
+        std::fs::copy(ex_dir.join(overlay), wf_dir.join(overlay)).unwrap();
+        let resolved = resolve_workflow_ref_with_dirs(
+            &format!(".acdd/workflows/{overlay}"),
+            Some(tmp.path()),
+            None,
+            None,
+        )
+        .unwrap_or_else(|e| panic!("overlay {overlay} failed to resolve: {e}"));
+        validate_workflow(&resolved, &validation_opts(&providers, true))
+            .unwrap_or_else(|e| panic!("overlay {overlay} failed to validate: {e}"));
+        let ov_analyze = resolved.gates.iter().find(|g| g.id == "analyze").unwrap();
+        assert_eq!(ov_analyze.mode, acdd_core::GateMode::Parallel, "{overlay}");
+        assert_eq!(ov_analyze.gates.len(), 4, "{overlay}");
+    }
 }
 
 #[test]

@@ -156,9 +156,9 @@
         <ul class="check-list">
           <li><strong><code>code</code></strong> — blueprint, per-task build → review → deliver, full-repo tests, integration review.</li>
           <li><strong><code>hotfix</code></strong> — a <code>--goal</code> fix with review and tests, no spec file.</li>
-          <li><strong><code>audit</code></strong> — read-only recon → analyze → triage, with <code>security-sast</code>, <code>pr-code-review</code>, and <code>architecture-hygiene</code> overlays emitting reports.</li>
+          <li><strong><code>audit</code></strong> — read-only recon → parallel analyze (4 lenses) → adversarial triage, with <code>security-sast</code>, <code>pr-code-review</code>, and <code>architecture-hygiene</code> overlays emitting reports.</li>
           <li><strong><code>documentation</code></strong> — living docs and executable <code>acdd-rule</code> checks, no compiler needed.</li>
-          <li><strong><code>debloat</code></strong> — audit → plan → remediate → lock_rules → verify_score → handoff with before/after cleanliness scorecards.</li>
+          <li><strong><code>debloat</code></strong> — parallel audit → triage → plan → remediate → lock_rules → review → verify_score → handoff with before/after cleanliness scorecards.</li>
           <li><strong><code>spec_planning</code> · <code>memory_optimize</code></strong> — draft and review specs; fold run retrospectives into repository memory.</li>
         </ul>
         <p class="panel-footnote">

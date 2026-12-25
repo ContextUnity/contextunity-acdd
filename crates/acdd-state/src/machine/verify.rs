@@ -142,7 +142,7 @@ pub fn evaluate_verify(
             if err.code != ErrorCode::MutatingActionUncertainOutcome =>
         {
             Some(build_mechanical_failure_transition(
-                snapshot, node, gate, fail_id, obs,
+                snapshot, profile, node, gate, fail_id, obs,
             )?)
         }
         _ => None,
@@ -370,6 +370,7 @@ fn verify_required_checks(
 
 pub(super) fn reset_fail_target_and_intermediates<'a>(
     snapshot: &'a RunGraphSnapshot,
+    profile: &MachineProfileInput,
     node: &GateNodeRecord,
     fail_id: &str,
     clear_mid_claims: bool,
@@ -399,6 +400,9 @@ pub(super) fn reset_fail_target_and_intermediates<'a>(
         watch_ids,
         plan,
     );
+    super::submit::parallel::activate_node_and_parallel_children(
+        snapshot, profile, target, watch_ids, plan,
+    )?;
 
     if target.seq_order <= node.seq_order {
         for mid in &snapshot.nodes {
@@ -424,6 +428,7 @@ pub(super) fn reset_fail_target_and_intermediates<'a>(
 
 fn build_mechanical_failure_transition(
     snapshot: &RunGraphSnapshot,
+    profile: &MachineProfileInput,
     node: &GateNodeRecord,
     gate: &MachineGateDef,
     fail_id: &str,
@@ -461,6 +466,7 @@ fn build_mechanical_failure_transition(
     } else {
         let target = reset_fail_target_and_intermediates(
             snapshot,
+            profile,
             node,
             fail_id,
             false,

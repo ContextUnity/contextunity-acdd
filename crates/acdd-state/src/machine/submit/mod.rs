@@ -26,7 +26,7 @@ use serde_json::json;
 use std::collections::BTreeSet;
 
 mod eval_ctx;
-mod parallel;
+pub(crate) mod parallel;
 mod reject;
 mod swarm_transitions;
 use eval_ctx::{Attempt, EvalCtx, TransitionSink};

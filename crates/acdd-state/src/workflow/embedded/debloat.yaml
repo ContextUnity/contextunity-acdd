@@ -11,7 +11,7 @@ agents:
   auditor:
     mode: subagent
     reuse: on_reject
-    guidance: "Spawn an auditor to capture baseline cleanliness scores and rank remediation hotspots. On rejection, reuse the same worker."
+    guidance: "Spawn a read-only auditor subagent for one parallel audit lens. Reuse the same worker if triage rejects."
   architect:
     mode: subagent
     reuse: on_reject
@@ -23,21 +23,45 @@ agents:
   independent_reviewer:
     mode: subagent
     reuse: never
-    guidance: "Spawn a fresh independent_reviewer (distinct worker_id) to confirm score gains and rule lock-in at handoff."
+    guidance: "Spawn a fresh independent_reviewer (distinct worker_id) to triage audit findings, review remediation, and confirm score gains at handoff."
 
 guidance:
   debloat.tools:
     description: "DEBLOAT & SCORECARD NAVIGATION PROTOCOL"
     criteria:
       - "ACDD-FIRST: Inspect architecture and metrics with `code_map_analyze(mode=\"score\")` (`acdd score --suggest-rules`), `code_map_lint`, `code_map_overview|inspect|impact`, `acdd_read`, and `get_doc`."
-  debloat.audit:
-    description: "BASELINE SCORECARD & HOTSPOT AUDIT"
+  debloat.audit.metrics:
+    description: "METRICS, HYGIENE & UNREAD SURFACE AUDIT"
     criteria:
-      - "Run `acdd score --format json --top 10 --suggest-rules` (or `code_map_analyze(mode=\"score\")`) against the baseline ref. Post the baseline scorecard and highest-ROI hotspots to `acdd_blackboard`."
+      - "Run `acdd score --format json --top 10 --suggest-rules`, `code_map_lint`, `duplicates`, and `dead_tails` against the baseline ref."
+      - "Report unread config fields, unused parameters, complexity hotspots, and highest-ROI rule suggestions on `acdd_blackboard`."
+  debloat.audit.duplication:
+    description: "SEMANTIC & CROSS-LANGUAGE DUPLICATION AUDIT"
+    criteria:
+      - "Search for single-owner duplication across modules and languages, including copied constant tables and parallel helpers."
+      - "Include a same-input divergence table showing where duplicate paths behave differently."
+  debloat.audit.security:
+    description: "ENTRYPOINT SECURITY & BOUNDARY AUDIT"
+    criteria:
+      - "Threat-model every entrypoint against default guards and authz checks."
+      - "Trace untrusted inputs to XSS/escaping, SSRF, SQL/ORM injection, open redirect, CSRF, race conditions, DoS bounds, and cache headers."
+  debloat.audit.architecture:
+    description: "ARCHITECTURE, PARITY & CONTRACT AUDIT"
+    criteria:
+      - "Audit host and adapter parity, parallel mechanisms or aliases, bloated dependencies, and ADR or invariant drift."
+      - "Distinguish structural root-cause consolidation from local patches. Do not recommend ad-hoc band-aids when a single canonical owner or declarative model is missing."
+      - "Cite exact file:line locations and active invariants on `acdd_blackboard`."
+  debloat.triage:
+    description: "ADVERSARIAL FALSE-POSITIVE TRIAGE"
+    criteria:
+      - "Challenge every candidate from `audit`: verify whether upstream parsing, type invariants, guards, or locks already block it."
+      - "Dismiss false positives. Reject back to `audit` if candidate proof is incomplete."
+      - "Split confirmed findings into bounded local debloat items versus structural milestone proposals."
   debloat.plan:
     description: "BOUNDED REMEDIATION & RULE LOCK-IN PLAN"
     criteria:
-      - "Group findings into bounded remediation steps. Pair the steps with concrete `.acdd/lint/` rule or threshold proposals from `--suggest-rules` that prevent regression."
+      - "Group triaged local debloat findings into bounded remediation steps. Pair each step with `.acdd/lint/` rule or threshold proposals from `--suggest-rules`."
+      - "Separate structural root-cause consolidation from local patches. List missing canonical owners or declarative models as milestone proposals instead of band-aids."
   debloat.remediate:
     description: "BOUNDED DEBLOAT REMEDIATION"
     criteria:
@@ -74,15 +98,51 @@ commands:
 
 gates:
   - id: audit
-    agent: auditor
+    mode: parallel
+    max_concurrency: 4
+    pass: triage
+    gates:
+      - id: metrics_hygiene
+        agent: auditor
+        save: none
+        guidance: [debloat.audit.metrics, core.execution, debloat.tools, hitl.pro]
+        context: [paths.instructions, paths.adrs, docs.invariants, code.symbols]
+
+      - id: logic_duplication
+        agent: auditor
+        save: none
+        guidance: [debloat.audit.duplication, core.execution, debloat.tools, hitl.pro]
+        context: [paths.instructions, paths.adrs, docs.invariants, code.symbols, code.external_callers]
+
+      - id: security_boundaries
+        agent: auditor
+        save: none
+        guidance: [debloat.audit.security, core.execution, debloat.tools, hitl.pro]
+        context: [paths.instructions, paths.adrs, docs.invariants, code.symbols, code.external_callers]
+
+      - id: architecture_contracts
+        agent: auditor
+        save: none
+        guidance: [debloat.audit.architecture, core.execution, debloat.tools, hitl.pro]
+        context: [paths.instructions, paths.adrs, docs.invariants, code.symbols]
+
+  - id: triage
+    agent: independent_reviewer
+    independent_from:
+      - audit.metrics_hygiene
+      - audit.logic_duplication
+      - audit.security_boundaries
+      - audit.architecture_contracts
+    need: [audit]
     save: none
-    guidance: [debloat.audit, core.execution, debloat.tools, hitl.pro]
+    guidance: [debloat.triage, core.review, debloat.tools, hitl.pro]
     context: [paths.instructions, paths.adrs, docs.invariants, code.symbols]
     pass: plan
+    fail: audit
 
   - id: plan
     agent: architect
-    need: [audit]
+    need: [triage]
     save: none
     guidance: [debloat.plan, core.execution, debloat.tools, hitl.pro]
     context: [paths.instructions, paths.adrs, docs.invariants, code.symbols]

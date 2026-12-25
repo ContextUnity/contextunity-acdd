@@ -96,7 +96,7 @@ BUILTIN_WORKFLOW_DOCS = [
         "workflows/builtin-debloat.md",
         55,
         "Built-in Workflow: debloat",
-        "Six-stage embedded cleanup and rule lock-in workflow (`audit` -> `plan` -> `remediate` -> `lock_rules` -> `verify_score` -> `handoff`) gated on `lint.lint`, `code.score` (`min_delta: 0.0`), and `verify_all`.",
+        "Embedded parallel audit and rule lock-in workflow (`audit.{metrics_hygiene,logic_duplication,security_boundaries,architecture_contracts}` -> `triage` -> `plan` -> `remediate` -> `lock_rules` -> `review` -> `verify_score` -> `handoff`) gated on `lint.lint`, `code.score` (`min_delta: 0.0`), and `verify_all`.",
     ),
 ]
 
@@ -106,7 +106,7 @@ WORKFLOW_EXAMPLE_DOCS = [
         "workflows/example-audit.md",
         60,
         "Workflow Example: audit",
-        "Reference read-only 3-phase security and correctness audit template (`recon` -> `analyze` -> `triage`) using `git.isolation: in_place`, `save: none`, strict JSON Schema proofs, and Markdown reports under `.acdd/reports/{run_name}.md`.",
+        "Reference read-only 3-phase parallel audit template (`recon` -> `analyze.{metrics_hygiene,logic_duplication,security_boundaries,architecture_contracts}` -> adversarial `triage`) using `git.isolation: in_place`, `save: none`, strict JSON Schema proofs, and Markdown reports under `.acdd/reports/{run_name}.md`.",
     ),
     (
         "spec_planning.yaml",

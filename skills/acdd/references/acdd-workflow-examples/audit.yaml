@@ -159,14 +159,33 @@ guidance:
     description: "PHASE 1: RECONNAISSANCE & SURFACE MAPPING"
     criteria:
       - "Map untrusted inputs/entrypoints (CLI, MCP, HTTP, deserialization, filesystem), sensitive sinks (SQL, subprocesses, path confinement, auth, secrets), affected callers, and active invariants without editing files."
-  audit.analyze:
-    description: "PHASE 2: FLOW TRACE & CONTOUR ANALYSIS"
+  audit.analyze.metrics:
+    description: "PHASE 2A: METRICS, HYGIENE & UNREAD SURFACE"
     criteria:
-      - "Trace each candidate from entrypoint/origin through guards to the sink using code_map_impact and acdd_read(selector: ...); inspect any triage feedback first on rework and drop disproved candidates."
+      - "Run `acdd score --format json --top 10 --suggest-rules`, `code_map_lint`, `duplicates`, and `dead_tails`."
+      - "Report unread config fields, unused parameters, and complexity hotspots with exact file:line citations."
+  audit.analyze.duplication:
+    description: "PHASE 2B: SEMANTIC & CROSS-LANGUAGE DUPLICATION"
+    criteria:
+      - "Trace duplicate helpers, copied constant tables, and parallel cross-language logic against single-owner invariants."
+      - "Include a same-input divergence table for duplicate paths."
+  audit.analyze.security:
+    description: "PHASE 2C: ENTRYPOINT SECURITY & BOUNDARIES"
+    criteria:
+      - "Trace untrusted inputs from every entrypoint through default guards and authz checks."
+      - "Inspect XSS/escaping, SSRF, SQL/ORM injection, open redirect, CSRF, race conditions, DoS bounds, and cache headers."
+  audit.analyze.architecture:
+    description: "PHASE 2D: ARCHITECTURE, PARITY & CONTRACTS"
+    criteria:
+      - "Check host and adapter parity, parallel mechanisms or aliases, bloated dependencies, and ADR or invariant drift."
+      - "Distinguish structural root-cause consolidation from local patches. Do not recommend ad-hoc band-aids when a canonical owner or declarative model is missing."
+      - "Drop disproved candidates on rework after reading triage feedback."
   audit.triage:
     description: "PHASE 3: ADVERSARIAL FALSE-POSITIVE TRIAGE"
     criteria:
-      - "Challenge every candidate from analyze: verify whether upstream parsing, type invariants, path confinement, or existing locks already block exploitation; dismiss false positives in dismissed_count, reject back to analyze if the candidate proof is unsubstantiated, and record only verified findings in audit_report."
+      - "Challenge every candidate from `analyze`: verify whether upstream parsing, type invariants, path confinement, or existing locks already block exploitation."
+      - "Dismiss false positives in `dismissed_count`. Reject back to `analyze` if candidate proof is unsubstantiated."
+      - "Split confirmed findings in `audit_report` into bounded local fixes versus structural root-cause milestone proposals. Reject ad-hoc band-aids."
 
 contours:
   correctness:
@@ -210,31 +229,96 @@ gates:
     pass: analyze
 
   - id: analyze
-    agent: auditor
-    proof: candidate_findings
-    contours:
-      - correctness
-      - security
-      - architecture
-      - concurrency
-      - tests
-    guidance:
-      - audit.analyze
-      - core.execution
-      - code.principles
-      - code.tools
-      - hitl.pro
-    context:
-      - paths.instructions
-      - paths.adrs
-      - docs.invariants
-      - code.symbols
-      - code.tests
-      - code.external_callers
-    save:
-      readonly:
-        immutable: true
+    mode: parallel
+    max_concurrency: 4
     pass: triage
+    gates:
+      - id: metrics_hygiene
+        agent: auditor
+        proof: candidate_findings
+        contours:
+          - correctness
+          - tests
+        guidance:
+          - audit.analyze.metrics
+          - core.execution
+          - code.principles
+          - code.tools
+          - hitl.pro
+        context:
+          - paths.instructions
+          - paths.adrs
+          - docs.invariants
+          - code.symbols
+          - code.tests
+        save:
+          readonly:
+            immutable: true
+
+      - id: logic_duplication
+        agent: auditor
+        proof: candidate_findings
+        contours:
+          - correctness
+          - architecture
+        guidance:
+          - audit.analyze.duplication
+          - core.execution
+          - code.principles
+          - code.tools
+          - hitl.pro
+        context:
+          - paths.instructions
+          - paths.adrs
+          - docs.invariants
+          - code.symbols
+          - code.external_callers
+        save:
+          readonly:
+            immutable: true
+
+      - id: security_boundaries
+        agent: auditor
+        proof: candidate_findings
+        contours:
+          - security
+          - concurrency
+        guidance:
+          - audit.analyze.security
+          - core.execution
+          - code.principles
+          - code.tools
+          - hitl.pro
+        context:
+          - paths.instructions
+          - paths.adrs
+          - docs.invariants
+          - code.symbols
+          - code.external_callers
+        save:
+          readonly:
+            immutable: true
+
+      - id: architecture_contracts
+        agent: auditor
+        proof: candidate_findings
+        contours:
+          - architecture
+          - tests
+        guidance:
+          - audit.analyze.architecture
+          - core.execution
+          - code.principles
+          - code.tools
+          - hitl.pro
+        context:
+          - paths.instructions
+          - paths.adrs
+          - docs.invariants
+          - code.symbols
+        save:
+          readonly:
+            immutable: true
 
   - id: triage
     agent: independent_reviewer
@@ -245,7 +329,10 @@ gates:
       - architecture
       - administration
     independent_from:
-      - analyze
+      - analyze.metrics_hygiene
+      - analyze.logic_duplication
+      - analyze.security_boundaries
+      - analyze.architecture_contracts
     need:
       - recon
       - analyze

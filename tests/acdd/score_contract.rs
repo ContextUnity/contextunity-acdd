@@ -313,6 +313,13 @@ fn score_baseline_materialization_domain_check_cli_and_rule_suggestions() {
     );
 }
 
+const AUDIT_GATES: [&str; 4] = [
+    "audit.metrics_hygiene",
+    "audit.logic_duplication",
+    "audit.security_boundaries",
+    "audit.architecture_contracts",
+];
+
 #[test]
 fn debloat_workflow_end_to_end_improves_score_and_records_receipt() {
     let dir = ScopedTempDir::create("contextunity-test-ln007-debloat").unwrap();
@@ -409,18 +416,17 @@ fn debloat_workflow_end_to_end_improves_score_and_records_receipt() {
         .iter()
         .filter_map(|g| g["cursor"].as_str())
         .collect();
-    assert_eq!(
-        cursors,
-        vec![
-            "audit",
-            "plan",
-            "remediate",
-            "lock_rules",
-            "review",
-            "verify_score",
-            "handoff"
-        ]
-    );
+    let mut expected_cursors: Vec<&str> = AUDIT_GATES.to_vec();
+    expected_cursors.extend([
+        "triage",
+        "plan",
+        "remediate",
+        "lock_rules",
+        "review",
+        "verify_score",
+        "handoff",
+    ]);
+    assert_eq!(cursors, expected_cursors);
 
     let run_step = |args: &[&str], label: &str| -> Value {
         let out = run_acdd(root, args);
@@ -449,10 +455,9 @@ fn debloat_workflow_end_to_end_improves_score_and_records_receipt() {
         );
     };
 
-    // 1. audit -> plan
-    for gate in ["audit", "plan"] {
-        pass_gate(&run_id, gate, "w-plan");
-    }
+    // 1. audit.* (parallel) -> triage reject -> re-audit -> triage pass -> plan
+    assert_triage_reject_reactivates_audit_children(&run_id, &run_step, &pass_gate);
+    pass_gate(&run_id, "plan", "w-plan");
 
     // 2. remediate: deduplicate and remove swallowed errors in src/lib.rs.
     run_step(
@@ -812,6 +817,61 @@ fn debloat_workflow_end_to_end_improves_score_and_records_receipt() {
     assert_divergent_target_base_worktree_start(root, &run_step);
 }
 
+fn assert_triage_reject_reactivates_audit_children(
+    run_id: &str,
+    run_step: &dyn Fn(&[&str], &str) -> Value,
+    pass_gate: &dyn Fn(&str, &str, &str),
+) {
+    for gate in AUDIT_GATES {
+        pass_gate(run_id, gate, "w-auditor");
+    }
+    run_step(
+        &[
+            "claim",
+            "triage",
+            "--run",
+            run_id,
+            "--worker",
+            "w-triage-r1",
+            "--format",
+            "json",
+        ],
+        "claim triage r1",
+    );
+    run_step(
+        &[
+            "submit",
+            "triage",
+            "--run",
+            run_id,
+            "--worker",
+            "w-triage-r1",
+            "--action",
+            "reject",
+            "--findings",
+            r#"{"summary":"need deeper proof","items":[{"severity":"high","message":"incomplete trace","remediation":"re-run audit"}]}"#,
+            "--format",
+            "json",
+        ],
+        "reject triage r1",
+    );
+    let next = run_step(
+        &["next", "--run", run_id, "--format", "json"],
+        "next after triage reject",
+    );
+    let next_str = next.to_string();
+    for gate in AUDIT_GATES {
+        assert!(
+            next_str.contains(gate),
+            "expected {gate} ready after triage reject: {next_str}"
+        );
+    }
+    for gate in AUDIT_GATES {
+        pass_gate(run_id, gate, "w-auditor-r2");
+    }
+    pass_gate(run_id, "triage", "w-triage-r2");
+}
+
 fn assert_divergent_target_base_worktree_start(
     root: &Path,
     run_step: &dyn Fn(&[&str], &str) -> Value,
@@ -923,7 +983,52 @@ fn assert_verify_all_failure_blocks_debloat(
         .as_str()
         .unwrap()
         .to_owned();
-    for gate in ["audit", "plan", "remediate", "lock_rules"] {
+    for gate in AUDIT_GATES {
+        run_step(
+            &[
+                "claim",
+                gate,
+                "--run",
+                &fail_run_id,
+                "--worker",
+                "w-fail-auditor",
+                "--format",
+                "json",
+            ],
+            &format!("claim {gate} (fail run)"),
+        );
+        run_step(
+            &[
+                "submit",
+                gate,
+                "--run",
+                &fail_run_id,
+                "--worker",
+                "w-fail-auditor",
+                "--action",
+                "pass",
+                "--format",
+                "json",
+            ],
+            &format!("submit {gate} (fail run)"),
+        );
+    }
+    for action in ["claim", "submit"] {
+        let mut args = vec![
+            action,
+            "triage",
+            "--run",
+            &fail_run_id,
+            "--worker",
+            "w-fail-triage",
+        ];
+        if action == "submit" {
+            args.extend(["--action", "pass"]);
+        }
+        args.extend(["--format", "json"]);
+        run_step(&args, &format!("{action} triage (fail run)"));
+    }
+    for gate in ["plan", "remediate", "lock_rules"] {
         run_step(
             &[
                 "claim",

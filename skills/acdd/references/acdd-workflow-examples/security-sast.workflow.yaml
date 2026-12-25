@@ -26,14 +26,14 @@ gates_patch:
       - code.tools
       - hitl.pro
 
-  - id: analyze
+  - id: analyze.security_boundaries
     contours:
       - security
       - injection
       - authz
       - concurrency
     guidance:
-      - audit.analyze
+      - audit.analyze.security
       - audit.sast
       - code.principles
       - code.tools

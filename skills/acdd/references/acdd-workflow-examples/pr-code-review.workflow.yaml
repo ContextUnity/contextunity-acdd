@@ -20,15 +20,45 @@ gates_patch:
       - docs.invariants
       - code.symbols
 
-  - id: analyze
+  - id: analyze.metrics_hygiene
     contours:
       - correctness
-      - security
-      - architecture
-      - concurrency
       - tests
     guidance:
-      - audit.analyze
+      - audit.analyze.metrics
+      - audit.pr_review
+      - code.principles
+      - code.tools
+      - hitl.pro
+
+  - id: analyze.logic_duplication
+    contours:
+      - correctness
+      - architecture
+    guidance:
+      - audit.analyze.duplication
+      - audit.pr_review
+      - code.principles
+      - code.tools
+      - hitl.pro
+
+  - id: analyze.security_boundaries
+    contours:
+      - security
+      - concurrency
+    guidance:
+      - audit.analyze.security
+      - audit.pr_review
+      - code.principles
+      - code.tools
+      - hitl.pro
+
+  - id: analyze.architecture_contracts
+    contours:
+      - architecture
+      - tests
+    guidance:
+      - audit.analyze.architecture
       - audit.pr_review
       - code.principles
       - code.tools
