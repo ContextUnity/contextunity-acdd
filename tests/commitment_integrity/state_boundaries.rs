@@ -119,7 +119,13 @@ fn skip_literal(bytes: &[u8], i: usize) -> Option<usize> {
     None
 }
 
-fn scan_balanced_end(bytes: &[u8], start: usize, open: u8, close: u8, allow_semi: bool) -> usize {
+pub(super) fn scan_balanced_end(
+    bytes: &[u8],
+    start: usize,
+    open: u8,
+    close: u8,
+    allow_semi: bool,
+) -> usize {
     let (mut depth, mut seen_open, mut pos) = (0usize, false, start);
     while pos < bytes.len() {
         if let Some(next) = skip_literal(bytes, pos) {
