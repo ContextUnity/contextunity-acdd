@@ -129,12 +129,6 @@ impl IndexError {
         .into())
     }
 
-    /// Temporary 1-arg shim for unmigrated Wave 1 callers; assumes `Interactive` (2s).
-    pub(crate) fn within_budget(in_budget: bool) -> anyhow::Result<()> {
-        let class = QueryBudgetClass::Interactive;
-        Self::within_budget_for(in_budget, class.duration(), Some(class))
-    }
-
     /// Returns `true` when the error indicates the code-map index must be rebuilt.
     pub fn is_rebuild_required(&self) -> bool {
         matches!(self, Self::RebuildRequired(_))

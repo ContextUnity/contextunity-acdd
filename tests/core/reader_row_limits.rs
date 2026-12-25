@@ -317,3 +317,82 @@ fn reference_outlines_matches_single_item_selector_resolution_matrix() {
         }
     }
 }
+
+#[cfg(feature = "lang-rust")]
+#[test]
+fn lint_inherits_outer_workspace_scan_and_zero_budget_without_clamping() {
+    use acdd_core::contracts::limits::QueryBudgetClass;
+    use acdd_core::response::{Detail, QueryOptions, ResponsePolicy};
+    use acdd_index::db::lint::{run_lint_with_diff, LintRequest};
+    use acdd_index::db::paging::{
+        active_budget_snapshot, capture_budget_acquisitions, with_query_budget,
+        with_query_budget_duration,
+    };
+    use acdd_index::db::IndexError;
+    use std::time::Duration;
+
+    let ws = crate::common::Workspace::new();
+    ws.write("src/lib.rs", "pub fn alpha() -> i32 { 1 }\n");
+    ws.build();
+    let conn = reader::open(&ws.db(), ws.root()).unwrap();
+    let page = QueryOptions::resolve(
+        &ResponsePolicy::default(),
+        Some(10),
+        0,
+        Some(Detail::Compact),
+        None,
+    )
+    .unwrap();
+    let req = LintRequest {
+        target: None,
+        paths: None,
+        categories: None,
+        rule_ids: None,
+        minimum_severity: None,
+        architecture: None,
+        workspace_root: Some(ws.root()),
+        page: &page,
+    };
+
+    // Standalone file-backed lint opens WorkspaceScan and every inner loader + worker lane inherits 60s.
+    let (standalone, observed) =
+        capture_budget_acquisitions(&conn, || run_lint_with_diff(&conn, &req, None));
+    standalone.unwrap();
+    assert!(
+        observed.len() >= 4,
+        "expected entrypoint + inner loaders + worker lanes, got {observed:?}"
+    );
+    assert!(
+        observed
+            .iter()
+            .all(|&(cls, dur)| cls == Some(QueryBudgetClass::WorkspaceScan)
+                && dur == Duration::from_secs(60)),
+        "expected every lint acquisition to inherit WorkspaceScan (60s), got {observed:?}"
+    );
+    assert!(active_budget_snapshot(&conn).is_none());
+
+    // Explicit outer WorkspaceScan is preserved across all inner loaders and worker lanes.
+    let ((), nested_observed) = capture_budget_acquisitions(&conn, || {
+        with_query_budget(&conn, QueryBudgetClass::WorkspaceScan, false, || {
+            let outer = active_budget_snapshot(&conn).unwrap();
+            let _ = run_lint_with_diff(&conn, &req, None).unwrap();
+            assert_eq!(active_budget_snapshot(&conn), Some(outer));
+        });
+    });
+    assert!(
+        nested_observed
+            .iter()
+            .all(|&(cls, dur)| cls == Some(QueryBudgetClass::WorkspaceScan)
+                && dur == Duration::from_secs(60)),
+        "expected nested lint acquisitions to preserve WorkspaceScan (60s), got {nested_observed:?}"
+    );
+
+    // Expired outer budget fails deterministically with honest 0ms metadata.
+    let err = with_query_budget_duration(&conn, Duration::ZERO, || {
+        run_lint_with_diff(&conn, &req, None).unwrap_err()
+    });
+    let classified = IndexError::from_anyhow(err);
+    let intr = classified.operation_interrupt().expect("interrupted");
+    assert_eq!(intr.duration, Some(Duration::ZERO));
+    assert_eq!(intr.class, None);
+}

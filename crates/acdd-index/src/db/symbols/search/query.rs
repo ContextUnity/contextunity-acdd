@@ -353,7 +353,10 @@ fn try_default_exact_search(
                 .join(" AND ")
         };
         let query = format!("({}) OR ({})", term("acddtakes"), term("acddreturns"));
-        let budget = QueryBudget::new(conn);
+        let budget = QueryBudget::inherit_or(
+            conn,
+            acdd_core::contracts::limits::QueryBudgetClass::Interactive,
+        );
         let scope_filter = scope_filter_sql(2, 3, 6, 7);
         let matched = conn.query_row(
             &format!(

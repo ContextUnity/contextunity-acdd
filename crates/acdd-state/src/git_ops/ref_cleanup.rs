@@ -8,10 +8,6 @@ use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::platform::lock::{acquire_exclusive_bounded, FileLockGuard};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
-use std::time::Duration;
-
-const SECONDARY_LOCK_TIMEOUT: Duration = Duration::from_millis(500);
-const SECONDARY_LOCK_POLL_INTERVAL: Duration = Duration::from_millis(15);
 
 /// Delete `refs/acdd/{runs,snapshots,keep}/<run_id>/*` across primary and linked workspaces.
 pub fn cleanup_run_refs<'a>(
@@ -31,8 +27,8 @@ pub(crate) fn try_lock_secondary_repo(
     }
     acquire_exclusive_bounded(
         &target.repo_lock_path,
-        SECONDARY_LOCK_TIMEOUT,
-        SECONDARY_LOCK_POLL_INTERVAL,
+        acdd_core::contracts::limits::locks::SECONDARY_REPO_LOCK_TIMEOUT,
+        acdd_core::contracts::limits::locks::SECONDARY_REPO_LOCK_POLL,
     )
     .map(Some)
     .map_err(|err| {

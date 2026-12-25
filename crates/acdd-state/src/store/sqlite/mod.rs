@@ -1,7 +1,7 @@
 //! Disk-backed SQLite state engine (`rusqlite` isolated strictly inside `store/sqlite/`).
 //!
 //! Enforces `ADR-0002` symlink confinement and `SQLITE_OPEN_NOFOLLOW` on every connection open,
-//! configures `PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;` prior to the first query,
+//! configures `PRAGMA foreign_keys = ON;` and `STATE_BUSY_TIMEOUT_MS` prior to the first query,
 //! keeps `StateReader` strictly read-only (`SQLITE_OPEN_READ_ONLY` + `PRAGMA query_only = ON`)
 //! without creating missing files, and manages WAL writes + atomic `state.bak.sqlite` backups.
 
@@ -84,11 +84,10 @@ fn encode_sqlite_uri_path(path: &Path) -> String {
 }
 
 fn configure_read_only_conn(conn: &Connection) -> Result<(), rusqlite::Error> {
-    conn.execute_batch(
-        "PRAGMA foreign_keys = ON;
-         PRAGMA busy_timeout = 5000;
-         PRAGMA query_only = ON;",
-    )?;
+    conn.busy_timeout(std::time::Duration::from_millis(
+        acdd_core::contracts::limits::sqlite::STATE_BUSY_TIMEOUT_MS,
+    ))?;
+    conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA query_only = ON;")?;
     // Probe page 1 / WAL state now so missing `-shm` on a WAL DB is surfaced immediately.
     let _: i64 = conn
         .query_row("SELECT 1 FROM sqlite_schema LIMIT 1", [], |row| row.get(0))
@@ -581,10 +580,10 @@ impl SqliteStateBackend {
             )
         })?;
 
-        conn.execute_batch(
-            "PRAGMA foreign_keys = ON;
-             PRAGMA busy_timeout = 5000;",
-        )
+        conn.busy_timeout(std::time::Duration::from_millis(
+            acdd_core::contracts::limits::sqlite::STATE_BUSY_TIMEOUT_MS,
+        ))
+        .and_then(|()| conn.execute_batch("PRAGMA foreign_keys = ON;"))
         .map_err(|err| {
             AcddError::new(
                 ErrorCode::WorkflowSchemaInvalid,
@@ -788,13 +787,16 @@ impl InMemorySqliteStore {
                 format!("failed to open in-memory SQLite database: {err}"),
             )
         })?;
-        conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;")
-            .map_err(|err| {
-                AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
-                    format!("failed to configure in-memory SQLite pragmas: {err}"),
-                )
-            })?;
+        conn.busy_timeout(std::time::Duration::from_millis(
+            acdd_core::contracts::limits::sqlite::STATE_BUSY_TIMEOUT_MS,
+        ))
+        .and_then(|()| conn.execute_batch("PRAGMA foreign_keys = ON;"))
+        .map_err(|err| {
+            AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("failed to configure in-memory SQLite pragmas: {err}"),
+            )
+        })?;
         migrations::ensure_schema(&mut conn)?;
         Ok(Self {
             conn: Mutex::new(conn),

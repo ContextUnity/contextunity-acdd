@@ -353,7 +353,11 @@ fn evaluate_ast_pattern_rules(
 
     run_ast_pattern_rules_on_files(
         compile_rules(arch, &ast_rules, &candidates, false)?,
-        (64, std::time::Duration::from_millis(500), false),
+        (
+            64,
+            acdd_core::contracts::limits::QueryBudgetClass::LiveEditPulse.duration(),
+            false,
+        ),
         |path| {
             let file = live_by_path[path];
             Ok(Cow::Borrowed(file.source.as_str()))

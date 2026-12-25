@@ -272,7 +272,10 @@ fn collect_typed_search_rows(
     let offset_i64 = i64::try_from(offset).context("search offset exceeds SQLite integer range")?;
     let mut bindings = params.to_vec();
     bindings.extend([&limit_i64 as &dyn ToSql, &offset_i64]);
-    let budget = QueryBudget::new(conn);
+    let budget = QueryBudget::inherit_or(
+        conn,
+        acdd_core::contracts::limits::QueryBudgetClass::Interactive,
+    );
     budget.check()?;
     let mut stmt = conn.prepare(sql)?;
     ensure!(stmt.readonly(), "query must be read-only");
@@ -413,7 +416,10 @@ pub(super) fn indexed_node_metadata(
         return Ok(HashMap::new());
     }
     let serialized_ids = serde_json::to_string(ids)?;
-    let budget = QueryBudget::new(conn);
+    let budget = QueryBudget::inherit_or(
+        conn,
+        acdd_core::contracts::limits::QueryBudgetClass::Interactive,
+    );
     budget.check()?;
     let mut stmt = conn.prepare(&format!(
         "SELECT n.id,json_extract(n.details,'$.{}'),CASE WHEN n.is_test THEN 1 ELSE 0 END,json_extract(n.details,'$.{}') FROM nodes n JOIN json_each(?1) requested ON requested.value=n.id",

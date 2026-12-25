@@ -191,7 +191,10 @@ pub fn collect_untouched_cochange_siblings(
         MAX_COCHANGE_COMMITS,
         MAX_COCHANGE_LOG_BYTES,
     )?;
-    let budget = QueryBudget::new(conn);
+    let budget = QueryBudget::inherit_or(
+        conn,
+        acdd_core::contracts::limits::QueryBudgetClass::Interactive,
+    );
     let pairs = collect_cochange_pairs(&snapshot, &exposure, "", &budget)?;
     let changed_set: HashSet<&str> = changed_paths.iter().map(String::as_str).collect();
     let mut siblings: Vec<(String, String, usize)> = Vec::new();

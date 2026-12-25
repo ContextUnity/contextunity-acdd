@@ -83,7 +83,15 @@ pub(in crate::db::lint) fn collect_file_prod_lines_violations(
     // One batched file-domain pass for every violating file (no per-file graph loads).
     let paths: Vec<&str> = pending.iter().map(|(path, ..)| *path).collect();
     let limit = cognitive_complexity_limit(Some(arch));
-    let reports = classify_files(conn, &paths, limit, &QueryBudget::new(conn))?;
+    let reports = classify_files(
+        conn,
+        &paths,
+        limit,
+        &QueryBudget::inherit_or(
+            conn,
+            acdd_core::contracts::limits::QueryBudgetClass::Interactive,
+        ),
+    )?;
     for (path, max_end, escalated, detail) in pending {
         let report = &reports[path];
         let finding = push_violation(

@@ -676,7 +676,9 @@ pub fn populate_owned<G: Borrow<CompactGraph> + Send>(
     // Rows and their logical commitment leaves are now independent of the extracted facts,
     // which the linked pass released before index and FTS construction.
     acdd_core::platform::sys::trim_allocator();
-    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    conn.busy_timeout(std::time::Duration::from_millis(
+        acdd_core::contracts::limits::sqlite::WRITER_BUSY_TIMEOUT_MS,
+    ))?;
     let index_and_seal = Instant::now();
     let index_sql = format!("CREATE INDEX{indexes}");
     conn.execute_batch(&format!(

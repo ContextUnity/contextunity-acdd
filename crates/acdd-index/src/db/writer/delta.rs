@@ -455,7 +455,9 @@ pub fn persist_delta(
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
     conn.set_prepared_statement_cache_capacity(128);
-    conn.busy_timeout(std::time::Duration::from_secs(2))?;
+    conn.busy_timeout(std::time::Duration::from_millis(
+        acdd_core::contracts::limits::sqlite::DELTA_BUSY_TIMEOUT_MS,
+    ))?;
     conn.execute_batch(
         "PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-64000; PRAGMA mmap_size=268435456;",
     )?;

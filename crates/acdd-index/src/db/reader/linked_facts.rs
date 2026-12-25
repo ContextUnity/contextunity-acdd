@@ -214,9 +214,10 @@ fn open_readonly(database: &Path) -> Result<Connection> {
         };
     ensure!(wal_absent_or_empty, "database has active WAL");
     let configure = |conn: &Connection| -> rusqlite::Result<()> {
-        conn.execute_batch(
-            "PRAGMA query_only = ON; PRAGMA trusted_schema = OFF; PRAGMA busy_timeout = 100; BEGIN DEFERRED;",
-        )?;
+        conn.busy_timeout(std::time::Duration::from_millis(
+            acdd_core::contracts::limits::sqlite::LINKED_FACTS_BUSY_TIMEOUT_MS,
+        ))?;
+        conn.execute_batch("PRAGMA query_only = ON; PRAGMA trusted_schema = OFF; BEGIN DEFERRED;")?;
         conn.query_row("PRAGMA schema_version", [], |_| Ok(()))
     };
     let conn = match Connection::open_with_flags(

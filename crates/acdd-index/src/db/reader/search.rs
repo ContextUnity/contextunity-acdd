@@ -519,7 +519,10 @@ fn for_each_workspace_row(
     } else {
         format!("{select_from} WHERE {filter} {suffix}")
     };
-    let budget = super::sql::QueryBudget::new(conn);
+    let budget = super::sql::QueryBudget::inherit_or(
+        conn,
+        acdd_core::contracts::limits::QueryBudgetClass::Interactive,
+    );
     let mut statement = conn.prepare(&sql)?;
     if !statement.readonly() {
         anyhow::bail!("query must be read-only");

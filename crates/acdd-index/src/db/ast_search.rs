@@ -279,7 +279,8 @@ fn scan_ast_search_files(
     let mut work_limited = false;
     let mut seen_compatible_file = false;
     let mut deferred_diagnostic = None;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now()
+        + acdd_core::contracts::limits::QueryBudgetClass::AstSearch.duration();
     for (file_path, file_digest, file_lang) in files {
         if std::time::Instant::now() >= deadline {
             complete = false;

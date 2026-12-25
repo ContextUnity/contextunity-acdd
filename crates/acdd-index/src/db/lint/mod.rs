@@ -136,6 +136,11 @@ fn evaluate_lint_uncached(
     request: &LintRequest<'_>,
     diff: Option<&LintDiffContext<'_>>,
 ) -> Result<LintReport> {
+    let budget = paging::QueryBudget::inherit_or(
+        conn,
+        acdd_core::contracts::limits::QueryBudgetClass::WorkspaceScan,
+    );
+    budget.check()?;
     let generation = paging::generation(conn, request.page)?;
     let scope = LintScope::from_request(conn, request.target, request.paths)?;
     let categories = resolve_categories(request.categories);
@@ -235,6 +240,7 @@ fn evaluate_lint_uncached(
 
     filter_and_sort_violations(&mut violations, &index.scope, request, minimum_severity);
     allow::enrich(conn, &mut index, &loaded_rules, &mut violations)?;
+    budget.check()?;
     Ok(LintReport {
         categories,
         rules_evaluated: active_rules.len(),

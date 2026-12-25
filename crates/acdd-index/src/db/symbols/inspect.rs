@@ -527,7 +527,10 @@ pub(super) fn direct_call_summary(
         "SELECT n.id,n.kind,n.name,n.qualname,p.path,n.line FROM edges e JOIN nodes n ON n.node_hash=e.{join_col} JOIN path_dictionary p ON p.path_id=n.path_id WHERE e.{filter_col}=?1 AND e.kind='{calls}' ORDER BY p.path,n.line,n.id LIMIT ?2"
     );
     let (count, occurrences) = {
-        let budget = QueryBudget::new(conn);
+        let budget = QueryBudget::inherit_or(
+            conn,
+            acdd_core::contracts::limits::QueryBudgetClass::Interactive,
+        );
         let counts = conn.query_row(&count_sql, [stable_hash64(id)], |row| {
             Ok((row.get::<_, usize>(0)?, row.get::<_, usize>(1)?))
         })?;

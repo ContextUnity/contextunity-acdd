@@ -12,7 +12,7 @@ use anyhow::{ensure, Result};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use tree_sitter::{Node as Syntax, Parser, Tree};
 
 /// Parsed file bound to its language profile and `SpecialCaseSpec`.
@@ -257,7 +257,7 @@ impl EnvMatchers {
             f.src,
             path,
             SEARCH_MATCH_HORIZON,
-            Instant::now() + Duration::from_secs(2),
+            Instant::now() + acdd_core::contracts::limits::ast::SPECIAL_CASE_EVAL_TIMEOUT,
         )?;
         let mut out = Vec::new();
         for entry in pages {

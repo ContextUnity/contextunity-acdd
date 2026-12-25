@@ -349,7 +349,7 @@ fn search_graph_pulse(conn: &Connection, id: &str) -> Value {
         }
     };
     let implementations = (|| -> Result<usize> {
-        let budget = QueryBudget::new(conn);
+        let budget = QueryBudget::inherit_or(conn, acdd_core::contracts::limits::QueryBudgetClass::Interactive);
         let count = conn.query_row(
             &format!(
                 "SELECT count(*) FROM edges WHERE kind='{}' AND (src_hash=?1 OR dst_hash=?1)",

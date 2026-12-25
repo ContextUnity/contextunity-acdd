@@ -4,18 +4,17 @@ use super::common::{
     is_symbol_kind, page_slice, path_in_scope, resolve_indexed_scope, NodeSummary, NODE_COLS,
     NON_DEP_EDGES,
 };
-use crate::db::facade::codemap_handle::IndexError;
 use crate::db::{
     paging::{self, QueryBudget},
     symbols,
 };
-use acdd_core::response::QueryOptions;
+use acdd_core::{contracts::limits::QueryBudgetClass, response::QueryOptions};
 use anyhow::{ensure, Result};
 use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 /// Bounds and damping parameters for deterministic PageRank centrality.
@@ -37,7 +36,7 @@ impl Default for PageRankConfig {
             tolerance: 1e-6,
             max_nodes: 100_000,
             max_edges: 500_000,
-            budget: Duration::from_secs(2),
+            budget: QueryBudgetClass::Interactive.duration(),
         }
     }
 }
@@ -63,7 +62,7 @@ fn compute_pagerank(
     nodes: &[i64],
     edges: &[(i64, i64)],
     config: &PageRankConfig,
-    deadline: Instant,
+    budget: &QueryBudget<'_>,
 ) -> Result<PageRankResult> {
     ensure!(
         config.damping > 0.0 && config.damping < 1.0,
@@ -82,7 +81,7 @@ fn compute_pagerank(
         "PageRank graph exceeds {} node budget",
         config.max_nodes
     );
-    IndexError::within_budget(Instant::now() < deadline)?;
+    budget.check()?;
     if n == 0 {
         return Ok(PageRankResult {
             converged: true,
@@ -112,7 +111,7 @@ fn compute_pagerank(
     let (mut rank, mut next, mut iterations, mut converged) =
         (vec![1.0 / n_f64; n], vec![0.0; n], 0, false);
     for _ in 0..config.max_iterations {
-        IndexError::within_budget(Instant::now() < deadline)?;
+        budget.check()?;
         iterations += 1;
         let dangling: f64 = adj
             .iter()
@@ -133,7 +132,7 @@ fn compute_pagerank(
             break;
         }
     }
-    IndexError::within_budget(Instant::now() < deadline)?;
+    budget.check()?;
     Ok(PageRankResult {
         scores: sorted.into_iter().zip(rank).collect(),
         iterations,
@@ -172,7 +171,7 @@ pub fn pagerank_centrality(conn: &Connection, config: &PageRankConfig) -> Result
     }
     budget.check()?;
     let hashes: Vec<i64> = nodes.iter().map(|n| n.hash).collect();
-    let mut pr = compute_pagerank(&hashes, &edges, config, budget.deadline)?;
+    let mut pr = compute_pagerank(&hashes, &edges, config, &budget)?;
     for &(src, dst) in &edges {
         *pr.fan_out.entry(src).or_default() += 1;
         *pr.fan_in.entry(dst).or_default() += 1;

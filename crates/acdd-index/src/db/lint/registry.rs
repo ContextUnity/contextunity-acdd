@@ -10,6 +10,8 @@ use super::types::LintDiffContext;
 use super::types::{ArchSourceProvider, LintIndexData, LintViolation};
 use super::{arch as arch_rules, design_depth, duplicates, hygiene, syntax};
 use crate::db::commitments::{read_metadata, MetadataKey};
+use crate::db::facade::codemap_handle::IndexError;
+use crate::db::paging::{ActiveBudget, QueryBudget};
 use crate::db::reader::open::open_raw_confined_readonly;
 use acdd_lint::{ArchitectureConfig, BuiltinRuleId};
 use anyhow::Result;
@@ -513,6 +515,7 @@ pub(super) fn spawn<'scope, 'env>(
     let Some(db) = conn.path().filter(|p| !p.is_empty()).map(Path::new) else {
         return Vec::new();
     };
+    let parent_budget = QueryBudget::active_snapshot(conn);
     let lanes = WORKER_LANES.iter().filter_map(|&lane| {
         let mine: Vec<(usize, &Pass)> = (passes.iter().enumerate())
             .filter(|(_, p)| p.lane() == lane)
@@ -521,7 +524,7 @@ pub(super) fn spawn<'scope, 'env>(
             return None;
         }
         let (db, index) = (db.to_path_buf(), index.fork());
-        Some(scope.spawn(move || run_lane(&db, generation, index, inputs, &mine)))
+        Some(scope.spawn(move || run_lane(&db, generation, index, inputs, &mine, parent_budget)))
     });
     lanes.collect()
 }
@@ -568,6 +571,7 @@ fn run_lane(
     mut index: LintIndexData,
     inputs: LaneInputs<'_>,
     passes: &[(usize, &Pass)],
+    parent_budget: Option<ActiveBudget>,
 ) -> Result<Option<LaneOutput>> {
     let Some(conn) = open_pinned(db, generation) else {
         return Ok(None);
@@ -578,13 +582,25 @@ fn run_lane(
         covered: &covered,
         rule_loading: &[],
     };
-    let mut cx = inputs.cx(&conn, &mut index, docs);
-    let mut found = Vec::with_capacity(passes.len());
-    for &(at, pass) in passes {
-        found.push((at, pass.run(&mut cx)?));
-    }
-    let partial = cx.take_partial();
-    Ok(Some((found, cx.reuse_hints, partial)))
+    let result = (|| -> Result<LaneOutput> {
+        let budget = parent_budget.map(|snap| QueryBudget::attach_inherited(&conn, snap));
+        if let Some(b) = &budget {
+            b.check()?;
+        }
+        let mut cx = inputs.cx(&conn, &mut index, docs);
+        let mut found = Vec::with_capacity(passes.len());
+        for &(at, pass) in passes {
+            found.push((at, pass.run(&mut cx)?));
+            if let Some(b) = &budget {
+                b.check()?;
+            }
+        }
+        let partial = cx.take_partial();
+        Ok((found, cx.reuse_hints, partial))
+    })();
+    result
+        .map(Some)
+        .map_err(|err| anyhow::Error::from(IndexError::from_anyhow(err)))
 }
 
 /// A read-only connection holding one read transaction on `db` at `generation`.

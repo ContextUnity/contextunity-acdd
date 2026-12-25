@@ -341,7 +341,10 @@ pub fn verified_calls_covered_hashes(
     if candidates.is_some_and(<[i64]>::is_empty) {
         return Ok(HashSet::new());
     }
-    let _budget = paging::QueryBudget::new(conn);
+    let _budget = paging::QueryBudget::inherit_or(
+        conn,
+        acdd_core::contracts::limits::QueryBudgetClass::Interactive,
+    );
     let mut stmt = conn.prepare(&format!(
         "{} SELECT node_hash FROM covered",
         verified_calls_covered_cte()

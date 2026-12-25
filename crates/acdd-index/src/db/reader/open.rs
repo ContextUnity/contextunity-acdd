@@ -138,9 +138,10 @@ fn sqlite_immutable_uri(path: &Path) -> Option<String> {
 pub fn open_raw_confined_readonly(db_path: &Path) -> Result<Connection> {
     let confined = acdd_core::fs::database_path::confined_database_open_path(db_path)?;
     let configure = |conn: &Connection| -> rusqlite::Result<()> {
-        conn.execute_batch(
-            "PRAGMA query_only = ON; PRAGMA trusted_schema = OFF; PRAGMA busy_timeout = 5000;",
-        )
+        conn.busy_timeout(std::time::Duration::from_millis(
+            acdd_core::contracts::limits::sqlite::READER_BUSY_TIMEOUT_MS,
+        ))?;
+        conn.execute_batch("PRAGMA query_only = ON; PRAGMA trusted_schema = OFF;")
     };
     let ro_attempt = Connection::open_with_flags(
         &confined,
@@ -253,9 +254,10 @@ pub fn open_strict_readonly_snapshot(
         &open_path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
-    conn.execute_batch(
-        "PRAGMA query_only = ON; PRAGMA trusted_schema = OFF; PRAGMA busy_timeout = 10; BEGIN DEFERRED;",
-    )?;
+    conn.busy_timeout(std::time::Duration::from_millis(
+        acdd_core::contracts::limits::sqlite::SNAPSHOT_BUSY_TIMEOUT_MS,
+    ))?;
+    conn.execute_batch("PRAGMA query_only = ON; PRAGMA trusted_schema = OFF; BEGIN DEFERRED;")?;
     let has_metadata: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='metadata')",
         [],

@@ -778,7 +778,11 @@ fn collect_doc_findings(
     workspace_root: Option<&Path>,
     generation: Option<&str>,
 ) -> Result<Vec<DocIntegrityFinding>> {
-    let _budget = reader::QueryBudget::new(conn);
+    let budget = reader::QueryBudget::inherit_or(
+        conn,
+        acdd_core::contracts::limits::QueryBudgetClass::Interactive,
+    );
+    budget.check()?;
     let mut findings = Vec::new();
     let is_lint_mode = single_doc_path.is_none();
 

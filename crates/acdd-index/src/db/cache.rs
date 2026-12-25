@@ -4,7 +4,6 @@ use serde::{Deserialize, Serialize};
 use std::{
     fs,
     path::{Path, PathBuf},
-    time::Duration,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,8 +82,8 @@ fn generation_lock(path: &Path, exclusive: bool) -> Result<FileLockGuard> {
     #[cfg(unix)]
     {
         let lock_path = suffix(path, ".lock");
-        let timeout = Duration::from_secs(30);
-        let poll_interval = Duration::from_millis(25);
+        let timeout = acdd_core::contracts::limits::locks::CACHE_LOCK_TIMEOUT;
+        let poll_interval = acdd_core::contracts::limits::locks::CACHE_LOCK_POLL;
         let result = if exclusive {
             acquire_exclusive_bounded(&lock_path, timeout, poll_interval)
         } else {

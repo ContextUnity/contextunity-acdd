@@ -112,7 +112,11 @@ pub(super) fn decode_param_types_lenient(
 
 /// Decode all `local_facts` blobs strictly (fail-closed on corrupt blobs, type annotations, or call-site payloads).
 pub(super) fn load_local_facts_bundle(conn: &Connection) -> Result<LocalFactsBundle> {
-    let _budget = QueryBudget::new(conn);
+    let budget = QueryBudget::inherit_or(
+        conn,
+        acdd_core::contracts::limits::QueryBudgetClass::Interactive,
+    );
+    budget.check()?;
     let mut stmt = conn.prepare("SELECT path, facts_blob FROM local_facts")?;
     let mut rows = stmt.query([])?;
     let mut out = LocalFactsBundle::default();

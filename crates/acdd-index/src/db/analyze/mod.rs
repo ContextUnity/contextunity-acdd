@@ -111,17 +111,14 @@ pub struct AnalyzeRequest<'a> {
     pub lint: Option<&'a LintConfig>,
 }
 
-/// Extended SQLite query budget for full 6-category `AnalyzeMode::Score` runs.
-const SCORE_QUERY_BUDGET_SECS: u64 = 60;
-
 /// Computes the typed [`score::Scorecard`] directly without serializing through `serde_json::Value`.
 pub(crate) fn analyze_score_card(
     conn: &Connection,
     req: &AnalyzeRequest<'_>,
 ) -> Result<score::Scorecard> {
-    let budget = QueryBudget::with_duration(
+    let budget = QueryBudget::for_class(
         conn,
-        std::time::Duration::from_secs(SCORE_QUERY_BUDGET_SECS),
+        acdd_core::contracts::limits::QueryBudgetClass::WorkspaceScan,
     );
     score::analyze_score_card(
         conn,
@@ -137,12 +134,15 @@ pub(crate) fn analyze_score_card(
 /// Dispatches any read-only code-map analysis mode over already-indexed SQLite facts.
 pub fn analyze_with_mode(conn: &Connection, req: &AnalyzeRequest<'_>) -> Result<Value> {
     let budget = if req.mode == AnalyzeMode::Score {
-        QueryBudget::with_duration(
+        QueryBudget::for_class(
             conn,
-            std::time::Duration::from_secs(SCORE_QUERY_BUDGET_SECS),
+            acdd_core::contracts::limits::QueryBudgetClass::WorkspaceScan,
         )
     } else {
-        QueryBudget::new(conn)
+        QueryBudget::inherit_or(
+            conn,
+            acdd_core::contracts::limits::QueryBudgetClass::Interactive,
+        )
     };
     budget.check()?;
     let result = match req.mode {

@@ -260,7 +260,10 @@ pub(super) fn eval_ast_patterns_batched(
     source_cache: &mut VerifiedSourceCache,
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
-    let (match_limit, timeout) = (SEARCH_MATCH_HORIZON, std::time::Duration::from_secs(2));
+    let (match_limit, timeout) = (
+        SEARCH_MATCH_HORIZON,
+        acdd_core::contracts::limits::ast::AST_FILE_SEARCH_TIMEOUT,
+    );
     if ast_rules.is_empty() {
         return Ok(());
     }

@@ -24,7 +24,11 @@ where
 /// Import edges `(src_hash, dst_hash)` with at least one runtime (non-type-only, non-deferred)
 /// occurrence in `edge_occurrences`. Test edges remain included so callers apply their own policy.
 pub(in crate::db) fn runtime_import_edges(conn: &Connection) -> Result<HashSet<(i64, i64)>> {
-    let budget = QueryBudget::new(conn);
+    let budget = QueryBudget::inherit_or(
+        conn,
+        acdd_core::contracts::limits::QueryBudgetClass::Interactive,
+    );
+    budget.check()?;
     let sql = format!(
         "SELECT DISTINCT o.src_hash, o.dst_hash
          FROM edge_occurrences o
@@ -55,7 +59,11 @@ fn collect_cycle_components_filtered(
     kinds_sql: &str,
     min_component_len: usize,
 ) -> Result<Vec<Vec<i64>>> {
-    let budget = QueryBudget::new(conn);
+    let budget = QueryBudget::inherit_or(
+        conn,
+        acdd_core::contracts::limits::QueryBudgetClass::Interactive,
+    );
+    budget.check()?;
     let selected = if let Some(path) = filter_path.filter(|p| !p.is_empty()) {
         let path = path.trim_end_matches('/');
         let (prefix, end) = path_bounds(path);

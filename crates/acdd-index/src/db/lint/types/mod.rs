@@ -485,7 +485,11 @@ pub(super) struct LintIndexData {
 
 impl LintIndexData {
     pub(super) fn load_base(conn: &Connection, scope: LintScope) -> Result<Self> {
-        let _budget = QueryBudget::new(conn);
+        let budget = QueryBudget::inherit_or(
+            conn,
+            acdd_core::contracts::limits::QueryBudgetClass::Interactive,
+        );
+        budget.check()?;
         let mut files = BTreeMap::new();
         {
             let mut stmt =
@@ -602,7 +606,11 @@ impl LintIndexData {
 
     pub(super) fn ensure_nodes(&mut self, conn: &Connection) -> Result<&HashMap<i64, IndexedNode>> {
         if self.nodes.is_none() {
-            let _budget = QueryBudget::new(conn);
+            let budget = QueryBudget::inherit_or(
+                conn,
+                acdd_core::contracts::limits::QueryBudgetClass::Interactive,
+            );
+            budget.check()?;
             let mut map = HashMap::new();
             let mut by_path: HashMap<String, Vec<i64>> = HashMap::new();
             let mut stmt = conn.prepare(
@@ -702,7 +710,11 @@ impl LintIndexData {
 
     pub(super) fn ensure_edges(&mut self, conn: &Connection) -> Result<&[IndexedEdge]> {
         if self.edges.is_none() {
-            let _budget = QueryBudget::new(conn);
+            let budget = QueryBudget::inherit_or(
+                conn,
+                acdd_core::contracts::limits::QueryBudgetClass::Interactive,
+            );
+            budget.check()?;
             let mut list = Vec::new();
             let mut stmt = conn.prepare(
                 "SELECT e.src_hash, e.dst_hash, e.kind, p.path, e.line, ev.evidence, e.occurrence_count
@@ -729,7 +741,11 @@ impl LintIndexData {
 
     pub(super) fn ensure_call_occurrences(&mut self, conn: &Connection) -> Result<()> {
         if self.call_occurrences.is_none() {
-            let _budget = QueryBudget::new(conn);
+            let budget = QueryBudget::inherit_or(
+                conn,
+                acdd_core::contracts::limits::QueryBudgetClass::Interactive,
+            );
+            budget.check()?;
             let mut map = CallOccurrences::new();
             let mut stmt = conn.prepare(&format!(
                 "SELECT o.src_hash, o.dst_hash, p.path, o.line, o.in_loop
@@ -756,7 +772,11 @@ impl LintIndexData {
 
     pub(super) fn ensure_external(&mut self, conn: &Connection) -> Result<&[ExternalOccurrence]> {
         if self.external_occurrences.is_none() {
-            let _budget = QueryBudget::new(conn);
+            let budget = QueryBudget::inherit_or(
+                conn,
+                acdd_core::contracts::limits::QueryBudgetClass::Interactive,
+            );
+            budget.check()?;
             let mut list = Vec::new();
             let mut by_path: HashMap<String, Vec<usize>> = HashMap::new();
             let mut seen_in_coverage: HashSet<(String, String)> = HashSet::new();

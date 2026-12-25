@@ -269,9 +269,10 @@ where
         )
     })?;
     bak_conn
-        .execute_batch(
-            "PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA query_only = ON;",
-        )
+        .busy_timeout(std::time::Duration::from_millis(
+            acdd_core::contracts::limits::sqlite::STATE_BUSY_TIMEOUT_MS,
+        ))
+        .and_then(|()| bak_conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA query_only = ON;"))
         .map_err(|err| {
             AcddError::new(
                 ErrorCode::WorkflowSchemaInvalid,
@@ -364,7 +365,10 @@ where
             }
 
             dst_conn
-                .execute_batch("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;")
+                .busy_timeout(std::time::Duration::from_millis(
+                    acdd_core::contracts::limits::sqlite::STATE_BUSY_TIMEOUT_MS,
+                ))
+                .and_then(|()| dst_conn.execute_batch("PRAGMA foreign_keys = ON;"))
                 .map_err(|err| {
                     AcddError::new(
                         ErrorCode::WorkflowSchemaInvalid,

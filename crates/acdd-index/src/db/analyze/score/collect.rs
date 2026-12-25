@@ -384,7 +384,13 @@ pub(super) fn load_file_centrality(
     scope: &str,
     budget: &QueryBudget<'_>,
 ) -> Result<HashMap<String, f64>> {
-    let pr = pagerank_centrality(conn, &PageRankConfig::default())?;
+    let pr = pagerank_centrality(
+        conn,
+        &PageRankConfig {
+            budget: acdd_core::contracts::limits::QueryBudgetClass::WorkspaceScan.duration(),
+            ..PageRankConfig::default()
+        },
+    )?;
     let mut by_path: HashMap<String, f64> = HashMap::new();
     let (lower, upper) = path_bounds(scope);
     let mut stmt = conn.prepare(

@@ -19,7 +19,8 @@ impl SearchBudget {
     }
 
     pub(super) fn bounded(query_deadline: std::time::Instant) -> Self {
-        let file_deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let file_deadline =
+            std::time::Instant::now() + acdd_core::contracts::limits::ast::AST_FILE_SEARCH_TIMEOUT;
         Self {
             deadline: Some(query_deadline.min(file_deadline)),
             remaining: 1_000_000,

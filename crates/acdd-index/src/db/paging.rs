@@ -146,14 +146,9 @@ fn query_with_mode(
     }
 }
 
-struct WatchdogEntry {
-    handle: rusqlite::InterruptHandle,
-    fired: std::sync::Arc<std::sync::atomic::AtomicBool>,
-}
-
 struct WatchdogState {
     next_id: u64,
-    entries: std::collections::BTreeMap<(std::time::Instant, u64), WatchdogEntry>,
+    entries: std::collections::BTreeMap<(std::time::Instant, u64), rusqlite::InterruptHandle>,
 }
 
 struct BudgetWatchdog {
@@ -184,11 +179,8 @@ fn budget_watchdog() -> &'static std::sync::Arc<BudgetWatchdog> {
                         continue;
                     };
                     if deadline <= now {
-                        if let Some(entry) = guard.entries.remove(&(deadline, id)) {
-                            entry
-                                .fired
-                                .store(true, std::sync::atomic::Ordering::Release);
-                            entry.handle.interrupt();
+                        if let Some(handle) = guard.entries.remove(&(deadline, id)) {
+                            handle.interrupt();
                         }
                     } else {
                         let (next, _) = bg
@@ -205,7 +197,7 @@ fn budget_watchdog() -> &'static std::sync::Arc<BudgetWatchdog> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ActiveBudget {
+pub(crate) struct ActiveBudget {
     deadline: std::time::Instant,
     duration: std::time::Duration,
     class: Option<QueryBudgetClass>,
@@ -226,18 +218,23 @@ pub(crate) fn take_last_expired_budget() -> Option<(std::time::Duration, Option<
 pub(crate) struct QueryBudget<'a> {
     _conn: &'a Connection,
     conn_key: usize,
-    pub(crate) deadline: std::time::Instant,
     active_duration: std::time::Duration,
     active_class: Option<QueryBudgetClass>,
     prev_budget: Option<ActiveBudget>,
     watch_key: Option<(std::time::Instant, u64)>,
-    fired: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    deadline: std::time::Instant,
 }
 
 impl<'a> QueryBudget<'a> {
-    /// Temporary shim for unmigrated Wave 1 callers; delegates to `inherit_or(Interactive)`.
-    pub(crate) fn new(conn: &'a Connection) -> Self {
-        Self::inherit_or(conn, QueryBudgetClass::Interactive)
+    /// Returns the active budget snapshot for `conn` on this thread, for worker-lane handoff.
+    pub(crate) fn active_snapshot(conn: &Connection) -> Option<ActiveBudget> {
+        let conn_key = std::ptr::from_ref(conn) as usize;
+        ACTIVE_BUDGETS.with(|m| m.borrow().get(&conn_key).copied())
+    }
+
+    /// Attaches an inherited parent-thread budget onto a worker thread's own `conn`.
+    pub(crate) fn attach_inherited(conn: &'a Connection, snapshot: ActiveBudget) -> Self {
+        Self::acquire_at(conn, snapshot.deadline, snapshot.duration, snapshot.class)
     }
 
     /// Acquires a budget for `class`, tightening when stricter and never extending an outer bound.
@@ -249,6 +246,8 @@ impl<'a> QueryBudget<'a> {
     pub(crate) fn inherit_or(conn: &'a Connection, fallback: QueryBudgetClass) -> Self {
         let conn_key = std::ptr::from_ref(conn) as usize;
         if let Some(outer) = ACTIVE_BUDGETS.with(|m| m.borrow().get(&conn_key).copied()) {
+            #[cfg(any(test, feature = "test-support"))]
+            record_budget_observation(conn, outer.class, outer.duration);
             return Self {
                 _conn: conn,
                 conn_key,
@@ -257,7 +256,6 @@ impl<'a> QueryBudget<'a> {
                 active_class: outer.class,
                 prev_budget: Some(outer),
                 watch_key: None,
-                fired: None,
             };
         }
         Self::for_class(conn, fallback)
@@ -275,6 +273,15 @@ impl<'a> QueryBudget<'a> {
     ) -> Self {
         let now = std::time::Instant::now();
         let req = now.checked_add(duration).unwrap_or(now);
+        Self::acquire_at(conn, req, duration, class)
+    }
+
+    fn acquire_at(
+        conn: &'a Connection,
+        req: std::time::Instant,
+        duration: std::time::Duration,
+        class: Option<QueryBudgetClass>,
+    ) -> Self {
         let conn_key = std::ptr::from_ref(conn) as usize;
         let prev_budget = ACTIVE_BUDGETS.with(|m| m.borrow().get(&conn_key).copied());
         if prev_budget.is_none() {
@@ -286,6 +293,8 @@ impl<'a> QueryBudget<'a> {
             }
             _ => (req, duration, class, true),
         };
+        #[cfg(any(test, feature = "test-support"))]
+        record_budget_observation(conn, active_class, active_duration);
         ACTIVE_BUDGETS.with(|m| {
             m.borrow_mut().insert(
                 conn_key,
@@ -296,8 +305,7 @@ impl<'a> QueryBudget<'a> {
                 },
             );
         });
-        let (watch_key, fired) = if installs_watch {
-            let fired = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let watch_key = if installs_watch {
             let wd = budget_watchdog();
             let mut guard = wd.state.lock().unwrap_or_else(|e| e.into_inner());
             let id = guard.next_id;
@@ -307,19 +315,15 @@ impl<'a> QueryBudget<'a> {
                 .keys()
                 .next()
                 .is_none_or(|&(first, _)| deadline < first);
-            guard.entries.insert(
-                (deadline, id),
-                WatchdogEntry {
-                    handle: conn.get_interrupt_handle(),
-                    fired: std::sync::Arc::clone(&fired),
-                },
-            );
+            guard
+                .entries
+                .insert((deadline, id), conn.get_interrupt_handle());
             if earlier {
                 wd.cv.notify_one();
             }
-            (Some((deadline, id)), Some(fired))
+            Some((deadline, id))
         } else {
-            (None, None)
+            None
         };
         Self {
             _conn: conn,
@@ -329,7 +333,6 @@ impl<'a> QueryBudget<'a> {
             active_class,
             prev_budget,
             watch_key,
-            fired,
         }
     }
 
@@ -344,11 +347,7 @@ impl<'a> QueryBudget<'a> {
 
 impl Drop for QueryBudget<'_> {
     fn drop(&mut self) {
-        let watchdog_fired = self
-            .fired
-            .as_ref()
-            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire));
-        if watchdog_fired || std::time::Instant::now() >= self.deadline {
+        if std::time::Instant::now() >= self.deadline {
             LAST_EXPIRED_BUDGET.with(|c| c.set(Some((self.active_duration, self.active_class))));
         }
         ACTIVE_BUDGETS.with(|m| {
@@ -416,6 +415,49 @@ pub fn with_query_budget_duration<R>(
 ) -> R {
     let _guard = QueryBudget::with_duration(conn, duration);
     f()
+}
+
+#[cfg(any(test, feature = "test-support"))]
+type BudgetObs = (Option<QueryBudgetClass>, std::time::Duration);
+
+#[cfg(any(test, feature = "test-support"))]
+fn budget_observers() -> &'static std::sync::Mutex<std::collections::HashMap<String, Vec<BudgetObs>>>
+{
+    static OBS: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, Vec<BudgetObs>>>,
+    > = std::sync::OnceLock::new();
+    OBS.get_or_init(Default::default)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn record_budget_observation(
+    conn: &Connection,
+    class: Option<QueryBudgetClass>,
+    duration: std::time::Duration,
+) {
+    let mut map = budget_observers().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(log) = conn.path().and_then(|p| map.get_mut(p)) {
+        log.push((class, duration));
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn capture_budget_acquisitions<R>(
+    conn: &Connection,
+    f: impl FnOnce() -> R,
+) -> (R, Vec<BudgetObs>) {
+    let key = conn.path().unwrap_or_default().to_owned();
+    budget_observers()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key.clone(), Vec::new());
+    let out = f();
+    let log = budget_observers()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&key)
+        .unwrap_or_default();
+    (out, log)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

@@ -148,7 +148,10 @@ pub(crate) fn find_symbol_byte_ranges(
     name: &str,
 ) -> Result<Vec<std::ops::Range<usize>>> {
     let mut parser = profile.create_parser(path)?;
-    parser.set_timeout_micros(2_000_000);
+    parser.set_timeout_micros(
+        u64::try_from(acdd_core::contracts::limits::ast::AST_PARSE_TIMEOUT.as_micros())
+            .unwrap_or(u64::MAX),
+    );
     let tree = parser
         .parse(text, None)
         .context("source preview parse exceeds time budget")?;
