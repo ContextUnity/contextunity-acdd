@@ -184,6 +184,7 @@ static PYTHON_VALUE_POSITION: ValuePositionSyntax = ValuePositionSyntax {
     tail_blocks: &[],
     tail_expr_stmts: &[],
     qualified_path: None,
+    ..ValuePositionSyntax::DEFAULT
 };
 
 pub(in crate::languages::programming) static PYTHON_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {

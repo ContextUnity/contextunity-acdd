@@ -1,7 +1,10 @@
 //! Language-free extractor for callable-as-value references driven by `ValuePositionSyntax`.
 
 use crate::ast::syntax::{text, Syntax};
-use crate::languages::types::{QualifiedPathSyntax, ValuePositionSyntax, ValueSlotSyntax};
+use crate::languages::types::{
+    CallableRefSyntax, QualifiedPathSyntax, ValueChild, ValuePositionSyntax, ValueSlotSyntax,
+    ValueWrapperChildren,
+};
 use crate::models::{Facts, ReceiverHint, Reference};
 
 /// Hard cap on value-position references emitted from one root expression or call.
@@ -10,6 +13,48 @@ pub(crate) const MAX_VALUE_POSITION_REFS: usize = 256;
 const MAX_VALUE_POSITION_NODES: usize = 1024;
 /// Hard cap on nesting depth when walking container/wrapper expressions.
 const MAX_VALUE_POSITION_DEPTH: usize = 16;
+
+/// Single-pass scan over non-extra named children yielding `(count, first, last)`.
+fn child_bounds(node: Syntax<'_>) -> (usize, Option<Syntax<'_>>, Option<Syntax<'_>>) {
+    let mut count = 0usize;
+    let mut first = None;
+    let mut last = None;
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        if child.is_extra() {
+            continue;
+        }
+        count += 1;
+        if first.is_none() {
+            first = Some(child);
+        }
+        last = Some(child);
+    }
+    (count, first, last)
+}
+
+/// Resolves a single-child selector against `node` (returns `None` for `AllNamed`).
+fn select_child<'t>(node: Syntax<'t>, selector: ValueChild) -> Option<Syntax<'t>> {
+    match selector {
+        ValueChild::Field(name) => node.child_by_field_name(name),
+        ValueChild::LastNamed { min } => {
+            let (count, _, last) = child_bounds(node);
+            (count >= min).then_some(last).flatten()
+        }
+        ValueChild::SelfNode => Some(node),
+        ValueChild::AllNamed => None,
+    }
+}
+
+fn child_matches_selector(parent: Syntax<'_>, selector: ValueChild, child: Syntax<'_>) -> bool {
+    match selector {
+        ValueChild::AllNamed => true,
+        ValueChild::SelfNode => parent.id() == child.id(),
+        ValueChild::Field(_) | ValueChild::LastNamed { .. } => {
+            select_child(parent, selector).is_some_and(|n| n.id() == child.id())
+        }
+    }
+}
 
 /// Joins a qualified path node from its declared `path`/`name` fields while unwrapping generic wrappers.
 pub(crate) fn qualified_path_without_generics(
@@ -26,11 +71,7 @@ pub(crate) fn qualified_path_without_generics(
         out: &mut Vec<&'a str>,
     ) {
         if let Some(wrapper) = wrappers.iter().find(|w| w.kind == node.kind()) {
-            let inner = if wrapper.field.is_empty() {
-                node.named_child(0)
-            } else {
-                node.child_by_field_name(wrapper.field)
-            };
+            let inner = select_child(node, wrapper.child).or_else(|| node.named_child(0));
             if let Some(inner) = inner {
                 collect(inner, source, qp, wrappers, out);
             }
@@ -51,12 +92,6 @@ pub(crate) fn qualified_path_without_generics(
     let mut parts = Vec::new();
     collect(node, source, qp, wrappers, &mut parts);
     parts.join(qp.separator)
-}
-
-fn last_non_extra_named_child(node: Syntax<'_>) -> Option<Syntax<'_>> {
-    node.named_children(&mut node.walk())
-        .filter(|c| !c.is_extra())
-        .last()
 }
 
 fn unwrap_tail_stmt<'t>(
@@ -101,23 +136,8 @@ impl Walker<'_> {
         }
     }
 
-    fn emit(&mut self, node: Syntax<'_>, kind: &str, qualified: bool) {
-        if self.emitted >= MAX_VALUE_POSITION_REFS {
-            return;
-        }
-        let owned;
-        let raw = if qualified {
-            if let Some(qp) = self.spec.qualified_path {
-                owned =
-                    qualified_path_without_generics(node, self.source, qp, self.spec.arg_wrappers);
-                owned.as_str()
-            } else {
-                text(node, self.source).trim()
-            }
-        } else {
-            text(node, self.source).trim()
-        };
-        if self.is_ignored_name(raw, qualified) {
+    fn emit_raw(&mut self, node: Syntax<'_>, raw: &str, kind: &str, qualified: bool) {
+        if self.emitted >= MAX_VALUE_POSITION_REFS || self.is_ignored_name(raw, qualified) {
             return;
         }
         self.emitted += 1;
@@ -136,6 +156,51 @@ impl Walker<'_> {
         });
     }
 
+    fn emit(&mut self, node: Syntax<'_>, kind: &str, qualified: bool) {
+        let owned;
+        let raw = if qualified {
+            if let Some(qp) = self.spec.qualified_path {
+                owned =
+                    qualified_path_without_generics(node, self.source, qp, self.spec.arg_wrappers);
+                owned.as_str()
+            } else {
+                text(node, self.source).trim()
+            }
+        } else {
+            text(node, self.source).trim()
+        };
+        self.emit_raw(node, raw, kind, qualified);
+    }
+
+    fn emit_callable_ref(&mut self, node: Syntax<'_>, spec: CallableRefSyntax, kind: &str) {
+        let (count, first, last) = child_bounds(node);
+        if count < spec.min_children {
+            return;
+        }
+        let Some(raw_member) = last else {
+            return;
+        };
+        let member = self.unwrap_arg(raw_member);
+        if !self.spec.identifiers.contains(&member.kind()) {
+            return;
+        }
+        if count == 1 {
+            self.emit(member, kind, false);
+            return;
+        }
+        let Some(raw_recv) = first else {
+            return;
+        };
+        let recv = self.unwrap_arg(raw_recv);
+        let recv_text = text(recv, self.source).trim();
+        let member_text = text(member, self.source).trim();
+        if recv_text.is_empty() || member_text.is_empty() {
+            return;
+        }
+        let expr = format!("{recv_text}{}{member_text}", spec.separator);
+        self.emit_raw(node, &expr, kind, true);
+    }
+
     fn unwrap_arg<'t>(&self, mut node: Syntax<'t>) -> Syntax<'t> {
         let mut steps = 0;
         while steps < MAX_VALUE_POSITION_DEPTH {
@@ -143,12 +208,7 @@ impl Walker<'_> {
             else {
                 break;
             };
-            let next = if wrapper.field.is_empty() {
-                node.named_child(0)
-            } else {
-                node.child_by_field_name(wrapper.field)
-                    .or_else(|| node.named_child(0))
-            };
+            let next = select_child(node, wrapper.child).or_else(|| node.named_child(0));
             let Some(inner) = next else {
                 break;
             };
@@ -169,6 +229,10 @@ impl Walker<'_> {
             self.emit(node, kind, false);
             return;
         }
+        if let Some(cref) = self.spec.find_callable_ref(node_kind) {
+            self.emit_callable_ref(node, *cref, kind);
+            return;
+        }
         if self.spec.qualified.contains(&node_kind) {
             self.emit(node, kind, true);
             return;
@@ -179,7 +243,7 @@ impl Walker<'_> {
             return;
         }
         if let Some(pair) = ValuePositionSyntax::find_pair(self.spec.pairs, node_kind) {
-            if let Some(val) = node.child_by_field_name(pair.value) {
+            if let Some(val) = select_child(node, pair.value) {
                 self.walk_expr(val, kind, depth + 1);
             }
             return;
@@ -187,7 +251,7 @@ impl Walker<'_> {
         if let Some(struct_body) =
             ValuePositionSyntax::find_slot(self.spec.struct_bodies, node_kind)
         {
-            if let Some(body) = node.child_by_field_name(struct_body.field) {
+            if let Some(body) = select_child(node, struct_body.child) {
                 self.walk_children(body, kind, depth + 1);
             }
             return;
@@ -197,9 +261,8 @@ impl Walker<'_> {
             return;
         }
         if self.spec.tail_blocks.contains(&node_kind) {
-            if let Some(tail) = last_non_extra_named_child(node)
-                .and_then(|t| unwrap_tail_stmt(self.spec, self.source, t))
-            {
+            let (_, _, last) = child_bounds(node);
+            if let Some(tail) = last.and_then(|t| unwrap_tail_stmt(self.spec, self.source, t)) {
                 self.walk_expr(tail, kind, depth + 1);
             }
             return;
@@ -211,13 +274,25 @@ impl Walker<'_> {
         let Some(wrapper) = self.spec.find_wrapper(node_kind) else {
             return;
         };
-        if wrapper.fields.is_empty() {
-            self.walk_children(node, kind, depth + 1);
-            return;
-        }
-        for field_name in wrapper.fields {
-            if let Some(child) = node.child_by_field_name(field_name) {
-                self.walk_expr(child, kind, depth + 1);
+        match wrapper.children {
+            ValueWrapperChildren::AllNamed => self.walk_children(node, kind, depth + 1),
+            ValueWrapperChildren::Fields(fields) => {
+                for field_name in fields {
+                    if let Some(child) = node.child_by_field_name(field_name) {
+                        self.walk_expr(child, kind, depth + 1);
+                    }
+                }
+            }
+            ValueWrapperChildren::ChildKinds(kinds) => {
+                let mut cursor = node.walk();
+                for child in node.named_children(&mut cursor) {
+                    if self.budget_exhausted() {
+                        return;
+                    }
+                    if kinds.contains(&child.kind()) {
+                        self.walk_expr(child, kind, depth + 1);
+                    }
+                }
             }
         }
     }
@@ -240,7 +315,7 @@ impl Walker<'_> {
             }
             let arg = match ValuePositionSyntax::find_pair(self.spec.call_pairs, raw_arg.kind()) {
                 Some(pair) => {
-                    let Some(val) = raw_arg.child_by_field_name(pair.value) else {
+                    let Some(val) = select_child(raw_arg, pair.value) else {
                         continue;
                     };
                     val
@@ -251,6 +326,8 @@ impl Walker<'_> {
             let unwrapped_kind = unwrapped.kind();
             if self.spec.identifiers.contains(&unwrapped_kind) {
                 self.emit(unwrapped, "calls", false);
+            } else if let Some(cref) = self.spec.find_callable_ref(unwrapped_kind) {
+                self.emit_callable_ref(unwrapped, *cref, "calls");
             } else if self.spec.qualified.contains(&unwrapped_kind) {
                 self.emit(unwrapped, "calls", true);
             } else {
@@ -258,13 +335,6 @@ impl Walker<'_> {
             }
         }
     }
-}
-
-fn field_matches_child(parent: Syntax<'_>, field: &str, child: Syntax<'_>) -> bool {
-    field.is_empty()
-        || parent
-            .child_by_field_name(field)
-            .is_some_and(|n| n.id() == child.id())
 }
 
 fn is_transparent_step(
@@ -275,16 +345,18 @@ fn is_transparent_step(
 ) -> bool {
     let pk = parent.kind();
     if let Some(w) = spec.find_wrapper(pk) {
-        return w.fields.is_empty()
-            || w.fields
+        return match w.children {
+            ValueWrapperChildren::AllNamed => true,
+            ValueWrapperChildren::Fields(fields) => fields
                 .iter()
-                .any(|f| field_matches_child(parent, f, child));
+                .any(|f| child_matches_selector(parent, ValueChild::Field(f), child)),
+            ValueWrapperChildren::ChildKinds(kinds) => kinds.contains(&child.kind()),
+        };
     }
     if spec.tail_expr_stmts.contains(&pk) {
         return unwrap_tail_stmt(spec, source, parent).is_some_and(|n| n.id() == child.id());
     }
-    spec.tail_blocks.contains(&pk)
-        && last_non_extra_named_child(parent).is_some_and(|t| t.id() == child.id())
+    spec.tail_blocks.contains(&pk) && child_bounds(parent).2.is_some_and(|t| t.id() == child.id())
 }
 
 fn is_direct_child_of_call_args(
@@ -292,9 +364,14 @@ fn is_direct_child_of_call_args(
     ancestors: &[Syntax<'_>],
     idx: usize,
 ) -> bool {
+    if let Some(call) = ValuePositionSyntax::find_slot(spec.calls, ancestors[idx].kind()) {
+        if call.child == ValueChild::SelfNode {
+            return true;
+        }
+    }
     idx > 0
         && ValuePositionSyntax::find_slot(spec.calls, ancestors[idx - 1].kind())
-            .is_some_and(|c| field_matches_child(ancestors[idx - 1], c.field, ancestors[idx]))
+            .is_some_and(|c| child_matches_selector(ancestors[idx - 1], c.child, ancestors[idx]))
 }
 
 fn is_owned_by_enclosing_walk(
@@ -311,12 +388,12 @@ fn is_owned_by_enclosing_walk(
         {
             return true;
         }
-        let field = ValuePositionSyntax::find_pair(spec.pairs, ak)
+        let selector = ValuePositionSyntax::find_pair(spec.pairs, ak)
             .map(|p| p.value)
-            .or_else(|| ValuePositionSyntax::find_slot(spec.struct_bodies, ak).map(|s| s.field))
-            .or_else(|| ValuePositionSyntax::find_slot(spec.value_slots, ak).map(|s| s.field));
-        if let Some(f) = field {
-            return child.is_none_or(|c| field_matches_child(ancestor, f, c));
+            .or_else(|| ValuePositionSyntax::find_slot(spec.struct_bodies, ak).map(|s| s.child))
+            .or_else(|| ValuePositionSyntax::find_slot(spec.value_slots, ak).map(|s| s.child));
+        if let Some(sel) = selector {
+            return child.is_none_or(|c| child_matches_selector(ancestor, sel, c));
         }
         if is_direct_child_of_call_args(spec, ancestors, idx) {
             return true;
@@ -356,15 +433,15 @@ pub(super) fn extract(
         visited: 0,
     };
     if let Some(call) = ValuePositionSyntax::find_slot(spec.calls, node_kind) {
-        if let Some(args) = node.child_by_field_name(call.field) {
+        if let Some(args) = select_child(node, call.child) {
             walker.walk_call_arguments(args);
         }
         return;
     }
     if let Some(slot) = ValuePositionSyntax::find_slot(spec.value_slots, node_kind) {
-        if slot.field.is_empty() {
+        if slot.child == ValueChild::AllNamed {
             walker.walk_children(node, "references", 0);
-        } else if let Some(val) = node.child_by_field_name(slot.field) {
+        } else if let Some(val) = select_child(node, slot.child) {
             walker.walk_expr(val, "references", 0);
         }
         return;
@@ -387,22 +464,9 @@ mod tests {
     fn oversized_container_literal_respects_per_root_ref_cap() {
         static SPEC: ValuePositionSyntax = ValuePositionSyntax {
             identifiers: &["identifier"],
-            qualified: &[],
             containers: &["array_expression"],
-            pairs: &[],
-            spreads: &[],
-            shorthands: &[],
-            struct_bodies: &[],
             value_slots: &[ValueSlotSyntax::new("const_item", "value")],
-            wrappers: &[],
-            calls: &[],
-            call_pairs: &[],
-            arg_wrappers: &[],
-            ignored_identifiers: &[],
-            ignored_prefixes: &[],
-            tail_blocks: &[],
-            tail_expr_stmts: &[],
-            qualified_path: None,
+            ..ValuePositionSyntax::DEFAULT
         };
         let mut items = String::new();
         for i in 0..320 {

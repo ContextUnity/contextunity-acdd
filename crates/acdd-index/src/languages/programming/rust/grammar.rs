@@ -271,6 +271,7 @@ pub(super) static RUST_VALUE_POSITION: ValuePositionSyntax = ValuePositionSyntax
         path: "path",
         name: "name",
     }),
+    ..ValuePositionSyntax::DEFAULT
 };
 
 pub(super) static RUST_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {

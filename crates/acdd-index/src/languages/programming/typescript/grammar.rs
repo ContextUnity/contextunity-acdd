@@ -403,6 +403,7 @@ static TS_VALUE_POSITION: ValuePositionSyntax = ValuePositionSyntax {
     tail_blocks: &[],
     tail_expr_stmts: &[],
     qualified_path: None,
+    ..ValuePositionSyntax::DEFAULT
 };
 
 static JS_VALUE_POSITION: ValuePositionSyntax = ValuePositionSyntax {
@@ -437,6 +438,7 @@ static JS_VALUE_POSITION: ValuePositionSyntax = ValuePositionSyntax {
     tail_blocks: &[],
     tail_expr_stmts: &[],
     qualified_path: None,
+    ..ValuePositionSyntax::DEFAULT
 };
 
 pub(super) static TS_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {

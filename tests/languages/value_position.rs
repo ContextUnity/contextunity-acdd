@@ -380,3 +380,366 @@ fn value_position_cold_and_delta_parity() {
         "delta != cold after remove"
     );
 }
+
+#[cfg(any(
+    feature = "lang-go",
+    feature = "lang-java",
+    feature = "lang-kotlin",
+    feature = "lang-csharp",
+    feature = "lang-php",
+    feature = "lang-ruby",
+    feature = "lang-c",
+    feature = "lang-cpp",
+))]
+fn assert_value_position_case(
+    lang: &str,
+    path: &str,
+    source: &str,
+    expected: &[(&str, &str, &str)],
+    forbidden_dsts: &[&str],
+    forbidden_unresolved: &[&str],
+) {
+    let ws = Workspace::new();
+    ws.write(path, source);
+    ws.build();
+    let conn = ws.open();
+    let edges = edge_set(&conn, path);
+    for item in expected_set(expected) {
+        assert!(
+            edges.contains(&item),
+            "{lang}: missing expected edge {item:?} in {edges:#?}"
+        );
+    }
+    for dst in forbidden_dsts {
+        assert!(
+            !edges.iter().any(|(_, d, _)| d == dst),
+            "{lang}: forbidden target {dst} emitted edge in {edges:#?}"
+        );
+    }
+    let unresolved = unresolved_expressions(&conn, path);
+    for name in forbidden_unresolved {
+        assert!(
+            !unresolved.iter().any(|e| e == name),
+            "{lang}: unexpected unresolved row {name} in {unresolved:?}"
+        );
+    }
+}
+
+#[cfg(feature = "lang-go")]
+#[test]
+fn go_value_position_matrix() {
+    assert_value_position_case(
+        "go",
+        "pkg/dispatch.go",
+        r#"package pkg
+func fSlice() {}
+func fMap() {}
+func fStruct() {}
+func fAssign() {}
+func fArg() {}
+func fShadow() {}
+func Handler() {}
+func dispatch(cb func()) { _ = cb }
+type Step struct { Run func() }
+type Server struct { Handler int }
+func build(fShadow int) {
+    _ = []func(){fSlice}
+    _ = map[string]func(){"k": fMap}
+    _ = Step{Run: fStruct}
+    _ = Server{Handler: 1}
+    fn := fAssign
+    _ = fn
+    dispatch(fArg)
+    _ = []int{fShadow}
+}
+"#,
+        &[
+            ("build", "fSlice", "references"),
+            ("build", "fMap", "references"),
+            ("build", "fStruct", "references"),
+            ("build", "fAssign", "references"),
+            ("build", "fArg", "possible_calls"),
+        ],
+        &["fShadow", "Handler"],
+        &["fShadow", "fn", "cb"],
+    );
+}
+
+#[cfg(feature = "lang-java")]
+#[test]
+fn java_value_position_matrix() {
+    assert_value_position_case(
+        "java",
+        "app/Dispatch.java",
+        r#"class Dispatch {
+    static void fArr() {}
+    static void fAssign() {}
+    static void fTernA() {}
+    static void fTernB() {}
+    static void fArg() {}
+    void fInst() {}
+    static void dispatch(Runnable cb) {}
+    void build(boolean cond) {
+        Runnable[] arr = { Dispatch::fArr };
+        Runnable r = Dispatch::fAssign;
+        Runnable pick = cond ? Dispatch::fTernA : Dispatch::fTernB;
+        dispatch(Dispatch::fArg);
+        dispatch(this::fInst);
+        dispatch(Dispatch::new);
+    }
+}
+"#,
+        &[
+            ("build", "fArr", "references"),
+            ("build", "fAssign", "references"),
+            ("build", "fTernA", "references"),
+            ("build", "fTernB", "references"),
+            ("build", "fArg", "possible_calls"),
+            ("build", "fInst", "possible_calls"),
+        ],
+        &["new"],
+        &["cond", "cb", "r", "pick", "arr"],
+    );
+}
+
+#[cfg(feature = "lang-kotlin")]
+#[test]
+fn kotlin_value_position_matrix() {
+    assert_value_position_case(
+        "kotlin",
+        "app/Dispatch.kt",
+        r#"fun fAssign() {}
+fun fIfA() {}
+fun fIfB() {}
+fun fArg() {}
+fun ready(): Boolean = true
+fun dispatch(cb: () -> Unit) {}
+class Outer {
+    class Inner {
+        fun nested() {}
+    }
+}
+class Dispatch {
+    fun fRef() {}
+    fun boundVal() {}
+    fun boundArg() {}
+    fun useThis() {
+        val b = this::boundVal
+        dispatch(this::boundArg)
+        val bc = this::class
+    }
+}
+fun build(cond: Boolean) {
+    val fn = ::fAssign
+    val pick = if (ready()) ::fIfA else ::fIfB
+    dispatch(::fArg)
+    val bound = Dispatch::fRef
+    val nested = Outer.Inner::nested
+    val cls = Dispatch::class
+    val ncls = Outer.Inner::class
+}
+"#,
+        &[
+            ("build", "fAssign", "references"),
+            ("build", "fIfA", "references"),
+            ("build", "fIfB", "references"),
+            ("build", "fArg", "possible_calls"),
+            ("build", "fRef", "references"),
+            ("build", "nested", "references"),
+            ("useThis", "boundVal", "references"),
+            ("useThis", "boundArg", "possible_calls"),
+        ],
+        &["class"],
+        &[
+            "cond", "cb", "fn", "pick", "bound", "nested", "cls", "ncls", "b", "bc",
+        ],
+    );
+}
+
+#[cfg(feature = "lang-csharp")]
+#[test]
+fn csharp_value_position_matrix() {
+    assert_value_position_case(
+        "csharp",
+        "app/Dispatch.cs",
+        r#"using System;
+class Dispatch {
+    static void fArr() {}
+    static void fAssign() {}
+    static void fTernA() {}
+    static void fTernB() {}
+    static void fArg() {}
+    static void handler() {}
+    static void run(Action cb) {}
+    class In {
+        Action handler = null;
+    }
+    static void build(bool cond) {
+        Action[] arr = { fArr };
+        Action a = fAssign;
+        Action pick = cond ? fTernA : fTernB;
+        run(cb: fArg);
+    }
+}
+"#,
+        &[
+            ("build", "fArr", "references"),
+            ("build", "fAssign", "references"),
+            ("build", "fTernA", "references"),
+            ("build", "fTernB", "references"),
+            ("build", "fArg", "possible_calls"),
+        ],
+        &["handler"],
+        &["cond", "cb", "a", "pick", "arr"],
+    );
+}
+
+#[cfg(feature = "lang-php")]
+#[test]
+fn php_value_position_matrix() {
+    assert_value_position_case(
+        "php",
+        "app/dispatch.php",
+        r#"<?php
+const Limit = 2;
+function Limit() {}
+function KEYF() {}
+function fArr() {}
+function fMap() {}
+function fAssign() {}
+function fTernA() {}
+function fTernB() {}
+function fArg() {}
+function dispatch($cb) {}
+function build($cond) {
+    $tbl = [fArr, 'k' => fMap, KEYF => 1];
+    $fn = fAssign;
+    $pick = $cond ? fTernA : fTernB;
+    dispatch(fArg);
+}
+"#,
+        &[
+            ("build", "fArr", "references"),
+            ("build", "fMap", "references"),
+            ("build", "fAssign", "references"),
+            ("build", "fTernA", "references"),
+            ("build", "fTernB", "references"),
+            ("build", "fArg", "possible_calls"),
+        ],
+        &["Limit", "KEYF"],
+        &["cond", "cb", "tbl", "fn", "pick"],
+    );
+}
+
+#[cfg(feature = "lang-ruby")]
+#[test]
+fn ruby_value_position_matrix() {
+    assert_value_position_case(
+        "ruby",
+        "app/dispatch.rb",
+        r#"def fArr; end
+def fHash; end
+def fAssign; end
+def fTernA; end
+def fTernB; end
+def fArg; end
+def rbTarget; end
+def dispatch(cb); end
+def build(cond)
+  tbl = [fArr, { k: fHash }]
+  fn = fAssign
+  pick = cond ? fTernA : fTernB
+  dispatch(fArg)
+  return rbTarget
+end
+"#,
+        &[
+            ("build", "fArr", "references"),
+            ("build", "fHash", "references"),
+            ("build", "fAssign", "references"),
+            ("build", "fTernA", "references"),
+            ("build", "fTernB", "references"),
+            ("build", "fArg", "possible_calls"),
+            ("build", "rbTarget", "references"),
+        ],
+        &[],
+        &["cond", "cb", "tbl", "fn", "pick"],
+    );
+}
+
+#[cfg(feature = "lang-c")]
+#[test]
+fn c_value_position_matrix() {
+    assert_value_position_case(
+        "c",
+        "src/dispatch.c",
+        r#"typedef void (*fn_t)(void);
+struct Step { fn_t run; };
+void fArr(void) {}
+void fStruct(void) {}
+void fAssign(void) {}
+void fTernA(void) {}
+void fTernB(void) {}
+void fArg(void) {}
+void dispatch(fn_t cb) { (void)cb; }
+void build(int cond) {
+    fn_t arr[] = { fArr };
+    struct Step s = { .run = fStruct };
+    fn_t fn = fAssign;
+    fn_t pick = cond ? fTernA : fTernB;
+    dispatch(fArg);
+}
+"#,
+        &[
+            ("build", "fArr", "references"),
+            ("build", "fStruct", "references"),
+            ("build", "fAssign", "references"),
+            ("build", "fTernA", "references"),
+            ("build", "fTernB", "references"),
+            ("build", "fArg", "possible_calls"),
+        ],
+        &[],
+        &["cond", "cb", "arr", "s", "fn", "pick"],
+    );
+}
+
+#[cfg(feature = "lang-cpp")]
+#[test]
+fn cpp_value_position_matrix() {
+    assert_value_position_case(
+        "cpp",
+        "src/dispatch.cpp",
+        r#"using fn_t = void (*)();
+void fArr() {}
+void fAssign() {}
+void fTernA() {}
+void fTernB() {}
+void fArg() {}
+void fDflt() {}
+void fCtor() {}
+void dispatch(fn_t cb) { (void)cb; }
+struct K {
+    fn_t f = fDflt;
+    fn_t g;
+    K() : g(fCtor) {}
+};
+void build(bool cond) {
+    fn_t arr[] = { fArr };
+    fn_t fn = fAssign;
+    fn_t pick = cond ? fTernA : fTernB;
+    dispatch(fArg);
+}
+"#,
+        &[
+            ("K", "fDflt", "references"),
+            ("K", "fCtor", "references"),
+            ("build", "fArr", "references"),
+            ("build", "fAssign", "references"),
+            ("build", "fTernA", "references"),
+            ("build", "fTernB", "references"),
+            ("build", "fArg", "possible_calls"),
+        ],
+        &[],
+        &["cond", "cb", "arr", "fn", "pick"],
+    );
+}

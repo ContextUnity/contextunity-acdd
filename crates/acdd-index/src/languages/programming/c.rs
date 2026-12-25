@@ -3,7 +3,8 @@ use crate::languages::profile::language_profile::LanguageProfile;
 use crate::languages::support::c_family;
 use crate::languages::types::{
     call, BindingGrammarSpec, BindingLhsRule, BindingRule, CallForm, DeclarationRole, ImportPath,
-    LanguageFamily, MetricsGrammarSpec, SyntaxContext, SyntaxGrammarSpec,
+    LanguageFamily, MetricsGrammarSpec, SyntaxContext, SyntaxGrammarSpec, ValuePairSyntax,
+    ValuePositionSyntax, ValueSlotSyntax, ValueWrapperSyntax,
 };
 use crate::models::Facts;
 use tree_sitter::Node as Syntax;
@@ -43,7 +44,35 @@ static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     signature_bodies: &["compound_statement"],
     metrics: Some(&C_METRICS),
     bindings: Some(&C_BINDINGS),
+    value_position: Some(&C_VALUE_POSITION),
     ..SyntaxGrammarSpec::DEFAULT
+};
+
+static C_VALUE_POSITION: ValuePositionSyntax = ValuePositionSyntax {
+    identifiers: &["identifier"],
+    qualified: &["field_expression"],
+    containers: &["initializer_list"],
+    pairs: &[ValuePairSyntax::new("initializer_pair", "value")],
+    struct_bodies: &[ValueSlotSyntax::new("compound_literal_expression", "value")],
+    value_slots: &[
+        ValueSlotSyntax::new("init_declarator", "value"),
+        ValueSlotSyntax::new("assignment_expression", "right"),
+        ValueSlotSyntax::new("return_statement", ""),
+    ],
+    wrappers: &[
+        ValueWrapperSyntax::all("parenthesized_expression"),
+        ValueWrapperSyntax::fields("conditional_expression", &["consequence", "alternative"]),
+        ValueWrapperSyntax::fields("pointer_expression", &["argument"]),
+        ValueWrapperSyntax::fields("cast_expression", &["value"]),
+    ],
+    calls: &[ValueSlotSyntax::new("call_expression", "arguments")],
+    arg_wrappers: &[
+        ValueSlotSyntax::new("parenthesized_expression", ""),
+        ValueSlotSyntax::new("pointer_expression", "argument"),
+        ValueSlotSyntax::new("cast_expression", "value"),
+    ],
+    ignored_identifiers: &["NULL", "true", "false"],
+    ..ValuePositionSyntax::DEFAULT
 };
 
 static C_METRICS: MetricsGrammarSpec = MetricsGrammarSpec {

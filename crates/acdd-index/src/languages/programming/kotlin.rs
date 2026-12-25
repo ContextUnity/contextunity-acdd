@@ -3,8 +3,9 @@ use crate::ast::syntax::{text, ScopeBindings};
 use crate::languages::profile::language_profile::LanguageProfile;
 use crate::languages::support as syntax;
 use crate::languages::types::{
-    BindingGrammarSpec, BindingLhsRule, BindingRule, CallForm, DeclarationRole, ImportPath,
-    LanguageFamily, MetricsGrammarSpec, SymbolMetadata, SyntaxContext, SyntaxGrammarSpec,
+    BindingGrammarSpec, BindingLhsRule, BindingRule, CallForm, CallableRefSyntax, DeclarationRole,
+    ImportPath, LanguageFamily, MetricsGrammarSpec, SymbolMetadata, SyntaxContext,
+    SyntaxGrammarSpec, ValuePairSyntax, ValuePositionSyntax, ValueSlotSyntax, ValueWrapperSyntax,
 };
 use crate::languages::types::{Pick, SignatureSpec};
 use crate::models::{Facts, Node};
@@ -85,7 +86,40 @@ static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     decorator_kinds: &["annotation"],
     decorator_containers: &["modifiers"],
     signature: Some(&SIG),
+    value_position: Some(&KOTLIN_VALUE_POSITION),
     ..SyntaxGrammarSpec::DEFAULT
+};
+
+static KOTLIN_VALUE_POSITION: ValuePositionSyntax = ValuePositionSyntax {
+    identifiers: &["simple_identifier"],
+    callable_refs: &[
+        CallableRefSyntax::new("callable_reference", ".", 1),
+        CallableRefSyntax::new("navigation_expression", ".", 2),
+    ],
+    containers: &["collection_literal"],
+    spreads: &["spread_expression"],
+    value_slots: &[
+        ValueSlotSyntax::new("property_declaration", ""),
+        ValueSlotSyntax::last("assignment", 2),
+        ValueSlotSyntax::new("jump_expression", ""),
+    ],
+    wrappers: &[
+        ValueWrapperSyntax::all("parenthesized_expression"),
+        ValueWrapperSyntax::all("control_structure_body"),
+        ValueWrapperSyntax::child_kinds("if_expression", &["control_structure_body"]),
+        ValueWrapperSyntax::child_kinds("when_expression", &["when_entry"]),
+        ValueWrapperSyntax::child_kinds("when_entry", &["control_structure_body"]),
+        ValueWrapperSyntax::all("elvis_expression"),
+    ],
+    calls: &[ValueSlotSyntax::self_node("value_arguments")],
+    call_pairs: &[ValuePairSyntax::last("value_argument", 1)],
+    arg_wrappers: &[
+        ValueSlotSyntax::new("parenthesized_expression", ""),
+        ValueSlotSyntax::new("navigation_suffix", ""),
+    ],
+    ignored_identifiers: &["this", "super", "true", "false", "null", "it", "_"],
+    tail_blocks: &["statements"],
+    ..ValuePositionSyntax::DEFAULT
 };
 
 static KOTLIN_METRICS: MetricsGrammarSpec = MetricsGrammarSpec {

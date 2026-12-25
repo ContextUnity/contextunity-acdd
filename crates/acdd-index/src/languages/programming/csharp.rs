@@ -3,7 +3,8 @@ use crate::languages::profile::language_profile::LanguageProfile;
 use crate::languages::support::{self as syntax};
 use crate::languages::types::{
     BindingGrammarSpec, BindingLhsRule, BindingRule, CallForm, DeclarationRole, ImportPath,
-    LanguageFamily, MetricsGrammarSpec, SyntaxContext, SyntaxGrammarSpec,
+    LanguageFamily, MetricsGrammarSpec, SyntaxContext, SyntaxGrammarSpec, ValuePairSyntax,
+    ValuePositionSyntax, ValueSlotSyntax, ValueWrapperSyntax,
 };
 use crate::languages::types::{Pick, SignatureSpec};
 use crate::models::{Facts, Node};
@@ -106,7 +107,41 @@ static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     decorator_kinds: &["attribute"],
     decorator_containers: &["attribute_list"],
     signature: Some(&SIG),
+    value_position: Some(&CSHARP_VALUE_POSITION),
     ..SyntaxGrammarSpec::DEFAULT
+};
+
+static CSHARP_VALUE_POSITION: ValuePositionSyntax = ValuePositionSyntax {
+    identifiers: &["identifier"],
+    qualified: &["member_access_expression"],
+    containers: &[
+        "initializer_expression",
+        "array_creation_expression",
+        "implicit_array_creation_expression",
+    ],
+    value_slots: &[
+        ValueSlotSyntax::last("variable_declarator", 2),
+        ValueSlotSyntax::new("assignment_expression", "right"),
+        ValueSlotSyntax::new("return_statement", ""),
+        ValueSlotSyntax::new("arrow_expression_clause", ""),
+    ],
+    wrappers: &[
+        ValueWrapperSyntax::all("parenthesized_expression"),
+        ValueWrapperSyntax::fields("conditional_expression", &["consequence", "alternative"]),
+        ValueWrapperSyntax::fields("binary_expression", &["left", "right"]),
+        ValueWrapperSyntax::fields("cast_expression", &["value"]),
+    ],
+    calls: &[
+        ValueSlotSyntax::new("invocation_expression", "arguments"),
+        ValueSlotSyntax::new("object_creation_expression", "arguments"),
+    ],
+    call_pairs: &[ValuePairSyntax::last("argument", 1)],
+    arg_wrappers: &[
+        ValueSlotSyntax::new("parenthesized_expression", ""),
+        ValueSlotSyntax::new("cast_expression", "value"),
+    ],
+    ignored_identifiers: &["this", "base", "true", "false", "null"],
+    ..ValuePositionSyntax::DEFAULT
 };
 
 static CSHARP_METRICS: MetricsGrammarSpec = MetricsGrammarSpec {

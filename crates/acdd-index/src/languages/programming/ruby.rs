@@ -4,7 +4,7 @@ use crate::languages::support as syntax;
 use crate::languages::types::{
     module_stem, relative_namespace, BindingGrammarSpec, BindingLhsRule, BindingRule, CallForm,
     DeclarationRole, ImportPath, LanguageFamily, MetricsGrammarSpec, SyntaxContext,
-    SyntaxGrammarSpec,
+    SyntaxGrammarSpec, ValuePairSyntax, ValuePositionSyntax, ValueSlotSyntax, ValueWrapperSyntax,
 };
 use crate::languages::types::{Pick, SignatureSpec};
 use crate::models::{Facts, Node};
@@ -83,7 +83,32 @@ static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     metrics: Some(&RUBY_METRICS),
     bindings: Some(&RUBY_BINDINGS),
     signature: Some(&SIG),
+    value_position: Some(&RUBY_VALUE_POSITION),
     ..SyntaxGrammarSpec::DEFAULT
+};
+
+static RUBY_VALUE_POSITION: ValuePositionSyntax = ValuePositionSyntax {
+    identifiers: &["identifier", "constant"],
+    qualified: &["scope_resolution"],
+    containers: &["array", "hash"],
+    pairs: &[ValuePairSyntax::new("pair", "value")],
+    spreads: &["splat_argument", "hash_splat_argument"],
+    value_slots: &[
+        ValueSlotSyntax::new("assignment", "right"),
+        ValueSlotSyntax::new("return", ""),
+        ValueSlotSyntax::new("lambda", "body"),
+    ],
+    wrappers: &[
+        ValueWrapperSyntax::all("parenthesized_statements"),
+        ValueWrapperSyntax::all("argument_list"),
+        ValueWrapperSyntax::fields("conditional", &["consequence", "alternative"]),
+        ValueWrapperSyntax::fields("binary", &["left", "right"]),
+    ],
+    calls: &[ValueSlotSyntax::new("call", "arguments")],
+    call_pairs: &[ValuePairSyntax::new("pair", "value")],
+    arg_wrappers: &[ValueSlotSyntax::new("parenthesized_statements", "")],
+    ignored_identifiers: &["self", "super", "true", "false", "nil"],
+    ..ValuePositionSyntax::DEFAULT
 };
 
 static RUBY_METRICS: MetricsGrammarSpec = MetricsGrammarSpec {

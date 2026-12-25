@@ -5,7 +5,8 @@ use crate::languages::profile::vocabularies;
 use crate::languages::types::{
     call, module_stem, parse_package_declaration, BindingGrammarSpec, BindingLhsRule, BindingRule,
     CallForm, DeclarationRole, ImportPath, LanguageFamily, MetricsGrammarSpec, SymbolMetadata,
-    SyntaxContext, SyntaxGrammarSpec,
+    SyntaxContext, SyntaxGrammarSpec, ValuePairSyntax, ValuePositionSyntax, ValueSlotSyntax,
+    ValueWrapperSyntax,
 };
 use crate::languages::types::{Pick, SignatureSpec};
 use crate::models::Facts;
@@ -92,7 +93,35 @@ static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     metrics: Some(&GO_METRICS),
     bindings: Some(&GO_BINDINGS),
     signature: Some(&SIG),
+    value_position: Some(&GO_VALUE_POSITION),
     ..SyntaxGrammarSpec::DEFAULT
+};
+
+static GO_VALUE_POSITION: ValuePositionSyntax = ValuePositionSyntax {
+    identifiers: &["identifier"],
+    qualified: &["selector_expression"],
+    containers: &["literal_value", "expression_list"],
+    pairs: &[ValuePairSyntax::last("keyed_element", 2)],
+    struct_bodies: &[ValueSlotSyntax::new("composite_literal", "body")],
+    value_slots: &[
+        ValueSlotSyntax::new("var_spec", "value"),
+        ValueSlotSyntax::new("const_spec", "value"),
+        ValueSlotSyntax::new("short_var_declaration", "right"),
+        ValueSlotSyntax::new("assignment_statement", "right"),
+        ValueSlotSyntax::new("return_statement", ""),
+    ],
+    wrappers: &[
+        ValueWrapperSyntax::all("parenthesized_expression"),
+        ValueWrapperSyntax::all("literal_element"),
+        ValueWrapperSyntax::fields("unary_expression", &["operand"]),
+    ],
+    calls: &[ValueSlotSyntax::new("call_expression", "arguments")],
+    arg_wrappers: &[
+        ValueSlotSyntax::new("parenthesized_expression", ""),
+        ValueSlotSyntax::new("unary_expression", "operand"),
+    ],
+    ignored_identifiers: &["true", "false", "nil", "iota", "_"],
+    ..ValuePositionSyntax::DEFAULT
 };
 
 static GO_METRICS: MetricsGrammarSpec = MetricsGrammarSpec {

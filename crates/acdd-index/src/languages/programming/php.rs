@@ -6,7 +6,7 @@ use crate::languages::support as syntax;
 use crate::languages::types::{
     module_stem, relative_namespace, BindingGrammarSpec, BindingLhsRule, BindingRule, CallForm,
     DeclarationRole, ImportPath, LanguageFamily, MetricsGrammarSpec, SymbolMetadata, SyntaxContext,
-    SyntaxGrammarSpec,
+    SyntaxGrammarSpec, ValuePairSyntax, ValuePositionSyntax, ValueSlotSyntax, ValueWrapperSyntax,
 };
 use crate::languages::types::{Pick, SignatureSpec};
 use crate::models::{Facts, Node};
@@ -116,7 +116,43 @@ static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     decorator_kinds: &["attribute"],
     decorator_containers: &["attribute_list", "attribute_group"],
     signature: Some(&SIG),
+    value_position: Some(&PHP_VALUE_POSITION),
     ..SyntaxGrammarSpec::DEFAULT
+};
+
+static PHP_VALUE_POSITION: ValuePositionSyntax = ValuePositionSyntax {
+    identifiers: &["name"],
+    qualified: &["qualified_name"],
+    containers: &["array_creation_expression"],
+    pairs: &[ValuePairSyntax::last("array_element_initializer", 1)],
+    spreads: &["variadic_unpacking"],
+    value_slots: &[
+        ValueSlotSyntax::new("assignment_expression", "right"),
+        ValueSlotSyntax::new("augmented_assignment_expression", "right"),
+        ValueSlotSyntax::new("return_statement", ""),
+        ValueSlotSyntax::new("property_initializer", ""),
+        ValueSlotSyntax::last("const_element", 2),
+        ValueSlotSyntax::new("arrow_function", "body"),
+    ],
+    wrappers: &[
+        ValueWrapperSyntax::all("parenthesized_expression"),
+        ValueWrapperSyntax::fields("conditional_expression", &["body", "alternative"]),
+        ValueWrapperSyntax::fields("binary_expression", &["left", "right"]),
+        ValueWrapperSyntax::fields("cast_expression", &["value"]),
+        ValueWrapperSyntax::fields("match_conditional_expression", &["return_expression"]),
+    ],
+    calls: &[
+        ValueSlotSyntax::new("function_call_expression", "arguments"),
+        ValueSlotSyntax::new("member_call_expression", "arguments"),
+        ValueSlotSyntax::new("scoped_call_expression", "arguments"),
+    ],
+    call_pairs: &[ValuePairSyntax::last("argument", 1)],
+    arg_wrappers: &[
+        ValueSlotSyntax::new("parenthesized_expression", ""),
+        ValueSlotSyntax::new("cast_expression", "value"),
+    ],
+    ignored_identifiers: &["self", "static", "parent", "true", "false", "null"],
+    ..ValuePositionSyntax::DEFAULT
 };
 
 static PHP_METRICS: MetricsGrammarSpec = MetricsGrammarSpec {

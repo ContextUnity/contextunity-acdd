@@ -3,8 +3,9 @@ use crate::languages::context::FileContext;
 use crate::languages::profile::language_profile::LanguageProfile;
 use crate::languages::support as syntax;
 use crate::languages::types::{
-    BindingGrammarSpec, BindingLhsRule, BindingRule, CallForm, DeclarationRole, ImportPath,
-    LanguageFamily, MetricsGrammarSpec, SymbolMetadata, SyntaxContext, SyntaxGrammarSpec,
+    BindingGrammarSpec, BindingLhsRule, BindingRule, CallForm, CallableRefSyntax, DeclarationRole,
+    ImportPath, LanguageFamily, MetricsGrammarSpec, SymbolMetadata, SyntaxContext,
+    SyntaxGrammarSpec, ValuePositionSyntax, ValueSlotSyntax, ValueWrapperSyntax,
 };
 use crate::languages::types::{Pick, SignatureSpec};
 use crate::models::{Facts, Node, Reference};
@@ -104,7 +105,37 @@ static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     decorator_kinds: &["annotation", "marker_annotation"],
     decorator_containers: &["modifiers"],
     signature: Some(&SIG),
+    value_position: Some(&JAVA_VALUE_POSITION),
     ..SyntaxGrammarSpec::DEFAULT
+};
+
+static JAVA_VALUE_POSITION: ValuePositionSyntax = ValuePositionSyntax {
+    identifiers: &["identifier"],
+    qualified: &["field_access"],
+    callable_refs: &[CallableRefSyntax::new("method_reference", ".", 2)],
+    containers: &["array_initializer"],
+    value_slots: &[
+        ValueSlotSyntax::new("variable_declarator", "value"),
+        ValueSlotSyntax::new("assignment_expression", "right"),
+        ValueSlotSyntax::new("return_statement", ""),
+        ValueSlotSyntax::new("lambda_expression", "body"),
+    ],
+    wrappers: &[
+        ValueWrapperSyntax::all("parenthesized_expression"),
+        ValueWrapperSyntax::fields("ternary_expression", &["consequence", "alternative"]),
+        ValueWrapperSyntax::fields("cast_expression", &["value"]),
+    ],
+    calls: &[
+        ValueSlotSyntax::new("method_invocation", "arguments"),
+        ValueSlotSyntax::new("object_creation_expression", "arguments"),
+    ],
+    arg_wrappers: &[
+        ValueSlotSyntax::new("parenthesized_expression", ""),
+        ValueSlotSyntax::new("cast_expression", "value"),
+        ValueSlotSyntax::new("generic_type", ""),
+    ],
+    ignored_identifiers: &["this", "super", "true", "false", "null"],
+    ..ValuePositionSyntax::DEFAULT
 };
 
 static JAVA_METRICS: MetricsGrammarSpec = MetricsGrammarSpec {

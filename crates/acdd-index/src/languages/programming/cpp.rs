@@ -7,6 +7,7 @@ use crate::languages::support::c_family;
 use crate::languages::types::{
     BindingGrammarSpec, BindingLhsRule, BindingRule, CallForm, DeclarationRole, ImportPath,
     LanguageFamily, MetricsGrammarSpec, SymbolMetadata, SyntaxContext, SyntaxGrammarSpec,
+    ValuePairSyntax, ValuePositionSyntax, ValueSlotSyntax, ValueWrapperSyntax,
 };
 use crate::models::{Facts, Node};
 use tree_sitter::Node as Syntax;
@@ -142,7 +143,44 @@ static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     signature_bodies: &["compound_statement"],
     metrics: Some(&CPP_METRICS),
     bindings: Some(&CPP_BINDINGS),
+    value_position: Some(&CPP_VALUE_POSITION),
     ..SyntaxGrammarSpec::DEFAULT
+};
+
+static CPP_VALUE_POSITION: ValuePositionSyntax = ValuePositionSyntax {
+    identifiers: &["identifier"],
+    qualified: &["qualified_identifier", "field_expression"],
+    containers: &["initializer_list"],
+    pairs: &[ValuePairSyntax::new("initializer_pair", "value")],
+    struct_bodies: &[ValueSlotSyntax::new("compound_literal_expression", "value")],
+    value_slots: &[
+        ValueSlotSyntax::new("init_declarator", "value"),
+        ValueSlotSyntax::new("field_declaration", "default_value"),
+        ValueSlotSyntax::last("field_initializer", 2),
+        ValueSlotSyntax::new("assignment_expression", "right"),
+        ValueSlotSyntax::new("return_statement", ""),
+    ],
+    wrappers: &[
+        ValueWrapperSyntax::all("parenthesized_expression"),
+        ValueWrapperSyntax::all("argument_list"),
+        ValueWrapperSyntax::fields("conditional_expression", &["consequence", "alternative"]),
+        ValueWrapperSyntax::fields("pointer_expression", &["argument"]),
+        ValueWrapperSyntax::fields("cast_expression", &["value"]),
+        ValueWrapperSyntax::fields("template_function", &["name"]),
+    ],
+    calls: &[
+        ValueSlotSyntax::new("call_expression", "arguments"),
+        ValueSlotSyntax::new("new_expression", "arguments"),
+    ],
+    arg_wrappers: &[
+        ValueSlotSyntax::new("parenthesized_expression", ""),
+        ValueSlotSyntax::new("pointer_expression", "argument"),
+        ValueSlotSyntax::new("cast_expression", "value"),
+        ValueSlotSyntax::new("template_function", "name"),
+    ],
+    ignored_identifiers: &["this", "nullptr", "NULL", "true", "false"],
+    ignored_prefixes: &["std::"],
+    ..ValuePositionSyntax::DEFAULT
 };
 
 static CPP_METRICS: MetricsGrammarSpec = MetricsGrammarSpec {
