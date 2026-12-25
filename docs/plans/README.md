@@ -20,3 +20,7 @@ The `docs/plans/` directory holds design documents, architectural proposals, res
 - [Research Study: Declarative Tree-sitter Queries (.scm) for Language Onboarding](declarative-tree-sitter-queries-study.md) (`doc_type: plan`, `status: planned`).
 - [Built-in Lint Rule Onboarding Workflow](lint-rule-onboarding-workflow.md) (`doc_type: plan`, `status: planned`).
 - [Golden Evals, Reflective Instruction Optimization & Adversarial Simulation](golden-evals-and-adversarial-simulation.md) (`doc_type: plan`, `status: planned`).
+
+## Superseded / archived plans
+
+- [Worktree Standalone `--db` Bypass for `OVERLAY_POLICY_DRIFT`](archive/worktree-standalone-db-overlay-bypass.md) — folded into [PF-012](../milestones/PF-012-scale-safe-ingestion-graph-budgets-and-standalone-worktree-db.md).
