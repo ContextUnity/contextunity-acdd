@@ -166,9 +166,8 @@ depends_on:
 tags:
   - default
 scope:
-  - crates/acdd-index/src/languages/
+  - crates/acdd-index/src/languages/markup/
   - crates/acdd-index/src/db/traversal/liveness/
-  - tests/languages/
   - tests/query_context/
 invariants:
   - 'INV-QML-EXPRESSIONS-REUSE-TS: QML expression calls/references reuse TypeScript extraction without duplicating the expression walker.'
@@ -189,15 +188,14 @@ task_ref: qmljs-directive-dialect
 target: "Generalize byte-preserving EmbeddedRegion / prelude masking and add the QML-JS .js dialect claim (.pragma library / .import 'X.js' as X) producing 0 parse errors and namespace import/export edges"
 contract_revision: 1
 depends_on:
-  - qml-expressions-and-handlers
+  - qml-declarations-and-imports
 tags:
   - default
 scope:
   - crates/acdd-index/src/ast/
-  - crates/acdd-index/src/languages/
-  - crates/acdd-index/src/linker/
+  - crates/acdd-index/src/languages/programming/typescript/
+  - crates/acdd-index/src/linker/typescript/
   - tests/languages/
-  - tests/query_context/
 invariants:
   - 'INV-EMBEDDED-REGION-SINGLE-OWNER: Byte-preserving prelude masking preserves exact line/column offsets and reuses the single `EmbeddedRegion` owner.'
 acceptance_criteria:
@@ -210,7 +208,7 @@ subtasks:
     title: "Add QML-JS parse, line-offset, namespace import, and liveness tests"
 ```
 
-- **Wave**: `4` | **Budget**: `~210` net production LOC. Escalate before `~300`.
+- **Wave**: `3` | **Budget**: `~210` net production LOC. Escalate before `~300`.
 
 ### task: docs-website-and-live-corpus-gate
 
@@ -219,6 +217,7 @@ task_ref: docs-website-and-live-corpus-gate
 target: "Update README.md, INSTALL.md, docs/reference/{acdd,languages,mcp-setup}.md, and website language matrices for Lua and QML/QML-JS, and verify live-corpus metrics on pinned omarchy (--features all-languages), sibling repos, and contextunity-acdd"
 contract_revision: 1
 depends_on:
+  - qml-expressions-and-handlers
   - qmljs-directive-dialect
 tags:
   - default
@@ -241,7 +240,7 @@ subtasks:
     title: "Update README.md, INSTALL.md, docs/reference/{acdd,languages,mcp-setup}.md, and website/, run ./website/build.sh --check, and record LS-024 live-corpus verification metrics"
 ```
 
-- **Wave**: `5` | **Budget**: `~40` net production LOC. Escalate before `~90`.
+- **Wave**: `4` | **Budget**: `~40` net production LOC. Escalate before `~90`.
 
 ## Verification
 

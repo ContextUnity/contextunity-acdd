@@ -18,6 +18,7 @@ owners:
   - crates/acdd-index/src/languages/mod.rs
   - crates/acdd-index/src/languages/programming/python/
   - crates/acdd-index/src/languages/dependency_registry/
+  - crates/acdd-index/src/linker/html/
   - crates/acdd-index/src/linker/python/
   - crates/acdd-index/src/linker/value_flow/
   - crates/acdd-index/src/linker/resolution/
@@ -109,8 +110,7 @@ subtasks:
 task_ref: python-script-directory-import-root
 target: "Resolve absolute Python imports in non-package script directories against the importing file's own directory (sys.path[0]) through one shared resolver used by both linker and arch.unresolved_import"
 contract_revision: 1
-depends_on:
-  - python-builtin-and-stdlib-receiver-inference
+depends_on: []
 tags:
   - default
 scope:
@@ -133,7 +133,7 @@ subtasks:
     title: "Add positive script-directory sibling import/liveness tests and retain manifestless-sibling negative fixtures"
 ```
 
-- **Wave**: `1` | **Budget**: `~180` net production LOC. Escalate before `~260`.
+- **Wave**: `0` | **Budget**: `~180` net production LOC. Escalate before `~260`.
 
 ### task: external-superclass-and-webidl-js-parity
 
@@ -142,6 +142,7 @@ task_ref: external-superclass-and-webidl-js-parity
 target: "Classify unresolved self.<member> calls on verified external-superclass subclasses honestly and bring bundled python-stdlib manifest rules and web.toml WebIDL rules to full Python/JS/TS parity"
 contract_revision: 1
 depends_on:
+  - python-builtin-and-stdlib-receiver-inference
   - python-script-directory-import-root
 tags:
   - default
@@ -164,13 +165,13 @@ subtasks:
     title: "Mirror WebIDL DOM receiver_type rules in web.toml for javascript alongside typescript and add parity tests"
 ```
 
-- **Wave**: `2` | **Budget**: `~220` net production LOC. Escalate before `~320`.
+- **Wave**: `1` | **Budget**: `~220` net production LOC. Escalate before `~320`.
 
 ### task: css-custom-properties-fragment-packages-and-corpus-gate
 
 ```yaml
 task_ref: css-custom-properties-fragment-packages-and-corpus-gate
-target: "Resolve cross-stylesheet and class-scoped CSS custom properties, add opt-in declarative package_fragments syntax rule for Python exec-loaded packages with cold/delta parity, update docs, and run live-corpus verification"
+target: "Resolve cross-stylesheet and class-scoped CSS custom properties (fixing linker/html/scripts.rs:80-114 share_imported_custom_properties), add opt-in declarative package_fragments syntax rule for Python exec-loaded packages with cold/delta parity, update docs, and run live-corpus verification"
 contract_revision: 1
 depends_on:
   - external-superclass-and-webidl-js-parity
@@ -181,6 +182,7 @@ scope:
   - crates/acdd-index/src/languages/manifests/syntax.rs
   - crates/acdd-index/src/languages/manifests/syntax/
   - crates/acdd-index/src/languages/manifests/syntax_validation.rs
+  - crates/acdd-index/src/linker/html/
   - crates/acdd-index/src/linker/python/
   - crates/acdd-index/src/linker/resolution/
   - scripts/
@@ -191,7 +193,7 @@ scope:
   - docs/reference/languages.md
   - ROADMAP.md
 invariants:
-  - 'INV-CSS-CUSTOM-PROP-CROSS-SHEET: CSS `var(--token)` resolves across same-project and imported stylesheets (including scoped containers) while undefined `--tokens` remain unresolved.'
+  - 'INV-CSS-CUSTOM-PROP-CROSS-SHEET: CSS `var(--token)` resolves across same-project and imported stylesheets (including scoped containers in `linker/html/scripts.rs::share_imported_custom_properties`, not only `:root`) while undefined `--tokens` remain unresolved.'
   - 'INV-FRAGMENT-PACKAGE-DECLARATIVE: Python `exec`-loaded package fragments project strictly via opt-in `.acdd/frameworks/*.yaml` `package_fragments` with cold/delta parity.'
 acceptance_criteria:
   - 'AC-4: GIVEN scoped/cross-file CSS `--tokens` (`--missing-token` negative) and opt-in `package_fragments` (with fail-closed removal and cold/delta parity), THEN all resolve cleanly.'
@@ -199,12 +201,12 @@ acceptance_criteria:
 status: planned
 subtasks:
   - subtask_ref: css-custom-props-and-package-fragments
-    title: "Resolve scoped/cross-sheet CSS custom properties and implement validated declarative package_fragments projection with cold/delta parity"
+    title: "Resolve scoped/cross-sheet CSS custom properties in linker/html/scripts.rs + css.rs and implement validated declarative package_fragments projection with cold/delta parity"
   - subtask_ref: docs-and-ls020-corpus-run
     title: "Update docs/reference/{framework-manifests,languages}.md and record LS-020 live-corpus verification metrics"
 ```
 
-- **Wave**: `3` | **Budget**: `~290` net production LOC. Escalate before `~400`.
+- **Wave**: `2` | **Budget**: `~290` net production LOC. Escalate before `~400`.
 
 ## Verification
 

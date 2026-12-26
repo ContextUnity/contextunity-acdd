@@ -3,8 +3,7 @@ id: LS-021-parser-runtime-025-and-grammar-fidelity
 title: "Tree-sitter 0.25 runtime upgrade, Kotlin-NG alignment, and grammar fidelity policy"
 spec: contract
 status: planned
-depends_on:
-  - PF-012-scale-safe-ingestion-graph-budgets-and-standalone-worktree-db
+depends_on: []
 guidance:
   hitl: pro
 owners:
@@ -20,7 +19,9 @@ owners:
   - crates/acdd-index/src/linker/rust/
   - crates/acdd-index/src/db/schema.rs
   - crates/acdd-index/src/db/writer/
+  - crates/acdd-index/src/db/reader/
   - crates/acdd-index/src/db/analyze/score/collect.rs
+  - crates/acdd-index/src/db/traversal/impact.rs
   - crates/acdd-index/src/db/traversal/liveness/
   - crates/acdd-index/src/db/lint/eval.rs
   - crates/acdd-index/src/db/lint/syntax/
@@ -34,7 +35,7 @@ owners:
   - docs/milestones/LS-021-parser-runtime-025-and-grammar-fidelity.md
 invariants:
   - 'INV-PARSER-GRAMMAR-CURRENT: Tree-sitter `0.25` and aligned grammar crates (including `tree-sitter-python`, `tree-sitter-css`, `tree-sitter-bash`, and `tree-sitter-kotlin-ng 1.1.0` replacing ABI-capped `tree-sitter-kotlin 0.3.8`) compile cleanly under default and `--all-features`, parsing Python 3.10+ soft-keyword `match[i][m]`, CSS `@keyframes` comma-separated percentages and `:has(> ...)` selectors, and Bash multiline `$(...)` / `${1:-{\}}` / `8#$mode` fixtures without `ERROR` nodes.'
-  - 'INV-PARSE-GAP-IS-COVERAGE: Each `LanguageProfile` declares `GrammarFidelity::{Authoritative, BestEffort}`. `Authoritative` profiles keep `syntax.parse` at `error`; `BestEffort` profiles (such as context-dependent shell grammars where residual valid constructs like `exec {fd}<>` or extglob in `[[ ]]` still produce parser `ERROR` nodes) emit warning-level `syntax.parse_gap` (declared in `crates/acdd-lint/src/settings/decl.rs`), exclude gap nodes from score error/hotspot penalties (`db/analyze/score/collect.rs`), and persist analysis-gap spans (`end_line` on `Diagnostic` and the `errors` table, bumping `ENGINE_SCHEMA_VERSION` in `acdd-core/src/config/constants.rs` and `LOCAL_FACTS_BINARY_MAGIC` in `typed_facts/mod.rs`, and updating `db/lint/eval.rs` `INSERT INTO errors`) honored by closed-world rules (`dead_tails`, `unused_public_api`, `test_without_production_path`).'
+  - 'INV-PARSE-GAP-IS-COVERAGE: Each `LanguageProfile` declares `GrammarFidelity::{Authoritative, BestEffort}`. `Authoritative` profiles keep `syntax.parse` at `error`; `BestEffort` profiles (such as context-dependent shell grammars where residual valid constructs like `exec {fd}<>` or extglob in `[[ ]]` still produce parser `ERROR` nodes) emit warning-level `syntax.parse_gap` (declared in `crates/acdd-lint/src/settings/decl.rs`, distinguished from hard `parse_errors` across `db/lint/syntax/mod.rs` `syntax_paged`, `db/reader/{diagnostics,search}.rs`, and `db/traversal/impact.rs`), exclude gap nodes from score error/hotspot penalties (`db/analyze/score/collect.rs`), and persist analysis-gap spans (`end_line` on `Diagnostic` and the `errors` table, bumping `ENGINE_SCHEMA_VERSION` in `acdd-core/src/config/constants.rs` and `LOCAL_FACTS_BINARY_MAGIC` in `typed_facts/mod.rs`, and updating `db/lint/eval.rs` `INSERT INTO errors`) honored by closed-world rules (`dead_tails`, `unused_public_api`, `test_without_production_path`).'
 acceptance_criteria:
   - 'AC-1: GIVEN valid Python `match[i][m] = True`, CSS `0%, 100% { ... }` / `25%, 40% { ... }` / `:has(> div#side)`, and Bash multiline `$(python3 -c "... \" ...")` / `"${1:-{\}}"` / `8#$mode` fixtures plus genuinely broken syntax in each language AND all `--all-features` profiles (including Kotlin on `tree-sitter-kotlin-ng`), WHEN compiled and linted, THEN all valid fixtures produce 0 parse errors, broken `Authoritative` syntax still produces `syntax.parse` `error`, and `cargo check --workspace --all-features` passes. Proof: parser and language regression tests.'
   - 'AC-2: GIVEN a `BestEffort` language file containing a residual parser `ERROR` span (e.g. Bash `exec {fd}<>file` or extglob `?(...)` inside `[[ ]]`), WHEN lint and `acdd score` run, THEN it emits `syntax.parse_gap` (`warn`, excluded from score error hotspots) and records a gap span so closed-world rules (`dead_tails`, `test_without_production_path`) fail open for symbols inside that gap span while reporting unaffected defects elsewhere in the file. Proof: grammar-fidelity eval and integration tests.'
@@ -116,7 +117,9 @@ scope:
   - crates/acdd-index/src/typed_facts/
   - crates/acdd-index/src/db/schema.rs
   - crates/acdd-index/src/db/writer/
+  - crates/acdd-index/src/db/reader/
   - crates/acdd-index/src/db/analyze/score/collect.rs
+  - crates/acdd-index/src/db/traversal/impact.rs
   - crates/acdd-index/src/db/traversal/liveness/
   - crates/acdd-index/src/db/lint/eval.rs
   - crates/acdd-index/src/db/lint/syntax/
@@ -125,13 +128,13 @@ scope:
   - tests/languages/
   - tests/query_context/
 invariants:
-  - 'INV-PARSE-GAP-IS-COVERAGE: `BestEffort` parse errors emit `syntax.parse_gap` (`warn`, declared in `crates/acdd-lint/src/settings/decl.rs`, excluded from score hotspot penalties in `score/collect.rs`) and persist analysis-gap spans (`errors.end_line`, bumping `ENGINE_SCHEMA_VERSION` and `LOCAL_FACTS_BINARY_MAGIC`) that fail open closed-world rules for affected spans only.'
+  - 'INV-PARSE-GAP-IS-COVERAGE: `BestEffort` parse errors emit `syntax.parse_gap` (`warn`, declared in `crates/acdd-lint/src/settings/decl.rs`, distinguished from `parse_errors` in `syntax_paged`/`db/reader/`/`impact.rs` and excluded from score hotspot penalties in `score/collect.rs`) and persist analysis-gap spans (`errors.end_line`, bumping `ENGINE_SCHEMA_VERSION` and `LOCAL_FACTS_BINARY_MAGIC`) that fail open closed-world rules for affected spans only.'
 acceptance_criteria:
-  - 'AC-2: GIVEN a `BestEffort` Bash file with `exec {fd}<>file` alongside an `Authoritative` Python file with a syntax error, THEN Bash emits `syntax.parse_gap` (`warn`, excluded from score error/hotspot penalties) with fail-open persisted gap span while Python keeps `syntax.parse` (`error`).'
+  - 'AC-2: GIVEN a `BestEffort` Bash file with `exec {fd}<>file` alongside an `Authoritative` Python file with a syntax error, THEN Bash emits `syntax.parse_gap` (`warn`, not counted as hard `parse_errors` in `overview`/`syntax_paged`/`diagnostics`, excluded from score error/hotspot penalties) with fail-open persisted gap span while Python keeps `syntax.parse` (`error`).'
 status: planned
 subtasks:
   - subtask_ref: profile-grammar-fidelity-and-gap-spans
-    title: "Add GrammarFidelity enum on LanguageProfile, declare syntax.parse_gap in acdd-lint, persist errors.end_line (bumping ENGINE_SCHEMA_VERSION + LOCAL_FACTS_BINARY_MAGIC and updating eval.rs), exclude from score/collect.rs penalties, and propagate to closed-world rules"
+    title: "Add GrammarFidelity enum on LanguageProfile, declare syntax.parse_gap in acdd-lint, persist errors.end_line (bumping ENGINE_SCHEMA_VERSION + LOCAL_FACTS_BINARY_MAGIC and updating eval.rs), separate parse_gap from parse_errors in syntax_paged/db/reader/impact/score, and propagate to closed-world rules"
   - subtask_ref: grammar-fidelity-eval-and-tests
     title: "Add eval fixtures and tests proving Authoritative error vs BestEffort parse_gap + span-scoped fail-open"
 ```
@@ -166,4 +169,4 @@ subtasks:
 
 ## Verification
 
-`acdd build && acdd validate && acdd docs check && acdd lint --categories all && acdd lint eval`, `cargo check --workspace --all-features`, `cargo test --workspace --all-targets`, plus `./scripts/verify-live-corpus.sh --milestone LS-021`.
+`acdd build && acdd validate && acdd docs check && acdd lint --categories all && acdd lint eval`, `cargo check --workspace --all-features`, `cargo test --workspace --all-targets`, plus live-corpus verification on pinned `omarchy`, `mempalace`, and `contextunity-acdd` (via `./scripts/verify-live-corpus.sh --milestone LS-021` when `PF-012` is landed, or direct read-only `git archive` export otherwise).

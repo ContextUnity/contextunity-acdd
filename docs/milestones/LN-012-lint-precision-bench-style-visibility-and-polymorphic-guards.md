@@ -30,6 +30,7 @@ owners:
   - crates/acdd-index/src/db/lint/hygiene/revision_scopes.rs
   - crates/acdd-index/src/db/lint/design_depth/
   - crates/acdd-index/src/db/lint/catalog/
+  - src/format/
   - scripts/
   - tests/query_context/
   - tests/languages/
@@ -38,7 +39,7 @@ owners:
   - ROADMAP.md
   - docs/milestones/LN-012-lint-precision-bench-style-visibility-and-polymorphic-guards.md
 invariants:
-  - 'INV-CLOSED-WORLD-PRECONDITIONS: All eight built-in rules asserting absence (`dead_tails`, `unused_public_api`, `over_wide_visibility`, `test_without_production_path`, `signature_homonym`, `intra_crate_type_homonym`, `pass_through`, `test_only_param`) declare their closed-world preconditions in a unified typed contract evaluated by one shared helper (absorbing `LS-021` parse-gap fail-open); unmet preconditions skip the symbol with a typed reason surfaced identically in `code_map_explain` (`db/symbols/inspect.rs`).'
+  - 'INV-CLOSED-WORLD-PRECONDITIONS: All eight built-in rules asserting absence (`dead_tails`, `unused_public_api`, `over_wide_visibility`, `test_without_production_path`, `signature_homonym`, `intra_crate_type_homonym`, `pass_through`, `test_only_param`) declare their closed-world preconditions in a unified typed contract evaluated by one shared helper (absorbing `LS-021` parse-gap fail-open); unmet preconditions skip the symbol with a typed reason surfaced identically in `code_map_explain` (`db/symbols/inspect.rs` and `src/format/` Markdown rendering).'
   - 'INV-FILE-ROLE-BENCH-SEPARATE: Persisted node `is_test` stays unchanged (preserving production metrics and zero reindexing); file-level `syntax.test_file_lines_exceeded` checks `FileRole::is_test_only()` (`FileRole::Test`), while node-level test-suite rules (`syntax.test_function_lines_exceeded`, `syntax.test_without_production_path`, `syntax.test_without_assertion`, `syntax.weakened_assertion`) exclude `FileRole::Bench` (`!role.is_bench()`) so benchmark files never fire test-suite rules AND inline `#[cfg(test)]` tests inside `FileRole::Production` (`src/lib.rs`) remain fully checked.'
   - 'INV-TYPE-HOMONYM-PROGRAMMING-ONLY: `syntax.intra_crate_type_homonym` checks only profiles without `ProfileFlags::NO_TYPE_NAMESPACE` (set on CSS, HTML, YAML, TOML, JSON — explicitly NOT on `.proto` or Vue `<script>` classes) with zero hardcoded language names in generic lint code (`INV-SHARED-CODE-LANGUAGE-FREE`).'
   - 'INV-OVER-WIDE-DIAGNOSTIC-HONEST: `arch.design_depth.over_wide_visibility` and `unused_public_api` require `ProgramUnitLinkage::Importable` (building on `LS-023` to eliminate standalone script FPs across Python/Bash/JS), preserve `tests/languages/visibility.rs:81` on importable modules (`dead_consumers` does not justify public visibility), AND distinguish `"has no live consumer outside its own file/package"` when unreachable cross-boundary callers exist so diagnostics never contradict `code_map_explain`.'
@@ -119,16 +120,13 @@ subtasks:
 task_ref: linkage-scoped-homonym-and-visibility
 target: "Gate over_wide_visibility and unused_public_api on ProgramUnitLinkage::Importable, preserve tests/languages/visibility.rs:81 while differentiating 'has no live consumer outside its own file/package', and scope duplicates.signature_homonym to definitions that can share a link namespace (excluding isolated Embedded HTML <script> pages)"
 contract_revision: 1
-depends_on:
-  - file-role-bench-and-style-guards
+depends_on: []
 tags:
   - default
 scope:
   - crates/acdd-index/src/db/lint/hygiene/unused_public_api/
   - crates/acdd-index/src/db/lint/duplicates.rs
-  - crates/acdd-index/src/db/lint/catalog/
   - tests/languages/
-  - tests/query_context/
 invariants:
   - 'INV-OVER-WIDE-DIAGNOSTIC-HONEST: `over_wide_visibility` requires `Importable` linkage and never claims `"consumed only inside its own file/package"` when unreachable cross-boundary callers exist.'
 acceptance_criteria:
@@ -141,20 +139,22 @@ subtasks:
     title: "Restrict duplicates.signature_homonym to shareable link namespaces (excluding isolated Embedded HTML scripts) and add regression tests"
 ```
 
-- **Wave**: `1` | **Budget**: `~180` net production LOC. Escalate before `~260`.
+- **Wave**: `0` | **Budget**: `~180` net production LOC. Escalate before `~260`.
 
 ### task: closed-world-preconditions-contract
 
 ```yaml
 task_ref: closed-world-preconditions-contract
-target: "Introduce unified ClosedWorldPrecondition declarations across all eight closed-world rules (absorbing LS-021 parse-gap fail-open) and surface typed skip preconditions identically in code_map_explain (db/symbols/inspect.rs)"
+target: "Introduce unified ClosedWorldPrecondition declarations across all eight closed-world rules (absorbing LS-021 parse-gap fail-open, incl. db/traversal/ dead_tails) and surface typed skip preconditions identically in code_map_explain (db/symbols/inspect.rs and src/format/)"
 contract_revision: 1
 depends_on:
+  - file-role-bench-and-style-guards
   - linkage-scoped-homonym-and-visibility
 tags:
   - default
 scope:
   - crates/acdd-lint/src/
+  - crates/acdd-index/src/db/traversal/
   - crates/acdd-index/src/db/symbols/inspect.rs
   - crates/acdd-index/src/db/reader/
   - crates/acdd-index/src/db/lint/syntax/
@@ -164,20 +164,21 @@ scope:
   - crates/acdd-index/src/db/lint/hygiene/production_paths.rs
   - crates/acdd-index/src/db/lint/design_depth/
   - crates/acdd-index/src/db/lint/catalog/
+  - src/format/
   - tests/query_context/
 invariants:
-  - 'INV-CLOSED-WORLD-PRECONDITIONS: All eight closed-world rules declare and evaluate preconditions through one shared helper (absorbing `LS-021` parse-gap fail-open), and `code_map_explain` surfaces identical skip reasons.'
+  - 'INV-CLOSED-WORLD-PRECONDITIONS: All eight closed-world rules declare and evaluate preconditions through one shared helper (absorbing `LS-021` parse-gap fail-open), and `code_map_explain` surfaces identical skip reasons across both JSON and Markdown (`src/format/`).'
 acceptance_criteria:
   - 'AC-3: GIVEN symbols failing closed-world preconditions (parse gaps, non-importable units, no-type-namespace files, isolated embedded scripts), WHEN evaluated by any of the eight rules and inspected by `code_map_explain`, THEN both report identical typed skip reasons.'
 status: planned
 subtasks:
   - subtask_ref: closed-world-precondition-helper-and-rules
-    title: "Declare ClosedWorldPrecondition in acdd-lint and migrate all 8 closed-world rules (absorbing LS-021 parse-gap fail-open) onto the shared evaluator"
+    title: "Declare ClosedWorldPrecondition in acdd-lint and migrate all 8 closed-world rules (incl. db/traversal/ dead_tails, absorbing LS-021 parse-gap fail-open) onto the shared evaluator"
   - subtask_ref: explain-precondition-parity-tests
-    title: "Surface closed-world skip reasons in db/symbols/inspect.rs (code_map_explain) and add cross-rule parity tests"
+    title: "Surface closed-world skip reasons in db/symbols/inspect.rs and src/format/ (code_map_explain) and add cross-rule parity tests"
 ```
 
-- **Wave**: `2` | **Budget**: `~260` net production LOC. Escalate before `~360`.
+- **Wave**: `1` | **Budget**: `~260` net production LOC. Escalate before `~360`.
 
 ### task: python-dunders-and-design-depth-fail-open
 
@@ -207,7 +208,7 @@ subtasks:
     title: "Complete Python Data Model dunders, add unresolved-sibling guard in pass_through, and implement per-parameter CallSite::passes fail-open in test_only_param with corpus tests"
 ```
 
-- **Wave**: `3` | **Budget**: `~220` net production LOC. Escalate before `~310`.
+- **Wave**: `2` | **Budget**: `~220` net production LOC. Escalate before `~310`.
 
 ### task: docs-and-live-corpus-gate
 
@@ -234,7 +235,7 @@ subtasks:
     title: "Update docs/reference/{configuration,languages}.md and record LN-012 live-corpus verification metrics"
 ```
 
-- **Wave**: `4` | **Budget**: `~40` net production LOC. Escalate before `~90`.
+- **Wave**: `3` | **Budget**: `~40` net production LOC. Escalate before `~90`.
 
 ## Verification
 

@@ -9,7 +9,6 @@ depends_on:
   - LN-009-framework-convention-facts-for-lint-rules
   - LS-021-parser-runtime-025-and-grammar-fidelity
   - LS-023-program-units-entry-roots-and-escaping-callables
-  - LS-025-shell-semantics-and-workspace-file-references
 guidance:
   hitl: pro
 owners:
