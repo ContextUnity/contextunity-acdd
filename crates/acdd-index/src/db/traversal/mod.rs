@@ -5,6 +5,7 @@ pub(crate) mod change_impact;
 pub mod cycles;
 pub(crate) mod dead_tails;
 pub(crate) mod duplicates;
+pub(crate) mod framework_conventions;
 /// Graph impact and bounded traversal queries.
 pub mod impact;
 pub(crate) mod liveness;

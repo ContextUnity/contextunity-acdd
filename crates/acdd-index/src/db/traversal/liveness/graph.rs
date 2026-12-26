@@ -1,4 +1,5 @@
 use super::super::callable_roles::{CallableRole, CallableRoles, RoleGraph, RoleNode};
+use super::super::framework_conventions::{decode_local_facts, AncestryNode, FrameworkConventions};
 use super::nodes::{load_liveness_nodes, LoadedNodes};
 use super::roots::{
     seed_external_base_overrides, seed_manifest_entrypoints, seed_planned_seams,
@@ -13,36 +14,11 @@ use crate::models::{
     sql_usize,
     tags::{CoverageStatus, EdgeConfidence, EdgeKind, NodeKind, ReferenceKind},
 };
-use crate::typed_facts::{decode_facts, TypedFacts};
+use crate::typed_facts::TypedFacts;
 use acdd_core::file_roles::is_test_line;
 use anyhow::Result;
-use rayon::prelude::*;
 use rusqlite::Connection;
 use std::collections::{HashMap, HashSet, VecDeque};
-
-/// The `(path, project(facts))` of the `local_facts` rows `sql` selects as `(path, facts_blob)` whose path `keep`
-/// admits, in row order; rows whose blob does not decode are skipped. Blobs are read sequentially and decoded in
-/// parallel.
-pub(crate) fn decode_local_facts<T: Send>(
-    conn: &Connection,
-    sql: &str,
-    keep: impl Fn(&str) -> bool,
-    project: impl Fn(TypedFacts) -> T + Sync,
-) -> Result<Vec<(String, T)>> {
-    let mut stmt = conn.prepare(sql)?;
-    let mut rows = stmt.query([])?;
-    let mut blobs: Vec<(String, Vec<u8>)> = Vec::new();
-    while let Some(row) = rows.next()? {
-        let path: String = row.get(0)?;
-        if keep(&path) {
-            blobs.push((path, row.get(1)?));
-        }
-    }
-    Ok(blobs
-        .into_par_iter()
-        .filter_map(|(path, blob)| Some((path, project(decode_facts(&blob).ok()?)))) // allow-discard: skip corrupt fact blob
-        .collect())
-}
 
 pub(super) fn is_dead_tail_callable_kind(kind: &str) -> bool {
     matches!(
@@ -355,12 +331,17 @@ impl Liveness {
             node_names,
             module_names,
         } = load_liveness_nodes(conn)?;
-        let mut rules_by_ws: HashMap<&str, (HashSet<String>, HashSet<&str>)> = HashMap::new();
+        let mut rules_by_ws: HashMap<&str, HashSet<String>> = HashMap::new();
+        let mut modeled_by_ws: HashMap<&str, HashSet<&str>> = HashMap::new();
+        let mut overrides_by_ws: HashMap<&str, Vec<(&str, &[String])>> = HashMap::new();
         for node in nodes.values() {
             let (ws, _) = workspace_path(&node.path);
-            rules_by_ws
-                .entry(ws)
-                .or_insert_with(|| dep_registry.dead_tails_manifest_rules(ws));
+            if !rules_by_ws.contains_key(ws) {
+                let rules = dep_registry.dead_tails_manifest_rules(ws);
+                rules_by_ws.insert(ws, rules.entrypoints);
+                modeled_by_ws.insert(ws, rules.modeled);
+                overrides_by_ws.insert(ws, rules.overrides);
+            }
         }
         let mut edges = load_liveness_edges(conn, &nodes)?;
         let role_nodes: HashMap<i64, RoleNode<'_>> = nodes
@@ -406,12 +387,36 @@ impl Liveness {
             &mut roots,
         );
         seed_manifest_entrypoints(&nodes, dep_registry, &candidates, &mut roots);
+        let ancestry_nodes: HashMap<i64, AncestryNode<'_>> = nodes
+            .iter()
+            .map(|(&h, n)| {
+                (
+                    h,
+                    AncestryNode {
+                        path: &n.path,
+                        name: &n.name,
+                        line: n.line,
+                        bases_raw: n.bases_raw.as_deref(),
+                        is_type: matches!(
+                            NodeKind::parse(&n.kind),
+                            Some(NodeKind::Class | NodeKind::Struct | NodeKind::Enum)
+                        ),
+                    },
+                )
+            })
+            .collect();
+        let conventions = FrameworkConventions::build(
+            conn,
+            &ancestry_nodes,
+            &edges.inherit_edges,
+            &modeled_by_ws,
+            &overrides_by_ws,
+        )?;
         seed_external_base_overrides(
             &nodes,
             &edges.contains_children,
-            &edges.inherit_edges,
+            &conventions,
             &candidates,
-            &rules_by_ws,
             &mut callable_roles,
             &mut roots,
         );

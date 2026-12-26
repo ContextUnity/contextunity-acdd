@@ -44,6 +44,13 @@ fn push_route_origins(
     }
 }
 
+/// Per-workspace subclass and override rules collected from enabled framework manifests.
+pub(crate) struct DeadTailsManifestRules<'a> {
+    pub(crate) entrypoints: std::collections::HashSet<String>,
+    pub(crate) modeled: std::collections::HashSet<&'a str>,
+    pub(crate) overrides: Vec<(&'a str, &'a [String])>,
+}
+
 impl DependencyRegistry {
     /// Enabled framework manifests (bundled and local) in effect for `workspace`.
     fn enabled_framework_manifests<'a>(
@@ -61,28 +68,37 @@ impl DependencyRegistry {
     }
 
     /// What framework manifests say about subclasses in `workspace`: the base names whose subclasses
-    /// are entrypoints, and the simple names of the base classes they model member by member, whose
-    /// members are therefore not open overrides.
+    /// are entrypoints, the qualified names of the base classes they model member by member, and
+    /// `(base, override_patterns)` rules for proven subclasses.
     pub(crate) fn dead_tails_manifest_rules<'a>(
         &'a self,
         workspace: &'a str,
-    ) -> (
-        std::collections::HashSet<String>,
-        std::collections::HashSet<&'a str>,
-    ) {
+    ) -> DeadTailsManifestRules<'a> {
         let entrypoints = self
             .enabled_framework_manifests(workspace)
             .flat_map(|manifest| manifest.subclass_entrypoints.iter().cloned())
             .collect();
-        // Bundled models apply even where no manifest enables their framework.
         let modeled = self
             .enabled_framework_manifests(workspace)
-            .chain(self.standard_framework_manifests.values())
             .flat_map(|manifest| &manifest.class_hierarchy_receivers)
             .flat_map(|rule| &rule.bases)
-            .filter_map(|base| base.rsplit('.').next())
+            .map(String::as_str)
             .collect();
-        (entrypoints, modeled)
+        let overrides = self
+            .enabled_framework_manifests(workspace)
+            .flat_map(|manifest| &manifest.class_hierarchy_receivers)
+            .filter(|rule| !rule.overrides.is_empty())
+            .flat_map(|rule| {
+                rule.bases
+                    .iter()
+                    .map(move |base| (base.as_str(), rule.overrides.as_slice()))
+            })
+            .collect();
+        DeadTailsManifestRules {
+            entrypoints,
+            modeled,
+            overrides,
+        }
     }
 
     /// Collects enabled `test_context_paths` across bundled and local framework manifests of every discovered workspace.

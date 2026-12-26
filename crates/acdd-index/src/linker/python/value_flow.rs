@@ -185,6 +185,7 @@ pub(in crate::linker) fn synthetic_property_result<'a>(
                     provider: rule.provider.clone(),
                     members,
                     returns,
+                    ..Default::default()
                 };
                 return Some(TypeTarget::ConfiguredReceiver {
                     authority: std::sync::Arc::new(ConfiguredReceiverAuthority::Hierarchy {

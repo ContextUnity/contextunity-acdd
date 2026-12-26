@@ -6,7 +6,7 @@ mod reachability;
 mod roots;
 mod types;
 
-pub(crate) use graph::decode_local_facts;
+pub(crate) use super::framework_conventions::decode_local_facts;
 #[cfg(feature = "lint")]
 pub(crate) use graph::dynamic_loader_spellings;
 pub(crate) use reachability::{collect_dangling_calls, DanglingCall};

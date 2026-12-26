@@ -1,6 +1,7 @@
 //! Reachability roots that no call edge proves: manifests, subclasses, planned seams, and overrides.
 
 use super::super::callable_roles::CallableRoles;
+use super::super::framework_conventions::{parse_raw_bases, FrameworkConventions};
 use super::types::{LivenessNode, RootReason, RootReasons};
 use crate::languages::dependency_registry::registry::ManifestEntrypoint;
 use crate::languages::dependency_registry::DependencyRegistry;
@@ -15,15 +16,15 @@ pub(super) fn seed_subclass_entrypoints(
     nodes: &HashMap<i64, LivenessNode>,
     contains_children: &HashMap<i64, Vec<i64>>,
     inherit_edges: &[(i64, i64)],
-    rules_by_ws: &HashMap<&str, (HashSet<String>, HashSet<&str>)>,
+    rules_by_ws: &HashMap<&str, HashSet<String>>,
     candidates: &HashSet<i64>,
     roots: &mut HashMap<i64, RootReasons>,
 ) {
-    if rules_by_ws.values().all(|(eps, _)| eps.is_empty()) {
+    if rules_by_ws.values().all(HashSet::is_empty) {
         return;
     }
     let matches_ep = |ws: &str, name: &str| {
-        rules_by_ws.get(ws).is_some_and(|(eps, _)| {
+        rules_by_ws.get(ws).is_some_and(|eps| {
             eps.iter()
                 .any(|ep| DependencyRegistry::symbol_name_matches(name, ep))
         })
@@ -220,52 +221,37 @@ pub(super) fn seed_planned_seams(
 pub(super) fn seed_external_base_overrides(
     nodes: &HashMap<i64, LivenessNode>,
     contains_children: &HashMap<i64, Vec<i64>>,
-    inherit_edges: &[(i64, i64)],
+    conventions: &FrameworkConventions,
     candidates: &HashSet<i64>,
-    rules_by_ws: &HashMap<&str, (HashSet<String>, HashSet<&str>)>,
     callable_roles: &mut CallableRoles,
     roots: &mut HashMap<i64, RootReasons>,
 ) {
-    let mut workspace_bases: HashMap<i64, HashSet<&str>> = HashMap::new();
-    for (class, base) in inherit_edges {
-        if let Some(base) = nodes.get(base) {
-            workspace_bases
-                .entry(*class)
-                .or_default()
-                .insert(base.name.as_str());
-        }
-    }
     for (hash, node) in nodes {
         let Some(raw) = node.bases_raw.as_deref() else {
             continue;
         };
-        let modeled = rules_by_ws
-            .get(workspace_path(&node.path).0)
-            .map(|(_, m)| m);
+        let ws = workspace_path(&node.path).0;
         let syntax = syntax_for_language(&node.language);
-        let external: Vec<&str> = raw
-            .trim_matches(|c| matches!(c, '(' | ')' | ' '))
-            .split(',')
-            .filter_map(|base| base.split(['[', '=']).next())
-            .map(str::trim)
-            .filter(|base| !base.is_empty() && *base != "metaclass")
-            .map(|base| syntax.last(base))
-            .filter(|name| {
-                !modeled.is_some_and(|m| m.contains(name))
-                    && !workspace_bases
-                        .get(hash)
-                        .is_some_and(|names| names.contains(name))
+        let external: Vec<&str> = parse_raw_bases(raw)
+            .into_iter()
+            .filter(|base| {
+                !conventions
+                    .ancestry
+                    .has_workspace_base(*hash, syntax.last(base))
+                    && !conventions.is_modeled_raw_base(ws, *hash, base)
             })
+            .map(|base| syntax.last(base))
             .collect();
-        let Some(profile) = crate::languages::by_id(&node.language) else {
-            continue;
-        };
+        let profile = crate::languages::by_id(&node.language);
         let overridable = |child: &&i64| {
             candidates.contains(child)
                 && nodes.get(child).is_some_and(|member| {
-                    external
-                        .iter()
-                        .any(|base| profile.is_open_override(base, &member.name))
+                    conventions.matches_override(ws, *hash, &member.name)
+                        || profile.is_some_and(|profile| {
+                            external
+                                .iter()
+                                .any(|base| profile.is_open_override(base, &member.name))
+                        })
                 })
         };
         if let Some(children) = contains_children.get(hash) {

@@ -531,3 +531,192 @@ operation = { kind = "template_symbols", requires_loader = false, tags = ["a"], 
         }
     }
 }
+
+#[test]
+fn convention_fields_validate_merge_replace_and_disable_matrix() {
+    let valid_toml = r#"
+data_carrier_decorators = ["dataclasses.dataclass"]
+
+[[class_hierarchy_receivers]]
+bases = ["django.db.models.Model"]
+members = []
+data_carrier = true
+per_file_name = true
+overrides = ["save", "clean_*"]
+
+[[exported_entrypoints]]
+name = "wsgi.application"
+activation = [{ kind = "package", name = "django" }]
+
+[[test_drivers]]
+pattern = "django.test.TestCase"
+"#;
+    let valid_yaml = r#"
+data_carrier_decorators: [attrs.define]
+class_hierarchy_receivers:
+  - bases: [pydantic.BaseModel]
+    members: []
+    data_carrier: true
+    overrides: [model_*]
+exported_entrypoints:
+  - name: app.main
+    activation:
+      - kind: any
+        conditions:
+          - kind: package
+            name: pydantic
+test_drivers:
+  - pattern: pytest.mark.parametrize
+"#;
+    for (ext, src) in [("toml", valid_toml), ("yaml", valid_yaml)] {
+        let manifest = format!(".acdd/frameworks/custom.{ext}");
+        let harness = FrameworkHarness::from_manifests(&[(manifest.as_str(), src)])
+            .unwrap_or_else(|e| panic!("valid .{ext} convention manifest failed: {e:#}"));
+        assert!(!harness
+            .registry
+            .language_context_for_path("app.py")
+            .class_hierarchy_receivers
+            .is_empty());
+    }
+
+    for (label, src) in [
+        (
+            "empty members and no convention fields",
+            "[[class_hierarchy_receivers]]\nbases = ['foo.Bar']\nprovider = 'foo'\nmembers = []\n",
+        ),
+        (
+            "exported_entrypoints missing activation",
+            "[[exported_entrypoints]]\nname = 'wsgi.app'\nactivation = []\n",
+        ),
+        (
+            "exported_entrypoints non-package activation",
+            "[[exported_entrypoints]]\nname = 'wsgi.app'\nactivation = [{ kind = 'file_extension', extension = 'py' }]\n",
+        ),
+        (
+            "exported_entrypoints mixed Any activation",
+            "[[exported_entrypoints]]\nname = 'wsgi.app'\nactivation = [{ kind = 'any', conditions = [{ kind = 'package', name = 'django' }, { kind = 'file_extension', extension = 'py' }] }]\n",
+        ),
+        (
+            "bare wildcard override",
+            "[[class_hierarchy_receivers]]\nbases = ['foo.Bar']\noverrides = ['*']\n",
+        ),
+        (
+            "mid-string wildcard override",
+            "[[class_hierarchy_receivers]]\nbases = ['foo.Bar']\noverrides = ['a*b']\n",
+        ),
+        (
+            "double wildcard override",
+            "[[class_hierarchy_receivers]]\nbases = ['foo.Bar']\noverrides = ['clean_**']\n",
+        ),
+        ("unknown convention key", "unknown_convention = true\n"),
+    ] {
+        assert!(
+            FrameworkHarness::from_manifests(&[(".acdd/frameworks/bad.toml", src)]).is_err(),
+            "expected rejection for {label}"
+        );
+    }
+
+    let extend_toml = r#"
+data_carrier_decorators = ["custom.data"]
+[[class_hierarchy_receivers]]
+bases = ["example.CustomBase"]
+members = []
+data_carrier = true
+per_file_name = true
+overrides = ["run_*"]
+[[exported_entrypoints]]
+name = "custom.entry"
+activation = [{ kind = "package", name = "django" }]
+[[test_drivers]]
+pattern = "custom.Test"
+"#;
+    let merged = FrameworkHarness::from_manifests(&[
+        (
+            "pyproject.toml",
+            "[project]\nname = 's'\ndependencies = ['django>=5']\n",
+        ),
+        (".acdd/frameworks/django.toml", extend_toml),
+    ])
+    .unwrap();
+    let (merged_proj, _) = merged
+        .registry
+        .framework_scope_projection("app.py", "django");
+    let merged_json = merged_proj.expect("effective django manifest");
+    let custom_row = merged_json["class_hierarchy_receivers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["bases"] == serde_json::json!(["example.CustomBase"]))
+        .expect("custom row preserved on extend");
+    assert_eq!(custom_row["data_carrier"], true);
+    assert_eq!(custom_row["per_file_name"], true);
+    assert_eq!(custom_row["overrides"], serde_json::json!(["run_*"]));
+    assert_eq!(
+        merged_json["data_carrier_decorators"],
+        serde_json::json!(["custom.data"])
+    );
+    assert_eq!(
+        merged_json["exported_entrypoints"][0]["name"],
+        "custom.entry"
+    );
+    assert_eq!(merged_json["test_drivers"][0]["pattern"], "custom.Test");
+    assert!(merged_json["class_hierarchy_receivers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["bases"].as_array().is_some_and(|bs| bs
+            .iter()
+            .any(|b| b.as_str().is_some_and(|s| s.contains("django"))))));
+
+    let replace_toml = format!("replace = true\n{extend_toml}");
+    let replaced = FrameworkHarness::from_manifests(&[
+        (
+            "pyproject.toml",
+            "[project]\nname = 's'\ndependencies = ['django>=5']\n",
+        ),
+        (".acdd/frameworks/django.toml", &replace_toml),
+    ])
+    .unwrap();
+    let (replaced_proj, _) = replaced
+        .registry
+        .framework_scope_projection("app.py", "django");
+    let replaced_json = replaced_proj.expect("replaced django manifest");
+    let replaced_rows = replaced_json["class_hierarchy_receivers"]
+        .as_array()
+        .unwrap();
+    assert_eq!(replaced_rows.len(), 1);
+    assert_eq!(replaced_rows[0]["data_carrier"], true);
+    assert_eq!(replaced_rows[0]["per_file_name"], true);
+    assert_eq!(replaced_rows[0]["overrides"], serde_json::json!(["run_*"]));
+    assert_eq!(
+        replaced_json["data_carrier_decorators"],
+        serde_json::json!(["custom.data"])
+    );
+    assert_eq!(
+        replaced_json["exported_entrypoints"],
+        serde_json::json!([{"name": "custom.entry", "activation": [{"kind": "package", "name": "django"}]}])
+    );
+    assert_eq!(
+        replaced_json["test_drivers"],
+        serde_json::json!([{"pattern": "custom.Test"}])
+    );
+
+    let disabled = FrameworkHarness::from_manifests(&[
+        (
+            "pyproject.toml",
+            "[project]\nname = 's'\ndependencies = ['django>=5']\n",
+        ),
+        (".acdd/frameworks/django.toml", "enabled = false\n"),
+    ])
+    .unwrap();
+    let (disabled_proj, _) = disabled
+        .registry
+        .framework_scope_projection("app.py", "django");
+    assert!(disabled_proj.is_none());
+    assert!(!disabled
+        .registry
+        .language_context_for_path("app.py")
+        .class_hierarchy_receivers
+        .iter()
+        .any(|r| r.bases.iter().any(|b| b.contains("django.db.models"))));
+}

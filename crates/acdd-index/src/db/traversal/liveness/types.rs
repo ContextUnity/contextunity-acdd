@@ -103,7 +103,7 @@ pub(crate) struct LivenessNode {
     pub(crate) language: String,
     /// Detail flags (visibility, entrypoint, trait, tool, and schema roots) projected once at load.
     pub(crate) flags: NodeDetailFlags,
-    pub(super) bases_raw: Option<String>,
+    pub(crate) bases_raw: Option<String>,
     pub(super) exports_raw: Vec<StoredExportName>,
 }
 

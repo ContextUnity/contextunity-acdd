@@ -263,6 +263,7 @@ fn configured(base: &str, member: &str, returns: bool) -> TypeTarget<'static> {
                 } else {
                     Default::default()
                 },
+                ..Default::default()
             }),
         }),
         origin: Box::new(TypeTarget::External {

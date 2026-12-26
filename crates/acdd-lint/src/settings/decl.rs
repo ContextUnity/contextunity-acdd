@@ -108,6 +108,7 @@ closed_lint_enum! {
         MaxHops => "max_hops",
         CeilingMargin => "ceiling_margin",
         HarnessRoots => "harness_roots",
+        PublicSurfaceRoots => "public_surface_roots",
         Zones => "zones",
     }
 }
@@ -315,8 +316,14 @@ pub(super) const BUILTIN_RULES: &[RuleDecl] = &[
         ..rule("duplicates.parallel_helper", Duplicates, BuiltinRuleKind::Builtin, Warn, Some(PACK), "Production callable whose callee set strongly overlaps an existing owner's callee set.", "Reuse or extend the existing canonical owner instead of layering a parallel helper over the same callees.")
     },
     rule("duplicates.signature_homonym", Duplicates, BuiltinRuleKind::Builtin, Warn, Some(PACK), "Free function shares an identical name and parameter list across multiple files.", "Consolidate onto one canonical free function or rename to clarify distinct domain meaning; do not keep duplicate shims."),
-    rule("dead_tails.unreachable", DeadTails, BuiltinRuleKind::BuiltinGraph, Warn, Some(NO_SHIMS), "Production callable is unreachable from entrypoints, exports, framework subclass_entrypoints, or planned_seams.", "Delete the unreachable callable or wire it from a real entrypoint; do not add unused wrappers or test-only callers to keep it alive."),
-    rule("dead_tails.phantom_tested", DeadTails, BuiltinRuleKind::BuiltinGraph, Warn, Some(NO_SHIMS), "Production callable is reachable only from tests.", "Remove the test-only production callable or connect it to a real production caller; do not invent fake production calls."),
+    RuleDecl {
+        options: &[count(RuleOption::PublicSurfaceRoots, OptionKind::Names)],
+        ..rule("dead_tails.unreachable", DeadTails, BuiltinRuleKind::BuiltinGraph, Warn, Some(NO_SHIMS), "Production callable is unreachable from entrypoints, exports, framework subclass_entrypoints, or planned_seams.", "Delete the unreachable callable or wire it from a real entrypoint; do not add unused wrappers or test-only callers to keep it alive.")
+    },
+    RuleDecl {
+        options: &[count(RuleOption::PublicSurfaceRoots, OptionKind::Names)],
+        ..rule("dead_tails.phantom_tested", DeadTails, BuiltinRuleKind::BuiltinGraph, Warn, Some(NO_SHIMS), "Production callable is reachable only from tests.", "Remove the test-only production callable or connect it to a real production caller; do not invent fake production calls.")
+    },
     rule("dead_tails.dangling_call", DeadTails, BuiltinRuleKind::BuiltinGraph, Error, Some(NO_SHIMS), "Unresolved internal reference or call.", "Fix the unresolved reference or declare the missing target; do not hide it behind dynamic string indirection."),
     RuleDecl {
         enabled: false,

@@ -169,3 +169,167 @@ fn dead_tails_disabled_framework_manifest_suppresses_rules() {
         "enabled = false must suppress test_context_paths: {dead:?}"
     );
 }
+
+#[cfg(feature = "lang-python")]
+#[test]
+fn proven_base_overrides_and_ancestry_matrix() {
+    let workspace = FrameworkHarness::published(&[
+        ("acdd.yaml", "roots: [src]\n"),
+        (
+            "pyproject.toml",
+            "[project]\nname = 'sample'\ndependencies = ['django>=5']\n",
+        ),
+        (
+            ".acdd/frameworks/custom_orm.toml",
+            r#"
+[[class_hierarchy_receivers]]
+bases = ["django.db.models.Model"]
+members = []
+overrides = ["save", "clean_*"]
+"#,
+        ),
+        (
+            "src/base.py",
+            "import django.db.models as m\n\nclass TenantModel(m.Model):\n    pass\n",
+        ),
+        (
+            "src/models.py",
+            concat!(
+                "import logging\n",
+                "from base import TenantModel\n\n",
+                "class Order(TenantModel):\n",
+                "    def save(self):\n",
+                "        pass\n",
+                "    def clean_status(self):\n",
+                "        pass\n",
+                "    def clean(self):\n",
+                "        pass\n",
+                "    def unused_helper(self):\n",
+                "        pass\n\n",
+                "class Model:\n",
+                "    pass\n\n",
+                "class Fake(Model):\n",
+                "    def save(self):\n",
+                "        pass\n\n",
+                "class CycA(CycB):\n",
+                "    pass\n\n",
+                "class CycB(CycA):\n",
+                "    pass\n\n",
+                "class MyHandler(logging.Handler):\n",
+                "    def emit(self, record):\n",
+                "        pass\n",
+            ),
+        ),
+        (
+            "src/dotted.py",
+            concat!(
+                "import django.db.models\n",
+                "import other_lib\n\n",
+                "class OrderDotted(django.db.models.Model):\n",
+                "    def save(self):\n",
+                "        pass\n",
+                "    def clean(self):\n",
+                "        pass\n\n",
+                "class FakeDotted(django.Model):\n",
+                "    def emit(self):\n",
+                "        pass\n\n",
+                "class CollidingExternal(other_lib.Model):\n",
+                "    def emit(self):\n",
+                "        pass\n",
+            ),
+        ),
+        (
+            "src/shadow.py",
+            concat!(
+                "from django.db.models import Model\n",
+                "from django.contrib.auth.admin import UserAdmin\n",
+                "from other_lib import ForwardBase\n\n",
+                "class UserAdmin(UserAdmin):\n",
+                "    def custom_hook(self):\n",
+                "        pass\n\n",
+                "class Impl(ForwardBase):\n",
+                "    def emit(self):\n",
+                "        pass\n\n",
+                "class ForwardBase:\n",
+                "    pass\n\n",
+                "class Model:\n",
+                "    pass\n\n",
+                "class FakeShadow(Model):\n",
+                "    def save(self):\n",
+                "        pass\n",
+            ),
+        ),
+    ]);
+    let dead = dead_tail_symbols(&workspace);
+    let dead_list = |needle: &str| dead.iter().any(|s| s.ends_with(needle));
+    assert!(
+        !dead_list("Order.save"),
+        "proven transitive aliased Order.save must be rooted: {dead:?}"
+    );
+    assert!(
+        !dead_list("Order.clean_status"),
+        "wildcard clean_* must root Order.clean_status: {dead:?}"
+    );
+    assert!(
+        dead_list("Order.clean"),
+        "wildcard clean_* must NOT root Order.clean: {dead:?}"
+    );
+    assert!(
+        dead_list("Order.unused_helper"),
+        "unmatched Order.unused_helper must remain dead: {dead:?}"
+    );
+    assert!(
+        dead_list("Fake.save"),
+        "local unimported shadow class Model must NOT match django.db.models.Model: {dead:?}"
+    );
+    assert!(
+        !dead_list("MyHandler.emit"),
+        "unmodeled external base open-override MyHandler.emit must stay rooted: {dead:?}"
+    );
+    assert!(
+        !dead_list("OrderDotted.save"),
+        "unaliased dotted import OrderDotted.save must be rooted: {dead:?}"
+    );
+    assert!(
+        dead_list("OrderDotted.clean"),
+        "unaliased dotted import OrderDotted.clean must remain dead (modeled base): {dead:?}"
+    );
+    assert!(
+        !dead_list("FakeDotted.emit"),
+        "invalid django.Model after import django.db.models must NOT match modeled base (open-override emit stays rooted): {dead:?}"
+    );
+    assert!(
+        !dead_list("CollidingExternal.emit"),
+        "colliding bare-name unmodeled other_lib.Model.emit must stay rooted: {dead:?}"
+    );
+    assert!(
+        dead_list("FakeShadow.save"),
+        "same-file class Model shadowing import must NOT match django.db.models.Model: {dead:?}"
+    );
+    assert!(
+        !dead_list("UserAdmin.custom_hook"),
+        "self-named subclass UserAdmin(UserAdmin) must stay proven external: {dead:?}"
+    );
+    assert!(
+        !dead_list("Impl.emit"),
+        "forward-defined local ForwardBase must not shadow imported base on Impl(ForwardBase): {dead:?}"
+    );
+
+    let disabled_ws = FrameworkHarness::published(&[
+        ("acdd.yaml", "roots: [src]\n"),
+        (
+            "pyproject.toml",
+            "[project]\nname = 'sample'\ndependencies = ['django>=5']\n",
+        ),
+        (".acdd/frameworks/django.toml", "enabled = false\n"),
+        (
+            "src/models.py",
+            "from django.db.models import Model\n\nclass Order(Model):\n    def emit(self):\n        pass\n",
+        ),
+    ]);
+    let disabled_dead = dead_tail_symbols(&disabled_ws);
+    assert!(
+        !disabled_dead.iter().any(|s| s.ends_with("Order.emit")),
+        "enabled = false on django pack must restore open-override Order.emit: {disabled_dead:?}"
+    );
+}

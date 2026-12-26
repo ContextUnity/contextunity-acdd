@@ -211,6 +211,24 @@ mod tests {
                 OptionValue::Count(0),
                 "an integer in 1..=",
             ),
+            (
+                "dead_tails.unreachable",
+                "public_surface_roots",
+                OptionValue::Names(vec!["".to_owned()]),
+                "a list of non-empty strings",
+            ),
+            (
+                "dead_tails.phantom_tested",
+                "public_surface_roots",
+                OptionValue::Count(1),
+                "a list of non-empty strings",
+            ),
+            (
+                "cycles.scc",
+                "public_surface_roots",
+                OptionValue::Names(vec!["api".to_owned()]),
+                "unknown option 'public_surface_roots'",
+            ),
         ] {
             let over = RuleOverride {
                 options: BTreeMap::from([(option.to_owned(), value)]),
@@ -223,6 +241,28 @@ mod tests {
                 "{id}.{option}"
             );
         }
+        assert!(RuleSettings::default()
+            .rule(BuiltinRuleId::DeadTailsUnreachable)
+            .names(RuleOption::PublicSurfaceRoots)
+            .is_empty());
+        let valid = RuleSettings::from(BTreeMap::from([(
+            "dead_tails.unreachable".to_owned(),
+            RuleOverride {
+                options: BTreeMap::from([(
+                    "public_surface_roots".to_owned(),
+                    OptionValue::Names(vec!["pkg.api".to_owned()]),
+                )]),
+                source: "t.yaml".to_owned(),
+                ..Default::default()
+            },
+        )]));
+        assert!(valid.validate().is_ok());
+        assert_eq!(
+            valid
+                .rule(BuiltinRuleId::DeadTailsUnreachable)
+                .names(RuleOption::PublicSurfaceRoots),
+            ["pkg.api"]
+        );
     }
 
     #[test]

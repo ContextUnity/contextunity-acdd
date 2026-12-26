@@ -45,21 +45,59 @@ pub struct FrameworkManifest {
     /// External symbols (matched on `::`, `.`, `/` segments) of filesystem, subprocess, or network I/O that `perf.no_io_in_loop` follows.
     #[serde(default)]
     pub io_sinks: Vec<String>,
+    /// Decorators whose targets are data carriers (exempt from `field_leak` on direct field access).
+    #[serde(default)]
+    pub data_carrier_decorators: Vec<String>,
+    /// Exported framework entrypoints requiring package activation.
+    #[serde(default)]
+    pub exported_entrypoints: Vec<ExportedEntrypointRule>,
+    /// Framework test-driver bases or decorators executed by test harnesses.
+    #[serde(default)]
+    pub test_drivers: Vec<TestDriverRule>,
+}
+
+/// Exported framework entrypoint rule requiring package activation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExportedEntrypointRule {
+    /// Exported symbol or path name.
+    pub name: String,
+    /// Activation conditions (must include at least one package condition).
+    pub activation: Vec<super::ActivationCondition>,
+}
+
+/// Framework test-driver rule declaring bases or decorators executed by test harnesses.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TestDriverRule {
+    /// Qualified base class or decorator identity.
+    pub pattern: String,
 }
 
 /// External members supplied by a known base class.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClassHierarchyReceiverRule {
     /// Fully qualified base identities accepted by this rule.
     pub bases: Vec<String>,
     /// Provider identity recorded for inherited members.
+    #[serde(default)]
     pub provider: String,
     /// Member paths supplied by the base.
+    #[serde(default)]
     pub members: Vec<String>,
     /// Finite result policies for declared complete member paths.
     #[serde(default, deserialize_with = "deserialize_returns")]
     pub returns: BTreeMap<String, ReturnPolicy>,
+    /// Marks subclasses as data carriers (exempt from `field_leak` on direct field access).
+    #[serde(default)]
+    pub data_carrier: bool,
+    /// Marks subclasses as per-file name owners (exempt from `intra_crate_type_homonym`).
+    #[serde(default)]
+    pub per_file_name: bool,
+    /// Method names or `prefix_*` wildcards overridden on subclasses of `bases`.
+    #[serde(default)]
+    pub overrides: Vec<String>,
 }
 
 /// A result admitted by one effective hierarchy member rule.
@@ -262,6 +300,16 @@ pub enum RuleIdentity {
         /// Manifest rule identifier.
         id: String,
     },
+    /// An exported entrypoint rule's name.
+    ExportedEntrypoint {
+        /// Exported symbol or path name.
+        name: String,
+    },
+    /// A test-driver rule's pattern.
+    TestDriver {
+        /// Qualified base class or decorator identity.
+        pattern: String,
+    },
 }
 
 /// Stable reason for an ephemeral framework coverage diagnostic.
@@ -290,6 +338,11 @@ pub struct RuleCoverageDiagnostic {
 }
 
 impl ClassHierarchyReceiverRule {
+    /// Whether this row declares any framework convention metadata beyond receiver members.
+    pub(crate) fn has_conventions(&self) -> bool {
+        self.data_carrier || self.per_file_name || !self.overrides.is_empty()
+    }
+
     /// Validates new policy payload without restricting legacy member-only rows.
     pub(crate) fn validate_returns(&self, name_bytes: usize) -> Result<()> {
         anyhow::ensure!(
@@ -444,6 +497,22 @@ impl FrameworkManifest {
                 self.test_context_paths,
                 &bundled.test_context_paths,
             ),
+            data_carrier_decorators: merge_unique_strings(
+                self.data_carrier_decorators,
+                &bundled.data_carrier_decorators,
+            ),
+            exported_entrypoints: merge_typed_rules(
+                self.exported_entrypoints,
+                &bundled.exported_entrypoints,
+                |rule| RuleIdentity::ExportedEntrypoint {
+                    name: rule.name.clone(),
+                },
+            ),
+            test_drivers: merge_typed_rules(self.test_drivers, &bundled.test_drivers, |rule| {
+                RuleIdentity::TestDriver {
+                    pattern: rule.pattern.clone(),
+                }
+            }),
         }
     }
 
@@ -451,14 +520,18 @@ impl FrameworkManifest {
     fn validate(&self) -> Result<()> {
         for rule in &self.class_hierarchy_receivers {
             rule.validate_returns(4096)?;
+            let has_members = !rule.members.is_empty();
             anyhow::ensure!(
                 !rule.bases.is_empty()
                     && rule.bases.iter().all(|base| !base.trim().is_empty())
-                    && !rule.provider.trim().is_empty()
-                    && !rule.members.is_empty()
+                    && (has_members || rule.has_conventions())
+                    && (!has_members || !rule.provider.trim().is_empty())
                     && rule.members.iter().all(|member| !member.trim().is_empty()),
-                "class hierarchy receiver rules need bases, a provider, and members"
+                "class hierarchy receiver rules need bases and either members with a provider or convention fields"
             );
+            for pattern in &rule.overrides {
+                validate_override_pattern(pattern)?;
+            }
         }
         for rule in &self.route_decorators {
             anyhow::ensure!(rule.path_argument < 32, "route path argument exceeds limit");
@@ -526,6 +599,19 @@ impl FrameworkManifest {
         validate_string_list(&self.subclass_entrypoints, "subclass_entrypoints")?;
         validate_string_list(&self.test_context_paths, "test_context_paths")?;
         validate_string_list(&self.io_sinks, "io_sinks")?;
+        validate_string_list(&self.data_carrier_decorators, "data_carrier_decorators")?;
+        for rule in &self.exported_entrypoints {
+            validate_callee(&rule.name)?;
+            super::ActivationCondition::validate_slice(&rule.activation)?;
+            anyhow::ensure!(
+                activation_has_package(&rule.activation),
+                "exported_entrypoints entry '{}' requires package activation",
+                rule.name
+            );
+        }
+        for rule in &self.test_drivers {
+            validate_callee(&rule.pattern)?;
+        }
         Ok(())
     }
 
@@ -614,6 +700,44 @@ fn merge_typed_rules<T: Clone>(
         .filter(|rule| seen.insert(identity(rule)))
         .cloned()
         .collect()
+}
+
+fn validate_override_pattern(pattern: &str) -> Result<()> {
+    anyhow::ensure!(
+        !pattern.trim().is_empty()
+            && pattern.len() <= 256
+            && !pattern.chars().any(|c| c.is_whitespace() || c.is_control()),
+        "override pattern must be a non-empty identifier or prefix_* wildcard"
+    );
+    if let Some(prefix) = pattern.strip_suffix('*') {
+        anyhow::ensure!(
+            !prefix.is_empty() && !prefix.contains('*'),
+            "override wildcard pattern '{pattern}' must have a non-empty prefix and a single trailing '*'"
+        );
+    } else {
+        anyhow::ensure!(
+            !pattern.contains('*'),
+            "override wildcard pattern '{pattern}' may only place '*' at the end"
+        );
+    }
+    Ok(())
+}
+
+/// Matches an exact override name or a `prefix_*` wildcard requiring at least one character after `prefix`.
+pub(crate) fn override_pattern_matches(pattern: &str, member: &str) -> bool {
+    match pattern.strip_suffix('*') {
+        Some(prefix) => member.len() > prefix.len() && member.starts_with(prefix),
+        None => pattern == member,
+    }
+}
+
+fn activation_has_package(conditions: &[super::ActivationCondition]) -> bool {
+    !conditions.is_empty()
+        && conditions.iter().all(|cond| match cond {
+            super::ActivationCondition::Package { name } => !name.trim().is_empty(),
+            super::ActivationCondition::Any { conditions } => activation_has_package(conditions),
+            _ => false,
+        })
 }
 
 fn validate_callee(callee: &str) -> Result<()> {
