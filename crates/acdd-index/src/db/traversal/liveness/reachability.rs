@@ -128,9 +128,7 @@ impl Liveness {
         excluded: RootReasons,
     ) -> (HashSet<i64>, HashMap<i64, i64>) {
         if excluded.is_empty() {
-            debug_assert!(self.roots.values().all(|r| {
-                !r.contains(RootReason::Export) && !r.contains(RootReason::PublicSurface)
-            }));
+            debug_assert!(self.roots.values().all(|r| !r.contains(RootReason::Export)));
         }
         let roots: HashSet<i64> = self
             .roots
@@ -361,6 +359,7 @@ mod tests {
             language: "rust".into(),
             flags: Default::default(),
             bases_raw: None,
+            has_decorators: false,
             exports_raw: Vec::new(),
         }
     }
@@ -457,6 +456,15 @@ mod tests {
             module_names: HashSet::new(),
             enclosing: HashMap::new(),
             callable_roles: Default::default(),
+            conventions: std::sync::Arc::new(
+                crate::db::traversal::framework_conventions::FrameworkConventions::build(
+                    &Connection::open_in_memory().unwrap(),
+                    &HashMap::new(),
+                    &[],
+                    HashMap::new(),
+                )
+                .unwrap(),
+            ),
         };
         let (entry_live, entry_parents) = liveness.entry_live();
         assert_eq!(
@@ -542,6 +550,7 @@ mod tests {
         let liveness = Liveness::load(
             &conn,
             &crate::languages::dependency_registry::DependencyRegistry::bundled_framework_rules(),
+            &[],
         )
         .unwrap();
         let (live, _) = liveness.prod_live_excluding(RootReasons::EMPTY);

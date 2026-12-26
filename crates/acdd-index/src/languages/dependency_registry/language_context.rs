@@ -44,14 +44,57 @@ fn push_route_origins(
     }
 }
 
-/// Per-workspace subclass and override rules collected from enabled framework manifests.
+/// Per-workspace subclass, convention, and override rules collected from enabled framework manifests.
 pub(crate) struct DeadTailsManifestRules<'a> {
     pub(crate) entrypoints: std::collections::HashSet<String>,
     pub(crate) modeled: std::collections::HashSet<&'a str>,
     pub(crate) overrides: Vec<(&'a str, &'a [String])>,
+    pub(crate) member_rules: Vec<(&'a str, &'a [String])>,
+    pub(crate) data_carriers: std::collections::HashSet<&'a str>,
+    pub(crate) data_carrier_decorators: std::collections::HashSet<&'a str>,
+    pub(crate) per_file_names: std::collections::HashSet<&'a str>,
+    pub(crate) exported_entrypoints: std::collections::HashSet<&'a str>,
+    pub(crate) test_drivers: Vec<&'a str>,
+}
+
+fn collect_hierarchy_conventions<'a>(
+    rules: &'a [crate::languages::manifests::ClassHierarchyReceiverRule],
+    modeled: &mut std::collections::HashSet<&'a str>,
+    data_carriers: &mut std::collections::HashSet<&'a str>,
+    per_file_names: &mut std::collections::HashSet<&'a str>,
+    overrides: &mut Vec<(&'a str, &'a [String])>,
+    member_rules: &mut Vec<(&'a str, &'a [String])>,
+) {
+    for rule in rules {
+        for base in &rule.bases {
+            let b = base.as_str();
+            modeled.insert(b);
+            if rule.data_carrier {
+                data_carriers.insert(b);
+            }
+            if rule.per_file_name {
+                per_file_names.insert(b);
+            }
+            if !rule.overrides.is_empty() {
+                overrides.push((b, rule.overrides.as_slice()));
+            }
+            if rule.members.iter().any(|m| m.contains('.')) {
+                member_rules.push((b, rule.members.as_slice()));
+            }
+        }
+    }
 }
 
 impl DependencyRegistry {
+    fn workspace_declares_package(&self, workspace: &str, pkg: &str) -> bool {
+        self.scoped_packages.iter().any(|(family, scopes)| {
+            let id = package_identity(*family, pkg);
+            scopes
+                .iter()
+                .any(|(scope, pkgs)| workspace_path(scope).0 == workspace && pkgs.contains(&id))
+        })
+    }
+
     /// Enabled framework manifests (bundled and local) in effect for `workspace`.
     fn enabled_framework_manifests<'a>(
         &'a self,
@@ -67,37 +110,50 @@ impl DependencyRegistry {
             .filter(|manifest| manifest.enabled)
     }
 
-    /// What framework manifests say about subclasses in `workspace`: the base names whose subclasses
-    /// are entrypoints, the qualified names of the base classes they model member by member, and
-    /// `(base, override_patterns)` rules for proven subclasses.
+    /// What framework manifests say about subclasses and conventions in `workspace`.
     pub(crate) fn dead_tails_manifest_rules<'a>(
         &'a self,
         workspace: &'a str,
     ) -> DeadTailsManifestRules<'a> {
-        let entrypoints = self
-            .enabled_framework_manifests(workspace)
-            .flat_map(|manifest| manifest.subclass_entrypoints.iter().cloned())
-            .collect();
-        let modeled = self
-            .enabled_framework_manifests(workspace)
-            .flat_map(|manifest| &manifest.class_hierarchy_receivers)
-            .flat_map(|rule| &rule.bases)
-            .map(String::as_str)
-            .collect();
-        let overrides = self
-            .enabled_framework_manifests(workspace)
-            .flat_map(|manifest| &manifest.class_hierarchy_receivers)
-            .filter(|rule| !rule.overrides.is_empty())
-            .flat_map(|rule| {
-                rule.bases
-                    .iter()
-                    .map(move |base| (base.as_str(), rule.overrides.as_slice()))
-            })
-            .collect();
+        let mut entrypoints = std::collections::HashSet::new();
+        let mut modeled = std::collections::HashSet::new();
+        let mut overrides = Vec::new();
+        let mut member_rules = Vec::new();
+        let mut data_carriers = std::collections::HashSet::new();
+        let mut data_carrier_decorators = std::collections::HashSet::new();
+        let mut per_file_names = std::collections::HashSet::new();
+        let mut exported_entrypoints = std::collections::HashSet::new();
+        let mut test_drivers = Vec::new();
+        for manifest in self.enabled_framework_manifests(workspace) {
+            entrypoints.extend(manifest.subclass_entrypoints.iter().cloned());
+            data_carrier_decorators
+                .extend(manifest.data_carrier_decorators.iter().map(String::as_str));
+            test_drivers.extend(manifest.test_drivers.iter().map(|d| d.pattern.as_str()));
+            exported_entrypoints.extend(manifest.exported_entrypoints.iter().filter_map(|rule| {
+                (ActivationCondition::matches_workspace_slice(&rule.activation, |pkg| {
+                    self.workspace_declares_package(workspace, pkg)
+                }) == ActivationMatch::Active)
+                    .then_some(rule.name.as_str())
+            }));
+            collect_hierarchy_conventions(
+                &manifest.class_hierarchy_receivers,
+                &mut modeled,
+                &mut data_carriers,
+                &mut per_file_names,
+                &mut overrides,
+                &mut member_rules,
+            );
+        }
         DeadTailsManifestRules {
             entrypoints,
             modeled,
             overrides,
+            member_rules,
+            data_carriers,
+            data_carrier_decorators,
+            per_file_names,
+            exported_entrypoints,
+            test_drivers,
         }
     }
 

@@ -284,7 +284,7 @@ pub(crate) fn collect_dead_tails_with_root(
             &bundled
         }
     };
-    let liveness = Liveness::load(conn, registry)?;
+    let liveness = Liveness::load(conn, registry, &[])?;
     let lists = collect_dead_tails_lists(conn, scope, &liveness)?;
     let (nodes, fwd) = liveness.into_nodes_and_fwd();
 

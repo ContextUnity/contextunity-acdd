@@ -538,7 +538,7 @@ impl LanguageProfile for Python {
     fn attribute_roles(
         &self,
         decorators: &[String],
-        bases: Option<&str>,
+        _bases: Option<&str>,
     ) -> crate::models::details::AttributeRoles {
         let mut dataclass = false;
         let mut pass_through_exempt = false;
@@ -552,16 +552,8 @@ impl LanguageProfile for Python {
                 Some("property" | "setter" | "abstractmethod" | "override")
             );
         }
-        // Pydantic `BaseModel` and Django `models.Model` declare data carriers.
-        let model = bases.is_some_and(|bases| {
-            bases
-                .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'))
-                .any(|base| {
-                    base.rsplit('.').next() == Some("BaseModel") || base.ends_with("models.Model")
-                })
-        });
         crate::models::details::AttributeRoles {
-            wire_schema: dataclass || model,
+            wire_schema: dataclass,
             pass_through_exempt,
             ..Default::default()
         }

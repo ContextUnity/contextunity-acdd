@@ -51,7 +51,7 @@ impl CallableRoleMask {
     }
 
     pub(crate) const fn is_signature_homonym_exempt(self) -> bool {
-        (self.0 & (Self::CONTRACT | CallableRole::LanguageHook as u8)) != 0
+        (self.0 & (Self::CONTRACT | Self::HOOK_OR_EXT)) != 0
     }
 }
 

@@ -39,10 +39,11 @@ pub(crate) struct AncestryNode<'a> {
     pub(crate) line: i64,
     pub(crate) bases_raw: Option<&'a str>,
     pub(crate) is_type: bool,
+    pub(crate) has_decorators: bool,
 }
 
 #[derive(Default)]
-struct FileImportBindings {
+pub(super) struct FileImportBindings {
     bindings: HashMap<String, Vec<String>>,
     dotted_modules: Vec<String>,
 }
@@ -68,7 +69,7 @@ pub(super) fn parse_raw_bases(raw: &str) -> Vec<&str> {
         .collect()
 }
 
-fn collect_import_bindings(refs: &[Reference]) -> FileImportBindings {
+pub(super) fn collect_import_bindings(refs: &[Reference]) -> FileImportBindings {
     let mut out = FileImportBindings::default();
     for r in refs.iter().filter(|r| r.kind == EdgeKind::Imports.as_str()) {
         let expr = r.expression.trim();
@@ -97,7 +98,7 @@ fn collect_import_bindings(refs: &[Reference]) -> FileImportBindings {
     out
 }
 
-fn resolve_one_base(base: &str, fb: &FileImportBindings) -> Vec<String> {
+pub(super) fn resolve_one_base(base: &str, fb: &FileImportBindings) -> Vec<String> {
     let ((head, rest), norm) = (split_head(base), normalize_qualified(base));
     let mut resolved = Vec::new();
     for target in fb
@@ -179,6 +180,7 @@ pub(crate) struct ClassAncestry {
     proven_bases: HashMap<i64, Vec<String>>,
     workspace_bases: HashMap<i64, HashSet<String>>,
     direct_by_raw: HashMap<i64, Vec<(String, String)>>,
+    file_bindings: HashMap<String, FileImportBindings>,
 }
 
 impl ClassAncestry {
@@ -187,6 +189,7 @@ impl ClassAncestry {
         conn: &Connection,
         nodes: &HashMap<i64, AncestryNode<'_>>,
         inherit_edges: &[(i64, i64)],
+        include_decorated: bool,
     ) -> Result<Self> {
         let (mut parents, mut workspace_bases): (
             HashMap<i64, Vec<i64>>,
@@ -224,10 +227,10 @@ impl ClassAncestry {
         }
         let paths: HashSet<&str> = nodes
             .values()
-            .filter(|n| n.bases_raw.is_some())
+            .filter(|n| n.bases_raw.is_some() || (include_decorated && n.has_decorators))
             .map(|n| n.path)
             .collect();
-        let bindings: HashMap<String, FileImportBindings> = if paths.is_empty() {
+        let file_bindings: HashMap<String, FileImportBindings> = if paths.is_empty() {
             HashMap::new()
         } else {
             decode_local_facts(
@@ -239,7 +242,7 @@ impl ClassAncestry {
             .into_iter()
             .collect()
         };
-        let direct_by_raw = resolve_direct_bases(nodes, &bindings, &workspace_bases);
+        let direct_by_raw = resolve_direct_bases(nodes, &file_bindings, &workspace_bases);
         let proven_bases = nodes
             .keys()
             .filter(|h| direct_by_raw.contains_key(h) || parents.contains_key(h))
@@ -252,6 +255,7 @@ impl ClassAncestry {
             proven_bases,
             workspace_bases,
             direct_by_raw,
+            file_bindings,
         })
     }
 
@@ -269,11 +273,27 @@ impl ClassAncestry {
     }
 }
 
+fn norm_set(raw: HashSet<String>) -> HashSet<String> {
+    raw.into_iter().map(|b| normalize_qualified(&b)).collect()
+}
+
+/// Per-workspace framework rule inputs collected from enabled manifests.
+#[derive(Default)]
+pub(crate) struct WorkspaceConventions {
+    pub(crate) modeled_bases: HashSet<String>,
+    pub(crate) override_rules: Vec<(String, Vec<String>)>,
+    pub(crate) member_rules: Vec<(String, Vec<String>)>,
+    pub(crate) data_carrier_bases: HashSet<String>,
+    pub(crate) data_carrier_decorators: HashSet<String>,
+    pub(crate) per_file_name_bases: HashSet<String>,
+    pub(crate) exported_entrypoints: HashSet<String>,
+    pub(crate) test_drivers: Vec<String>,
+}
+
 /// Per-workspace framework conventions backed by import-proven [`ClassAncestry`].
 pub(crate) struct FrameworkConventions {
     pub(crate) ancestry: ClassAncestry,
-    modeled_bases: HashMap<String, HashSet<String>>,
-    override_rules: HashMap<String, Vec<(String, Vec<String>)>>,
+    workspaces: HashMap<String, WorkspaceConventions>,
 }
 
 impl FrameworkConventions {
@@ -281,55 +301,120 @@ impl FrameworkConventions {
         conn: &Connection,
         nodes: &HashMap<i64, AncestryNode<'_>>,
         inherit_edges: &[(i64, i64)],
-        modeled_by_ws: &HashMap<&str, HashSet<&str>>,
-        raw_rules: &HashMap<&str, Vec<(&str, &[String])>>,
+        by_ws: HashMap<String, WorkspaceConventions>,
     ) -> Result<Self> {
-        let ancestry = ClassAncestry::build(conn, nodes, inherit_edges)?;
-        let modeled_bases = modeled_by_ws
-            .iter()
-            .map(|(&ws, bases)| {
-                (
-                    ws.to_owned(),
-                    bases.iter().map(|b| normalize_qualified(b)).collect(),
-                )
-            })
-            .collect();
-        let override_rules = raw_rules
-            .iter()
-            .map(|(&ws, rules)| {
-                let norm = rules
-                    .iter()
-                    .map(|&(base, pats)| (normalize_qualified(base), pats.to_vec()))
+        let include_decorated = by_ws
+            .values()
+            .any(|c| !c.data_carrier_decorators.is_empty());
+        let ancestry = ClassAncestry::build(conn, nodes, inherit_edges, include_decorated)?;
+        let workspaces = by_ws
+            .into_iter()
+            .map(|(ws, mut c)| {
+                c.modeled_bases = norm_set(c.modeled_bases);
+                c.data_carrier_bases = norm_set(c.data_carrier_bases);
+                c.data_carrier_decorators = norm_set(c.data_carrier_decorators);
+                c.per_file_name_bases = norm_set(c.per_file_name_bases);
+                c.override_rules = c
+                    .override_rules
+                    .into_iter()
+                    .map(|(b, pats)| (normalize_qualified(&b), pats))
                     .collect();
-                (ws.to_owned(), norm)
+                c.member_rules = c
+                    .member_rules
+                    .into_iter()
+                    .map(|(b, members)| (normalize_qualified(&b), members))
+                    .collect();
+                (ws, c)
             })
             .collect();
         Ok(Self {
             ancestry,
-            modeled_bases,
-            override_rules,
+            workspaces,
         })
     }
 
+    fn inherits_any(&self, class_hash: i64, bases: &HashSet<String>) -> bool {
+        bases
+            .iter()
+            .any(|b| self.ancestry.inherits_proven_base(class_hash, b))
+    }
+
     pub(crate) fn is_modeled_raw_base(&self, ws: &str, class_hash: i64, raw_base: &str) -> bool {
-        self.modeled_bases.get(ws).is_some_and(|modeled| {
+        self.workspaces.get(ws).is_some_and(|c| {
             self.ancestry
                 .direct_by_raw
                 .get(&class_hash)
                 .is_some_and(|pairs| {
                     pairs
                         .iter()
-                        .any(|(raw, qual)| raw == raw_base && modeled.contains(qual))
+                        .any(|(raw, qual)| raw == raw_base && c.modeled_bases.contains(qual))
                 })
         })
     }
 
     pub(crate) fn matches_override(&self, ws: &str, class_hash: i64, member: &str) -> bool {
-        self.override_rules.get(ws).is_some_and(|rules| {
-            rules.iter().any(|(base, pats)| {
+        self.workspaces.get(ws).is_some_and(|c| {
+            c.override_rules.iter().any(|(base, pats)| {
                 self.ancestry.inherits_proven_base(class_hash, base)
                     && pats.iter().any(|p| override_pattern_matches(p, member))
             })
         })
+    }
+
+    pub(crate) fn matches_class_member(&self, ws: &str, class_hash: i64, member: &str) -> bool {
+        self.workspaces.get(ws).is_some_and(|c| {
+            c.member_rules.iter().any(|(base, members)| {
+                self.ancestry.inherits_proven_base(class_hash, base)
+                    && members.iter().any(|m| m == member)
+            })
+        })
+    }
+
+    pub(crate) fn is_data_carrier(
+        &self,
+        ws: &str,
+        class_hash: i64,
+        path: &str,
+        decorators: &[String],
+    ) -> bool {
+        let Some(c) = self.workspaces.get(ws) else {
+            return false;
+        };
+        if self.inherits_any(class_hash, &c.data_carrier_bases) {
+            return true;
+        }
+        !c.data_carrier_decorators.is_empty()
+            && self.ancestry.file_bindings.get(path).is_some_and(|fb| {
+                decorators.iter().any(|d| {
+                    let norm = d
+                        .trim()
+                        .trim_start_matches('@')
+                        .split('(')
+                        .next()
+                        .unwrap_or("")
+                        .trim();
+                    resolve_one_base(norm, fb)
+                        .iter()
+                        .any(|q| c.data_carrier_decorators.contains(q))
+                })
+            })
+    }
+
+    pub(crate) fn is_per_file_name(&self, ws: &str, class_hash: i64) -> bool {
+        self.workspaces
+            .get(ws)
+            .is_some_and(|c| self.inherits_any(class_hash, &c.per_file_name_bases))
+    }
+
+    pub(crate) fn is_exported_entrypoint(&self, ws: &str, name: &str, qualname: &str) -> bool {
+        self.workspaces.get(ws).is_some_and(|c| {
+            c.exported_entrypoints.contains(name) || c.exported_entrypoints.contains(qualname)
+        })
+    }
+
+    pub(crate) fn test_drivers(&self, ws: &str) -> &[String] {
+        self.workspaces
+            .get(ws)
+            .map_or(&[], |c| c.test_drivers.as_slice())
     }
 }

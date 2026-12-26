@@ -255,6 +255,19 @@ fn is_homonym_row_visible(
     }
 }
 
+fn is_homonym_excluded(
+    index: &LintIndexData,
+    conventions: &crate::db::traversal::framework_conventions::FrameworkConventions,
+    (path, line, language, node_hash): (&str, usize, &str, i64),
+    (has_parent, own_public, top_owner_public): (bool, Option<bool>, Option<bool>),
+) -> bool {
+    let ws = crate::languages::types::workspace_path(path).0;
+    index.file_role(path).is_archive()
+        || index.is_test_location(path, line)
+        || conventions.is_per_file_name(ws, node_hash)
+        || !is_homonym_row_visible(language, has_parent, own_public, top_owner_public)
+}
+
 /// Function-local types cannot be reached by suffix resolution from other files, so only
 /// module-scope nominal types participate in homonym detection.
 pub(super) fn collect_type_homonym_violations(
@@ -270,6 +283,7 @@ pub(super) fn collect_type_homonym_violations(
         return Ok(());
     }
     let dep_registry = index.dependency_registry(conn);
+    let conventions = index.framework_conventions(conn)?;
 
     let sql = format!(
         "SELECT n.name, n.qualname, p.path, n.line, n.language,
@@ -286,7 +300,8 @@ pub(super) fn collect_type_homonym_violations(
                  SELECT json_extract(owner.details, '$.is_public') FROM anc
                  JOIN nodes owner ON owner.node_hash = anc.h
                  WHERE owner.kind IN ('{class}', '{strukt}', '{enm}', '{trt}', '{iface}')
-                 ORDER BY anc.depth DESC LIMIT 1) AS top_owner_is_public
+                 ORDER BY anc.depth DESC LIMIT 1) AS top_owner_is_public,
+                n.node_hash
          FROM nodes n
          JOIN path_dictionary p ON p.path_id = n.path_id
          WHERE n.kind IN ('{class}', '{strukt}', '{enm}', '{trt}', '{iface}')
@@ -322,11 +337,14 @@ pub(super) fn collect_type_homonym_violations(
             crate::models::sql_usize(row.get::<_, i64>(3)?, 1),
             row.get(4)?,
         );
-        if index.file_role(&path).is_archive() || index.is_test_location(&path, line) {
-            continue;
-        }
         let parent = row.get::<_, Option<String>>(5)?;
-        if !is_homonym_row_visible(&language, parent.is_some(), row.get(6)?, row.get(7)?) {
+        let vis = (parent.is_some(), row.get(6)?, row.get(7)?);
+        if is_homonym_excluded(
+            index,
+            conventions,
+            (&path, line, &language, row.get(8)?),
+            vis,
+        ) {
             continue;
         }
         // A nested type is only reached through its owner, so it is keyed as `Parent.Inner`.

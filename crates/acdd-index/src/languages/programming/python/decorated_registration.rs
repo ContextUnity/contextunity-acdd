@@ -173,34 +173,25 @@ fn extract_decorator_candidate(
         return None;
     };
     let receiver = match_decorator_receiver(parsed, member, *imported_decorator)?;
+    let callee = if parsed.is_dotted {
+        format!("{}.{}", parsed.receiver, parsed.terminal)
+    } else {
+        parsed.terminal.to_owned()
+    };
     let line = decorator.start_position().row + ctx.offset + 1;
-    if *imported_decorator && !parsed.is_dotted {
-        // Reuse canonical import confirmation (module owner + no intervening reassignment).
+    if *imported_decorator {
         let module_id = facts
             .nodes
             .iter()
             .find(|n| n.kind == crate::models::tags::NodeKind::Module)
-            .map(|n| n.id.as_str());
-        let module_id = module_id?;
-        if !imported_constructor(
-            facts,
-            module_id,
-            parsed.terminal,
-            line,
-            modules,
-            constructor,
-        ) {
+            .map(|n| n.id.as_str())?;
+        if !imported_constructor(facts, module_id, &callee, line, modules, constructor) {
             return None;
         }
     }
     if !decorator_binds_at_module(decorator, ctx.source, receiver) {
         return None;
     }
-    let callee = if parsed.is_dotted {
-        format!("{}.{}", parsed.receiver, parsed.terminal)
-    } else {
-        parsed.terminal.to_owned()
-    };
     let (name, name_status) = decorator_name_argument(parsed.arguments, ctx.source, name_keyword);
     Some(json!({
         "pack": rule.pack,
@@ -376,8 +367,15 @@ fn imported_constructor(
                         .as_ref()
                         .is_some_and(|module| modules.contains(module))
             } else {
-                modules.contains(&reference.expression)
-                    && reference.module.as_deref() == Some(reference.expression.as_str())
+                (modules.contains(&reference.expression)
+                    && reference.module.as_deref() == Some(reference.expression.as_str()))
+                    || reference.module.as_deref().is_some_and(|module| {
+                        modules.iter().any(|m| {
+                            m.strip_prefix(module)
+                                .and_then(|rest| rest.strip_prefix('.'))
+                                == Some(reference.expression.as_str())
+                        })
+                    })
             }
     });
     let Some(import) = imports.next() else {
@@ -706,9 +704,96 @@ mod tests {
                 }],
                 Some("cli.command"),
             ),
+            (
+                "attribute_from_import",
+                "from click import sub as cli\n@cli.command()\ndef target(): pass\n",
+                vec![make_module(json!([]))],
+                vec![crate::models::Reference {
+                    source: "py:m".into(),
+                    expression: "sub".into(),
+                    module: Some("click".into()),
+                    alias: Some("cli".into()),
+                    kind: "imports".into(),
+                    line: 1,
+                    column: 0,
+                    dynamic: false,
+                    receiver_hint: None,
+                    in_loop: false,
+                }],
+                None,
+            ),
+            (
+                "attribute_from_module_shadowed",
+                "from django.contrib import admin\nadmin = object()\n@admin.action(description='no')\ndef mark_active(m, r, q): pass\n",
+                vec![make_module(
+                    json!([{ "name": "admin", "callee": "object", "line": 2 }]),
+                )],
+                vec![crate::models::Reference {
+                    source: "py:m".into(),
+                    expression: "admin".into(),
+                    module: Some("django.contrib".into()),
+                    alias: Some("admin".into()),
+                    kind: "imports".into(),
+                    line: 1,
+                    column: 0,
+                    dynamic: false,
+                    receiver_hint: None,
+                    in_loop: false,
+                }],
+                None,
+            ),
+            (
+                "admin_action_from_module",
+                "from django.contrib import admin\n@admin.action(description='ok')\ndef mark_active(m, r, q): pass\n",
+                vec![make_module(json!([]))],
+                vec![crate::models::Reference {
+                    source: "py:m".into(),
+                    expression: "admin".into(),
+                    module: Some("django.contrib".into()),
+                    alias: Some("admin".into()),
+                    kind: "imports".into(),
+                    line: 1,
+                    column: 0,
+                    dynamic: false,
+                    receiver_hint: None,
+                    in_loop: false,
+                }],
+                Some("admin.action"),
+            ),
+            (
+                "admin_action_aliased",
+                "import django.contrib.admin as a\n@a.action()\ndef mark_active(m, r, q): pass\n",
+                vec![make_module(json!([]))],
+                vec![crate::models::Reference {
+                    source: "py:m".into(),
+                    expression: "django.contrib.admin".into(),
+                    module: Some("django.contrib.admin".into()),
+                    alias: Some("a".into()),
+                    kind: "imports".into(),
+                    line: 1,
+                    column: 0,
+                    dynamic: false,
+                    receiver_hint: None,
+                    in_loop: false,
+                }],
+                Some("a.action"),
+            ),
         ];
+        let mut admin_rule = rule.clone();
+        admin_rule.operation = SyntaxOperation::DecoratedRegistration {
+            modules: vec!["django.contrib.admin".into()],
+            constructor: "action".into(),
+            member: "action".into(),
+            name_keyword: "description".into(),
+            provider: "django.contrib.admin".into(),
+            imported_decorator: true,
+            category: RegistrationCategory::CliCommand,
+        };
         let file_state = crate::languages::types::LanguageFileState::default();
         for (label, source, nodes, references, expected_callee) in cases {
+            let is_admin =
+                label.starts_with("admin_action_") || label == "attribute_from_module_shadowed";
+            let active_rule = if is_admin { &admin_rule } else { &rule };
             let tree = parser.parse(source, None).expect("parse python");
             let root = tree.root_node();
             let mut cursor = root.walk();
@@ -730,11 +815,11 @@ mod tests {
                 }
                 if let Some(parsed) = decorator_callee_and_args(dec, source) {
                     if let Some(cand) =
-                        extract_decorator_candidate(&ctx, &rule, dec, &parsed, &facts)
+                        extract_decorator_candidate(&ctx, active_rule, dec, &parsed, &facts)
                     {
                         let callee = cand["callee"].as_str().unwrap_or_default().to_owned();
+                        let line = json_usize(cand["line"].as_u64().unwrap_or(0));
                         if label == "attribute_whitespace" {
-                            let line = json_usize(cand["line"].as_u64().unwrap_or(0));
                             assert!(
                                 imported_constructor(
                                     &facts,
@@ -745,6 +830,18 @@ mod tests {
                                     "command",
                                 ),
                                 "normalized attribute-whitespace callee must pass imported_constructor"
+                            );
+                        } else if is_admin {
+                            assert!(
+                                imported_constructor(
+                                    &facts,
+                                    "py:m",
+                                    &callee,
+                                    line,
+                                    &["django.contrib.admin".into()],
+                                    "action",
+                                ),
+                                "positive {label} callee must pass imported_constructor"
                             );
                         }
                         got.push(callee);

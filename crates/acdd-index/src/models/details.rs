@@ -214,7 +214,8 @@ mod role_tests {
         for (decorators, bases, wire_schema) in [
             (vec!["@dataclass"], None, true),
             (vec!["@dataclasses.dataclass(frozen=True)"], None, true),
-            (vec![], Some("(BaseModel)"), true),
+            (vec![], Some("(BaseModel)"), false),
+            (vec![], Some("(models.Model)"), false),
             (vec!["@cached"], Some("(Base)"), false),
         ] {
             let decorators: Vec<String> = decorators.into_iter().map(Into::into).collect();

@@ -58,6 +58,7 @@ pub(in crate::db::lint) fn embedded_examples(
         R::SyntaxTestWithoutProductionPath => Ok(test_without_production_path()),
         R::SyntaxReachableStub => Ok(reachable_stub()),
         R::SyntaxAlwaysTrueEquality => Ok(always_true_equality()),
+        R::SyntaxIntraCrateTypeHomonym => Ok(super::hardening_examples::intra_crate_type_homonym()),
         R::DuplicatesSignatureHomonym => Ok(super::hardening_examples::signature_homonym()),
         R::DesignDepthExtractedStateCarrier => {
             Ok(super::hardening_examples::extracted_state_carrier(arch))
@@ -348,6 +349,10 @@ fn wide_directory(limit: usize) -> Fixtures {
 fn field_leak(guarded: &[String], declares: Declares<'_>) -> Result<Fixtures, String> {
     let owner = guarded.first().map_or("Account", String::as_str);
     let mut fixtures = field_leak_fixtures();
+    let [conv_fail, conv_pass, conv_skip] = super::hardening_examples::field_leak_conventions();
+    fixtures[0].extend(conv_fail);
+    fixtures[1].extend(conv_pass);
+    fixtures[2].extend(conv_skip);
     for fixture in fixtures.iter_mut().flatten() {
         let (Some(path), Some(code)) = (&fixture.path, &mut fixture.code) else {
             continue;

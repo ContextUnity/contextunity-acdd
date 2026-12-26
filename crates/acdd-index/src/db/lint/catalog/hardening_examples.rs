@@ -73,7 +73,28 @@ pub(super) fn invariant_without_test_reach() -> [Vec<RuleExampleFixture>; 3] {
         vec![
             multi_fixture("direct_test_reach", vec![doc("docs/arch.md", "INV-DIRECT"), target.clone(), fixture_file("tests/test_mod.py", "from app.mod import target\n\ndef test_direct():\n    assert target() == 1\n")]),
             multi_fixture("transitive_test_reach", vec![doc("docs/arch.md", "INV-TRANSITIVE"), target.clone(), fixture_file("tests/test_mod.py", "from app.mod import mid\n\ndef test_transitive():\n    assert mid() == 1\n")]),
+            multi_fixture("acdd_rule_enforced", vec![fixture_file("docs/arch.md", "# Arch\n\n- INV-RULE: [`target`](../app/mod.py)\n\n```acdd-rule\nid: INV-RULE-CHECK\ninvariant: INV-RULE\nseverity: warn\nkind: forbid_dependency\nfrom:\n  paths: [app/]\nto:\n  paths: [none/]\n```\n"), target.clone()]),
         ],
         vec![multi_fixture("archived_doc_excluded", vec![doc("docs/archive/old.md", "INV-ARCHIVED"), target])],
+    ]
+}
+
+#[rustfmt::skip]
+pub(super) fn intra_crate_type_homonym() -> [Vec<RuleExampleFixture>; 3] {
+    let django = fixture_file("pyproject.toml", "[project]\nname = 'ev'\ndependencies = ['django>=5']\n");
+    [
+        vec![multi_fixture("unproven_command_homonym", vec![django.clone(), fixture_file("app/a.py", "class Command:\n    pass\n"), fixture_file("app/b.py", "class Command:\n    pass\n")])],
+        vec![multi_fixture("proven_django_migration", vec![django, fixture_file("app/m1.py", "from django.db.migrations import Migration as DM\nclass Migration(DM):\n    pass\n"), fixture_file("app/m2.py", "from django.db.migrations import Migration as DM\nclass Migration(DM):\n    pass\n")])],
+        vec![multi_fixture("test_types_excluded", vec![fixture_file("tests/a.py", "class Helper:\n    pass\n"), fixture_file("tests/b.py", "class Helper:\n    pass\n")])],
+    ]
+}
+
+#[rustfmt::skip]
+pub(super) fn field_leak_conventions() -> [Vec<RuleExampleFixture>; 3] {
+    let django = fixture_file("pyproject.toml", "[project]\nname = 'ev'\ndependencies = ['django>=5']\n");
+    [
+        vec![multi_fixture("plain_class_leak", vec![django.clone(), fixture_file("app/plain.py", "class PlainBox:\n    total: int = 0\ndef bump(b: PlainBox):\n    b.total = 1\n")])],
+        vec![multi_fixture("django_abstract_model_carrier", vec![django, fixture_file("app/models.py", "from django.db import models as dm\nclass Base(dm.Model):\n    pass\nclass Row(Base):\n    total: int = 0\ndef bump(r: Row):\n    r.total = 1\n")])],
+        vec![],
     ]
 }

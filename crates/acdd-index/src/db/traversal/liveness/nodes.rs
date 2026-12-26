@@ -153,6 +153,7 @@ pub(super) fn load_liveness_nodes(conn: &Connection) -> Result<LoadedNodes> {
         let is_test_ctx = base_test || flags.has_cfg_test;
         let (bases_raw, exports_raw) =
             DependencyRegistry::parse_node_bases_and_exports(&details_raw);
+        let has_decorators = details_raw.contains("\"decorators\"");
 
         let node = LivenessNode {
             hash,
@@ -168,6 +169,7 @@ pub(super) fn load_liveness_nodes(conn: &Connection) -> Result<LoadedNodes> {
             language,
             flags,
             bases_raw,
+            has_decorators,
             exports_raw,
         };
         record_node_row_indexes(

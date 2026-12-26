@@ -729,6 +729,9 @@ fn check_duplicate_and_orphan_invariants(
             }
             continue;
         };
+        if enforced_invariants.contains(&inv.id) {
+            continue;
+        }
         if let Some(f) = check_invariant_test_reach(conn, index, inv, targets, &mut test_reachable)?
         {
             findings.push(f);

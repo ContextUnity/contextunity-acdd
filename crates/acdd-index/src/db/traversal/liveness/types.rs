@@ -1,9 +1,11 @@
 //! Core typed data structures for the unified liveness graph.
 
 use crate::db::traversal::callable_roles::CallableRoles;
+use crate::db::traversal::framework_conventions::FrameworkConventions;
 use crate::languages::dependency_registry::StoredExportName;
 use crate::models::NodeDetailFlags;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum EdgeStrength {
@@ -104,6 +106,7 @@ pub(crate) struct LivenessNode {
     /// Detail flags (visibility, entrypoint, trait, tool, and schema roots) projected once at load.
     pub(crate) flags: NodeDetailFlags,
     pub(crate) bases_raw: Option<String>,
+    pub(crate) has_decorators: bool,
     pub(super) exports_raw: Vec<StoredExportName>,
 }
 
@@ -125,12 +128,18 @@ pub(crate) struct Liveness {
     /// Each callable declared inside another callable, mapped to that enclosing one.
     pub(super) enclosing: HashMap<i64, i64>,
     pub(super) callable_roles: CallableRoles,
+    pub(super) conventions: Arc<FrameworkConventions>,
 }
 
 impl Liveness {
     /// Precomputed canonical callable roles (`INV-CALLABLE-ROLE-SINGLE-OWNER`).
     pub(crate) fn callable_roles(&self) -> &CallableRoles {
         &self.callable_roles
+    }
+
+    /// Precomputed import-proven framework conventions shared with lint rules.
+    pub(crate) fn conventions(&self) -> &Arc<FrameworkConventions> {
+        &self.conventions
     }
 
     /// All declaration vertices indexed by `node_hash`.

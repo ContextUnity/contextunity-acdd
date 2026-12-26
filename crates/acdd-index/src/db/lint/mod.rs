@@ -146,8 +146,9 @@ fn evaluate_lint_uncached(
     let categories = resolve_categories(request.categories);
     let minimum_severity = request.minimum_severity.unwrap_or(LintSeverity::Warn);
     let arch_cfg = catalog::rules::resolve_architecture(request.architecture);
-    let mut index =
-        LintIndexData::load_base(conn, scope)?.with_workspace_root(request.workspace_root);
+    let mut index = LintIndexData::load_base(conn, scope)?
+        .with_workspace_root(request.workspace_root)
+        .with_public_surface_roots(types::collect_public_surface_roots(&arch_cfg));
 
     let mut violations: Vec<LintViolation> = Vec::new();
     let need_rules =

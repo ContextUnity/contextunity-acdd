@@ -228,17 +228,23 @@ pub(in crate::db::lint) fn collect_signature_homonym_violations(
     use std::collections::BTreeMap;
 
     index.ensure_nodes(conn)?;
-    let callable_roles = index.liveness(conn)?.callable_roles();
+    let liveness = index.liveness(conn)?;
+    let callable_roles = liveness.callable_roles();
+    let conventions = liveness.conventions();
     let nodes = index.nodes.as_ref().expect("nodes initialized");
     type SignatureGroups = BTreeMap<(String, Vec<String>), BTreeMap<String, (usize, String)>>;
     let sig_info = load_callable_sig_info(conn);
     let mut groups: SignatureGroups = BTreeMap::new();
     for node in nodes.values() {
+        let roles = callable_roles.get(node.hash);
+        let ws = crate::languages::types::workspace_path(&node.path).0;
         if node.kind != "function"
             || node.is_test
             || node.generated
             || node.receiver_type.is_some()
-            || callable_roles.get(node.hash).is_signature_homonym_exempt()
+            || roles.is_signature_homonym_exempt()
+            || (node.is_public()
+                && conventions.is_exported_entrypoint(ws, &node.name, &node.qualname))
             || is_node_excluded(index, node)
             || is_conventional_callable(node, sig_info.get(&node.hash))
             || !index

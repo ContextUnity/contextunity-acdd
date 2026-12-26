@@ -197,6 +197,26 @@ pub(super) fn read_staged_blobs<'p>(
     rels.iter().copied().zip(blobs).collect()
 }
 
+/// Unions opt-in `public_surface_roots` from both dead-tails rules so one `Liveness` graph serves all lanes.
+pub(super) fn collect_public_surface_roots(arch: &ArchitectureConfig) -> Vec<String> {
+    let mut roots = Vec::new();
+    for id in [
+        BuiltinRuleId::DeadTailsUnreachable,
+        BuiltinRuleId::DeadTailsPhantomTested,
+    ] {
+        for r in arch
+            .settings
+            .rule(id)
+            .names(acdd_lint::RuleOption::PublicSurfaceRoots)
+        {
+            if !roots.contains(r) {
+                roots.push(r.clone());
+            }
+        }
+    }
+    roots
+}
+
 pub(super) struct LintIndexData {
     pub(super) scope: LintScope,
     pub(super) files: BTreeMap<String, IndexedFile>,
@@ -209,6 +229,7 @@ pub(super) struct LintIndexData {
     pub(super) external_occurrences: Option<Vec<ExternalOccurrence>>,
     pub(super) externals_by_path: Option<HashMap<String, Vec<usize>>>,
     workspace_root: Option<PathBuf>,
+    public_surface_roots: Vec<String>,
     /// Shared by every [`Self::fork`] of one lint run, so all rule lanes read one registry.
     dependency_registry: std::sync::Arc<std::sync::OnceLock<Option<DependencyRegistry>>>,
     /// Shared decoded `local_facts` bundle, decoded strictly at most once per lint run.
@@ -259,6 +280,7 @@ impl LintIndexData {
             external_occurrences: None,
             externals_by_path: None,
             workspace_root: None,
+            public_surface_roots: Vec::new(),
             dependency_registry: std::sync::Arc::default(),
             local_facts: std::sync::Arc::default(),
             liveness: std::sync::Arc::default(),
@@ -267,6 +289,11 @@ impl LintIndexData {
 
     pub(super) fn with_workspace_root(mut self, root: Option<&Path>) -> Self {
         self.workspace_root = root.map(Path::to_path_buf);
+        self
+    }
+
+    pub(super) fn with_public_surface_roots(mut self, roots: Vec<String>) -> Self {
+        self.public_surface_roots = roots;
         self
     }
 
@@ -288,6 +315,7 @@ impl LintIndexData {
             external_occurrences: None,
             externals_by_path: None,
             workspace_root: self.workspace_root.clone(),
+            public_surface_roots: self.public_surface_roots.clone(),
             dependency_registry: std::sync::Arc::clone(&self.dependency_registry),
             local_facts: std::sync::Arc::clone(&self.local_facts),
             liveness: std::sync::Arc::clone(&self.liveness),
@@ -309,12 +337,25 @@ impl LintIndexData {
                         &bundled
                     }
                 };
-                crate::db::traversal::liveness::Liveness::load(conn, registry)
-                    .map(std::sync::Arc::new)
-                    .map_err(|err| format!("{err:#}"))
+                crate::db::traversal::liveness::Liveness::load(
+                    conn,
+                    registry,
+                    &self.public_surface_roots,
+                )
+                .map(std::sync::Arc::new)
+                .map_err(|err| format!("{err:#}"))
             })
             .as_ref()
             .map_err(|msg| anyhow::anyhow!("{msg}"))
+    }
+
+    /// Cached import-proven framework conventions derived from the shared unified [`Liveness`] graph.
+    pub(super) fn framework_conventions(
+        &self,
+        conn: &Connection,
+    ) -> Result<&std::sync::Arc<crate::db::traversal::framework_conventions::FrameworkConventions>>
+    {
+        Ok(self.liveness(conn)?.conventions())
     }
 
     /// Decode `local_facts` strictly once per lint run and cache types, call-site facts, and evicted keys.

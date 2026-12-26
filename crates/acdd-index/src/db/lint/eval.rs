@@ -284,7 +284,8 @@ fn eval_single_fixture(
     populate_eval_db(&mut conn, &file_langs, &catalog, &graph)?;
 
     let scope = LintScope::from_request(&conn, None, None)?;
-    let mut index = LintIndexData::load_base(&conn, scope)?;
+    let mut index = LintIndexData::load_base(&conn, scope)?
+        .with_public_surface_roots(super::types::collect_public_surface_roots(cx.arch));
     index.preset_dependency_registry(registry);
     let arch = cx.arch;
     let sources = ArchSourceProvider::InMemory(&in_memory_sources);
@@ -381,21 +382,27 @@ fn builtin_doc_inputs(
     arch: &ArchitectureConfig,
     id: BuiltinRuleId,
 ) -> Result<(Vec<DocIntegrityFinding>, Vec<LintViolation>)> {
+    let loaded = matches!(
+        registry::evaluator(id),
+        registry::Evaluator::DocFindings | registry::Evaluator::RuleLoading
+    )
+    .then(|| rules::load_all_rules(conn, arch))
+    .transpose()?;
     let findings = if registry::evaluator(id) == registry::Evaluator::DocFindings {
-        let enforced = rules::enforced_set_from_rules(arch, &[]);
+        let enforced = rules::enforced_set_from_rules(
+            arch,
+            loaded.as_ref().map_or(&[], |l| l.rules.as_slice()),
+        );
         docs_lint::collect_scoped_doc_findings(conn, index, &enforced)?
     } else {
         Vec::new()
     };
-    let loading = (registry::evaluator(id) == registry::Evaluator::RuleLoading)
-        .then(|| rules::load_all_rules(conn, arch));
-    Ok((
-        findings,
-        loading
-            .transpose()?
-            .map(|l| l.violations)
-            .unwrap_or_default(),
-    ))
+    let violations = if registry::evaluator(id) == registry::Evaluator::RuleLoading {
+        loaded.map(|l| l.violations).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    Ok((findings, violations))
 }
 
 /// The language and facts of one fixture file, extracted by the producer live indexing uses (so its diagnostics,

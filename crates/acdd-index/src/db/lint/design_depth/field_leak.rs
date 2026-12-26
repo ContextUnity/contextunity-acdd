@@ -20,8 +20,14 @@ pub(in crate::db::lint) fn field_leak(
         .prepare("SELECT node_hash FROM nodes WHERE json_extract(details, '$.attribute_roles.wire_schema') = 1")?
         .query_map([], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?;
+    let conventions = std::sync::Arc::clone(index.framework_conventions(conn)?);
     with_graph(conn, index, |index, nodes, edges| {
-        collect_field_leaks(index, (nodes, edges, &carriers), cfg, violations);
+        collect_field_leaks(
+            index,
+            (nodes, edges, &carriers, &conventions),
+            cfg,
+            violations,
+        );
     })
 }
 
@@ -75,7 +81,12 @@ fn type_membership(
 
 fn collect_field_leaks(
     index: &LintIndexData,
-    (nodes, edges, carriers): (&HashMap<i64, IndexedNode>, &[IndexedEdge], &HashSet<i64>),
+    (nodes, edges, carriers, conventions): (
+        &HashMap<i64, IndexedNode>,
+        &[IndexedEdge],
+        &HashSet<i64>,
+        &crate::db::traversal::framework_conventions::FrameworkConventions,
+    ),
     cfg: &ArchitectureConfig,
     violations: &mut Vec<LintViolation>,
 ) {
@@ -100,7 +111,9 @@ fn collect_field_leaks(
         {
             continue;
         }
+        let ws = crate::languages::types::workspace_path(&owner.path).0;
         if carriers.contains(&owner_hash)
+            || conventions.is_data_carrier(ws, owner_hash, &owner.path, &owner.decorators)
             || is_within_encapsulation(caller, field, owner, &direct_type_methods)
         {
             continue;
