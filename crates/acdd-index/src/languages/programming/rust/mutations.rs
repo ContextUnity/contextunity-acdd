@@ -46,7 +46,6 @@ pub(crate) const SHAPE: MutationShape = MutationShape {
         "borrow_mut",
         "lock",
     ],
-    unary_writes: &[],
     places: PlaceVocab {
         members: &["field_expression"],
         base_fields: &["value"],
@@ -121,6 +120,7 @@ pub(crate) const SHAPE: MutationShape = MutationShape {
             ),
         ],
     },
+    ..MutationShape::NONE
 };
 
 /// Node kinds the grammar routes to `extract_mutations`: writes, borrows, calls and binders.

@@ -56,6 +56,8 @@ impl DefaultHooks {
             is_overload: true,
             is_stub: true,
             is_conditional: true,
+            is_optional: false,
+            has_unmodeled_signatures: false,
             is_public: None,
             restricted_visibility: None,
         }

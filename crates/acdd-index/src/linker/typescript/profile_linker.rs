@@ -179,6 +179,19 @@ impl ImportLinker for TypeScriptLinker {
 }
 
 impl ReferenceLinker for TypeScriptLinker {
+    fn structural_contract_prefilter(
+        &self,
+    ) -> Option<crate::languages::profile::references::StructuralContractPrefilter> {
+        Some(
+            crate::languages::profile::references::StructuralContractPrefilter {
+                node_kinds: &[crate::models::tags::NodeKind::Interface],
+                ref_token: None,
+            },
+        )
+    }
+    fn is_structural_contract(&self, _path: &str, _facts: &Facts, node: &Node) -> bool {
+        node.kind == crate::models::tags::NodeKind::Interface
+    }
     fn is_implicit_self(&self, first: &str) -> bool {
         first == "this"
     }

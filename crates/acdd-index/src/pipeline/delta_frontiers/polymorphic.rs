@@ -12,6 +12,7 @@ const TYPE_KEYS: &[&str] = &[
     NodeDetailKey::BASES,
     NodeDetailKey::IS_PUBLIC,
     NodeDetailKey::RESTRICTED_VISIBILITY,
+    NodeDetailKey::HAS_UNMODELED_SIGNATURES,
 ];
 const MEMBER_KEYS: &[&str] = &[
     NodeDetailKey::IS_STATIC,
@@ -19,10 +20,16 @@ const MEMBER_KEYS: &[&str] = &[
     NodeDetailKey::RESTRICTED_VISIBILITY,
     NodeDetailKey::IS_STUB,
     NodeDetailKey::IS_OVERLOAD,
+    NodeDetailKey::IS_OPTIONAL,
     NodeDetailKey::SIGNATURE,
     NodeDetailKey::RETURN_TYPE,
     NodeDetailKey::PARAM_TYPES,
 ];
+const IS_OPTIONAL_IDX: usize = 5;
+
+fn is_optional_sig((_, _, keys): &MemberSig) -> bool {
+    keys.get(IS_OPTIONAL_IDX).and_then(Option::as_deref) == Some("true")
+}
 
 fn shape_keys(n: &Node, keys: &[&str]) -> Vec<Option<String>> {
     keys.iter()
@@ -311,7 +318,13 @@ pub(super) fn polymorphic_caller_owners(
     session.load_polymorphic_caller_owners(&contract_hashes)
 }
 
-type ContractShape = (String, BTreeSet<String>, BTreeSet<String>, Vec<String>);
+type ContractShape = (
+    String,
+    BTreeSet<String>,
+    BTreeSet<String>,
+    BTreeSet<String>,
+    Vec<String>,
+);
 
 fn bind_contract_bases(
     pending: Vec<(String, String, BaseRefMap)>,
@@ -320,7 +333,7 @@ fn bind_contract_bases(
     by_mod: &BTreeMap<String, Vec<(String, String)>>,
 ) {
     for (id, path, refs) in pending {
-        let Some((lang, _, _, bases)) = shapes.get_mut(&id) else {
+        let Some((lang, _, _, _, bases)) = shapes.get_mut(&id) else {
             continue;
         };
         let mut resolved: Vec<String> = bases
@@ -346,21 +359,89 @@ fn bind_contract_bases(
 fn collect_contract_member_sets(
     id: &str,
     shapes: &BTreeMap<String, ContractShape>,
-    callable_out: &mut BTreeSet<String>,
-    all_out: &mut BTreeSet<String>,
+    sets: &mut (BTreeSet<String>, BTreeSet<String>, BTreeSet<String>),
     visited: &mut BTreeSet<String>,
 ) {
     if !visited.insert(id.to_owned()) {
         return;
     }
-    let Some((_, callables, all, bases)) = shapes.get(id) else {
+    let Some((_, callables, required, all, bases)) = shapes.get(id) else {
         return;
     };
-    callable_out.extend(callables.iter().cloned());
-    all_out.extend(all.iter().cloned());
+    sets.0.extend(callables.iter().cloned());
+    sets.1.extend(required.iter().cloned());
+    sets.2.extend(all.iter().cloned());
     for target in bases {
-        collect_contract_member_sets(target, shapes, callable_out, all_out, visited);
+        collect_contract_member_sets(target, shapes, sets, visited);
     }
+}
+
+fn build_contract_shape(
+    shape: &PolyTypeShape<'_>,
+    profile: &dyn languages::LanguageProfile,
+) -> ContractShape {
+    let linker = profile.linker();
+    let is_req = |m: &&str| {
+        shape
+            .members
+            .get(m)
+            .is_none_or(|sigs| !sigs.iter().all(is_optional_sig))
+    };
+    let callables = shape
+        .members
+        .iter()
+        .filter(|(m, sigs)| {
+            linker.is_structural_member(m)
+                && !sigs.iter().all(is_optional_sig)
+                && sigs
+                    .iter()
+                    .any(|(k, ..)| matches!(k, NodeKind::Method | NodeKind::Function))
+        })
+        .map(|(m, _)| (*m).to_owned())
+        .collect();
+    let all_names = shape
+        .names()
+        .filter(|m| linker.is_structural_member(m))
+        .map(str::to_owned)
+        .collect();
+    let req_names = shape
+        .names()
+        .filter(|m| linker.is_structural_member(m) && is_req(m))
+        .map(str::to_owned)
+        .collect();
+    let bases = shape
+        .header
+        .3
+        .iter()
+        .map(|(_, expr)| expr.split('[').next().unwrap_or(expr).to_owned())
+        .collect();
+    (
+        shape.language.to_owned(),
+        callables,
+        req_names,
+        all_names,
+        bases,
+    )
+}
+
+fn build_structural_queries(
+    struct_contracts: Vec<(String, String)>,
+    all_shapes: &BTreeMap<String, ContractShape>,
+    accessed: &BTreeSet<String>,
+    base_ids: &mut BTreeSet<String>,
+) -> Vec<(String, BTreeSet<String>, BTreeSet<String>)> {
+    let mut out = Vec::new();
+    for (id, lang) in struct_contracts {
+        let mut sets = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+        collect_contract_member_sets(&id, all_shapes, &mut sets, &mut BTreeSet::new());
+        if sets.2.iter().any(|m| accessed.contains(m)) {
+            base_ids.insert(id);
+            if !sets.1.is_empty() {
+                out.push((lang, sets.0, sets.1));
+            }
+        }
+    }
+    out
 }
 
 pub(in crate::pipeline) fn polymorphic_candidate_files(
@@ -409,35 +490,10 @@ pub(in crate::pipeline) fn polymorphic_candidate_files(
             let Some(profile) = languages::by_id(shape.language) else {
                 continue;
             };
-            let callables: BTreeSet<String> = shape
-                .members
-                .iter()
-                .filter(|(m, sigs)| {
-                    profile.linker().is_structural_member(m)
-                        && sigs
-                            .iter()
-                            .any(|(k, ..)| matches!(k, NodeKind::Method | NodeKind::Function))
-                })
-                .map(|(m, _)| (*m).to_owned())
-                .collect();
-            let all_names: BTreeSet<String> = shape
-                .names()
-                .filter(|m| profile.linker().is_structural_member(m))
-                .map(str::to_owned)
-                .collect();
-            let bases: Vec<String> = shape
-                .header
-                .3
-                .iter()
-                .map(|(_, expr)| expr.split('[').next().unwrap_or(expr).to_owned())
-                .collect();
             let mut refs = BTreeMap::new();
             resolve_base_refs(path, &typed.facts, &shape, &mut refs);
             pending_refs.push((id.to_owned(), path.clone(), refs));
-            all_shapes.insert(
-                id.to_owned(),
-                (shape.language.to_owned(), callables, all_names, bases),
-            );
+            all_shapes.insert(id.to_owned(), build_contract_shape(&shape, profile));
             if let Some(node) = by_id.get(id) {
                 by_file.insert((path.clone(), node.name.clone()), id.to_owned());
                 by_mod
@@ -457,23 +513,11 @@ pub(in crate::pipeline) fn polymorphic_candidate_files(
         }
     }
     bind_contract_bases(pending_refs, &mut all_shapes, &by_file, &by_mod);
-    let mut struct_queries = Vec::new();
-    for (id, lang) in struct_contracts {
-        let (mut callables, mut all_names, mut visited) =
-            (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
-        collect_contract_member_sets(
-            &id,
-            &all_shapes,
-            &mut callables,
-            &mut all_names,
-            &mut visited,
-        );
-        if all_names.iter().any(|m| accessed.contains(m)) {
-            base_ids.insert(id);
-            struct_queries.push((lang, callables, all_names));
-        }
-    }
+    let struct_queries =
+        build_structural_queries(struct_contracts, &all_shapes, &accessed, &mut base_ids);
     let mut files = session.load_nominal_candidate_files(&base_ids)?;
-    files.extend(session.load_structural_candidate_files(&struct_queries)?);
+    if !struct_queries.is_empty() {
+        files.extend(session.load_structural_candidate_files(&struct_queries)?);
+    }
     Ok(files)
 }

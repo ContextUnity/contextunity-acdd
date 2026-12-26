@@ -345,6 +345,8 @@ node_detail_keys! {
         RustDeclaredField RUST_DECLARED_FIELD => "rust_declared_field",
         IsAbstract IS_ABSTRACT => "is_abstract",
         IsMethod IS_METHOD => "is_method",
+        IsOptional IS_OPTIONAL => "is_optional",
+        HasUnmodeledSignatures HAS_UNMODELED_SIGNATURES => "has_unmodeled_signatures",
         SymbolClaims SYMBOL_CLAIMS => "symbol_claims",
         InlineModule INLINE_MODULE => "inline_module",
         CliCommandParser CLI_COMMAND_PARSER => "cli_command_parser",

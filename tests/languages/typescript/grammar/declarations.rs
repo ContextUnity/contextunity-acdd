@@ -495,3 +495,210 @@ function draw(r: Renderer) { r.render(); }
         "TS transitive nominal implementors through Sub extends Base and Y extends X"
     );
 }
+
+#[test]
+fn typescript_structural_interface_satisfaction_matrix() {
+    let conn = crate::languages::harness::index_in_memory(&[(
+        "structural.ts",
+        r#"
+import { EventEmitter } from "events";
+export interface Channel {
+  openSnapshot(): string;
+  label?: string;
+  opts: { nested: string; deep(): void };
+}
+export interface SubChannel extends Channel {}
+export interface ExtChannel extends EventEmitter { openSnapshot(): string; }
+export interface Empty {}
+export interface AllOpt { maybe?: string; run?(): void; }
+export interface Callable { (x: number): void; run(): void; }
+export interface SubCallable extends Callable {}
+export interface Constructable { new (x: string): object; run(): void; }
+export interface Indexable { [k: string]: unknown; run(): void; }
+
+export class HoroshopChannel {
+  opts = { nested: "x", deep() {} };
+  openSnapshot() { return "ok"; }
+}
+export class PartialChannel {
+  openSnapshot() { return "partial"; }
+}
+export class PrivateChannel {
+  opts = { nested: "x", deep() {} };
+  private openSnapshot() { return "priv"; }
+}
+export class ProtectedChannel {
+  opts = { nested: "x", deep() {} };
+  protected openSnapshot() { return "prot"; }
+}
+export class HashPrivateChannel {
+  opts = { nested: "x", deep() {} };
+  #openSnapshot() { return "hash"; }
+}
+export class PrivateField {
+  private opts = { nested: "x", deep() {} };
+  openSnapshot() { return "pf"; }
+}
+export class ProtectedField {
+  protected opts = { nested: "x", deep() {} };
+  openSnapshot() { return "protf"; }
+}
+export class OptionalFieldImpl {
+  opts?: { nested: string; deep(): void };
+  openSnapshot() { return "opt"; }
+}
+export class StaticChannel {
+  opts = { nested: "x", deep() {} };
+  static openSnapshot() { return "static"; }
+}
+export class CallImpl {
+  run() {}
+}
+
+declare class Ambient {
+  run(): void;
+}
+class Over {
+  go(x: number): void;
+  go(x: string): void;
+  go(x: unknown) {}
+}
+type Alias = { size: number; run(): void };
+
+export function callChannel(c: Channel) { return c.openSnapshot(); }
+export function callSub(c: SubChannel) { return c.openSnapshot(); }
+export function callExt(c: ExtChannel) { return c.openSnapshot(); }
+export function callEmpty(c: Empty) { return c; }
+export function callAllOpt(c: AllOpt) { return c.run?.(); }
+export function callCallable(c: Callable) { c.run(); }
+export function callSubCallable(c: SubCallable) { c.run(); }
+export function callConstructable(c: Constructable) { c.run(); }
+export function callIndexable(c: Indexable) { c.run(); }
+callChannel(null as unknown as Channel);
+callSub(null as unknown as SubChannel);
+"#,
+    )]);
+    let possible = |caller: &str| -> Vec<String> {
+        conn.prepare("SELECT d.qualname FROM edge_occurrences e JOIN nodes s ON s.node_hash=e.src_hash JOIN nodes d ON d.node_hash=e.dst_hash WHERE s.name=?1 AND e.kind='possible_calls' ORDER BY d.qualname")
+            .unwrap()
+            .query_map([caller], |row| row.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    assert_eq!(
+        possible("callChannel"),
+        vec!["structural.HoroshopChannel.openSnapshot"]
+    );
+    assert_eq!(
+        possible("callSub"),
+        vec!["structural.HoroshopChannel.openSnapshot"]
+    );
+    for neg in [
+        "callExt",
+        "callEmpty",
+        "callAllOpt",
+        "callCallable",
+        "callSubCallable",
+        "callConstructable",
+        "callIndexable",
+    ] {
+        assert!(
+            possible(neg).is_empty(),
+            "{neg} must emit 0 structural edges"
+        );
+    }
+
+    let has_node = |qualname: &str| -> bool {
+        let count: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM nodes WHERE qualname=?1",
+                [qualname],
+                |row| row.get(0),
+            )
+            .unwrap();
+        count > 0
+    };
+    for excluded in ["structural.Channel.nested", "structural.Channel.deep"] {
+        assert!(
+            !has_node(excluded),
+            "nested object_type member {excluded} must be excluded"
+        );
+    }
+    for preserved in [
+        "structural.Channel.openSnapshot",
+        "structural.Channel.label",
+        "structural.Channel.opts",
+        "structural.Ambient.run",
+        "structural.Over.go",
+        "structural.Alias.size",
+        "structural.Alias.run",
+    ] {
+        assert!(
+            has_node(preserved),
+            "preserved member {preserved} must stay indexed"
+        );
+    }
+    let label_opt: String = conn
+        .query_row(
+            "SELECT COALESCE(json_extract(details, '$.is_optional'), 'false') FROM nodes WHERE qualname='structural.Channel.label'",
+            [],
+            |row| {
+                let v = row.get_ref(0)?;
+                Ok(match v {
+                    rusqlite::types::ValueRef::Integer(i) => i.to_string(),
+                    rusqlite::types::ValueRef::Text(t) => String::from_utf8_lossy(t).into_owned(),
+                    _ => "other".into(),
+                })
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        label_opt, "1",
+        "label?: string must record is_optional=true"
+    );
+
+    let unmodeled_count: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM nodes WHERE qualname IN ('structural.Callable','structural.Constructable','structural.Indexable') AND json_extract(details, '$.has_unmodeled_signatures') = 1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(unmodeled_count, 3);
+
+    let page = acdd_core::response::QueryOptions {
+        limit: 100,
+        offset: 0,
+        detail: acdd_core::response::Detail::Compact,
+        generation: None,
+    };
+    let rules = vec!["dead_tails.unreachable".to_owned()];
+    let lint = acdd_index::db::lint::run_lint_with_diff(
+        &conn,
+        &acdd_index::db::lint::LintRequest {
+            target: Some("structural.ts"),
+            paths: None,
+            categories: Some(&[acdd_lint::LintCategory::DeadTails]),
+            rule_ids: Some(&rules),
+            minimum_severity: Some(acdd_lint::LintSeverity::Warn),
+            architecture: None,
+            workspace_root: None,
+            page: &page,
+        },
+        None,
+    )
+    .expect("dead_tails lint");
+    let unreachable: Vec<&str> = lint["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| item["symbol"].as_str())
+        .collect();
+    assert!(
+        !unreachable
+            .iter()
+            .any(|sym| sym.contains("HoroshopChannel.openSnapshot")),
+        "structurally called HoroshopChannel.openSnapshot must not be unreachable: {unreachable:?}"
+    );
+}

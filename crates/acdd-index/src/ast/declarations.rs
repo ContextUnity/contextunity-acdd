@@ -135,6 +135,11 @@ pub(super) fn symbol_metadata_details(
         ("is_overload", flag(metadata.is_overload)),
         ("is_stub", flag(metadata.is_stub)),
         ("is_conditional", flag(metadata.is_conditional)),
+        (NodeDetailKey::IS_OPTIONAL, flag(metadata.is_optional)),
+        (
+            NodeDetailKey::HAS_UNMODELED_SIGNATURES,
+            flag(metadata.has_unmodeled_signatures),
+        ),
     ];
     details.extend(
         entries

@@ -117,6 +117,12 @@ pub(super) fn ts_symbol_with_parent(
     {
         return Some("field");
     }
+    if !javascript
+        && node_kind == "method_signature"
+        && crate::ast::mutation::is_nested_member_object_field(node, &mutations::SHAPE)
+    {
+        return None;
+    }
     if node_kind == "field_definition" && !has_property_identifier_field(node, "property") {
         return None;
     }

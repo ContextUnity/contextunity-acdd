@@ -31,7 +31,6 @@ pub(crate) const SHAPE: MutationShape = MutationShape {
         "reverse",
         "setdefault",
     ],
-    unary_writes: &[],
     places: PlaceVocab {
         members: &["attribute"],
         base_fields: &["object"],
@@ -63,6 +62,7 @@ pub(crate) const SHAPE: MutationShape = MutationShape {
         ],
         ..PlaceVocab::NONE
     },
+    ..MutationShape::NONE
 };
 
 /// Node kinds the grammar routes to `extract_mutations`: writes, calls and binders.

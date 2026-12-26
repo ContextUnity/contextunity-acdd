@@ -48,6 +48,12 @@ pub(crate) const SHAPE: MutationShape = MutationShape {
         "clear",
     ],
     unary_writes: &["delete"],
+    optional_marker: Some("?"),
+    visibility_modifier_kind: Some("accessibility_modifier"),
+    restricted_visibility_tokens: &["private", "protected"],
+    nested_field_containers: &["object_type"],
+    member_containers: &["interface_body", "class_body"],
+    nested_field_boundaries: &["statement_block", "type_alias_declaration"],
     places: PlaceVocab {
         members: &["member_expression"],
         base_fields: &["object"],

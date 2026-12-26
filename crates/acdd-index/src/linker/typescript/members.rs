@@ -1,6 +1,10 @@
 use crate::languages::profile::member_index::{
     ImplementorSet, LanguageMemberIndex, LanguageMemberResult,
 };
+use crate::linker::model::structural::{
+    match_structural_implementors, CandidateMemberKind, MemberRequirement, StructuralCandidate,
+    StructuralContract,
+};
 use crate::linker::value_flow::types::{SemanticResolver, Symbol, SymbolRole, TypeTarget};
 use crate::models::Node;
 use crate::semantic::types::primitives::SourcePosition;
@@ -13,6 +17,7 @@ pub(crate) struct TypeScriptMembers<'a> {
     members: HashMap<&'a str, MemberMap<'a>>,
     fields: HashMap<&'a str, MemberMap<'a>>,
     implementors: HashMap<&'a str, Vec<&'a Node>>,
+    structural_implementors: HashMap<&'a str, Vec<&'a Node>>,
     /// Classes whose chain reaches an external base, which may declare their missing members.
     open: HashSet<&'a str>,
 }
@@ -74,10 +79,19 @@ impl<'a> TypeScriptMembers<'a> {
             .map(|class| class.id.as_str())
             .filter(|id| reaches_external(id, &parents, &external_bases, 0))
             .collect();
+        let structural_implementors = compute_ts_structural_implementors(
+            &classes,
+            &parents,
+            &members,
+            &fields,
+            &implementors,
+            &open,
+        );
         Self {
             members,
             fields,
             implementors,
+            structural_implementors,
             open,
         }
     }
@@ -137,7 +151,10 @@ impl LanguageMemberIndex for TypeScriptMembers<'_> {
     fn implementors(&self, base: &Node) -> Option<ImplementorSet<'_>> {
         Some(ImplementorSet {
             nominal: TypeScriptMembers::implementors(self, base.id.as_str()),
-            structural: &[],
+            structural: self
+                .structural_implementors
+                .get(base.id.as_str())
+                .map_or(&[], Vec::as_slice),
         })
     }
 }
@@ -475,4 +492,116 @@ fn reaches_external(
                         reaches_external(base.id.as_str(), parents, external_bases, depth + 1)
                     })
                 })
+}
+
+fn collect_ts_contract_requirements<'a>(
+    iface_id: &str,
+    members: &HashMap<&'a str, MemberMap<'a>>,
+    fields: &HashMap<&'a str, MemberMap<'a>>,
+) -> Vec<(&'a str, MemberRequirement)> {
+    use crate::models::{details::NodeDetailKey, tags::NodeKind};
+    let mut req_map = HashMap::new();
+    for (&(name, is_static), nodes) in members
+        .get(iface_id)
+        .into_iter()
+        .chain(fields.get(iface_id))
+        .flatten()
+    {
+        if is_static
+            || nodes
+                .iter()
+                .all(|n| *n.detail_entry(NodeDetailKey::IS_OPTIONAL) == true)
+        {
+            continue;
+        }
+        let callable = nodes
+            .iter()
+            .any(|n| matches!(n.kind, NodeKind::Method | NodeKind::Function));
+        let entry = req_map.entry(name).or_insert(MemberRequirement::Data);
+        if callable {
+            *entry = MemberRequirement::Callable;
+        }
+    }
+    req_map.into_iter().collect()
+}
+
+fn collect_ts_candidate_capabilities<'a>(
+    class_id: &str,
+    members: &HashMap<&'a str, MemberMap<'a>>,
+    fields: &HashMap<&'a str, MemberMap<'a>>,
+) -> HashMap<&'a str, CandidateMemberKind> {
+    use crate::models::{details::NodeDetailKey, tags::NodeKind};
+    let ok = |n: &Node| {
+        n.detail_entry(NodeDetailKey::RESTRICTED_VISIBILITY)
+            .is_null()
+            && *n.detail_entry(NodeDetailKey::IS_STUB) != true
+            && *n.detail_entry(NodeDetailKey::IS_OPTIONAL) != true
+    };
+    let mut cap = HashMap::new();
+    for (&(name, is_static), nodes) in members.get(class_id).into_iter().flatten() {
+        if !is_static && nodes.iter().any(|n| n.kind != NodeKind::Field && ok(n)) {
+            cap.insert(name, CandidateMemberKind::Callable);
+        }
+    }
+    for (&(name, is_static), nodes) in fields.get(class_id).into_iter().flatten() {
+        if !is_static && nodes.iter().any(|n| ok(n)) {
+            cap.entry(name).or_insert(CandidateMemberKind::Data);
+        }
+    }
+    cap
+}
+
+fn compute_ts_structural_implementors<'a>(
+    classes: &[&'a Node],
+    parents: &HashMap<&'a str, Option<Vec<&'a Node>>>,
+    members: &HashMap<&'a str, MemberMap<'a>>,
+    fields: &HashMap<&'a str, MemberMap<'a>>,
+    nominal_implementors: &HashMap<&'a str, Vec<&'a Node>>,
+    open: &HashSet<&'a str>,
+) -> HashMap<&'a str, Vec<&'a Node>> {
+    use crate::models::{details::NodeDetailKey, tags::NodeKind};
+    let unmodeled: HashSet<&'a str> = classes
+        .iter()
+        .filter(|n| *n.detail_entry(NodeDetailKey::HAS_UNMODELED_SIGNATURES) == true)
+        .map(|n| n.id.as_str())
+        .collect();
+    let contracts: Vec<StructuralContract<'a>> = classes
+        .iter()
+        .copied()
+        .filter(|n| {
+            n.kind == NodeKind::Interface
+                && parents.get(n.id.as_str()).is_some_and(Option::is_some)
+                && !open.contains(n.id.as_str())
+                && !reaches_external(n.id.as_str(), parents, &unmodeled, 0)
+        })
+        .filter_map(|iface| {
+            let required = collect_ts_contract_requirements(iface.id.as_str(), members, fields);
+            let nominal = nominal_implementors
+                .get(iface.id.as_str())
+                .into_iter()
+                .flatten()
+                .map(|n| n.id.as_str())
+                .collect();
+            (!required.is_empty()).then_some(StructuralContract {
+                id: iface.id.as_str(),
+                required,
+                nominal,
+            })
+        })
+        .collect();
+    if contracts.is_empty() {
+        return HashMap::new();
+    }
+    let candidates: Vec<StructuralCandidate<'a>> = classes
+        .iter()
+        .copied()
+        .filter(|c| {
+            c.kind == NodeKind::Class && *c.detail_entry(NodeDetailKey::IS_ABSTRACT) != true
+        })
+        .filter_map(|node| {
+            let members = collect_ts_candidate_capabilities(node.id.as_str(), members, fields);
+            (!members.is_empty()).then_some(StructuralCandidate { node, members })
+        })
+        .collect();
+    match_structural_implementors(&contracts, &candidates)
 }

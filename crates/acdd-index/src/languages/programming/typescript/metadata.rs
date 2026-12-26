@@ -223,20 +223,23 @@ fn resolve_member_visibility(
     node: Syntax<'_>,
     source: &str,
     is_method_node: bool,
-) -> Option<bool> {
+) -> (Option<bool>, Option<String>) {
     if javascript || (!is_method_node && node.kind() != "field_definition") {
-        return None;
+        return (None, None);
     }
     let mut cursor = node.walk();
-    let is_private_or_protected = node.named_children(&mut cursor).any(|child| {
-        child.kind() == "accessibility_modifier"
-            && matches!(text(child, source).trim(), "private" | "protected")
+    let modifier = node.named_children(&mut cursor).find_map(|child| {
+        (child.kind() == "accessibility_modifier")
+            .then(|| text(child, source).trim())
+            .filter(|m| matches!(*m, "private" | "protected"))
+            .map(str::to_owned)
     });
     let is_hash_private = node
         .child_by_field_name("name")
         .or_else(|| node.child_by_field_name("property"))
         .is_some_and(|name| text(name, source).trim_start().starts_with('#'));
-    Some(!is_private_or_protected && !is_hash_private)
+    let restricted = modifier.or_else(|| is_hash_private.then(|| "private".to_owned()));
+    (Some(restricted.is_none()), restricted)
 }
 
 fn is_default_exported(
@@ -271,6 +274,20 @@ fn is_default_exported(
         *node = parent;
     }
     false
+}
+
+fn interface_has_unmodeled_signatures(node: Syntax<'_>) -> bool {
+    let Some(body) = node.child_by_field_name("body") else {
+        return false;
+    };
+    let mut c = body.walk();
+    let found = body.named_children(&mut c).any(|child| {
+        matches!(
+            child.kind(),
+            "call_signature" | "construct_signature" | "index_signature"
+        )
+    });
+    found
 }
 
 pub(super) fn metadata_with_documented(
@@ -327,7 +344,14 @@ pub(super) fn metadata_with_documented(
     ) && node.child_by_field_name("body").is_none();
     let is_overload = is_ts_without_body;
     let is_stub = is_ts_without_body;
-    let member_is_public = resolve_member_visibility(javascript, node, source, is_method_node);
+    let is_optional = !javascript
+        && matches!(node.kind(), "method_signature" | "property_signature")
+        && crate::ast::mutation::has_optional_marker(node, "?");
+    let has_unmodeled_signatures = !javascript
+        && node.kind() == "interface_declaration"
+        && interface_has_unmodeled_signatures(node);
+    let (member_is_public, restricted_visibility) =
+        resolve_member_visibility(javascript, node, source, is_method_node);
     let default_export = is_default_exported(&mut node, source, name, file);
     SymbolMetadata {
         return_type,
@@ -356,7 +380,10 @@ pub(super) fn metadata_with_documented(
         is_static,
         is_overload,
         is_stub,
+        is_optional,
+        has_unmodeled_signatures,
         is_public: member_is_public,
+        restricted_visibility,
         ..Default::default()
     }
 }

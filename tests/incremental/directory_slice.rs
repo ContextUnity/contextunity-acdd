@@ -1081,3 +1081,63 @@ fn linked_worktree_overlay_parity_tombstones_anchor_and_pruning() {
         "primary build must automatically prune orphaned composed cache lockfile"
     );
 }
+
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn typescript_structural_interface_add_and_remove_match_cold_builds() {
+    let w = Workspace::new();
+    let count_and_parity = |changed: &[&str], expected: i64| {
+        let delta = w.delta(changed);
+        let cold = w.build_to(w.path(".acdd/cold.sqlite"));
+        assert_eq!(delta["output_root"], cold["output_root"]);
+        let count: i64 = w
+            .open()
+            .query_row(
+                "SELECT count(*) FROM edges e JOIN nodes s ON s.node_hash=e.src_hash WHERE s.name='commerce' AND e.kind='possible_calls'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, expected, "changed={changed:?}");
+    };
+    w.write(
+        "contracts.ts",
+        "export interface Channel {\n  openSnapshot(): string;\n  label: string;\n}\n",
+    );
+    w.write(
+        "alpha.ts",
+        "export class AlphaChannel {\n  label = 'a';\n  openSnapshot(): string { return 'a'; }\n}\n",
+    );
+    w.write(
+        "commerce.ts",
+        "import { Channel } from './contracts';\nexport function commerce(ch: Channel): string {\n  return ch.openSnapshot();\n}\n",
+    );
+    w.build();
+    w.write(
+        "second.ts",
+        "export class SecondChannel {\n  label = 'b';\n  openSnapshot(): string { return 'b'; }\n}\n",
+    );
+    count_and_parity(&["second.ts"], 2);
+    w.remove("second.ts");
+    count_and_parity(&["second.ts"], 1);
+    w.write(
+        "labelless.ts",
+        "export class LabelLess {\n  openSnapshot(): string { return 'x'; }\n}\n",
+    );
+    count_and_parity(&["labelless.ts"], 1);
+    w.write(
+        "contracts.ts",
+        "export interface Channel {\n  openSnapshot(): string;\n  label?: string;\n}\n",
+    );
+    count_and_parity(&["contracts.ts"], 2);
+    w.write(
+        "contracts.ts",
+        "export interface Channel {\n  openSnapshot(): string;\n  rareOptionalMethod?(): void;\n}\n",
+    );
+    w.build();
+    w.write(
+        "commerce.ts",
+        "import { Channel } from './contracts';\nexport function commerce(ch: Channel): string {\n  // caller-only edit\n  return ch.openSnapshot();\n}\n",
+    );
+    count_and_parity(&["commerce.ts"], 2);
+}

@@ -539,6 +539,10 @@ pub struct SymbolMetadata {
     pub is_stub: bool,
     /// Whether a declaration is guarded by source control flow in its owner scope.
     pub is_conditional: bool,
+    /// Marks optional interface/type members (such as TypeScript `?` signatures).
+    pub is_optional: bool,
+    /// Marks interfaces with unmodeled call, construct, or index signatures.
+    pub has_unmodeled_signatures: bool,
     /// Whether the declaration is public under this language's visibility rules.
     pub is_public: Option<bool>,
     /// Normalized restricted-visibility scope (such as Rust `pub(crate)` -> `crate`), when declared.
