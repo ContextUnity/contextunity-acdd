@@ -90,3 +90,15 @@ pub mod ast {
     /// Maximum duration for special-case AST evaluator checks (2s).
     pub const SPECIAL_CASE_EVAL_TIMEOUT: Duration = Duration::from_secs(2);
 }
+
+/// Canonical ingestion content-shape and per-file fact budget constants.
+pub mod ingestion {
+    /// Minimum byte size before minified content-shape heuristics apply.
+    pub(crate) const MINIFIED_MIN_BYTES: usize = 2_048;
+    /// Mean bytes per line at or above which a file is treated as minified.
+    pub(crate) const MINIFIED_MEAN_LINE_BYTES: usize = 500;
+    /// Maximum ASCII whitespace ratio (bytes) for minified content-shape detection.
+    pub(crate) const MINIFIED_MAX_WHITESPACE_RATIO: f64 = 0.08;
+    /// Maximum non-module nodes extracted from a single `CONFIG_DATA` file before degradation.
+    pub const CONFIG_DATA_MAX_NON_MODULE_NODES: usize = 1_000;
+}

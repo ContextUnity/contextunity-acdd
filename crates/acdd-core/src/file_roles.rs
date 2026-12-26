@@ -20,6 +20,8 @@ const GENERATED_SUFFIXES: &[&str] = &[
     ".pb.rs",
     ".g.dart",
     ".designer.cs",
+    ".min.js",
+    ".min.css",
 ];
 const TEST_FILE_SUFFIXES: &[&str] = &["_test.go", "_test.py", "_spec.rb"];
 /// Language conventions where a leading `test_` marks a test file; Rust uses `tests.rs`/`tests/`, so `src/test_*.rs` is production.
@@ -27,6 +29,60 @@ const TEST_PREFIX_EXCLUDED_EXTENSIONS: &[&str] = &["rs"];
 /// Number of leading lines scanned for a generated-code marker.
 const GENERATED_HEADER_LINES: usize = 10;
 const GENERATED_HEADER_MARKERS: &[&str] = &["@generated", "do not edit", "code generated"];
+
+/// Pure byte-level line-length and whitespace-ratio summary for content-shape classification.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct ContentShapeStats {
+    byte_len: usize,
+    line_count: usize,
+    whitespace_bytes: usize,
+}
+
+impl ContentShapeStats {
+    fn from_bytes(bytes: &[u8]) -> Self {
+        if bytes.is_empty() {
+            return Self::default();
+        }
+        let mut newlines = 0usize;
+        let mut whitespace_bytes = 0usize;
+        for &b in bytes {
+            if b == b'\n' {
+                newlines += 1;
+            }
+            if b.is_ascii_whitespace() {
+                whitespace_bytes += 1;
+            }
+        }
+        let trailing_newline = usize::from(bytes.ends_with(b"\n"));
+        Self {
+            byte_len: bytes.len(),
+            line_count: newlines.saturating_sub(trailing_newline) + 1,
+            whitespace_bytes,
+        }
+    }
+
+    const fn mean_line_bytes(&self) -> usize {
+        match self.byte_len.checked_div(self.line_count) {
+            Some(mean) => mean,
+            None => 0,
+        }
+    }
+
+    fn whitespace_ratio(&self) -> f64 {
+        if self.byte_len == 0 {
+            0.0
+        } else {
+            self.whitespace_bytes as f64 / self.byte_len as f64
+        }
+    }
+
+    fn is_minified(&self) -> bool {
+        use crate::contracts::limits::ingestion;
+        self.byte_len >= ingestion::MINIFIED_MIN_BYTES
+            && self.mean_line_bytes() >= ingestion::MINIFIED_MEAN_LINE_BYTES
+            && self.whitespace_ratio() <= ingestion::MINIFIED_MAX_WHITESPACE_RATIO
+    }
+}
 
 /// Source-derived evidence that a file is generated, supplied by extraction (the classifier itself performs no I/O).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -38,10 +94,12 @@ pub enum GeneratedEvidence {
     Header,
     /// The language profile reports a declaration-only file (compiled `.pyi`/`.d.ts` companion or ambient stub).
     DeclarationStub,
+    /// Byte-level line density and whitespace ratio match a minified bundle.
+    MinifiedShape,
 }
 
 impl GeneratedEvidence {
-    /// Inspect only comment lines in the leading lines of `source`; markers in code, strings, or deeper lines are ignored.
+    /// Inspect header comment lines and byte-level content shape; header markers take precedence over shape.
     pub fn from_source(source: &str) -> Self {
         let found = source
             .lines()
@@ -54,6 +112,8 @@ impl GeneratedEvidence {
             });
         if found {
             Self::Header
+        } else if ContentShapeStats::from_bytes(source.as_bytes()).is_minified() {
+            Self::MinifiedShape
         } else {
             Self::Absent
         }

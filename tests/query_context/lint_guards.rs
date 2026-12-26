@@ -258,3 +258,106 @@ fn block_duplicates_subsume_contained_windows() {
     blocks.sort_unstable();
     assert_eq!(blocks.len(), 2, "{blocks:#?}");
 }
+
+#[cfg(all(feature = "lang-typescript", feature = "lang-json"))]
+#[test]
+fn minified_bundles_and_config_data_fact_budgets_enforce_degradation_and_parity() {
+    use acdd_core::contracts::limits::ingestion::CONFIG_DATA_MAX_NON_MODULE_NODES;
+    let json_with_keys = |count: usize| {
+        let mut body = String::from("{\n");
+        for i in 0..count {
+            let comma = if i + 1 == count { "" } else { "," };
+            body.push_str(&format!("  \"k{i}\": \"v{i}\"{comma}\n"));
+        }
+        body.push_str("}\n");
+        body
+    };
+    let dense_js = "a=1;b=2;c=3;".repeat(250);
+    let exact_json = json_with_keys(CONFIG_DATA_MAX_NON_MODULE_NODES);
+    let over_json = json_with_keys(10_000);
+    let gen_over_json = json_with_keys(CONFIG_DATA_MAX_NON_MODULE_NODES + 1);
+
+    let ws = Workspace::new();
+    ws.write("acdd.yaml", "roots: [vendor, locales]\n");
+    ws.write("vendor/three.min.js", "export const v = 1;\n");
+    ws.write("vendor/dense.js", &dense_js);
+    ws.write("locales/exact.json", &exact_json);
+    ws.write("locales/en.json", &over_json);
+    ws.write("locales/gen.generated.json", &gen_over_json);
+
+    let items = lint_items(&ws, &[LintCategory::Syntax]);
+    let conn = ws.open();
+    let roles = common::sqlite::query_strings(
+        &conn,
+        "SELECT path || '|' || file_role || '|' || generated FROM files ORDER BY path",
+        [],
+    );
+    assert_eq!(
+        roles,
+        [
+            "locales/en.json|production|0",
+            "locales/exact.json|production|0",
+            "locales/gen.generated.json|generated|1",
+            "vendor/dense.js|generated|1",
+            "vendor/three.min.js|generated|1",
+        ]
+    );
+    let counts = common::sqlite::query_strings(
+        &conn,
+        "SELECT p.path || '|' || n.kind || '|' || count(*) FROM nodes n \
+         JOIN path_dictionary p ON p.path_id = n.path_id \
+         WHERE p.path LIKE 'locales/%' GROUP BY p.path, n.kind ORDER BY p.path, n.kind",
+        [],
+    );
+    assert_eq!(
+        counts,
+        [
+            "locales/en.json|module|1",
+            &format!("locales/exact.json|field|{CONFIG_DATA_MAX_NON_MODULE_NODES}"),
+            "locales/exact.json|module|1",
+            "locales/gen.generated.json|module|1",
+        ]
+    );
+    let budget_paths: Vec<&str> = items
+        .iter()
+        .filter(|v| v["rule_id"] == "syntax.fact_budget_exceeded")
+        .filter_map(|v| v["path"].as_str())
+        .collect();
+    assert_eq!(budget_paths, ["locales/en.json"], "{items:#?}");
+
+    // Incremental delta on minified bundle + over-budget JSON matches a fresh cold build output_root.
+    acdd_index::db::commitments::verify(&conn).expect("cold seal matches");
+    let cold_root: String = conn
+        .query_row(
+            "SELECT value FROM metadata WHERE key = 'output_root'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    drop(conn);
+    let delta = ws.delta(&["vendor/dense.js", "locales/en.json"]);
+    assert!(delta.get("changed_files").is_some(), "{delta}");
+    let delta_conn = ws.open();
+    acdd_index::db::commitments::verify(&delta_conn).expect("delta seal matches");
+    let delta_root: String = delta_conn
+        .query_row(
+            "SELECT value FROM metadata WHERE key = 'output_root'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(delta_root, cold_root);
+
+    // Explicit file_roles.production override restores Production for three.min.js.
+    ws.write(
+        "acdd.yaml",
+        "roots: [vendor, locales]\nfile_roles:\n  production: [vendor/three.min.js]\n",
+    );
+    ws.build();
+    let overridden = common::sqlite::query_strings(
+        &ws.open(),
+        "SELECT file_role || '|' || generated FROM files WHERE path = 'vendor/three.min.js'",
+        [],
+    );
+    assert_eq!(overridden, ["production|0"]);
+}

@@ -14,6 +14,8 @@ fn classifier_matrix_applies_one_case_policy_conventions_and_configured_inputs()
             production: vec![
                 "src/protocol/test/encoder.rs".into(),
                 "src/hand.gen.ts".into(),
+                "vendor/three.min.js".into(),
+                "web/dense.js".into(),
             ],
             test: vec!["spec_support".into(), "*_fixture.rs".into()],
             generated: vec!["gen_out".into()],
@@ -45,6 +47,9 @@ fn classifier_matrix_applies_one_case_policy_conventions_and_configured_inputs()
         ("pkg/conftest.py", Test, &default),
         ("api/svc_pb2.pyi", Generated, &default),
         ("web/api.g.ts", Generated, &default),
+        ("vendor/three.min.js", Generated, &default),
+        ("static/app.min.css", Generated, &default),
+        ("vendor/three.min.js", Production, &custom),
         ("src/protocol/test/encoder.rs", Test, &default),
         ("src/protocol/test/encoder.rs", Production, &custom),
         ("src/hand.gen.ts", Production, &custom),
@@ -61,6 +66,18 @@ fn classifier_matrix_applies_one_case_policy_conventions_and_configured_inputs()
     }
     let header = GeneratedEvidence::from_source;
     let stub = GeneratedEvidence::DeclarationStub;
+    let dense_js = "a=1;b=2;c=3;".repeat(250);
+    let compact_js = "export const ok=1;".repeat(10);
+    let long_literal_src = format!(
+        "{}\nconst SVG = \"{}\";\n",
+        "let x = 1; let y = 2;\n".repeat(40),
+        "A".repeat(2_200)
+    );
+    let utf8_i18n = "{\"привіт\":\"світ\",\"日本語\":\"テスト\"}\n".repeat(80);
+    assert_eq!(header(&dense_js), GeneratedEvidence::MinifiedShape);
+    assert_eq!(header(&compact_js), GeneratedEvidence::Absent);
+    assert_eq!(header(&long_literal_src), GeneratedEvidence::Absent);
+    assert_eq!(header(&utf8_i18n), GeneratedEvidence::Absent);
     for (evidence, path, role, classifier) in [
         (
             header("// @generated\nfn a() {}\n"),
@@ -108,6 +125,15 @@ fn classifier_matrix_applies_one_case_policy_conventions_and_configured_inputs()
             "src/hand.gen.ts",
             Production,
             &custom,
+        ),
+        (header(&dense_js), "web/dense.js", Generated, &default),
+        (header(&dense_js), "web/dense.js", Production, &custom),
+        (header(&compact_js), "web/compact.js", Production, &default),
+        (
+            header(&long_literal_src),
+            "web/svg_const.js",
+            Production,
+            &default,
         ),
     ] {
         assert_eq!(classifier.classify_with(path, evidence), role, "{path}");

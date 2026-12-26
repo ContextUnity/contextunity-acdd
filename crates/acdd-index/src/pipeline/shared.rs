@@ -100,6 +100,36 @@ pub(super) fn sanitize_extracted_facts(facts: &mut TypedFacts) {
     }
 }
 
+/// Caps per-file non-module fact extraction for `ProfileFlags::CONFIG_DATA` profiles while
+/// keeping the `NodeKind::Module` node marked with `NodeDetailKey::FACT_LIMIT_EXCEEDED`.
+fn enforce_config_data_fact_budget(file: &FileEntry, typed: &mut TypedFacts) {
+    use crate::languages::profile::language_profile::ProfileFlags;
+    use crate::models::tags::NodeKind;
+    let is_config_data = crate::languages::by_id(&file.language)
+        .is_some_and(|profile| profile.flags().has(ProfileFlags::CONFIG_DATA));
+    if !is_config_data {
+        return;
+    }
+    let non_module_count = typed
+        .facts
+        .nodes
+        .iter()
+        .filter(|n| n.kind != NodeKind::Module)
+        .count();
+    if non_module_count <= acdd_core::contracts::limits::ingestion::CONFIG_DATA_MAX_NON_MODULE_NODES
+    {
+        return;
+    }
+    typed.facts.retain_nodes(|n| n.kind == NodeKind::Module);
+    typed.facts.edges.clear();
+    typed.facts.references.clear();
+    let empty_ids = std::collections::HashSet::new();
+    typed.flows_mut().retain_nodes(&empty_ids);
+    for node in typed.facts.nodes_mut() {
+        node.set_detail(NodeDetailKey::FACT_LIMIT_EXCEEDED, json!(true));
+    }
+}
+
 /// Reads a workspace file through the single `scanner::admission` classifier into `source`,
 /// returning `Ok(Ok(file))` for text, `Ok(Err(reason))` when skipped (`Binary | Unreadable`),
 /// or `Err(SourceSnapshotMismatch)` on TOCTOU growth, mismatch, or symlink/non-regular swap.
@@ -180,6 +210,7 @@ pub(super) fn extract_typed_source_with_digest(
         )?
     };
     sanitize_extracted_facts(&mut typed);
+    enforce_config_data_fact_budget(file, &mut typed);
     Ok(typed)
 }
 

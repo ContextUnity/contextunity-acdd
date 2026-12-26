@@ -213,6 +213,39 @@ pub(super) fn collect_fact_budget_violations(
                 );
             }
         },
+    )?;
+    let pat = format!("%{}%", NodeDetailKey::FACT_LIMIT_EXCEEDED);
+    let limit = acdd_core::contracts::limits::ingestion::CONFIG_DATA_MAX_NON_MODULE_NODES;
+    for_each_node_in_scope(
+        conn,
+        index,
+        "n.is_test = 0 AND n.kind = 'module' AND n.details LIKE ?4",
+        &pat,
+        |qualname, path, line, row| {
+            let details_raw: String = row.get(4)?;
+            let flagged = serde_json::from_str::<Value>(&details_raw).is_ok_and(|details| {
+                details
+                    .get(NodeDetailKey::FACT_LIMIT_EXCEEDED)
+                    .and_then(Value::as_bool)
+                    == Some(true)
+            });
+            if flagged {
+                push_syntax(
+                    violations,
+                    &rule,
+                    false,
+                    (path, line, qualname),
+                    format!(
+                        "data file '{path}' exceeded CONFIG_DATA fact extraction budget (limit {limit})"
+                    ),
+                    (
+                        Some("Split bulk data files or classify generated bundles under file_roles.generated."),
+                        None,
+                    ),
+                );
+            }
+            Ok(())
+        },
     )
 }
 
