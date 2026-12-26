@@ -18,13 +18,13 @@ fn cold_build_preserves_extracted_storage_across_full_and_remainder_batches() ->
         workspace.write(
             format!("src/unit_{index:03}.rs"),
             &format!(
-                "/// Unicode λ, quotes \"double\", slash \\, and control \0.\npub fn unit_{index:03}() {{}}\n"
+                "/// Unicode λ, quotes \"double\", slash \\, and control \u{1}.\npub fn unit_{index:03}() {{}}\n"
             ),
         );
         workspace.write(
             format!("docs/unit_{index:03}.md"),
             &format!(
-                "# Section {index:03} λ\n\nMUST preserve \"quotes\", slash \\, and control \0. See `unit_{index:03}`.\n\n"
+                "# Section {index:03} λ\n\nMUST preserve \"quotes\", slash \\, and control \u{1}. See `unit_{index:03}`.\n\n"
             ),
         );
     }

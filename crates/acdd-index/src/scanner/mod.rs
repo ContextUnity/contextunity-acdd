@@ -1,8 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 
 pub use acdd_core::format::hash::sha256_hex as digest;
 pub use acdd_core::fs::confined_io::checked_child;
@@ -12,6 +11,7 @@ use rayon::prelude::*;
 
 use serde::Serialize;
 
+pub mod admission;
 pub mod discovery;
 mod traverse;
 mod walk;
@@ -23,10 +23,13 @@ use acdd_core::config::schema::ScannerLimits;
 #[cfg(test)]
 use acdd_core::config::schema::SpecConfig;
 pub use acdd_core::config::schema::{Adapter, LinkedWorkspace};
+use admission::{admit_cached_entry, admit_cold_path, AdmissionOutcome};
+pub use admission::{diff_inventory_paths, watched_paths, SkippedFile};
 pub use traverse::{
     nested_files_ignoring, skips_rel_path, try_workspace_files_ignoring, workspace_files,
     workspace_files_ignoring, PathPatterns, WalkOptions,
 };
+pub(crate) use walk::is_doc_language;
 pub use walk::{dependency_manifests_for_build, is_rel_path_ignored, IgnoreCache};
 use walk::{error, language, walk_candidate_paths, WatchedEntries};
 
@@ -41,6 +44,9 @@ pub struct ScanReport {
     pub elapsed_ms: u128,
     /// File metadata records selected for indexing.
     pub entries: Vec<FileEntry>,
+    /// Supported regular files skipped during admission (oversized, unreadable, binary).
+    #[serde(default)]
+    pub skipped: Vec<SkippedFile>,
     /// Dependency manifest paths discovered during the same inventory walk.
     pub dependency_manifests: Vec<PathBuf>,
     /// Watched exact entries observed during the inventory traversal.
@@ -61,11 +67,7 @@ pub struct BuildCandidate {
 
 impl BuildCandidate {
     pub fn matches_metadata(&self, metadata: &fs::Metadata) -> bool {
-        !metadata.file_type().is_symlink()
-            && metadata.is_file()
-            && self.bytes == metadata.len()
-            && self.mtime_ns == metadata_mtime_ns(metadata)
-            && self.identity == metadata_identity(metadata)
+        admission::metadata_matches(metadata, self.bytes, self.mtime_ns, self.identity)
     }
 
     pub fn into_entry(
@@ -98,6 +100,8 @@ pub struct BuildStreamReport {
 pub struct ColdScanResult {
     /// Source and documentation candidates selected for extraction.
     pub candidates: Vec<BuildCandidate>,
+    /// Supported regular files skipped during cold metadata admission.
+    pub skipped: Vec<SkippedFile>,
     /// Dependency manifests discovered during the same walk.
     pub dependency_manifests: Vec<PathBuf>,
     /// Counts observed during the walk.
@@ -244,121 +248,6 @@ pub(crate) fn bounded_batch_size(
         .map_or(max_items.max(1), |items| items.min(max_items.max(1)))
 }
 
-/// Reads a confined file entry and skips files that cannot be indexed.
-pub(crate) fn entry_with_rel(
-    path: &Path,
-    relative: String,
-    max_file_bytes: u64,
-) -> std::io::Result<Option<FileEntry>> {
-    let (Some(parent), Some(file_name)) = (path.parent(), path.file_name()) else {
-        return Ok(None);
-    };
-    let mut opts = fs::OpenOptions::new();
-    opts.read(true);
-    let file =
-        match acdd_core::fs::confined_io::open_confined(parent, Path::new(file_name), &mut opts) {
-            Ok(file) => file,
-            Err(err) if acdd_core::fs::confined_io::is_symlink_error(&err) => return Ok(None),
-            Err(err) => return Err(err),
-        };
-    let metadata = file.metadata()?;
-    if !metadata.is_file() {
-        return Ok(None);
-    }
-    let Some((language, is_doc)) = language(path) else {
-        return Ok(None);
-    };
-    if metadata.len() > max_file_bytes {
-        return Err(error(format!(
-            "file exceeds byte limit: {} ({} > max_file_bytes {})",
-            path.display(),
-            metadata.len(),
-            max_file_bytes
-        )));
-    }
-    let mut bytes = Vec::with_capacity(
-        usize::try_from(metadata.len()).map_or(64 * 1024, |len| len.min(64 * 1024)),
-    );
-    file.take(max_file_bytes.saturating_add(1))
-        .read_to_end(&mut bytes)?;
-    let actual_bytes = bytes.len() as u64;
-    if actual_bytes > max_file_bytes {
-        return Err(error(format!(
-            "file exceeds byte limit: {} ({} > max_file_bytes {})",
-            path.display(),
-            actual_bytes,
-            max_file_bytes
-        )));
-    }
-    let mtime_ns = metadata_mtime_ns(&metadata);
-    let role = acdd_core::file_roles::classify_path(&relative);
-    Ok(Some(FileEntry {
-        path: relative,
-        digest: digest(&bytes),
-        bytes: actual_bytes,
-        mtime_ns,
-        identity: metadata_identity(&metadata),
-        language: language.to_owned(),
-        is_doc,
-        role,
-    }))
-}
-
-fn metadata_identity(metadata: &fs::Metadata) -> [u64; 3] {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        [
-            metadata.dev(),
-            metadata.ino(),
-            metadata
-                .ctime()
-                .cast_unsigned()
-                .wrapping_mul(1_000_000_000)
-                .wrapping_add(metadata.ctime_nsec().cast_unsigned()),
-        ]
-    }
-    #[cfg(not(unix))]
-    {
-        [0; 3]
-    }
-}
-
-fn metadata_mtime_ns(metadata: &fs::Metadata) -> u128 {
-    metadata
-        .modified()
-        .unwrap_or(SystemTime::UNIX_EPOCH)
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos()
-}
-
-fn cached_entry(
-    full_path: &Path,
-    rel_path: &str,
-    previous: &std::collections::BTreeMap<&str, &FileEntry>,
-    max_file_bytes: u64,
-) -> std::io::Result<Option<FileEntry>> {
-    if let Some(old) = previous.get(rel_path) {
-        let metadata = fs::symlink_metadata(full_path)?;
-        let modified = metadata
-            .modified()?
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        if metadata.is_file()
-            && !metadata.file_type().is_symlink()
-            && old.bytes == metadata.len()
-            && old.mtime_ns == modified
-            && old.identity == metadata_identity(&metadata)
-            && old.identity != [0; 3]
-        {
-            return Ok(Some((*old).clone()));
-        }
-    }
-    entry_with_rel(full_path, rel_path.to_owned(), max_file_bytes)
-}
-
 /// Scans a workspace using the supplied adapter configuration.
 pub fn scan_with_adapter(root: &Path, adapter: &Adapter) -> std::io::Result<ScanReport> {
     check_root_scope(root, adapter.limits.allow_broad_root)?;
@@ -402,89 +291,152 @@ pub fn scan_reusing_watching(
         resolve_memory_budget_bytes(&adapter.limits)?.min(adapter.limits.max_total_bytes.max(1));
     let batch_size = bounded_batch_size(scan_budget, max_file_bytes, 1, candidates.len().max(1));
     let mut entries = Vec::new();
+    let mut skipped = Vec::new();
     let mut bytes = 0u64;
     for batch in candidates.chunks(batch_size) {
-        let batch_entries: std::io::Result<Vec<_>> = batch
-            .par_iter()
-            .map(|(full_path, rel_path)| {
-                cached_entry(full_path, rel_path, &previous, max_file_bytes).map_err(|err| {
-                    std::io::Error::new(err.kind(), format!("inspect {rel_path}: {err}"))
-                })
-            })
-            .collect();
-        let batch_entries = batch_entries?;
-        let batch_bytes = batch_entries
-            .iter()
-            .flatten()
-            .try_fold(0u64, |total, entry| total.checked_add(entry.bytes))
-            .ok_or_else(|| error("workspace byte count overflow"))?;
-        bytes = bytes
-            .checked_add(batch_bytes)
-            .ok_or_else(|| error("workspace byte count overflow"))?;
-        if bytes > adapter.limits.max_total_bytes {
-            return Err(error(format!(
-                "workspace exceeds total byte limit ({} > max_total_bytes {})",
-                bytes, adapter.limits.max_total_bytes
-            )));
-        }
-        entries.extend(batch_entries.into_iter().flatten());
+        bytes = admit_scan_batch(
+            batch,
+            &previous,
+            max_file_bytes,
+            adapter.limits.max_total_bytes,
+            bytes,
+            &mut entries,
+            &mut skipped,
+        )?;
     }
     entries.sort_by(|left, right| left.path.cmp(&right.path));
+    skipped.sort_by(|left, right| left.path.cmp(&right.path));
     ensure_bounds(entries.len(), bytes, &adapter.limits)?;
     Ok(ScanReport {
         files: entries.len(),
         bytes,
         elapsed_ms: started.elapsed().as_millis(),
         entries,
+        skipped,
         dependency_manifests,
         matched_excluded,
     })
 }
 
-/// Streams metadata-only cold-build candidates to the pipeline as the walker discovers them.
-pub fn stream_for_build(
-    root: &Path,
-    adapter: &Adapter,
-    visit: impl FnMut(BuildCandidate) -> std::io::Result<()>,
-) -> std::io::Result<BuildStreamReport> {
-    stream_for_build_with_manifests(root, adapter, visit).map(|(_, report)| report)
+fn admit_scan_batch(
+    batch: &[(PathBuf, String)],
+    previous: &std::collections::BTreeMap<&str, &FileEntry>,
+    max_file_bytes: u64,
+    max_total_bytes: u64,
+    mut bytes: u64,
+    entries: &mut Vec<FileEntry>,
+    skipped: &mut Vec<SkippedFile>,
+) -> std::io::Result<u64> {
+    let outcomes: std::io::Result<Vec<_>> = batch
+        .par_iter()
+        .map(|(full_path, rel_path)| {
+            let result = match admit_cached_entry(full_path, rel_path, previous) {
+                Some(entry) => Ok(Some(AdmissionOutcome::Admit(entry))),
+                None => admission::admit_file(full_path, rel_path.clone(), max_file_bytes),
+            };
+            result.map_err(|err| {
+                std::io::Error::new(err.kind(), format!("inspect {rel_path}: {err}"))
+            })
+        })
+        .collect();
+    for outcome in outcomes?.into_iter().flatten() {
+        bytes = record_scan_outcome(outcome, bytes, entries, skipped)?;
+    }
+    if bytes > max_total_bytes {
+        return Err(error(format!(
+            "workspace exceeds total byte limit ({bytes} > max_total_bytes {max_total_bytes})"
+        )));
+    }
+    Ok(bytes)
+}
+
+fn record_scan_outcome(
+    outcome: AdmissionOutcome,
+    bytes: u64,
+    entries: &mut Vec<FileEntry>,
+    skipped: &mut Vec<SkippedFile>,
+) -> std::io::Result<u64> {
+    match outcome {
+        AdmissionOutcome::Admit(entry) => {
+            let next = bytes
+                .checked_add(entry.bytes)
+                .ok_or_else(|| error("workspace byte count overflow"))?;
+            entries.push(entry);
+            Ok(next)
+        }
+        AdmissionOutcome::Skip(skip) => {
+            skipped.push(skip);
+            Ok(bytes)
+        }
+    }
+}
+
+fn cold_candidate_from_path(
+    full_path: &Path,
+    relative_path: String,
+    code_enabled: bool,
+    docs_enabled: bool,
+    max_file_bytes: u64,
+) -> std::io::Result<Option<Result<BuildCandidate, SkippedFile>>> {
+    let Some((language, is_doc)) = language(full_path) else {
+        return Ok(None);
+    };
+    if (is_doc && !docs_enabled) || (!is_doc && !code_enabled) {
+        return Ok(None);
+    }
+    match admit_cold_path(full_path, &relative_path, language, is_doc, max_file_bytes)? {
+        None => Ok(None),
+        Some(Err(skip)) => Ok(Some(Err(skip))),
+        Some(Ok((bytes, mtime_ns, identity))) => Ok(Some(Ok(BuildCandidate {
+            path: relative_path,
+            bytes,
+            mtime_ns,
+            identity,
+            language: language.to_owned(),
+            is_doc,
+        }))),
+    }
 }
 
 fn stream_for_build_with_manifests(
     root: &Path,
     adapter: &Adapter,
     mut visit: impl FnMut(BuildCandidate) -> std::io::Result<()>,
-) -> std::io::Result<(Vec<PathBuf>, BuildStreamReport)> {
+) -> std::io::Result<(Vec<PathBuf>, Vec<SkippedFile>, BuildStreamReport)> {
     let resolved = adapter.modules.resolve();
     let code_enabled = resolved.contains(SubsystemId::Code);
     let docs_enabled = resolved.contains(SubsystemId::Docs);
     if !code_enabled && !docs_enabled {
-        return Ok((Vec::new(), BuildStreamReport { files: 0, bytes: 0 }));
+        return Ok((
+            Vec::new(),
+            Vec::new(),
+            BuildStreamReport { files: 0, bytes: 0 },
+        ));
     }
     let mut files = 0usize;
     let mut bytes = 0u64;
+    let mut skipped = Vec::new();
     let dependency_manifests =
         walk_candidate_paths(root, adapter, None, true, |full_path, relative_path| {
-            let metadata = fs::symlink_metadata(&full_path)?;
-            if metadata.file_type().is_symlink() || !metadata.is_file() {
-                return Ok(());
-            }
-            let Some((language, is_doc)) = language(&full_path) else {
+            let Some(outcome) = cold_candidate_from_path(
+                &full_path,
+                relative_path,
+                code_enabled,
+                docs_enabled,
+                adapter.limits.max_file_bytes,
+            )?
+            else {
                 return Ok(());
             };
-            if (is_doc && !docs_enabled) || (!is_doc && !code_enabled) {
-                return Ok(());
-            }
-            if metadata.len() > adapter.limits.max_file_bytes {
-                return Err(error(format!(
-                    "file exceeds byte limit: {} ({} > max_file_bytes {})",
-                    full_path.display(),
-                    metadata.len(),
-                    adapter.limits.max_file_bytes
-                )));
-            }
+            let candidate = match outcome {
+                Ok(c) => c,
+                Err(skip) => {
+                    skipped.push(skip);
+                    return Ok(());
+                }
+            };
             bytes = bytes
-                .checked_add(metadata.len())
+                .checked_add(candidate.bytes)
                 .ok_or_else(|| error("workspace byte count overflow"))?;
             if bytes > adapter.limits.max_total_bytes {
                 return Err(error(format!(
@@ -493,29 +445,28 @@ fn stream_for_build_with_manifests(
                 )));
             }
             files += 1;
-            visit(BuildCandidate {
-                path: relative_path,
-                bytes: metadata.len(),
-                mtime_ns: metadata_mtime_ns(&metadata),
-                identity: metadata_identity(&metadata),
-                language: language.to_owned(),
-                is_doc,
-            })?;
-            Ok(())
+            visit(candidate)
         })?;
+    skipped.sort_by(|left, right| left.path.cmp(&right.path));
     ensure_bounds(files, bytes, &adapter.limits)?;
-    Ok((dependency_manifests, BuildStreamReport { files, bytes }))
+    Ok((
+        dependency_manifests,
+        skipped,
+        BuildStreamReport { files, bytes },
+    ))
 }
 
 /// Collects cold-build candidates and dependency manifests in one walk.
 pub fn collect_for_build(root: &Path, adapter: &Adapter) -> std::io::Result<ColdScanResult> {
     let mut candidates = Vec::new();
-    let (manifests, report) = stream_for_build_with_manifests(root, adapter, |candidate| {
-        candidates.push(candidate);
-        Ok(())
-    })?;
+    let (manifests, skipped, report) =
+        stream_for_build_with_manifests(root, adapter, |candidate| {
+            candidates.push(candidate);
+            Ok(())
+        })?;
     Ok(ColdScanResult {
         candidates,
+        skipped,
         dependency_manifests: manifests,
         report,
     })

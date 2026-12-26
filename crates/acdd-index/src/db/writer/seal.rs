@@ -119,7 +119,7 @@ pub(super) fn file_domain_leaves(
 /// Builds in-memory logical commitments that do not require database reads.
 /// The `nodes` domain is produced while its exact serialized details are persisted.
 pub(super) fn logical_domain_leaves(
-    entries: &[FileEntry],
+    (entries, skipped): (&[FileEntry], &[crate::scanner::SkippedFile]),
     facts: &BTreeMap<String, TypedFacts>,
     graph: &CompactGraph,
     coverage: &PreparedCoverage<'_>,
@@ -129,8 +129,13 @@ pub(super) fn logical_domain_leaves(
 ) -> Result<BTreeMap<&'static str, Leaves>> {
     let mut domains = BTreeMap::new();
     let started = Instant::now();
-    let projected_nodes =
-        project_file_domains(entries, facts, &mut domains, include_restored_file_domains)?;
+    let projected_nodes = project_file_domains(
+        entries,
+        skipped,
+        facts,
+        &mut domains,
+        include_restored_file_domains,
+    )?;
     timings.file_domains_ms = started.elapsed().as_secs_f64() * 1000.;
     let started = Instant::now();
     let (file_by_hash, entry_languages) = node_lookup_maps(entries, facts)?;
@@ -169,12 +174,13 @@ pub(super) fn logical_domain_leaves(
 
 fn project_file_domains<'a>(
     entries: &'a [FileEntry],
+    skipped: &[crate::scanner::SkippedFile],
     facts: &'a BTreeMap<String, TypedFacts>,
     domains: &mut BTreeMap<&'static str, Leaves>,
     include_documents: bool,
 ) -> Result<Vec<ProjectedNode<'a>>> {
-    let mut inventory = OwnerHashers::with_capacity(entries.len());
-    let mut files = OwnerHashers::with_capacity(entries.len());
+    let mut inventory = OwnerHashers::with_capacity(entries.len() + skipped.len());
+    let mut files = OwnerHashers::with_capacity(entries.len() + skipped.len());
     let mut errors = OwnerHashers::new();
     let mut docs = OwnerHashers::new();
     let mut projected_nodes = if include_documents {
@@ -194,14 +200,14 @@ fn project_file_domains<'a>(
         {
             let hasher = row_hasher(&mut inventory, "source_inventory", &file.path);
             hasher.encode_text(&file.path);
-            hasher.encode_text("indexed");
+            hasher.encode_text(acdd_core::contracts::facts::FileStatus::Indexed.as_str());
             hasher.encode_text(&file.digest);
             hasher.encode_int(size);
         }
         {
             let hasher = row_hasher(&mut files, "files", &file.path);
             hasher.encode_text(&file.path);
-            hasher.encode_text("indexed");
+            hasher.encode_text(acdd_core::contracts::facts::FileStatus::Indexed.as_str());
             hasher.encode_text(&file.digest);
             hasher.encode_int(size);
             hasher.encode_text(&file.language);
@@ -235,6 +241,31 @@ fn project_file_domains<'a>(
                     node_id,
                 });
             }
+        }
+    }
+
+    for s in skipped {
+        let size = i64::try_from(s.bytes).context("skipped file size exceeds SQLite range")?;
+        let status = s.status().as_str();
+        let path_hash = stable_hash64(&s.path);
+        {
+            let hasher = row_hasher(&mut inventory, "source_inventory", &s.path);
+            hasher.encode_text(&s.path);
+            hasher.encode_text(status);
+            hasher.encode_text("");
+            hasher.encode_int(size);
+        }
+        {
+            let hasher = row_hasher(&mut files, "files", &s.path);
+            hasher.encode_text(&s.path);
+            hasher.encode_text(status);
+            hasher.encode_text("");
+            hasher.encode_int(size);
+            hasher.encode_text(&s.language);
+            hasher.encode_int(i64::from(s.role.is_test()));
+            hasher.encode_int(i64::from(s.role.is_generated()));
+            hasher.encode_int(path_hash);
+            hasher.encode_text(s.role.as_str());
         }
     }
 

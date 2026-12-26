@@ -201,10 +201,11 @@ impl VerifiedSourceCache {
     }
 
     pub(crate) fn read(&mut self, conn: &Connection, root: &Path, path: &str) -> Result<String> {
-        let digest: String =
-            conn.query_row("SELECT digest FROM files WHERE path=?1", [path], |r| {
-                r.get(0)
-            })?;
+        let digest: String = conn.query_row(
+            "SELECT digest FROM files WHERE path=?1 AND status='indexed'",
+            [path],
+            |r| r.get(0),
+        )?;
         self.read_with_digest(conn, root, path, &digest)
     }
 

@@ -270,7 +270,8 @@ fn search_config_bucket(
     let like = format!("%{needle}%");
     let mut stmt = conn.prepare(
         "SELECT path, language FROM files \
-         WHERE (path LIKE '%.toml' OR path LIKE '%.yaml' OR path LIKE '%.yml' OR path LIKE '%.json') \
+         WHERE status = 'indexed' \
+         AND (path LIKE '%.toml' OR path LIKE '%.yaml' OR path LIKE '%.yml' OR path LIKE '%.json') \
          AND lower(path) LIKE ?1 ORDER BY path",
     )?;
     let mut rows = stmt.query(rusqlite::params![like])?;

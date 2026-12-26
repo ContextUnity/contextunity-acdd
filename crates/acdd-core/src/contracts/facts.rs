@@ -174,6 +174,50 @@ impl FileRole {
 }
 
 closed_wire_enum! {
+    /// Persisted admission status of a workspace file in `files` and `source_inventory`.
+    #[derive(Default)]
+    pub enum FileStatus {
+        #[default]
+        Indexed => "indexed",
+        SkippedOversized => "skipped_oversized",
+        SkippedUnreadable => "skipped_unreadable",
+        SkippedBinary => "skipped_binary",
+    }
+}
+
+impl FileStatus {
+    /// Skip reason for non-indexed rows, or `None` when indexed.
+    pub const fn skip_reason(self) -> Option<AdmissionSkipReason> {
+        match self {
+            Self::Indexed => None,
+            Self::SkippedOversized => Some(AdmissionSkipReason::Oversized),
+            Self::SkippedUnreadable => Some(AdmissionSkipReason::Unreadable),
+            Self::SkippedBinary => Some(AdmissionSkipReason::Binary),
+        }
+    }
+}
+
+closed_wire_enum! {
+    /// Closed reason a candidate file was skipped during scanner admission.
+    pub enum AdmissionSkipReason {
+        Oversized => "oversized",
+        Unreadable => "unreadable",
+        Binary => "binary",
+    }
+}
+
+impl AdmissionSkipReason {
+    /// Maps this skip reason 1:1 to its persisted [`FileStatus`] wire variant.
+    pub const fn into_status(self) -> FileStatus {
+        match self {
+            Self::Oversized => FileStatus::SkippedOversized,
+            Self::Unreadable => FileStatus::SkippedUnreadable,
+            Self::Binary => FileStatus::SkippedBinary,
+        }
+    }
+}
+
+closed_wire_enum! {
     /// Role a profile assigns to test code.
     pub enum TestRole {
         TestCase => "test_case",

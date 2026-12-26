@@ -275,6 +275,7 @@ fn overlapped_cold_persistence_publishes_nothing_when_either_side_fails() {
                 root: std::path::Path::new("/__acdd_overlap__"),
                 adapter: &Adapter::default(),
                 entries,
+                skipped: &[],
                 catalog: SymbolCatalog {
                     files,
                     occurrences: BTreeMap::new(),

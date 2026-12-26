@@ -129,6 +129,7 @@ pub(super) fn persist_and_report_delta(
             expected: &expected,
             admitted_identity: admitted_identity.clone(),
             entries: &scan.entries,
+            skipped: &scan.skipped,
             affected: &affected,
             replace_files: &replace_files,
             facts: &facts,
@@ -136,8 +137,12 @@ pub(super) fn persist_and_report_delta(
             manifest_digest: dependencies.digest(),
         },
         |persist_ms, seal_ms, verify_ms, _| {
-            let latest = scanner::scan_reusing(&root, &adapter, &scan.entries)?;
-            if latest.entries != scan.entries {
+            let mut latest = scanner::scan_reusing(&root, &adapter, &scan.entries)?;
+            let classifier = super::shared::file_role_classifier(&adapter, &dependencies);
+            for skip in &mut latest.skipped {
+                skip.role = classifier.classify(&skip.path);
+            }
+            if latest.entries != scan.entries || latest.skipped != scan.skipped {
                 return Err(SourceSnapshotMismatch(format!(
                     "workspace changed during delta; transaction rolled back (scan={scan_ms:.0}ms extract={extract_ms:.0}ms hydrate={hydrate_ms:.0}ms link={link_ms:.0}ms persist={persist_ms:.0}ms seal={seal_ms:.0}ms verify={verify_ms:.0}ms)"
                 ))

@@ -160,6 +160,8 @@ pub struct DeltaPersistenceInputs<'a> {
     pub admitted_identity: crate::db::cache::Identity,
     /// Workspace file entry inventory.
     pub entries: &'a [FileEntry],
+    /// Skipped regular files observed during the delta scan.
+    pub skipped: &'a [crate::scanner::SkippedFile],
     /// Affected file paths.
     pub affected: &'a BTreeSet<String>,
     /// Files whose facts must be replaced in persistence.
@@ -369,6 +371,7 @@ pub(crate) fn prepare_delta_tables<'a>(
     let candidates_table = super::entrypoints::prepare_candidates(tx)?;
     super::entrypoints::add_delta_candidates(tx, replace_files)?;
     let mut commitment_owners = affected.clone();
+    commitment_owners.extend(replace_files.iter().cloned());
     commitment_owners.extend(
         tx.prepare_cached("SELECT DISTINCT p.path FROM edges e JOIN path_dictionary p ON p.path_id=e.path_id WHERE (e.src_hash,e.dst_hash,e.kind)IN(SELECT src_hash,dst_hash,kind FROM changed_edge_keys)")?
             .query_map([], |r| r.get::<_, String>(0))?
@@ -434,6 +437,7 @@ pub fn persist_delta(
         expected,
         admitted_identity,
         entries,
+        skipped,
         affected,
         replace_files,
         facts,
@@ -514,6 +518,12 @@ pub fn persist_delta(
         .collect();
     let files_writing = Instant::now();
     persist_delta_files(&tx, &mut path_cache, &changed_entries, facts, dirty_fts)?;
+    let changed_skipped: Vec<_> = skipped
+        .iter()
+        .filter(|s| replace_files.contains(&s.path))
+        .cloned()
+        .collect();
+    super::ingest::persist_skipped_rows(&tx, &changed_skipped)?;
     let files_ms = files_writing.elapsed().as_secs_f64() * 1000.;
     let mut node_paths = build_node_path_cache(facts);
     let graph_writing = Instant::now();

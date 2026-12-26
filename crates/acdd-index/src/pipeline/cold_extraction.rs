@@ -1,12 +1,12 @@
 use super::budget::ByteBudget;
 use super::component_graph::assign_file_component;
 use super::runtime::{
-    ColdPipelineInputs, ExtractionWorkerContext, PipelineConsumerOutput, PipelineControl,
-    PipelineCounters, PipelineItem, PipelineMetrics, PipelineWork,
+    ColdPipelineInputs, ColdPipelineItem, ExtractionWorkerContext, PipelineConsumerOutput,
+    PipelineControl, PipelineCounters, PipelineItem, PipelineMetrics, PipelineWork,
 };
 use super::shared::{
     extract_typed_source_with_digest, file_role_classifier, mark_generated,
-    open_and_read_verified_source, EXTRACTION_MEMORY_MULTIPLIER,
+    open_and_read_classified_source, EXTRACTION_MEMORY_MULTIPLIER,
 };
 use super::staging::consume_pipeline_results;
 use crate::models::SourceSnapshotMismatch;
@@ -25,7 +25,10 @@ use std::{
     time::Instant,
 };
 
-type CandidateExtraction = (FileEntry, TypedFacts, bool);
+enum CandidateExtraction {
+    Indexed(Box<(FileEntry, TypedFacts, bool)>),
+    Skipped(crate::scanner::SkippedFile),
+}
 
 fn extract_candidate(
     worker: &ExtractionWorkerContext,
@@ -34,14 +37,41 @@ fn extract_candidate(
     source: &mut String,
 ) -> Result<CandidateExtraction> {
     let adapter = &worker.adapter;
-    let source_file = open_and_read_verified_source(
+    let source_file = match open_and_read_classified_source(
         &worker.root,
         adapter,
         &candidate.path,
-        candidate.bytes,
         Some(candidate.bytes),
         source,
-    )?;
+    )? {
+        Ok(file) => file,
+        Err(reason) => {
+            if reason == acdd_core::contracts::facts::AdmissionSkipReason::Binary {
+                let path =
+                    acdd_core::config::resolve_file_path(&worker.root, adapter, &candidate.path)?;
+                let matches = std::fs::symlink_metadata(&path)
+                    .is_ok_and(|meta| candidate.matches_metadata(&meta));
+                if !matches {
+                    return Err(SourceSnapshotMismatch(format!(
+                        "source changed during extraction: {}",
+                        candidate.path
+                    ))
+                    .into());
+                }
+            }
+            let role = classifier.classify(&candidate.path);
+            return Ok(CandidateExtraction::Skipped(crate::scanner::SkippedFile {
+                path: candidate.path,
+                bytes: candidate.bytes,
+                mtime_ns: candidate.mtime_ns,
+                identity: candidate.identity,
+                language: candidate.language,
+                is_doc: candidate.is_doc,
+                role,
+                reason,
+            }));
+        }
+    };
     if !candidate.matches_metadata(&source_file.metadata()?) {
         return Err(SourceSnapshotMismatch(format!(
             "source changed during extraction: {}",
@@ -53,7 +83,9 @@ fn extract_candidate(
     let role = classifier.classify(&candidate.path);
     let file = candidate.into_entry(source_digest, role);
     if let Some((facts, linked_hit)) = worker.linked_facts.hydrate_for_file(&file) {
-        return Ok((file, facts, linked_hit));
+        return Ok(CandidateExtraction::Indexed(Box::new((
+            file, facts, linked_hit,
+        ))));
     }
     let spec_paths = adapter.spec_paths();
     let zones = adapter.index_zones.keys().cloned().collect();
@@ -66,7 +98,7 @@ fn extract_candidate(
         Some(&zones),
     )?;
     mark_generated(&mut facts, classifier, &file, source);
-    Ok((file, facts, false))
+    Ok(CandidateExtraction::Indexed(Box::new((file, facts, false))))
 }
 
 fn produce_cold_candidates(
@@ -127,7 +159,7 @@ pub(super) fn run_cold_pipeline(
     let (work_tx, work_rx) = mpsc::sync_channel::<PipelineWork>(channel_capacity);
     let work_rx = Arc::new(Mutex::new(work_rx));
     let (result_tx, result_rx) =
-        mpsc::sync_channel::<std::result::Result<PipelineItem, String>>(channel_capacity);
+        mpsc::sync_channel::<std::result::Result<ColdPipelineItem, String>>(channel_capacity);
 
     let consumer_control = Arc::clone(&control);
     let consumer_counters = Arc::clone(&counters);
@@ -309,8 +341,14 @@ fn extraction_worker(context: ExtractionWorkerContext) {
             hooks.overlap_barrier.wait();
         }
         let extraction_started = Instant::now();
-        let extracted = extract_candidate(&context, &classifier, candidate, &mut source).and_then(
-            |(file, mut facts, linked_hit)| {
+        let extracted =
+            extract_candidate(&context, &classifier, candidate, &mut source).and_then(|outcome| {
+                let (file, mut facts, linked_hit) = match outcome {
+                    CandidateExtraction::Skipped(skip) => {
+                        return Ok((ColdPipelineItem::Skipped(skip), false));
+                    }
+                    CandidateExtraction::Indexed(boxed) => *boxed,
+                };
                 assign_file_component(&file.path, &mut facts, None);
                 let storage_rows =
                     db_writer::prepare::prepare_catalog_storage_with_facts(&file, &facts)?;
@@ -322,32 +360,32 @@ fn extraction_worker(context: ExtractionWorkerContext) {
                 let mut catalog = SymbolCatalog::default();
                 catalog.insert_typed(file.path.clone(), facts);
                 Ok((
-                    file,
-                    catalog,
-                    encoded_facts,
-                    skeleton_blob,
-                    local_facts_leaf,
-                    storage_rows,
-                    generated,
+                    ColdPipelineItem::Indexed(Box::new(PipelineItem {
+                        file,
+                        catalog,
+                        encoded_facts,
+                        skeleton_blob,
+                        local_facts_leaf,
+                        storage_rows,
+                        generated,
+                        permit,
+                    })),
                     linked_hit,
                 ))
-            },
-        );
+            });
         counters.extraction_nanos.fetch_add(
             u64::try_from(extraction_started.elapsed().as_nanos()).unwrap_or(u64::MAX),
             Ordering::AcqRel,
         );
-        let (
-            file,
-            catalog,
-            encoded_facts,
-            skeleton_blob,
-            local_facts_leaf,
-            storage_rows,
-            generated,
-            linked_hit,
-        ) = match extracted {
-            Ok(value) => value,
+        let outgoing = match extracted {
+            Ok((item @ ColdPipelineItem::Skipped(_), _)) => item,
+            Ok((item @ ColdPipelineItem::Indexed(_), linked_hit)) => {
+                if linked_hit {
+                    counters.linked_facts_hits.fetch_add(1, Ordering::AcqRel);
+                }
+                counters.extracted_files.fetch_add(1, Ordering::AcqRel);
+                item
+            }
             Err(error) => {
                 let message = error.to_string();
                 control.cancel(&message);
@@ -356,25 +394,10 @@ fn extraction_worker(context: ExtractionWorkerContext) {
                     reason = "the run is already cancelled with this message; a stopped consumer needs no copy"
                 )]
                 let _ = result_tx.send(Err(message));
-                drop(permit);
                 continue;
             }
         };
-        if linked_hit {
-            counters.linked_facts_hits.fetch_add(1, Ordering::AcqRel);
-        }
-        counters.extracted_files.fetch_add(1, Ordering::AcqRel);
-        let item = PipelineItem {
-            file,
-            catalog,
-            encoded_facts,
-            skeleton_blob,
-            local_facts_leaf,
-            storage_rows,
-            generated,
-            permit,
-        };
-        if let Err(error) = result_tx.send(Ok(item)) {
+        if let Err(error) = result_tx.send(Ok(outgoing)) {
             control.cancel(format!("cold pipeline SQLite consumer stopped: {error}"));
         }
     }

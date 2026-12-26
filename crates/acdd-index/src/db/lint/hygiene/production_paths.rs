@@ -522,7 +522,7 @@ fn special_case(
 ) -> Result<()> {
     let cands = collect_candidates(conn, graph, sources, staged)?;
     let (scoped_paths, all_prod, cbs_by_path, mods, test_spans) = partition_nodes(graph);
-    let mut stmt = conn.prepare("SELECT path FROM files ORDER BY path")?;
+    let mut stmt = conn.prepare("SELECT path FROM files WHERE status = 'indexed' ORDER BY path")?;
     let cfg_paths: Vec<String> = stmt
         .query_map([], |r| r.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?

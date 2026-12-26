@@ -212,6 +212,11 @@ impl CodeMapReader {
         reader::inventory_snapshot(self.conn()).map_err(IndexError::from_anyhow)
     }
 
+    /// Read persisted non-indexed skipped files from the `files` table.
+    pub fn skipped_files(&self) -> Result<Vec<crate::scanner::SkippedFile>, IndexError> {
+        reader::skipped_files(self.conn()).map_err(IndexError::from_anyhow)
+    }
+
     /// Read the persisted dependency `manifest_digest` metadata value, if present.
     pub fn manifest_digest(&self) -> Result<Option<String>, IndexError> {
         self.conn()
@@ -488,7 +493,7 @@ impl CodeMapReader {
     /// Read the indexed SHA-256 digest for `rel_path`, if present.
     pub fn file_digest(&self, rel_path: &str) -> Option<String> {
         self.conn()
-            .prepare_cached("SELECT digest FROM files WHERE path = ?1")
+            .prepare_cached("SELECT digest FROM files WHERE path = ?1 AND status = 'indexed'")
             .ok()?
             .query_row(params![rel_path], |row| row.get(0))
             .ok()

@@ -462,6 +462,7 @@ fn storage_lock_and_confined_wal_seam_matrix() -> anyhow::Result<()> {
                 expected: "0000000000000000000000000000000000000000000000000000000000000000",
                 admitted_identity,
                 entries: &[],
+                skipped: &[],
                 affected: &std::collections::BTreeSet::new(),
                 replace_files: &std::collections::BTreeSet::new(),
                 facts: &std::collections::BTreeMap::new(),

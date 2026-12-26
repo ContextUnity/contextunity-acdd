@@ -98,7 +98,8 @@ impl DenominatorStats {
         let (lower, upper) = path_bounds(scope);
         let mut stmt = conn.prepare(
             "SELECT path, generated FROM files
-             WHERE (?1 = '' OR path = ?1 OR (path >= ?2 AND path < ?3))
+             WHERE status = 'indexed'
+               AND (?1 = '' OR path = ?1 OR (path >= ?2 AND path < ?3))
              ORDER BY path",
         )?;
         for row in stmt.query_map(rusqlite::params![scope, lower, upper], |r| {

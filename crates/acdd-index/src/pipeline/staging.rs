@@ -1,5 +1,7 @@
 use super::hooks::PipelineTestHooks;
-use super::runtime::{PipelineConsumerOutput, PipelineControl, PipelineCounters, PipelineItem};
+use super::runtime::{
+    ColdPipelineItem, PipelineConsumerOutput, PipelineControl, PipelineCounters, PipelineItem,
+};
 use crate::{
     db::writer::{pipeline_session::PipelineDbSession, StagedFilePayload},
     typed_facts::SymbolCatalog,
@@ -14,7 +16,7 @@ use std::{
 
 pub(super) fn consume_pipeline_results(
     mut session: PipelineDbSession,
-    result_rx: Receiver<std::result::Result<PipelineItem, String>>,
+    result_rx: Receiver<std::result::Result<ColdPipelineItem, String>>,
     payload_spool_path: &Path,
     ram_budget: u64,
     control: &PipelineControl,
@@ -23,6 +25,7 @@ pub(super) fn consume_pipeline_results(
 ) -> Result<PipelineConsumerOutput> {
     let staging = session.begin_staging(payload_spool_path, ram_budget)?;
     let mut entries = Vec::new();
+    let mut skipped = Vec::new();
     let mut catalog = SymbolCatalog::default();
     let mut staged_payloads = BTreeMap::new();
     staging.consume_and_commit(
@@ -30,7 +33,11 @@ pub(super) fn consume_pipeline_results(
         |entries, local_facts_writer, skeletons_writer, payload_store| {
             while let Ok(result) = result_rx.recv() {
                 let item = match result {
-                    Ok(item) => item,
+                    Ok(ColdPipelineItem::Indexed(item)) => *item,
+                    Ok(ColdPipelineItem::Skipped(skip)) => {
+                        skipped.push(skip);
+                        continue;
+                    }
                     Err(error) => {
                         control.cancel(error);
                         continue;
@@ -89,6 +96,7 @@ pub(super) fn consume_pipeline_results(
     Ok(PipelineConsumerOutput {
         session,
         entries,
+        skipped,
         catalog,
         staged_payloads,
     })

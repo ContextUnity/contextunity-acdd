@@ -98,7 +98,7 @@ pub(super) fn resolve_indexed_scope(conn: &Connection, target: &str) -> Result<S
     }
     let (prefix, end) = path_bounds(cleaned);
     let exists: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM files WHERE path=?1 OR (path>=?2 AND path<?3))",
+        "SELECT EXISTS(SELECT 1 FROM files WHERE status='indexed' AND (path=?1 OR (path>=?2 AND path<?3)))",
         rusqlite::params![cleaned, prefix, end],
         |r| r.get(0),
     )?;

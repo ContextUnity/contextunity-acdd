@@ -11,16 +11,10 @@ use acdd_core::config::{resolve_file_path, Adapter};
 use acdd_core::file_roles::{
     FileRoleClassifier, FileRoleConfig, FileRolePatterns, GeneratedEvidence,
 };
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{
-    collections::BTreeSet,
-    fs::{self, OpenOptions},
-    io::Read,
-    path::Path,
-    sync::atomic::AtomicU64,
-};
+use std::{collections::BTreeSet, fs, path::Path, sync::atomic::AtomicU64};
 
 /// Builds the ingest-time file-role classifier from the declared `file_roles:` patterns, framework `test_context_paths`,
 /// and the documentation roots (`docs:` entries plus spec collection paths).
@@ -106,42 +100,56 @@ pub(super) fn sanitize_extracted_facts(facts: &mut TypedFacts) {
     }
 }
 
-/// Reads a workspace file with `O_NOFOLLOW` into `source`, verifying `expected_bytes` (when given)
-/// and `max_file_bytes` without copying.
+/// Reads a workspace file through the single `scanner::admission` classifier into `source`,
+/// returning `Ok(Ok(file))` for text, `Ok(Err(reason))` when skipped (`Binary | Unreadable`),
+/// or `Err(SourceSnapshotMismatch)` on TOCTOU growth, mismatch, or symlink/non-regular swap.
+pub(super) fn open_and_read_classified_source(
+    root: &Path,
+    adapter: &Adapter,
+    rel_path: &str,
+    expected_bytes: Option<u64>,
+    source: &mut String,
+) -> Result<Result<fs::File, acdd_core::contracts::facts::AdmissionSkipReason>> {
+    use crate::scanner::admission::{read_classified_source, ClassifiedSource};
+    use acdd_core::contracts::facts::AdmissionSkipReason;
+    let path = resolve_file_path(root, adapter, rel_path)?;
+    match read_classified_source(&path, adapter.limits.max_file_bytes)? {
+        None | Some(ClassifiedSource::Skip(AdmissionSkipReason::Oversized)) => Err(
+            SourceSnapshotMismatch(format!("source changed during extraction: {rel_path}")).into(),
+        ),
+        Some(ClassifiedSource::Skip(reason)) => Ok(Err(reason)),
+        Some(ClassifiedSource::Text { file, bytes }) => {
+            if expected_bytes.is_some_and(|b| bytes.len() as u64 != b) {
+                return Err(SourceSnapshotMismatch(format!(
+                    "source changed during extraction: {rel_path}"
+                ))
+                .into());
+            }
+            source.clear();
+            let text = String::from_utf8(bytes)
+                .map_err(|_| anyhow::anyhow!("unexpected non-UTF-8 text classification"))?;
+            *source = text;
+            Ok(Ok(file))
+        }
+    }
+}
+
+/// Reads a workspace file with `O_NOFOLLOW` into `source`, failing closed with
+/// `SourceSnapshotMismatch` if the file changed, grew past `max_file_bytes`, or became unreadable/binary.
 pub(super) fn open_and_read_verified_source(
     root: &Path,
     adapter: &Adapter,
     rel_path: &str,
-    reserve_bytes: u64,
     expected_bytes: Option<u64>,
     source: &mut String,
 ) -> Result<fs::File> {
-    let path = resolve_file_path(root, adapter, rel_path)?;
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW);
-    }
-    let mut source_file = options.open(&path)?;
-    let source_capacity =
-        usize::try_from(reserve_bytes).context("source size exceeds addressable memory")?;
-    source.clear();
-    source.try_reserve_exact(source_capacity)?;
-    source_file
-        .by_ref()
-        .take(adapter.limits.max_file_bytes.saturating_add(1))
-        .read_to_string(source)?;
-    if source.len() as u64 > adapter.limits.max_file_bytes
-        || expected_bytes.is_some_and(|b| source.len() as u64 != b)
-    {
-        return Err(SourceSnapshotMismatch(format!(
+    match open_and_read_classified_source(root, adapter, rel_path, expected_bytes, source)? {
+        Ok(file) => Ok(file),
+        Err(_) => Err(SourceSnapshotMismatch(format!(
             "source changed during extraction: {rel_path}"
         ))
-        .into());
+        .into()),
     }
-    Ok(source_file)
 }
 
 /// Extracts typed facts from an in-memory source slice whose digest already matches `file.digest`.

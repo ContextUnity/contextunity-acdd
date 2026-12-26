@@ -1224,3 +1224,155 @@ fn standalone_worktree_db_bypasses_overlay_drift_while_overlay_stays_fail_closed
         "PRIMARY_INDEX_MISSING",
     );
 }
+
+#[test]
+fn linked_worktree_overlay_skip_only_lifecycle_and_directory_coverage() {
+    use serde_json::Value;
+    let dir = crate::common::Workspace::new();
+    let primary = dir.root().join("primary");
+    let wt = dir.root().join("wt");
+    fs::create_dir_all(primary.join("src")).unwrap();
+    fs::write(
+        primary.join("acdd.yaml"),
+        "limits:\n  max_file_bytes: 64\n  max_total_bytes: 10000\n  allow_broad_root: true\n",
+    )
+    .unwrap();
+    fs::write(primary.join("src/app.py"), "def app():\n    return 1\n").unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &["config", "user.email", "t@example.com"],
+        &["config", "user.name", "t"],
+        &["config", "commit.gpgsign", "false"],
+        &["add", "."],
+        &["commit", "-q", "-m", "init"],
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "wt-skip",
+            wt.to_str().unwrap(),
+        ],
+    ] {
+        let status = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&primary)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?} failed");
+    }
+    let primary_str = primary.to_str().unwrap();
+    let wt_str = wt.to_str().unwrap();
+    let cli = |args: &[&str]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_acdd"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "acdd {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+
+    // Untracked indexed file must not inflate tracked directory_coverage above tracked count.
+    fs::write(primary.join("src/untracked.py"), "def u():\n    return 2\n").unwrap();
+    cli(&["-C", primary_str, "build"]);
+    let primary_ov: Value = serde_json::from_str(&cli(&[
+        "-C",
+        primary_str,
+        "query",
+        "overview",
+        "--format",
+        "json",
+    ]))
+    .unwrap();
+    let src_cov = primary_ov["directory_coverage"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["directory"] == "src")
+        .unwrap();
+    assert_eq!(src_cov["indexed"], 1);
+    assert_eq!(src_cov["tracked"], 1);
+
+    // Linked-worktree skip-only lifecycle: add, repeat read, resize, delete.
+    fs::write(wt.join("src/big.py"), "x = 1\n".repeat(20)).unwrap();
+    let ov1: Value = serde_json::from_str(&cli(&[
+        "-C", wt_str, "query", "overview", "--format", "json",
+    ]))
+    .unwrap();
+    assert_eq!(ov1["skipped_files"]["total"], 1);
+    assert_eq!(ov1["skipped_files"]["largest"][0]["path"], "src/big.py");
+    let ov1_md = cli(&["-C", wt_str, "query", "overview"]);
+    assert!(ov1_md.contains("Skipped files (1)"), "{ov1_md}");
+
+    // Composed overlay DB must pass full commitments::verify after skip-only refresh (D1).
+    let overlay_path =
+        acdd_index::db::facade::overlay::overlay_path_for_worktree(&primary, &wt).unwrap();
+    let composed_path = overlay_path.with_file_name(format!(
+        "{}.composed.sqlite",
+        overlay_path.file_name().unwrap().to_string_lossy()
+    ));
+    assert!(composed_path.is_file(), "composed overlay DB missing");
+    let composed_conn = rusqlite::Connection::open(&composed_path).unwrap();
+    acdd_index::db::commitments::verify(&composed_conn).unwrap();
+    drop(composed_conn);
+
+    // Repeat read is a no-op with identical skipped entry.
+    let ov2: Value = serde_json::from_str(&cli(&[
+        "-C", wt_str, "query", "overview", "--format", "json",
+    ]))
+    .unwrap();
+    assert_eq!(ov2["skipped_files"]["total"], 1);
+
+    // Resize skipped file updates byte count in overview (invalidates overlay_generation).
+    fs::write(wt.join("src/big.py"), "x = 1\n".repeat(30)).unwrap();
+    let ov3: Value = serde_json::from_str(&cli(&[
+        "-C", wt_str, "query", "overview", "--format", "json",
+    ]))
+    .unwrap();
+    assert_eq!(ov3["skipped_files"]["largest"][0]["bytes"], 180);
+
+    // Delete skipped file clears it from overview.
+    fs::remove_file(wt.join("src/big.py")).unwrap();
+    let ov4: Value = serde_json::from_str(&cli(&[
+        "-C", wt_str, "query", "overview", "--format", "json",
+    ]))
+    .unwrap();
+    assert!(ov4.get("skipped_files").is_none());
+
+    // Primary CLI and MCP Server::read pick up a skip-only addition without cold rebuild.
+    fs::write(primary.join("src/primary_big.py"), "p = 1\n".repeat(20)).unwrap();
+    let p_cli_ov: Value = serde_json::from_str(&cli(&[
+        "-C",
+        primary_str,
+        "query",
+        "overview",
+        "--format",
+        "json",
+    ]))
+    .unwrap();
+    assert_eq!(p_cli_ov["skipped_files"]["total"], 1);
+    assert_eq!(
+        p_cli_ov["skipped_files"]["largest"][0]["path"],
+        "src/primary_big.py"
+    );
+    let server = Server::new(primary.clone(), primary.join(".acdd/code-map.sqlite"));
+    let p_mcp_ov = server
+        .read(|r| {
+            r.overview_with_options(&acdd_index::db::reader::OverviewOptions {
+                page: &page(20),
+                aspects: None,
+                lint: None,
+            })
+            .map_err(Into::into)
+        })
+        .unwrap();
+    assert_eq!(p_mcp_ov["skipped_files"]["total"], 1);
+    assert_eq!(
+        p_mcp_ov["skipped_files"]["largest"][0]["path"],
+        "src/primary_big.py"
+    );
+}

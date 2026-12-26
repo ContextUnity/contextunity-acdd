@@ -33,6 +33,7 @@ pub use open::{
     validate_database_header,
 };
 pub use search::{documentation_hubs, overview_for_path, overview_with_options};
+pub(crate) use search::{skipped_files, skipped_files_from};
 pub use selectors::{directory_path, indexed_path_suggestions, path_bounds};
 pub(crate) use selectors::{select_detail_with_path, strip_selector_uri_prefix};
 pub use sql::rows;

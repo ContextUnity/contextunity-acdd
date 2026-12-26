@@ -99,6 +99,7 @@ pub(crate) struct OverlayWriteInputs<'a> {
     pub overlay_path: &'a Path,
     pub base_tree_oid: &'a OverlayAnchor,
     pub entries: &'a [FileEntry],
+    pub skipped: &'a [crate::scanner::SkippedFile],
     pub previous: &'a [FileEntry],
     pub modified: &'a BTreeSet<String>,
     pub affected: &'a BTreeSet<String>,
@@ -273,26 +274,42 @@ fn read_overlay_meta(overlay_path: &Path) -> Result<Option<OverlayMeta>> {
     }))
 }
 
-/// Reads the anchored overlay's `inventory_snapshot` and `manifest_digest` while the caller
+/// Anchored overlay baseline: `(admitted_entries, skipped_files, manifest_digest)`.
+pub type OverlayBaseline = (Vec<FileEntry>, Vec<crate::scanner::SkippedFile>, String);
+
+/// Reads the anchored overlay's `(entries, skipped, manifest_digest)` while the caller
 /// already holds `primary_db`'s shared lock. Returns `Ok(None)` when absent or stale.
 pub fn overlay_inventory_if_anchored_locked(
     primary_db: &Path,
     overlay_path: &Path,
-) -> Result<Option<(Vec<FileEntry>, String)>> {
+) -> Result<Option<OverlayBaseline>> {
     let Some(meta) = read_overlay_meta(overlay_path)? else {
         return Ok(None);
     };
     let base_conn = open_raw_confined_readonly(primary_db)?;
     let base_output_root = read_meta_key(&base_conn, "metadata", "output_root")?;
-    drop(base_conn);
-    if base_output_root.as_deref() != Some(meta.base_tree_oid.as_str())
-        || meta.schema_version != ENGINE_SCHEMA_VERSION
+    let primary_skipped = if base_output_root.as_deref() == Some(meta.base_tree_oid.as_str())
+        && meta.schema_version == ENGINE_SCHEMA_VERSION
     {
+        crate::db::reader::skipped_files(&base_conn)?
+    } else {
         return Ok(None);
-    }
+    };
+    drop(base_conn);
     let conn = open_raw_confined_readonly(overlay_path)?;
+    let tombstones: BTreeSet<String> = conn
+        .prepare("SELECT path FROM overlay_tombstones")?
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut skipped: Vec<_> = primary_skipped
+        .into_iter()
+        .filter(|s| !tombstones.contains(&s.path))
+        .collect();
+    skipped.extend(crate::db::reader::skipped_files(&conn)?);
+    skipped.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(Some((
         crate::db::reader::inventory_snapshot(&conn)?,
+        skipped,
         meta.manifest_digest,
     )))
 }
@@ -415,6 +432,13 @@ fn write_overlay_temp(tmp_path: &Path, inputs: &OverlayWriteInputs<'_>) -> Resul
             doc_search: true,
         },
     )?;
+    let changed_skipped: Vec<_> = inputs
+        .skipped
+        .iter()
+        .filter(|s| inputs.replace_files.contains(&s.path))
+        .cloned()
+        .collect();
+    crate::db::writer::ingest::persist_skipped_rows(&tx, &changed_skipped)?;
     let mut node_paths = build_node_path_cache(inputs.facts);
     seed_base_component_nodes(&tx, inputs.primary_db, &mut path_cache, &mut node_paths)?;
     persist_graph(
@@ -466,12 +490,25 @@ fn write_overlay_temp(tmp_path: &Path, inputs: &OverlayWriteInputs<'_>) -> Resul
     }
 
     let corpus_hash = sha256_serde_json_hex(inputs.entries)?;
+    let skipped_key: Vec<_> = changed_skipped
+        .iter()
+        .map(|s| {
+            (
+                s.path.as_str(),
+                s.status().as_str(),
+                s.bytes,
+                s.language.as_str(),
+                s.role.as_str(),
+            )
+        })
+        .collect();
     let overlay_generation = sha256_serde_json_hex(&(
         inputs.base_tree_oid.as_str(),
         &corpus_hash,
         inputs.manifest_digest,
         inputs.affected,
         inputs.replace_files,
+        &skipped_key,
     ))?;
     let wt_canon = canonicalize_macos_var(inputs.worktree_root);
     let primary_canon = canonicalize_macos_var(inputs.primary_root);
@@ -680,6 +717,8 @@ fn apply_overlay_to_copy(
     };
     purge_affected_delta_rows(&tx, &mut path_cache, &affected, &replace_files, &dirty_fts)?;
     persist_delta_files(&tx, &mut path_cache, &changed_entries, &facts, dirty_fts)?;
+    let overlay_skipped = crate::db::reader::skipped_files_from(&tx, "ov.files")?;
+    crate::db::writer::ingest::persist_skipped_rows(&tx, &overlay_skipped)?;
     copy_graph_owned_tables(&tx, &affected)?;
     reaggregate_delta_edges(
         &tx,

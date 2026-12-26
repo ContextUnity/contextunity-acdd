@@ -11,30 +11,13 @@ use acdd_index::{
 };
 use anyhow::Result;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     path::{Path, PathBuf},
     sync::Arc,
     time::Instant,
 };
 
 const INVENTORY_FRESHNESS_TTL: std::time::Duration = std::time::Duration::from_secs(5);
-
-fn diff_inventory_paths<'a>(
-    previous: &BTreeMap<&'a str, &'a acdd_index::models::FileEntry>,
-    current: &BTreeMap<&'a str, &'a acdd_index::models::FileEntry>,
-) -> BTreeSet<&'a str> {
-    previous
-        .keys()
-        .chain(current.keys())
-        .filter(|path| match (previous.get(**path), current.get(**path)) {
-            (Some(old), Some(new)) => {
-                old.digest != new.digest || old.language != new.language || old.is_doc != new.is_doc
-            }
-            _ => true,
-        })
-        .copied()
-        .collect()
-}
 
 fn linked_primary_bindings(
 ) -> &'static std::sync::Mutex<std::collections::HashMap<usize, (PathBuf, Identity)>> {
@@ -237,8 +220,9 @@ impl Server {
             }
             let metadata = |key: &str| -> Result<String> { Ok(conn.metadata_value(key)?) };
             let previous = conn.inventory_snapshot()?;
+            let previous_skipped = conn.skipped_files()?;
             let started = Instant::now();
-            let watched = previous.iter().map(|entry| entry.path.clone()).collect();
+            let watched = scanner::watched_paths(&previous, &previous_skipped, []);
             let scan = scanner::scan_reusing_watching(&root, adapter, &previous, &watched)?;
             let manifests =
                 acdd_index::languages::dependency_registry::DependencyRegistry::try_collect_with_paths(
@@ -254,16 +238,13 @@ impl Server {
                 continue;
             }
             let inventory_scan_ms = started.elapsed().as_secs_f64() * 1000.;
-            let previous: BTreeMap<_, _> = previous
-                .iter()
-                .map(|entry| (entry.path.as_str(), entry))
-                .collect();
-            let current: BTreeMap<_, _> = scan
-                .entries
-                .iter()
-                .map(|entry| (entry.path.as_str(), entry))
-                .collect();
-            let changed = diff_inventory_paths(&previous, &current);
+            let changed = scanner::diff_inventory_paths(
+                &previous,
+                &previous_skipped,
+                &scan.entries,
+                &scan.skipped,
+                false,
+            );
             let current_identity = cache::identity(&self.db)?;
             anyhow::ensure!(
                 current_identity == identity,
@@ -292,7 +273,11 @@ impl Server {
                 }
                 return Ok(freshness);
             }
-            let current_keys: BTreeSet<&str> = current.keys().copied().collect();
+            let current_keys: BTreeSet<&str> = scan
+                .entries
+                .iter()
+                .map(|entry| entry.path.as_str())
+                .collect();
             *slot = None;
             if let Some(next_refresh) = self.refresh_changed_inventory(
                 &root,
@@ -477,14 +462,19 @@ impl Server {
         changed: BTreeSet<&str>,
         attempt: usize,
     ) -> Result<Option<&'static str>> {
-        let has_excluded = changed
-            .iter()
-            .any(|path| !current_keys.contains(path) && scan.matched_excluded.contains(*path));
+        let skipped_keys: BTreeSet<&str> = scan.skipped.iter().map(|s| s.path.as_str()).collect();
+        let has_excluded = changed.iter().any(|path| {
+            !current_keys.contains(path)
+                && !skipped_keys.contains(path)
+                && scan.matched_excluded.contains(*path)
+        });
         let exact_unresolved = scanner::exact_paths_exist(
             root,
             adapter,
             changed.iter().copied().filter(|path| {
-                !current_keys.contains(path) && !scan.matched_excluded.contains(*path)
+                !current_keys.contains(path)
+                    && !skipped_keys.contains(path)
+                    && !scan.matched_excluded.contains(*path)
             }),
         )?;
         let modified: Vec<_> = changed.into_iter().map(PathBuf::from).collect();

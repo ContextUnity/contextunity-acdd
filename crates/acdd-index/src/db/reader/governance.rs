@@ -259,7 +259,7 @@ pub fn preload_governance(
         .transpose()?;
     if let Some(ref json_arg) = paths_json {
         let mut stmt = conn.prepare(
-            "SELECT f.path, f.language FROM files f JOIN json_each(?1) j ON f.path = j.value",
+            "SELECT f.path, f.language FROM files f JOIN json_each(?1) j ON f.path = j.value WHERE f.status = 'indexed'",
         )?;
         for row in stmt.query_map([json_arg], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
@@ -495,7 +495,7 @@ pub(crate) fn canonical_owners(
     let policy = WorkspacePathPolicy::default();
     let mut files: Vec<(String, String)> = Vec::new();
     if !scope.is_empty() {
-        let mut stmt = conn.prepare("SELECT path, language FROM files")?;
+        let mut stmt = conn.prepare("SELECT path, language FROM files WHERE status = 'indexed'")?;
         files = stmt
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<Result<_, _>>()?;
@@ -531,7 +531,7 @@ pub(crate) fn zones_and_rules_for_scope(
 ) -> Result<(Vec<String>, Vec<String>)> {
     let (start, end) = super::selectors::path_bounds(norm_scope);
     let mut stmt = conn.prepare(
-        "SELECT path, language FROM files WHERE path=?1 OR (path>=?2 AND path<?3) ORDER BY path",
+        "SELECT path, language FROM files WHERE status = 'indexed' AND (path=?1 OR (path>=?2 AND path<?3)) ORDER BY path",
     )?;
     let files: Vec<(String, String)> = stmt
         .query_map(rusqlite::params![norm_scope, start, end], |r| {

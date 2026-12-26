@@ -409,7 +409,8 @@ pub(super) fn load_symbol_claim_targets_for_paths(
     {
         let mut stmt = conn.prepare(
             "SELECT path FROM files
-             WHERE path IN (SELECT value FROM json_each(?1))
+             WHERE status = 'indexed'
+               AND path IN (SELECT value FROM json_each(?1))
                AND COALESCE(language, '') != 'markdown'",
         )?;
         let mut rows = stmt.query([&paths_json])?;

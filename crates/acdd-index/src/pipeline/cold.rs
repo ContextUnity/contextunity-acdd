@@ -32,22 +32,13 @@ use std::{
     time::Instant,
 };
 
-/// Scans build candidates: code-enabled builds also collect dependency manifests, while
-/// docs-only builds stream candidates without them.
+/// Scans build candidates while preserving skipped rows on both code-enabled and docs-only builds.
 fn scan_cold_candidates(root: &Path, adapter: &Adapter) -> Result<scanner::ColdScanResult> {
-    if adapter.modules.is_subsystem_enabled(SubsystemId::Code) {
-        return Ok(scanner::collect_for_build(root, adapter)?);
+    let mut scan = scanner::collect_for_build(root, adapter)?;
+    if !adapter.modules.is_subsystem_enabled(SubsystemId::Code) {
+        scan.dependency_manifests.clear();
     }
-    let mut candidates = Vec::new();
-    let scan = scanner::stream_for_build(root, adapter, |candidate| {
-        candidates.push(candidate);
-        Ok(())
-    })?;
-    Ok(scanner::ColdScanResult {
-        candidates,
-        dependency_manifests: Vec::new(),
-        report: scan,
-    })
+    Ok(scan)
 }
 
 fn prepare_stage_dir(
@@ -186,6 +177,7 @@ fn atomic_build(
     let scanning = Instant::now();
     let scanner::ColdScanResult {
         candidates,
+        skipped,
         dependency_manifests,
         report: scan,
     } = scan_cold_candidates(root, adapter)?;
@@ -263,6 +255,13 @@ fn atomic_build(
         let extract_cpu_ms = extract_cpu_start
             .zip(acdd_core::platform::sys::process_cpu_time_ms())
             .map(|(start, end)| (end - start).max(0.0));
+        let classifier = super::shared::file_role_classifier(adapter, &dependencies);
+        let mut merged_skipped = skipped;
+        for skip in &mut merged_skipped {
+            skip.role = classifier.classify(&skip.path);
+        }
+        merged_skipped.extend(streamed.skipped);
+        merged_skipped.sort_by(|left, right| left.path.cmp(&right.path));
         streamed
             .entries
             .sort_by(|left, right| left.path.cmp(&right.path));
@@ -292,6 +291,7 @@ fn atomic_build(
                 root,
                 adapter,
                 entries: &streamed.entries,
+                skipped: &merged_skipped,
                 catalog: streamed.catalog,
                 build_inputs: db_writer::BuildInputs {
                     manifest_digest: dependencies.digest(),

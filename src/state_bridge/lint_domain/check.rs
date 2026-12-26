@@ -216,11 +216,12 @@ pub(crate) fn ensure_fresh_worktree_index(
     }
 
     let previous = session.reader().inventory_snapshot()?;
+    let previous_skipped = session.reader().skipped_files()?;
     let owned_scan;
     let scan = match pre_scan {
         Some(s) => s,
         None => {
-            let watched: BTreeSet<String> = previous.iter().map(|e| e.path.clone()).collect();
+            let watched = scanner::watched_paths(&previous, &previous_skipped, []);
             owned_scan = scanner::scan_reusing_watching(worktree, adapter, &previous, &watched)?;
             &owned_scan
         }
@@ -237,19 +238,19 @@ pub(crate) fn ensure_fresh_worktree_index(
         return rebuild_index(&store, adapter_path, cache_dir);
     }
 
-    let prev_map: BTreeMap<&str, _> = previous.iter().map(|e| (e.path.as_str(), e)).collect();
-    let curr_map: BTreeMap<&str, _> = scan.entries.iter().map(|e| (e.path.as_str(), e)).collect();
-    let changed: BTreeSet<&str> = prev_map
-        .keys()
-        .chain(curr_map.keys())
-        .filter(|path| match (prev_map.get(**path), curr_map.get(**path)) {
-            (Some(old), Some(new)) => {
-                old.digest != new.digest || old.language != new.language || old.is_doc != new.is_doc
-            }
-            _ => true,
-        })
-        .copied()
+    let curr_map: BTreeSet<&str> = scan
+        .entries
+        .iter()
+        .map(|e| e.path.as_str())
+        .chain(scan.skipped.iter().map(|s| s.path.as_str()))
         .collect();
+    let changed = scanner::diff_inventory_paths(
+        &previous,
+        &previous_skipped,
+        &scan.entries,
+        &scan.skipped,
+        false,
+    );
     drop(session);
 
     if changed.is_empty() {
@@ -258,14 +259,14 @@ pub(crate) fn ensure_fresh_worktree_index(
 
     let has_excluded = changed
         .iter()
-        .any(|p| !curr_map.contains_key(p) && scan.matched_excluded.contains(*p));
+        .any(|p| !curr_map.contains(p) && scan.matched_excluded.contains(*p));
     let exact_unresolved = scanner::exact_paths_exist(
         worktree,
         adapter,
         changed
             .iter()
             .copied()
-            .filter(|p| !curr_map.contains_key(p) && !scan.matched_excluded.contains(*p)),
+            .filter(|p| !curr_map.contains(p) && !scan.matched_excluded.contains(*p)),
     )?;
     if has_excluded || !exact_unresolved.is_empty() {
         return rebuild_index(&store, adapter_path, cache_dir);

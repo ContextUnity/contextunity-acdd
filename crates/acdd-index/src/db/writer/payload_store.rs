@@ -362,6 +362,7 @@ mod tests {
                 root,
                 adapter: &Adapter::default(),
                 entries: std::slice::from_ref(&entry),
+                skipped: &[],
                 catalog: SymbolCatalog {
                     files: BTreeMap::from([(entry.path.clone(), TypedFacts::default())]),
                     occurrences: BTreeMap::new(),

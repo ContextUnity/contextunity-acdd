@@ -52,7 +52,7 @@ pub fn syntax_paged(conn: &Connection, target: &str, options: &QueryOptions) -> 
     let supported = "f.language IN (SELECT value FROM json_each(?4))";
     let indexed_files = paging::count(
         conn,
-        &format!("SELECT count(*) FROM files f WHERE {scope}"),
+        &format!("SELECT count(*) FROM files f WHERE f.status='indexed' AND ({scope})"),
         &params[..3],
     )?;
     ensure!(
@@ -61,11 +61,13 @@ pub fn syntax_paged(conn: &Connection, target: &str, options: &QueryOptions) -> 
     );
     let source_files = paging::count(
         conn,
-        &format!("SELECT count(*) FROM files f WHERE {scope} AND {supported}"),
+        &format!(
+            "SELECT count(*) FROM files f WHERE f.status='indexed' AND ({scope}) AND {supported}"
+        ),
         params,
     )?;
     ensure!(source_files > 0, "lint target has no indexed source files with a compiled language profile; excluded, unsupported, and documentation files are not syntax-checked");
-    let mut languages = rows(conn, &format!("SELECT f.language,count(*) files FROM files f WHERE {scope} AND {supported} GROUP BY f.language ORDER BY f.language"), params, profiles.len())?;
+    let mut languages = rows(conn, &format!("SELECT f.language,count(*) files FROM files f WHERE f.status='indexed' AND ({scope}) AND {supported} GROUP BY f.language ORDER BY f.language"), params, profiles.len())?;
     for language in &mut languages {
         let scope = language["language"]
             .as_str()

@@ -180,7 +180,7 @@ pub(crate) fn analyze_summary_paged(
     let (prefix, end) = path_bounds(path);
     let indexed_path: bool = path.is_empty()
         || conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM files WHERE path=?1 OR (path>=?2 AND path<?3))",
+            "SELECT EXISTS(SELECT 1 FROM files WHERE status='indexed' AND (path=?1 OR (path>=?2 AND path<?3)))",
             rusqlite::params![path, prefix, end],
             |r| r.get(0),
         )?;
@@ -212,7 +212,7 @@ pub(crate) fn analyze_summary_paged(
         params,
     )?;
     let exact_file: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM files WHERE path=?1)",
+        "SELECT EXISTS(SELECT 1 FROM files WHERE status='indexed' AND path=?1)",
         [path],
         |r| r.get(0),
     )?;

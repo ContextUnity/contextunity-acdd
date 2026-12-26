@@ -247,42 +247,18 @@ pub(crate) fn resolve_worktree_config(
     })
 }
 
-/// Computes paths that differ between `previous` and `current` inventories.
-fn changed_inventory_paths<'a>(
-    previous: &'a [acdd_index::models::FileEntry],
-    current: &'a [acdd_index::models::FileEntry],
-) -> std::collections::BTreeSet<&'a str> {
-    use std::collections::BTreeMap;
-    let prev_map: BTreeMap<&str, _> = previous.iter().map(|e| (e.path.as_str(), e)).collect();
-    let curr_map: BTreeMap<&str, _> = current.iter().map(|e| (e.path.as_str(), e)).collect();
-    prev_map
-        .keys()
-        .chain(curr_map.keys())
-        .filter(|path| match (prev_map.get(**path), curr_map.get(**path)) {
-            (Some(old), Some(new)) => {
-                old.digest != new.digest
-                    || old.language != new.language
-                    || old.is_doc != new.is_doc
-                    || old.role != new.role
-            }
-            _ => true,
-        })
-        .copied()
-        .collect()
-}
-
 /// Reuses `pre_scan` when present, otherwise scans `worktree` reusing `previous` metadata.
 fn scan_or_reuse_inventory<'a>(
     worktree: &Path,
     adapter: &Adapter,
     previous: &[acdd_index::models::FileEntry],
+    previous_skipped: &[acdd_index::scanner::SkippedFile],
     pre_scan: Option<&'a acdd_index::scanner::ScanReport>,
 ) -> anyhow::Result<std::borrow::Cow<'a, acdd_index::scanner::ScanReport>> {
     match pre_scan {
         Some(s) => Ok(std::borrow::Cow::Borrowed(s)),
         None => {
-            let watched: std::collections::BTreeSet<String> =
-                previous.iter().map(|e| e.path.clone()).collect();
+            let watched = acdd_index::scanner::watched_paths(previous, previous_skipped, []);
             Ok(std::borrow::Cow::Owned(
                 acdd_index::scanner::scan_reusing_watching(worktree, adapter, previous, &watched)?,
             ))
@@ -304,7 +280,7 @@ fn read_overlay_baseline(
     primary_session: &LockedCodeMapSession,
     primary_db: &Path,
     overlay_path: &Path,
-) -> anyhow::Result<Option<(Vec<acdd_index::models::FileEntry>, String)>> {
+) -> anyhow::Result<Option<acdd_index::db::facade::overlay::OverlayBaseline>> {
     if overlay_path.is_file() {
         // Keep `primary_session`'s shared lock held across policy and overlay baseline reads.
         acdd_index::db::facade::overlay::overlay_inventory_if_anchored_locked(
@@ -313,11 +289,12 @@ fn read_overlay_baseline(
         )
     } else {
         let inv = primary_session.reader().inventory_snapshot()?;
+        let skipped = primary_session.reader().skipped_files()?;
         let digest = primary_session
             .reader()
             .manifest_digest()?
             .unwrap_or_default();
-        Ok(Some((inv, digest)))
+        Ok(Some((inv, skipped, digest)))
     }
 }
 
@@ -351,7 +328,7 @@ pub(crate) fn try_refresh_linked_overlay(
     let policy_drifted = primary_policy_drifted(&primary_session, &primary, adapter)?;
     let baseline = read_overlay_baseline(&primary_session, &primary_db, &overlay_path)?;
     drop(primary_session);
-    let Some((previous, expected_manifest_digest)) = baseline else {
+    let Some((previous, previous_skipped, expected_manifest_digest)) = baseline else {
         acdd_index::pipeline::delta_with_selection_and_guard(
             worktree,
             db,
@@ -362,17 +339,23 @@ pub(crate) fn try_refresh_linked_overlay(
         )?;
         return Ok(true);
     };
-    let scan = scan_or_reuse_inventory(worktree, adapter, &previous, pre_scan)?;
+    let scan = scan_or_reuse_inventory(worktree, adapter, &previous, &previous_skipped, pre_scan)?;
     let manifests =
         acdd_index::languages::dependency_registry::DependencyRegistry::try_collect_with_paths(
             worktree,
             Some(adapter),
             &scan.dependency_manifests,
         )?;
-    let modified: Vec<PathBuf> = changed_inventory_paths(&previous, &scan.entries)
-        .into_iter()
-        .map(PathBuf::from)
-        .collect();
+    let modified: Vec<PathBuf> = acdd_index::scanner::diff_inventory_paths(
+        &previous,
+        &previous_skipped,
+        &scan.entries,
+        &scan.skipped,
+        true,
+    )
+    .into_iter()
+    .map(PathBuf::from)
+    .collect();
     if policy_drifted || !modified.is_empty() || manifests.digest() != expected_manifest_digest {
         acdd_index::pipeline::delta_with_selection_and_guard(
             worktree,

@@ -70,11 +70,13 @@ pub(crate) fn collect_file_duplicates(
     let mut stmt = conn.prepare(
         "SELECT f.digest, f.size, f.path, f.file_role
          FROM files f
-         WHERE (?1 = '' OR f.path = ?1 OR (f.path >= ?2 AND f.path < ?3))
+         WHERE f.status = 'indexed'
+           AND (?1 = '' OR f.path = ?1 OR (f.path >= ?2 AND f.path < ?3))
            AND (?4 = 1 OR f.is_test = 0)
            AND f.digest IN (
                SELECT digest FROM files
-               WHERE (?1 = '' OR path = ?1 OR (path >= ?2 AND path < ?3))
+               WHERE status = 'indexed'
+                 AND (?1 = '' OR path = ?1 OR (path >= ?2 AND path < ?3))
                  AND (?4 = 1 OR is_test = 0)
                GROUP BY digest HAVING count(*) > 1
            )

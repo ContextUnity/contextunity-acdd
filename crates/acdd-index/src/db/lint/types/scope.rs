@@ -64,7 +64,7 @@ impl LintScope {
             let (prefix, end) = path_bounds(&norm_target);
             let indexed = paging::count(
                 conn,
-                "SELECT count(*) FROM files WHERE path=?1 OR (path>=?2 AND path<?3)",
+                "SELECT count(*) FROM files WHERE status='indexed' AND (path=?1 OR (path>=?2 AND path<?3))",
                 &[&norm_target, &prefix, &end],
             )?;
             ensure!(

@@ -359,7 +359,8 @@ pub fn collect_unmatched_rule_selector_warnings(
     let conn = reader.conn();
     let loaded = load_all_rules(conn, arch)?;
     let mut files: Vec<(String, Option<String>)> = Vec::new();
-    let mut stmt = conn.prepare("SELECT path, language FROM files ORDER BY path")?;
+    let mut stmt =
+        conn.prepare("SELECT path, language FROM files WHERE status = 'indexed' ORDER BY path")?;
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
         files.push((row.get(0)?, row.get(1)?));

@@ -90,7 +90,7 @@ pub fn directory_path(conn: &Connection, selector: &str) -> Result<Option<String
     }
     let (lower, upper) = path_bounds(selector);
     let exact: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM files WHERE path>=?1 AND path<?2)",
+        "SELECT EXISTS(SELECT 1 FROM files WHERE status='indexed' AND path>=?1 AND path<?2)",
         [&lower, &upper],
         |row| row.get(0),
     )?;
@@ -100,7 +100,7 @@ pub fn directory_path(conn: &Connection, selector: &str) -> Result<Option<String
     let needle = format!("/{selector}/");
     let mut statement = conn.prepare(
         "SELECT DISTINCT substr(path,1,instr(path,?1)+length(?1)-2) AS directory \
-         FROM files WHERE instr(path,?1)>0 ORDER BY directory LIMIT 11",
+         FROM files WHERE status='indexed' AND instr(path,?1)>0 ORDER BY directory LIMIT 11",
     )?;
     let candidates = statement
         .query_map([&needle], |row| row.get::<_, String>(0))?
@@ -126,8 +126,9 @@ pub fn indexed_path_suggestions(conn: &Connection, selector: &str) -> Result<Vec
     if name.len() < 2 {
         return Ok(Vec::new());
     }
-    let mut statement =
-        conn.prepare("SELECT path FROM files WHERE instr(path,?1)>0 ORDER BY path LIMIT 5")?;
+    let mut statement = conn.prepare(
+        "SELECT path FROM files WHERE status='indexed' AND instr(path,?1)>0 ORDER BY path LIMIT 5",
+    )?;
     let suggestions = statement
         .query_map([name], |row| row.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -559,7 +560,7 @@ fn disambiguate_selector_candidates(
         || normalized.starts_with("module:")
         || conn
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM files WHERE path=?1)",
+                "SELECT EXISTS(SELECT 1 FROM files WHERE status='indexed' AND path=?1)",
                 [&normalized],
                 |r| r.get::<_, bool>(0),
             )
@@ -639,7 +640,7 @@ fn select_line_anchor(
 
     let exact_file_exists = !rows(
         conn,
-        "SELECT path FROM files WHERE path=?1 AND (?2='' OR path=?2 OR substr(path,1,length(?2)+1)=?2||'/') LIMIT 1",
+        "SELECT path FROM files WHERE status='indexed' AND path=?1 AND (?2='' OR path=?2 OR substr(path,1,length(?2)+1)=?2||'/') LIMIT 1",
         &[&normalized_path, &scope],
         1,
     )?

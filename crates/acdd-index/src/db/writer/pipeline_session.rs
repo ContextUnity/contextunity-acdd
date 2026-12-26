@@ -62,6 +62,10 @@ impl PipelineDbSession {
         db_reader::inventory_snapshot(&self.connection)
     }
 
+    pub fn skipped_files(&self) -> Result<Vec<crate::scanner::SkippedFile>> {
+        db_reader::skipped_files(&self.connection)
+    }
+
     pub fn begin_staging(
         &mut self,
         payload_spool_path: &Path,
@@ -760,9 +764,15 @@ impl<'a> PipelineStagingSession<'a> {
         {
             let mut statement = self
                 .transaction
-                .prepare_cached("INSERT INTO source_inventory VALUES(?1,'indexed',?2,?3)")?;
+                .prepare_cached("INSERT INTO source_inventory VALUES(?1,?2,?3,?4)")?;
+            let status = acdd_core::contracts::facts::FileStatus::Indexed.as_str();
             for file in entries.iter() {
-                statement.execute(params![file.path, file.digest, i64::try_from(file.bytes)?])?;
+                statement.execute(params![
+                    file.path,
+                    status,
+                    file.digest,
+                    i64::try_from(file.bytes)?
+                ])?;
             }
         }
         self.transaction.commit()?;

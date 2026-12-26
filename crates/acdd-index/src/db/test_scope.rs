@@ -81,7 +81,8 @@ pub(crate) struct FileRoles(HashMap<String, FileRole>);
 
 impl FileRoles {
     pub(crate) fn load(conn: &Connection) -> Result<Self> {
-        let mut stmt = conn.prepare("SELECT path, file_role FROM files")?;
+        let mut stmt =
+            conn.prepare("SELECT path, file_role FROM files WHERE status = 'indexed'")?;
         let rows = stmt.query_map([], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?;

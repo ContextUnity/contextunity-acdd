@@ -286,6 +286,7 @@ pub(super) fn render_overview(out: &mut String, value: &Value) {
     }
     let compiled = strings(&value["compiled_profiles"]);
     render_overview_counts_and_languages(out, value);
+    render_overview_skipped_and_coverage(out, value);
     if let Some(files) = value.get("files") {
         render_overview_files(out, files, scope.as_deref());
     }
@@ -372,6 +373,54 @@ fn render_overview_metadata(out: &mut String, value: &Value) {
         }
         Some(meta) => render_json_section(out, "Workspace metadata", meta),
         None => {}
+    }
+}
+
+fn render_overview_skipped_and_coverage(out: &mut String, value: &Value) {
+    if let Some(skipped) = value.get("skipped_files").filter(|v| v.is_object()) {
+        let total = u64_field(skipped, "total").unwrap_or(0);
+        if total > 0 {
+            let breakdown = skipped
+                .get("by_reason")
+                .and_then(Value::as_object)
+                .map(|m| {
+                    m.iter()
+                        .map(|(k, v)| format!("{k}: {}", scalar_text(v)))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .unwrap_or_default();
+            out.push_str(&format!("\n## Skipped files ({total})\n\n"));
+            if !breakdown.is_empty() {
+                out.push_str(&format!("- {breakdown}\n"));
+            }
+            if let Some(largest) = skipped.get("largest").and_then(Value::as_array) {
+                for item in largest {
+                    let path = text_field(item, "path").unwrap_or("file");
+                    let reason = text_field(item, "reason").unwrap_or("skipped");
+                    let bytes = u64_field(item, "bytes").unwrap_or(0);
+                    out.push_str(&format!(
+                        "- `{}` ({reason}, {bytes} bytes)\n",
+                        escape_text(path)
+                    ));
+                }
+            }
+        }
+    }
+    if let Some(dirs) = value.get("directory_coverage").and_then(Value::as_array) {
+        if !dirs.is_empty() {
+            out.push_str("\n## Tracked directory coverage\n\n");
+            for item in dirs.iter().take(15) {
+                let dir = text_field(item, "directory").unwrap_or(".");
+                let indexed = u64_field(item, "indexed").unwrap_or(0);
+                let tracked = u64_field(item, "tracked").unwrap_or(0);
+                let pct = item.get("share").and_then(Value::as_f64).unwrap_or(0.0) * 100.0;
+                out.push_str(&format!(
+                    "- `{}`: {indexed}/{tracked} indexed ({pct:.1}%)\n",
+                    escape_text(dir)
+                ));
+            }
+        }
     }
 }
 

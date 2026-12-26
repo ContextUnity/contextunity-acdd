@@ -367,14 +367,14 @@ fn persist_file_record<'data, 'tx>(
     if let Some(batch) = source_inventory_batch {
         batch.push([
             BorrowedSqlValue::Text(&file.path),
-            BorrowedSqlValue::Text("indexed"),
+            BorrowedSqlValue::Text(acdd_core::contracts::facts::FileStatus::Indexed.as_str()),
             BorrowedSqlValue::Text(&file.digest),
             BorrowedSqlValue::Integer(i64::try_from(file.bytes)?),
         ])?;
     }
     file_batch.push([
         BorrowedSqlValue::Text(&file.path),
-        BorrowedSqlValue::Text("indexed"),
+        BorrowedSqlValue::Text(acdd_core::contracts::facts::FileStatus::Indexed.as_str()),
         BorrowedSqlValue::Text(&file.digest),
         BorrowedSqlValue::Integer(i64::try_from(file.bytes)?),
         BorrowedSqlValue::Text(&file.language),
@@ -384,6 +384,44 @@ fn persist_file_record<'data, 'tx>(
         BorrowedSqlValue::Text(role.as_str()),
     ])?;
     Ok(owner_id)
+}
+
+/// Persists non-indexed skipped file rows into `files` and `source_inventory` with empty digest.
+pub(crate) fn persist_skipped_rows(
+    tx: &Connection,
+    skipped: &[crate::scanner::SkippedFile],
+) -> Result<()> {
+    if skipped.is_empty() {
+        return Ok(());
+    }
+    let mut inv_batch =
+        MultiValueBatch::<4, BorrowedSqlValue<'_>>::new(tx, "INSERT INTO source_inventory VALUES")?;
+    let mut file_batch =
+        MultiValueBatch::<9, BorrowedSqlValue<'_>>::new(tx, "INSERT INTO files VALUES")?;
+    for s in skipped {
+        let size = i64::try_from(s.bytes)?;
+        let status = s.status().as_str();
+        inv_batch.push([
+            BorrowedSqlValue::Text(&s.path),
+            BorrowedSqlValue::Text(status),
+            BorrowedSqlValue::Text(""),
+            BorrowedSqlValue::Integer(size),
+        ])?;
+        file_batch.push([
+            BorrowedSqlValue::Text(&s.path),
+            BorrowedSqlValue::Text(status),
+            BorrowedSqlValue::Text(""),
+            BorrowedSqlValue::Integer(size),
+            BorrowedSqlValue::Text(&s.language),
+            BorrowedSqlValue::Integer(i64::from(s.role.is_test())),
+            BorrowedSqlValue::Integer(i64::from(s.role.is_generated())),
+            BorrowedSqlValue::Integer(stable_hash64(&s.path)),
+            BorrowedSqlValue::Text(s.role.as_str()),
+        ])?;
+    }
+    inv_batch.flush()?;
+    file_batch.flush()?;
+    Ok(())
 }
 
 /// Node-keyed rows that need no linked graph: search text and shared symbol owners.

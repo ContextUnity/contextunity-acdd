@@ -92,13 +92,18 @@ pub(super) struct PipelineItem {
     pub(super) permit: MemoryPermit,
 }
 
+pub(super) enum ColdPipelineItem {
+    Indexed(Box<PipelineItem>),
+    Skipped(scanner::SkippedFile),
+}
+
 pub(super) struct ExtractionWorkerContext {
     pub(super) root: PathBuf,
     pub(super) adapter: Arc<Adapter>,
     pub(super) dependencies: Arc<DependencyRegistry>,
     pub(super) linked_facts: Arc<LinkedLocalFactsIndex>,
     pub(super) work_rx: Arc<Mutex<Receiver<PipelineWork>>>,
-    pub(super) result_tx: SyncSender<std::result::Result<PipelineItem, String>>,
+    pub(super) result_tx: SyncSender<std::result::Result<ColdPipelineItem, String>>,
     pub(super) control: Arc<PipelineControl>,
     pub(super) counters: Arc<PipelineCounters>,
     pub(super) test_hooks: Option<Arc<PipelineTestHooks>>,
@@ -121,6 +126,7 @@ pub(super) struct ColdPipelineInputs<'a> {
 pub(super) struct PipelineConsumerOutput {
     pub(super) session: PipelineDbSession,
     pub(super) entries: Vec<FileEntry>,
+    pub(super) skipped: Vec<scanner::SkippedFile>,
     pub(super) catalog: SymbolCatalog,
     pub(super) staged_payloads: BTreeMap<String, StagedFilePayload>,
 }

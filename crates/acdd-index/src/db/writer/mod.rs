@@ -255,6 +255,7 @@ pub struct PopulateOwnedParams<'a> {
     pub root: &'a Path,
     pub adapter: &'a Adapter,
     pub entries: &'a [FileEntry],
+    pub skipped: &'a [crate::scanner::SkippedFile],
     pub catalog: SymbolCatalog,
     pub build_inputs: BuildInputs<'a>,
     pub staged_payloads: &'a mut BTreeMap<String, StagedFilePayload>,
@@ -266,6 +267,7 @@ struct PrelinkInputs<'a> {
     root: &'a Path,
     adapter: &'a Adapter,
     entries: &'a [FileEntry],
+    skipped: &'a [crate::scanner::SkippedFile],
     build_inputs: BuildInputs<'a>,
     staged_payloads: &'a mut BTreeMap<String, StagedFilePayload>,
     payload_spool_path: Option<&'a Path>,
@@ -296,6 +298,7 @@ fn persist_prelink(
         root,
         adapter,
         entries,
+        skipped,
         build_inputs,
         staged_payloads,
         payload_spool_path,
@@ -363,6 +366,7 @@ fn persist_prelink(
             inventory_ready: streamed_payloads && build_inputs.schema_ready,
         },
     )?;
+    ingest::persist_skipped_rows(tx, skipped)?;
     let persist_files_ms = t_files.elapsed().as_secs_f64() * 1000. - files.timings.fts_insert_ms;
     files.timings.optimize_node_search(tx)?;
     let t_doc_fts = Instant::now();
@@ -466,6 +470,7 @@ struct LinkedRows {
 fn persist_linked_rows(
     tx: &Connection,
     entries: &[FileEntry],
+    skipped: &[crate::scanner::SkippedFile],
     mut facts: BTreeMap<String, TypedFacts>,
     graph: &CompactGraph,
     prelink: Prelink,
@@ -539,7 +544,7 @@ fn persist_linked_rows(
             let projection = scope.spawn(|| {
                 let started = Instant::now();
                 let domains = seal::logical_domain_leaves(
-                    entries,
+                    (entries, skipped),
                     &facts,
                     graph,
                     &coverage,
@@ -616,6 +621,7 @@ pub fn populate_owned<G: Borrow<CompactGraph> + Send>(
         root,
         adapter,
         entries,
+        skipped,
         catalog,
         build_inputs,
         staged_payloads,
@@ -625,6 +631,7 @@ pub fn populate_owned<G: Borrow<CompactGraph> + Send>(
         root,
         adapter,
         entries,
+        skipped,
         build_inputs,
         staged_payloads,
         payload_spool_path,
@@ -668,7 +675,7 @@ pub fn populate_owned<G: Borrow<CompactGraph> + Send>(
         prepare_graph_ms,
         persist_graph_ms,
         seal_projection_ms,
-    } = persist_linked_rows(&tx, entries, catalog.into_files(), graph, prelink)?;
+    } = persist_linked_rows(&tx, entries, skipped, catalog.into_files(), graph, prelink)?;
 
     // Persistence wall time excludes the wait for a slower linker.
     let rows_ms = writing.elapsed().as_secs_f64() * 1000. - link_wait_ms;

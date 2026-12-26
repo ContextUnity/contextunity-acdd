@@ -77,12 +77,11 @@ fn ensure_any_module_enabled(adapter: &config::Adapter) -> Result<()> {
     Ok(())
 }
 
-fn validate_delta_inventory(
-    root: &Path,
-    adapter: &config::Adapter,
-    scan: &scanner::ScanReport,
+fn ensure_no_unlisted_changes(
     inventory: &BTreeMap<&str, &FileEntry>,
     previous: &BTreeMap<&str, &FileEntry>,
+    curr_skipped: &BTreeMap<&str, &scanner::SkippedFile>,
+    previous_skipped: &BTreeMap<&str, &scanner::SkippedFile>,
     modified: &BTreeSet<String>,
 ) -> Result<()> {
     for (path, old) in previous {
@@ -90,29 +89,68 @@ fn validate_delta_inventory(
             return Err(SourceSnapshotMismatch(format!("unlisted source change: {path}")).into());
         }
     }
+    for (path, old) in previous_skipped {
+        if !modified.contains(*path)
+            && curr_skipped
+                .get(path)
+                .is_none_or(|s| !s.same_observation(old))
+        {
+            return Err(SourceSnapshotMismatch(format!("unlisted skipped change: {path}")).into());
+        }
+    }
     for path in inventory.keys() {
         if !previous.contains_key(path) && !modified.contains(*path) {
             return Err(SourceSnapshotMismatch(format!("unlisted source addition: {path}")).into());
         }
     }
+    for path in curr_skipped.keys() {
+        if !previous_skipped.contains_key(path) && !modified.contains(*path) {
+            return Err(
+                SourceSnapshotMismatch(format!("unlisted skipped addition: {path}")).into(),
+            );
+        }
+    }
+    Ok(())
+}
+
+fn validate_delta_inventory(
+    root: &Path,
+    adapter: &config::Adapter,
+    scan: &scanner::ScanReport,
+    inventory: &BTreeMap<&str, &FileEntry>,
+    previous: &BTreeMap<&str, &FileEntry>,
+    previous_skipped: &BTreeMap<&str, &scanner::SkippedFile>,
+    modified: &BTreeSet<String>,
+) -> Result<()> {
+    let curr_skipped: BTreeMap<&str, &scanner::SkippedFile> =
+        scan.skipped.iter().map(|s| (s.path.as_str(), s)).collect();
+    ensure_no_unlisted_changes(
+        inventory,
+        previous,
+        &curr_skipped,
+        previous_skipped,
+        modified,
+    )?;
     let existing = scanner::exact_paths_exist(
         root,
         adapter,
         modified
             .iter()
             .filter(|path| {
-                !inventory.contains_key(path.as_str()) && !scan.matched_excluded.contains(*path)
+                !inventory.contains_key(path.as_str())
+                    && !curr_skipped.contains_key(path.as_str())
+                    && !scan.matched_excluded.contains(*path)
             })
             .map(String::as_str),
     )?;
     for path in modified {
-        if inventory.contains_key(path.as_str()) {
+        if inventory.contains_key(path.as_str()) || curr_skipped.contains_key(path.as_str()) {
             continue;
         }
         if scan.matched_excluded.contains(path) || existing.contains(path) {
             bail!("modified path outside admitted inventory: {path}");
         }
-        if !previous.contains_key(path.as_str()) {
+        if !previous.contains_key(path.as_str()) && !previous_skipped.contains_key(path.as_str()) {
             bail!("deletion was not in previous inventory: {path}");
         }
     }
@@ -136,6 +174,9 @@ fn scan_and_classify_delta(
     let classifier = super::shared::file_role_classifier(adapter, &dependencies);
     for entry in &mut scan.entries {
         entry.set_role(classifier.classify(&entry.path));
+    }
+    for skip in &mut scan.skipped {
+        skip.role = classifier.classify(&skip.path);
     }
     Ok((scan, dependencies, scan_ms))
 }
@@ -202,15 +243,14 @@ fn admit_delta_generation(
         return Ok(AdmissionResult::RebuildCold(current_adapter.adapter_path));
     }
     let previous = admitted.inventory_snapshot()?;
-    let watched: BTreeSet<String> = previous
-        .iter()
-        .map(|entry| entry.path.clone())
-        .chain(
-            modified
-                .iter()
-                .map(|path| path.to_string_lossy().replace('\\', "/")),
-        )
-        .collect();
+    let previous_skipped_owned = admitted.skipped_files()?;
+    let watched = scanner::watched_paths(
+        &previous,
+        &previous_skipped_owned,
+        modified
+            .iter()
+            .map(|path| path.to_string_lossy().replace('\\', "/")),
+    );
     let (scan, dependencies, scan_ms) =
         scan_and_classify_delta(&root, &adapter, &previous, &watched)?;
     let previous_manifest_digest = admitted.query_metadata_opt("manifest_digest")?;
@@ -241,7 +281,19 @@ fn admit_delta_generation(
         .iter()
         .map(|f| (f.path.as_str(), f))
         .collect();
-    validate_delta_inventory(&root, &adapter, &scan, &inventory, &previous, &modified)?;
+    let previous_skipped: BTreeMap<&str, &scanner::SkippedFile> = previous_skipped_owned
+        .iter()
+        .map(|s| (s.path.as_str(), s))
+        .collect();
+    validate_delta_inventory(
+        &root,
+        &adapter,
+        &scan,
+        &inventory,
+        &previous,
+        &previous_skipped,
+        &modified,
+    )?;
 
     Ok(AdmissionResult::Admitted(Box::new(DeltaAdmission {
         root,
@@ -297,8 +349,12 @@ pub(super) fn delta_inner(
         AdmissionResult::Admitted(admission) => *admission,
     };
 
-    let frontiers = compute_delta_frontiers(&admission)?;
-    let hydration = hydrate_and_link_delta(&admission, frontiers)?;
+    let hydration = if is_pure_skip_only_delta(&admission) {
+        empty_skip_only_hydration(&admission.modified)
+    } else {
+        let frontiers = compute_delta_frontiers(&admission)?;
+        hydrate_and_link_delta(&admission, frontiers)?
+    };
     if let Some(guard) = before_publish {
         guard()?;
     }
@@ -355,7 +411,8 @@ fn delta_linked_worktree_overlay(
     config::check_root_scope(&wt_root, current_adapter.limits.allow_broad_root)?;
 
     let previous = admitted.inventory_snapshot()?;
-    let mut watched: BTreeSet<String> = previous.iter().map(|entry| entry.path.clone()).collect();
+    let prev_skipped_owned = admitted.skipped_files()?;
+    let mut watched = scanner::watched_paths(&previous, &prev_skipped_owned, []);
     for path in modified {
         checked_child(&wt_root, path).with_context(|| format!("inspect {}", path.display()))?;
         watched.insert(path.to_string_lossy().replace('\\', "/"));
@@ -377,19 +434,31 @@ fn delta_linked_worktree_overlay(
         .collect();
     let prev_map: BTreeMap<&str, &FileEntry> =
         previous.iter().map(|f| (f.path.as_str(), f)).collect();
+    let prev_skipped: BTreeMap<&str, &scanner::SkippedFile> = prev_skipped_owned
+        .iter()
+        .map(|s| (s.path.as_str(), s))
+        .collect();
     if !modified.is_empty() {
         validate_overlay_modified_hints(
             &primary_db,
             &overlay_path,
             &previous,
+            &prev_skipped_owned,
             &inventory,
-            &scan.matched_excluded,
+            &scan,
             modified,
         )?;
     }
-    // Treat caller `modified` strictly as scan/validation hints. Derive persisted
-    // `all_modified` purely from the real diff between primary base and live scan.
-    let all_modified = collect_overlay_modified_paths(&prev_map, &inventory);
+    let all_modified: BTreeSet<String> = scanner::diff_inventory_paths(
+        &previous,
+        &prev_skipped_owned,
+        &scan.entries,
+        &scan.skipped,
+        true,
+    )
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
     if all_modified.is_empty() && !manifests_changed && !adapter_changed {
         if let Some(guard) = before_publish {
             guard()?;
@@ -417,6 +486,7 @@ fn delta_linked_worktree_overlay(
         &scan,
         &inventory,
         &prev_map,
+        &prev_skipped,
         &all_modified,
     )?;
 
@@ -435,8 +505,12 @@ fn delta_linked_worktree_overlay(
         admitted_identity,
         expected: base_tree_oid.clone(),
     };
-    let frontiers = compute_delta_frontiers(&admission)?;
-    let hydration = hydrate_and_link_delta(&admission, frontiers)?;
+    let hydration = if is_pure_skip_only_delta(&admission) {
+        empty_skip_only_hydration(&admission.modified)
+    } else {
+        let frontiers = compute_delta_frontiers(&admission)?;
+        hydrate_and_link_delta(&admission, frontiers)?
+    };
     let base_anchor = overlay::OverlayAnchor(base_tree_oid.clone());
     overlay::persist_worktree_overlay(overlay::OverlayWriteInputs {
         primary_root,
@@ -445,6 +519,7 @@ fn delta_linked_worktree_overlay(
         overlay_path: &overlay_path,
         base_tree_oid: &base_anchor,
         entries: &admission.scan.entries,
+        skipped: &admission.scan.skipped,
         previous: &admission.previous,
         modified: &admission.modified,
         affected: &hydration.affected,
@@ -466,55 +541,62 @@ fn delta_linked_worktree_overlay(
     }))
 }
 
+fn is_pure_skip_only_delta(admission: &DeltaAdmission) -> bool {
+    let prev_paths: BTreeSet<&str> = admission.previous.iter().map(|f| f.path.as_str()).collect();
+    admission
+        .modified
+        .iter()
+        .all(|p| !prev_paths.contains(p.as_str()) && !admission.inventory.contains_key(p.as_str()))
+}
+
+fn empty_skip_only_hydration(
+    modified: &BTreeSet<String>,
+) -> super::delta_hydration::DeltaHydrationAndLink {
+    super::delta_hydration::DeltaHydrationAndLink {
+        facts: BTreeMap::new(),
+        graph: crate::models::compact_graph::CompactGraph::default(),
+        affected: BTreeSet::new(),
+        replace_files: modified.clone(),
+        loaded_fact_files: 0,
+        extract_ms: 0.0,
+        hydrate_ms: 0.0,
+        link_ms: 0.0,
+    }
+}
+
 fn validate_overlay_modified_hints(
     primary_db: &Path,
     overlay_path: &Path,
     previous: &[FileEntry],
+    previous_skipped: &[scanner::SkippedFile],
     inventory: &BTreeMap<&str, &FileEntry>,
-    matched_excluded: &BTreeSet<String>,
+    scan: &scanner::ScanReport,
     modified: &[PathBuf],
 ) -> Result<()> {
     let overlay_prev =
-        crate::db::facade::overlay::overlay_inventory_if_anchored_locked(primary_db, overlay_path)?
-            .map(|(entries, _)| entries);
-    let validation_prev: BTreeMap<&str, &FileEntry> = overlay_prev
-        .as_deref()
-        .unwrap_or(previous)
+        crate::db::facade::overlay::overlay_inventory_if_anchored_locked(primary_db, overlay_path)?;
+    let (prev_entries, prev_skipped): (&[FileEntry], &[scanner::SkippedFile]) = match &overlay_prev
+    {
+        Some((entries, skipped, _)) => (entries.as_slice(), skipped.as_slice()),
+        None => (previous, previous_skipped),
+    };
+    let validation_prev: BTreeSet<&str> = prev_entries
         .iter()
-        .map(|f| (f.path.as_str(), f))
+        .map(|f| f.path.as_str())
+        .chain(prev_skipped.iter().map(|s| s.path.as_str()))
         .collect();
+    let curr_skipped: BTreeSet<&str> = scan.skipped.iter().map(|s| s.path.as_str()).collect();
     for path in modified {
         let rel = path.to_string_lossy().replace('\\', "/");
-        if !inventory.contains_key(rel.as_str()) && !validation_prev.contains_key(rel.as_str()) {
-            if matched_excluded.contains(&rel) {
+        if !inventory.contains_key(rel.as_str())
+            && !curr_skipped.contains(rel.as_str())
+            && !validation_prev.contains(rel.as_str())
+        {
+            if scan.matched_excluded.contains(&rel) {
                 bail!("modified path outside admitted inventory: {rel}");
             }
             bail!("deletion was not in previous inventory: {rel}");
         }
     }
     Ok(())
-}
-
-fn collect_overlay_modified_paths(
-    prev_map: &BTreeMap<&str, &FileEntry>,
-    inventory: &BTreeMap<&str, &FileEntry>,
-) -> BTreeSet<String> {
-    let mut all_modified = BTreeSet::new();
-    for (path, old) in prev_map {
-        let changed = inventory.get(path).is_none_or(|f| {
-            f.digest != old.digest
-                || f.language != old.language
-                || f.is_doc != old.is_doc
-                || f.role != old.role
-        });
-        if changed {
-            all_modified.insert((*path).to_owned());
-        }
-    }
-    for path in inventory.keys() {
-        if !prev_map.contains_key(path) {
-            all_modified.insert((*path).to_owned());
-        }
-    }
-    all_modified
 }

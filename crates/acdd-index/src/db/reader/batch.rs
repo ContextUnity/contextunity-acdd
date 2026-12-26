@@ -45,7 +45,7 @@ pub(crate) fn file_digests(
     unique.dedup();
     let paths_json = serde_json::to_string(&unique)?;
     let mut stmt = conn.prepare_cached(
-        "SELECT path, digest FROM files WHERE path IN (SELECT value FROM json_each(?1))",
+        "SELECT path, digest FROM files WHERE status = 'indexed' AND path IN (SELECT value FROM json_each(?1))",
     )?;
     let rows = stmt.query_map([&paths_json], |r| Ok((r.get(0)?, r.get(1)?)))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)

@@ -109,6 +109,7 @@ impl VirtualWorkspace {
                 root,
                 adapter,
                 entries: &entries,
+                skipped: &[],
                 catalog: acdd_index::typed_facts::SymbolCatalog {
                     files: facts,
                     occurrences: BTreeMap::new(),

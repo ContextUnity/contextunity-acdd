@@ -40,6 +40,11 @@ pub(super) fn is_spec_collection_path(rel_str: &str, adapter: &Adapter) -> bool 
             .any(|spec| spec.matches_rel_path(rel_str))
 }
 
+/// Canonical predicate matching `language()`'s documentation-language rule (`md` | `mdx`).
+pub(crate) fn is_doc_language(language: &str) -> bool {
+    language == "markdown"
+}
+
 /// Detects a file's language and whether it should be treated as documentation.
 pub(crate) fn language(path: &Path) -> Option<(&'static str, bool)> {
     // ACDD verification receipt sidecars (`<db>.verified.json`) live next to caches

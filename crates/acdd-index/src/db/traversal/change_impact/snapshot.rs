@@ -222,9 +222,11 @@ fn unmapped_change(path: &str, reason: &str, old_path: Option<&str>) -> Value {
 
 fn indexed_file_digest(conn: &Connection, path: &str) -> Result<Option<String>> {
     Ok(conn
-        .query_row("SELECT digest FROM files WHERE path=?1", [path], |row| {
-            row.get(0)
-        })
+        .query_row(
+            "SELECT digest FROM files WHERE path=?1 AND status='indexed'",
+            [path],
+            |row| row.get(0),
+        )
         .optional()?)
 }
 

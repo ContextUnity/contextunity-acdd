@@ -26,6 +26,10 @@ struct OverviewPayload {
     #[serde(skip_serializing_if = "Option::is_none")]
     counts: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    skipped_files: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    directory_coverage: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     languages: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     coverage_by_workspace: Option<Value>,
@@ -91,6 +95,14 @@ pub fn overview_with_options(conn: &Connection, request: &OverviewOptions<'_>) -
     let counts = has_aspect(OverviewAspect::Counts)
         .then(|| workspace_indexed_counts(conn))
         .transpose()?;
+    let skipped_files = has_aspect(OverviewAspect::Counts)
+        .then(|| workspace_skipped_summary(conn, None))
+        .transpose()?
+        .flatten();
+    let directory_coverage = has_aspect(OverviewAspect::Counts)
+        .then(|| workspace_directory_coverage(conn))
+        .transpose()?
+        .flatten();
     let languages = if has_aspect(OverviewAspect::Languages) {
         let (island, resolved, ambiguous, unresolved, external) = (
             NodeKind::IslandScope.as_str(),
@@ -100,9 +112,9 @@ pub fn overview_with_options(conn: &Connection, request: &OverviewOptions<'_>) -
             CoverageStatus::External.as_str(),
         );
         let lang_sql = format!(
-            "SELECT l.language,coalesce(fc.files,0) files,coalesce(r.resolved,0) resolved,coalesce(r.ambiguous,0) ambiguous,coalesce(r.unresolved,0) unresolved,coalesce(r.external_imports,0) external_imports,coalesce(e.parse_errors,0) parse_errors FROM (SELECT language FROM files UNION SELECT language FROM nodes WHERE kind='{island}' UNION SELECT language FROM coverage_owner_language) l LEFT JOIN (SELECT language,count(*) files FROM files GROUP BY language) fc ON fc.language=l.language LEFT JOIN (SELECT language,sum(CASE WHEN status='{resolved}' THEN records ELSE 0 END) resolved,sum(CASE WHEN status='{ambiguous}' THEN records ELSE 0 END) ambiguous,sum(CASE WHEN status='{unresolved}' THEN records ELSE 0 END) unresolved,sum(CASE WHEN status='{external}' THEN records ELSE 0 END) external_imports FROM coverage_language_counts c WHERE {NON_GENERATED_COVERAGE_OWNER_SQL} GROUP BY language) r ON r.language=l.language LEFT JOIN (SELECT f.language,count(*) parse_errors FROM errors er JOIN files f ON f.path=er.path GROUP BY f.language) e ON e.language=l.language ORDER BY l.language"
+            "SELECT l.language,coalesce(fc.files,0) files,coalesce(r.resolved,0) resolved,coalesce(r.ambiguous,0) ambiguous,coalesce(r.unresolved,0) unresolved,coalesce(r.external_imports,0) external_imports,coalesce(e.parse_errors,0) parse_errors FROM (SELECT language FROM files WHERE status='indexed' UNION SELECT language FROM nodes WHERE kind='{island}' UNION SELECT language FROM coverage_owner_language) l LEFT JOIN (SELECT language,count(*) files FROM files WHERE status='indexed' GROUP BY language) fc ON fc.language=l.language LEFT JOIN (SELECT language,sum(CASE WHEN status='{resolved}' THEN records ELSE 0 END) resolved,sum(CASE WHEN status='{ambiguous}' THEN records ELSE 0 END) ambiguous,sum(CASE WHEN status='{unresolved}' THEN records ELSE 0 END) unresolved,sum(CASE WHEN status='{external}' THEN records ELSE 0 END) external_imports FROM coverage_language_counts c WHERE {NON_GENERATED_COVERAGE_OWNER_SQL} GROUP BY language) r ON r.language=l.language LEFT JOIN (SELECT f.language,count(*) parse_errors FROM errors er JOIN files f ON f.path=er.path AND f.status='indexed' GROUP BY f.language) e ON e.language=l.language ORDER BY l.language"
         );
-        let language_total = paging::count(conn, &format!("SELECT count(*) FROM (SELECT language FROM files UNION SELECT language FROM nodes WHERE kind='{island}' UNION SELECT language FROM coverage_owner_language)"), &[])?;
+        let language_total = paging::count(conn, &format!("SELECT count(*) FROM (SELECT language FROM files WHERE status='indexed' UNION SELECT language FROM nodes WHERE kind='{island}' UNION SELECT language FROM coverage_owner_language)"), &[])?;
         let (limit, offset) = (options.limit, options.offset);
         let languages = rows(
             conn,
@@ -162,6 +174,8 @@ pub fn overview_with_options(conn: &Connection, request: &OverviewOptions<'_>) -
         entrypoints,
         components,
         counts,
+        skipped_files,
+        directory_coverage,
         languages,
         coverage_by_workspace,
         compiled_profiles,
@@ -193,14 +207,14 @@ pub fn overview_for_path(
     let counts = rows(
         conn,
         &format!(
-            "SELECT (SELECT count(*) FROM files WHERE {fcond}) files,(SELECT count(*) FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE {cond}) nodes,(SELECT count(*) FROM edges e JOIN path_dictionary p ON p.path_id=e.path_id WHERE {cond}) edges,(SELECT count(*) FROM doc_sections WHERE {fcond}) doc_sections,(SELECT count(*) FROM errors WHERE {fcond}) parse_errors,(SELECT count(*) FROM resolution_coverage rc JOIN path_dictionary p ON p.path_id=rc.path_id WHERE ({cond}) AND rc.status IN('{}','{}')) unresolved,(SELECT coalesce(sum(c.records),0) FROM coverage_language_counts c JOIN path_dictionary p ON p.path_id=c.path_id WHERE ({cond}) AND c.status='{}') external_imports",
+            "SELECT (SELECT count(*) FROM files WHERE status='indexed' AND ({fcond})) files,(SELECT count(*) FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE {cond}) nodes,(SELECT count(*) FROM edges e JOIN path_dictionary p ON p.path_id=e.path_id WHERE {cond}) edges,(SELECT count(*) FROM doc_sections WHERE {fcond}) doc_sections,(SELECT count(*) FROM errors WHERE {fcond}) parse_errors,(SELECT count(*) FROM resolution_coverage rc JOIN path_dictionary p ON p.path_id=rc.path_id WHERE ({cond}) AND rc.status IN('{}','{}')) unresolved,(SELECT coalesce(sum(c.records),0) FROM coverage_language_counts c JOIN path_dictionary p ON p.path_id=c.path_id WHERE ({cond}) AND c.status='{}') external_imports",
             CoverageStatus::Unresolved.as_str(), CoverageStatus::Ambiguous.as_str(), CoverageStatus::External.as_str(),
         ),
         &[&norm, &start, &end],
         1,
     )?.remove(0);
-    let languages = paging::query(conn, "SELECT language,count(*) files FROM files WHERE path=?1 OR (path>=?2 AND path<?3) GROUP BY language ORDER BY files DESC,language", &[&norm, &start, &end], options)?;
-    let files = paging::query(conn, "SELECT f.path,f.language,(SELECT count(*) FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE p.path=f.path) symbols FROM files f WHERE f.path=?1 OR (f.path>=?2 AND f.path<?3) ORDER BY f.path", &[&norm, &start, &end], options)?;
+    let languages = paging::query(conn, "SELECT language,count(*) files FROM files WHERE status='indexed' AND (path=?1 OR (path>=?2 AND path<?3)) GROUP BY language ORDER BY files DESC,language", &[&norm, &start, &end], options)?;
+    let files = paging::query(conn, "SELECT f.path,f.language,(SELECT count(*) FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE p.path=f.path) symbols FROM files f WHERE f.status='indexed' AND (f.path=?1 OR (f.path>=?2 AND f.path<?3)) ORDER BY f.path", &[&norm, &start, &end], options)?;
     #[cfg(feature = "lint")]
     let validated = super::governance::load_governance(conn, lint)?;
     #[cfg(not(feature = "lint"))]
@@ -211,9 +225,12 @@ pub fn overview_for_path(
         &validated,
         &norm,
     )?;
-    Ok(
-        json!({"path": norm, "counts": counts, "languages": languages, "files": files, "lint_zones": lint_zones, "active_rules": active_rules, "generation": generation}),
-    )
+    let skipped_files = workspace_skipped_summary(conn, Some((&norm, &start, &end)))?;
+    let mut response = json!({"path": norm, "counts": counts, "languages": languages, "files": files, "lint_zones": lint_zones, "active_rules": active_rules, "generation": generation});
+    if let Some(skipped) = skipped_files {
+        response["skipped_files"] = skipped;
+    }
+    Ok(response)
 }
 
 /// Compute a module once for each path and aggregate graph statistics in SQLite.
@@ -353,16 +370,28 @@ fn workspace_indexed_counts(conn: &Connection) -> Result<Value> {
 
 /// Indexed counts restricted to paths matching `scope` (predicate, linked JSON), or all paths.
 fn indexed_counts(conn: &Connection, scope: Option<(&str, &str)>) -> Result<Value> {
-    let (by_path, by_id, and_id) = scope.map_or_else(Default::default, |(predicate, _)| {
-        let ids = format!("path_id IN(SELECT path_id FROM path_dictionary p WHERE {predicate})");
-        (
-            format!(" WHERE {predicate}"),
-            format!(" WHERE {ids}"),
-            format!(" AND {ids}"),
-        )
-    });
+    let (file_where, by_path, by_id, and_id) = scope.map_or_else(
+        || {
+            (
+                " WHERE p.status='indexed'".to_owned(),
+                String::new(),
+                String::new(),
+                String::new(),
+            )
+        },
+        |(predicate, _)| {
+            let ids =
+                format!("path_id IN(SELECT path_id FROM path_dictionary p WHERE {predicate})");
+            (
+                format!(" WHERE p.status='indexed' AND ({predicate})"),
+                format!(" WHERE {predicate}"),
+                format!(" WHERE {ids}"),
+                format!(" AND {ids}"),
+            )
+        },
+    );
     let sql = format!(
-        "SELECT (SELECT count(*) FROM files p{by_path}) files,(SELECT count(*) FROM nodes{by_id}) nodes,(SELECT count(*) FROM edges{by_id}) edges,(SELECT count(*) FROM doc_sections p{by_path}) doc_sections,(SELECT count(*) FROM errors p{by_path}) parse_errors,(SELECT count(*) FROM resolution_coverage WHERE status IN('{unresolved}','{ambiguous}'){and_id}) unresolved,(SELECT coalesce(sum(records),0) FROM coverage_language_counts WHERE status='{external}'{and_id}) external_imports",
+        "SELECT (SELECT count(*) FROM files p{file_where}) files,(SELECT count(*) FROM nodes{by_id}) nodes,(SELECT count(*) FROM edges{by_id}) edges,(SELECT count(*) FROM doc_sections p{by_path}) doc_sections,(SELECT count(*) FROM errors p{by_path}) parse_errors,(SELECT count(*) FROM resolution_coverage WHERE status IN('{unresolved}','{ambiguous}'){and_id}) unresolved,(SELECT coalesce(sum(records),0) FROM coverage_language_counts WHERE status='{external}'{and_id}) external_imports",
         unresolved = CoverageStatus::Unresolved.as_str(), ambiguous = CoverageStatus::Ambiguous.as_str(), external = CoverageStatus::External.as_str(),
     );
     let params: Vec<&dyn rusqlite::ToSql> = scope
@@ -370,6 +399,159 @@ fn indexed_counts(conn: &Connection, scope: Option<(&str, &str)>) -> Result<Valu
         .map(|(_, linked)| linked as &dyn rusqlite::ToSql)
         .collect();
     Ok(rows(conn, &sql, &params, 1)?.remove(0))
+}
+
+/// Reads persisted non-indexed skipped file rows from `files` in path order.
+pub(crate) fn skipped_files(conn: &Connection) -> Result<Vec<crate::scanner::SkippedFile>> {
+    skipped_files_from(conn, "files")
+}
+
+/// Reads persisted non-indexed skipped file rows from a qualified `files` table.
+pub(crate) fn skipped_files_from(
+    conn: &Connection,
+    table: &str,
+) -> Result<Vec<crate::scanner::SkippedFile>> {
+    use acdd_core::contracts::facts::{FileRole, FileStatus};
+    let sql = format!(
+        "SELECT path, status, size, COALESCE(language, ''), file_role FROM {table} WHERE status != 'indexed' ORDER BY path"
+    );
+    let mut stmt = conn.prepare_cached(&sql)?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, i64>(2)?,
+            r.get::<_, String>(3)?,
+            r.get::<_, String>(4)?,
+        ))
+    })?;
+    let mut skipped = Vec::new();
+    for row in rows {
+        let (path, status, size, language, role) = row?;
+        let Some(reason) = FileStatus::parse(&status).and_then(FileStatus::skip_reason) else {
+            continue;
+        };
+        let is_doc = crate::scanner::is_doc_language(&language);
+        skipped.push(crate::scanner::SkippedFile {
+            path,
+            bytes: u64::try_from(size.max(0)).unwrap_or(0),
+            mtime_ns: 0,
+            identity: [0; 3],
+            language,
+            is_doc,
+            role: FileRole::parse(&role).unwrap_or_default(),
+            reason,
+        });
+    }
+    Ok(skipped)
+}
+
+fn workspace_skipped_summary(
+    conn: &Connection,
+    scope: Option<(&str, &str, &str)>,
+) -> Result<Option<Value>> {
+    use acdd_core::contracts::facts::FileStatus;
+    let (where_sql, params_vec): (&str, Vec<&dyn rusqlite::ToSql>) = match scope.as_ref() {
+        Some((norm, start, end)) => (
+            "status != 'indexed' AND (path = ?1 OR (path >= ?2 AND path < ?3))",
+            vec![norm, start, end],
+        ),
+        None => ("status != 'indexed'", Vec::new()),
+    };
+    let mut by_reason = BTreeMap::<&'static str, usize>::new();
+    let mut total = 0usize;
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT status, count(*) FROM files WHERE {where_sql} GROUP BY status"
+    ))?;
+    for row in stmt.query_map(params_vec.as_slice(), |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, usize>(1)?))
+    })? {
+        let (status, count) = row?;
+        total += count;
+        if let Some(reason) = FileStatus::parse(&status).and_then(FileStatus::skip_reason) {
+            *by_reason.entry(reason.as_str()).or_default() += count;
+        }
+    }
+    if total == 0 {
+        return Ok(None);
+    }
+    let mut largest_stmt = conn.prepare_cached(&format!(
+        "SELECT path, status, size, COALESCE(language, '') FROM files
+         WHERE {where_sql} ORDER BY size DESC, path ASC LIMIT 10"
+    ))?;
+    let largest: Vec<Value> = largest_stmt
+        .query_map(params_vec.as_slice(), |r| {
+            let path: String = r.get(0)?;
+            let status: String = r.get(1)?;
+            let bytes: i64 = r.get(2)?;
+            let language: String = r.get(3)?;
+            let reason = FileStatus::parse(&status)
+                .and_then(FileStatus::skip_reason)
+                .map_or("", |reason| reason.as_str());
+            Ok(json!({"path": path, "status": status, "reason": reason, "bytes": bytes, "language": language}))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(Some(json!({
+        "total": total,
+        "by_reason": by_reason,
+        "largest": largest,
+    })))
+}
+
+fn workspace_directory_coverage(conn: &Connection) -> Result<Option<Value>> {
+    let Some(root_str) = read_metadata_optional(conn, MetadataKey::WorkspaceRoot)? else {
+        return Ok(None);
+    };
+    let root = std::path::Path::new(&root_str);
+    let Ok(output) = acdd_core::git::run_git_raw(root, &["ls-files", "-z"], None, &[], None) else {
+        return Ok(None);
+    };
+    if !output.status.success() {
+        return Ok(None);
+    }
+    let top_dir = |rel: &str| rel.split_once('/').map_or(".", |(dir, _)| dir).to_owned();
+    let mut tracked_paths: BTreeSet<String> = BTreeSet::new();
+    let mut tracked_by_dir: BTreeMap<String, usize> = BTreeMap::new();
+    for raw in output.stdout.split(|b| *b == 0) {
+        if raw.is_empty() {
+            continue;
+        }
+        if let Ok(path) = std::str::from_utf8(raw) {
+            if tracked_paths.insert(path.to_owned()) {
+                *tracked_by_dir.entry(top_dir(path)).or_default() += 1;
+            }
+        }
+    }
+    if tracked_by_dir.is_empty() {
+        return Ok(None);
+    }
+    let mut indexed_by_dir: BTreeMap<String, usize> = BTreeMap::new();
+    let mut stmt = conn.prepare_cached("SELECT path FROM files WHERE status = 'indexed'")?;
+    for row in stmt.query_map([], |r| r.get::<_, String>(0))? {
+        let path = row?;
+        if tracked_paths.contains(&path) {
+            *indexed_by_dir.entry(top_dir(&path)).or_default() += 1;
+        }
+    }
+    let mut dirs: Vec<Value> = tracked_by_dir
+        .into_iter()
+        .map(|(dir, tracked)| {
+            let indexed = indexed_by_dir.get(&dir).copied().unwrap_or(0);
+            let share = if tracked == 0 {
+                0.0
+            } else {
+                (indexed as f64) / (tracked as f64)
+            };
+            json!({"directory": dir, "indexed": indexed, "tracked": tracked, "share": share})
+        })
+        .collect();
+    dirs.sort_by(|a, b| {
+        b["tracked"]
+            .as_u64()
+            .cmp(&a["tracked"].as_u64())
+            .then_with(|| a["directory"].as_str().cmp(&b["directory"].as_str()))
+    });
+    Ok(Some(json!(dirs)))
 }
 
 fn workspace_coverage(
