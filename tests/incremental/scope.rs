@@ -1165,6 +1165,201 @@ fn python_protocol_dispatch_delta_matches_cold_builds() {
     assert_eq!(sig_report["affected_owners"], 2, "{sig_report}");
 }
 
+#[cfg(feature = "lang-python")]
+#[test]
+fn python_structural_protocol_add_and_remove_match_cold_builds() {
+    let candidates = "SELECT d.id FROM edges e JOIN nodes s ON s.node_hash=e.src_hash \
+        JOIN nodes d ON d.node_hash=e.dst_hash WHERE s.name='commerce' \
+        AND e.kind='possible_calls' ORDER BY d.id";
+    let w = Workspace::new();
+    w.write(
+        "contracts.py",
+        "from typing import Protocol\nclass ChannelProtocol(Protocol):\n    def open_snapshot(self) -> str: ...\n",
+    );
+    w.write(
+        "alpha.py",
+        "class AlphaChannel:\n    def open_snapshot(self) -> str:\n        return 'a'\n",
+    );
+    w.write(
+        "commerce.py",
+        "from contracts import ChannelProtocol\ndef commerce(ch: ChannelProtocol) -> str:\n    return ch.open_snapshot()\n",
+    );
+    w.build();
+    assert_eq!(strings(&w.open(), candidates).len(), 1);
+
+    // Add structural implementor (no inheritance)
+    w.write(
+        "beta.py",
+        "class BetaChannel:\n    def open_snapshot(self) -> str:\n        return 'b'\n",
+    );
+    w.delta(&["beta.py"]);
+    assert_eq!(strings(&w.open(), candidates).len(), 2);
+    assert_cold_parity_and_local_facts(&w);
+
+    // Remove structural implementor
+    w.remove("beta.py");
+    w.delta(&["beta.py"]);
+    assert_eq!(strings(&w.open(), candidates).len(), 1);
+    assert_cold_parity_and_local_facts(&w);
+
+    // Aliased `Protocol as P` + inherited implementor caller-only edit + sub-protocol seeding + non-called attr edit
+    let aw = Workspace::new();
+    aw.write(
+        "contracts.py",
+        "from typing import Protocol as P\nclass BaseProto(P):\n    code: str\n    def run(self) -> str: ...\nclass SubProto(BaseProto, P):\n    label: str\n",
+    );
+    aw.write(
+        "base_impl.py",
+        "class BaseImpl:\n    def run(self) -> str:\n        return 'ok'\n",
+    );
+    aw.write(
+        "horoshop.py",
+        "from base_impl import BaseImpl\nclass Horoshop(BaseImpl):\n    code: str = 'h'\n",
+    );
+    aw.write(
+        "caller.py",
+        "from contracts import BaseProto\ndef invoke_base(c: BaseProto) -> str:\n    return c.run()\n",
+    );
+    aw.write(
+        "caller_sub.py",
+        "from contracts import SubProto\ndef invoke_sub(s: SubProto) -> str:\n    return s.run()\n",
+    );
+    aw.build();
+    assert_cold_parity_and_local_facts(&aw);
+    // Caller-only edit must preserve inherited implementor edge via aliased Protocol
+    aw.write(
+        "caller.py",
+        "from contracts import BaseProto\ndef invoke_base(c: BaseProto) -> str:\n    return c.run()  # edit\n",
+    );
+    aw.delta(&["caller.py"]);
+    assert_cold_parity_and_local_facts(&aw);
+    // Non-called required attribute edit (gains label on Horoshop -> matches SubProto in isolated caller_sub.py)
+    aw.write(
+        "horoshop.py",
+        "from base_impl import BaseImpl\nclass Horoshop(BaseImpl):\n    code: str = 'h'\n    label: str = 'l'\n",
+    );
+    aw.delta(&["horoshop.py"]);
+    let sub_calls = "SELECT d.id FROM edges e JOIN nodes s ON s.node_hash=e.src_hash \
+        JOIN nodes d ON d.node_hash=e.dst_hash WHERE s.name='invoke_sub' \
+        AND e.kind='possible_calls' ORDER BY d.id";
+    assert_eq!(strings(&aw.open(), sub_calls).len(), 1);
+    assert_cold_parity_and_local_facts(&aw);
+    // Non-called required attribute removed (loses code -> drops both)
+    aw.write(
+        "horoshop.py",
+        "from base_impl import BaseImpl\nclass Horoshop(BaseImpl):\n    label: str = 'l'\n",
+    );
+    aw.delta(&["horoshop.py"]);
+    assert_eq!(strings(&aw.open(), sub_calls).len(), 0);
+    assert_cold_parity_and_local_facts(&aw);
+
+    // Base-list edit H(B) -> H(B, M) completes protocol via same-file ancestor members
+    let bw = Workspace::new();
+    bw.write(
+        "contracts.py",
+        "from typing import Protocol\nclass P(Protocol):\n    code: str\n    def go(self) -> str: ...\n",
+    );
+    bw.write(
+        "impl.py",
+        "class B:\n    def go(self) -> str: return 'ok'\nclass M:\n    code: str = 'm'\nclass H(B):\n    pass\n",
+    );
+    bw.write(
+        "commerce.py",
+        "from contracts import P\ndef commerce(ch: P) -> str:\n    return ch.go()\n",
+    );
+    bw.build();
+    assert_eq!(strings(&bw.open(), candidates).len(), 0);
+    bw.write(
+        "impl.py",
+        "class B:\n    def go(self) -> str: return 'ok'\nclass M:\n    code: str = 'm'\nclass H(B, M):\n    pass\n",
+    );
+    bw.delta(&["impl.py"]);
+    assert_eq!(strings(&bw.open(), candidates).len(), 1);
+    assert_cold_parity_and_local_facts(&bw);
+
+    // Aliased mixin base + same-name foreign Base collision under caller-only delta
+    let cw = Workspace::new();
+    cw.write(
+        "pbase.py",
+        "from typing import Protocol\nclass Base(Protocol):\n    def more(self) -> str: ...\n",
+    );
+    cw.write(
+        "other.py",
+        "class Base:\n    def weird(self) -> str: return 'w'\n",
+    );
+    cw.write(
+        "contracts.py",
+        "from typing import Protocol\nfrom pbase import Base as PB\nclass P(PB, Protocol):\n    def go(self) -> str: ...\n",
+    );
+    cw.write(
+        "impl1.py",
+        "class I1:\n    def go(self) -> str: return '1'\n    def more(self) -> str: return 'm1'\n",
+    );
+    cw.write(
+        "commerce.py",
+        "from contracts import P\nfrom other import Base\ndef commerce(ch: P, b: Base) -> str:\n    return b.weird() + ch.go()\n",
+    );
+    cw.build();
+    assert_eq!(strings(&cw.open(), candidates).len(), 1);
+    cw.write(
+        "commerce.py",
+        "from contracts import P\nfrom other import Base\ndef commerce(ch: P, b: Base) -> str:\n    return b.weird() + ch.go()  # edit\n",
+    );
+    cw.delta(&["commerce.py"]);
+    assert_eq!(strings(&cw.open(), candidates).len(), 1);
+    assert_cold_parity_and_local_facts(&cw);
+
+    // Bounded O(affected) scaling: unrelated __init__ edit alongside nominal ChannelProtocol subclasses
+    // + common-method multi-member Protocol edit alongside unrelated classes sharing run()
+    let sw = Workspace::new();
+    sw.write(
+        "contracts.py",
+        "from typing import Protocol\nclass ChannelProtocol(Protocol):\n    def run(self) -> None: ...\n    def rare_channel_snapshot(self) -> str: ...\n",
+    );
+    sw.write(
+        "caller.py",
+        "from contracts import ChannelProtocol\ndef call_ch(ch: ChannelProtocol) -> None:\n    ch.run()\n",
+    );
+    sw.write("base_svc.py", "class BaseService:\n    pass\n");
+    sw.write(
+        "real.py",
+        "from base_svc import BaseService\nclass Real(BaseService):\n    def run(self) -> None: pass\n    def rare_channel_snapshot(self) -> str:\n        return 'r'\n",
+    );
+    sw.write(
+        "leaf.py",
+        "class Leaf:\n    def __init__(self) -> None: pass\n",
+    );
+    for i in 0..20 {
+        sw.write(
+            format!("nom_{i}.py"),
+            &format!("from contracts import ChannelProtocol\nclass Nom{i}(ChannelProtocol):\n    def __init__(self) -> None: pass\n    def run(self) -> None: pass\n    def rare_channel_snapshot(self) -> str: return ''\n"),
+        );
+        sw.write(
+            format!("noise_{i}.py"),
+            &format!("from base_svc import BaseService\nclass Noise{i}(BaseService):\n    def __init__(self) -> None: pass\n    def run(self) -> None: pass\n"),
+        );
+    }
+    sw.build();
+    sw.write(
+        "leaf.py",
+        "class Leaf:\n    def __init__(self) -> None:\n        self.x = 1\n",
+    );
+    let init_report = sw.delta(&["leaf.py"]);
+    assert_eq!(init_report["affected_owners"], 1, "{init_report}");
+    assert_eq!(init_report["loaded_fact_files"], 0, "{init_report}");
+    sw.write(
+        "caller.py",
+        "from contracts import ChannelProtocol\ndef call_ch(ch: ChannelProtocol) -> None:\n    ch.run()  # edit\n",
+    );
+    let rare_report = sw.delta(&["caller.py"]);
+    let loaded = rare_report["loaded_fact_files"].as_u64().unwrap_or(999);
+    assert_eq!(
+        loaded, 23,
+        "directed down-then-up hydration must load contracts+real+base_svc+20 nom (0 of 20 shared-base noise): {rare_report}"
+    );
+    assert_cold_parity_and_local_facts(&sw);
+}
+
 #[cfg(feature = "lang-typescript")]
 #[test]
 fn typescript_interface_dispatch_delta_matches_cold_builds() {

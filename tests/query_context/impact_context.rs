@@ -672,6 +672,95 @@ fn dead_tails_names(conn: &Connection) -> Result<Vec<String>> {
         .collect())
 }
 
+#[cfg(feature = "lang-python")]
+#[test]
+fn dead_tails_and_impact_track_python_structural_protocol_dispatch() -> Result<()> {
+    let workspace = Workspace::new();
+    workspace.write(
+        "app.py",
+        concat!(
+            "from typing import Protocol\n",
+            "class ChannelProtocol(Protocol):\n",
+            "    def open_snapshot(self) -> str: ...\n",
+            "    def unused_method(self) -> None: ...\n",
+            "class HoroshopChannel:\n",
+            "    def open_snapshot(self) -> str:\n",
+            "        return 'ok'\n",
+            "    def unused_method(self) -> None:\n",
+            "        pass\n",
+            "def commerce(channel: ChannelProtocol) -> str:\n",
+            "    return channel.open_snapshot()\n",
+            "if __name__ == '__main__':\n",
+            "    commerce(HoroshopChannel())\n",
+        ),
+    );
+    workspace.build();
+    let conn = workspace.open();
+    let dead = crate::query_op(
+        &conn,
+        "dead_tails",
+        None,
+        None,
+        2,
+        traversal::ImpactDirection::Inbound,
+        &options(50, 0, Detail::Compact)?,
+    )?;
+    let unreachable: Vec<&str> = dead["dead_tails"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| item["qualname"].as_str())
+        .collect();
+    assert!(
+        !unreachable.contains(&"app.HoroshopChannel.open_snapshot"),
+        "called structural target must be live: {unreachable:?}"
+    );
+    assert!(
+        unreachable.contains(&"app.HoroshopChannel.unused_method"),
+        "uncalled structural method must stay unreachable: {unreachable:?}"
+    );
+    let impact = crate::query_op(
+        &conn,
+        "impact",
+        Some("HoroshopChannel.open_snapshot"),
+        None,
+        2,
+        traversal::ImpactDirection::Inbound,
+        &options(50, 0, Detail::Compact)?,
+    )?;
+    assert!(
+        impact.to_string().contains("commerce"),
+        "impact must include structural caller commerce: {impact}"
+    );
+    let explain = crate::query_op(
+        &conn,
+        "explain",
+        Some("HoroshopChannel.open_snapshot"),
+        None,
+        2,
+        traversal::ImpactDirection::Inbound,
+        &options(50, 0, Detail::Compact)?,
+    )?;
+    assert!(
+        explain.to_string().contains("commerce"),
+        "explain must include structural caller commerce: {explain}"
+    );
+    let remove = crate::query_op(
+        &conn,
+        "prove_removal",
+        Some("HoroshopChannel.open_snapshot"),
+        None,
+        2,
+        traversal::ImpactDirection::Inbound,
+        &options(50, 0, Detail::Compact)?,
+    )?;
+    assert!(
+        remove.to_string().contains("commerce") || remove["blocked"].as_bool() == Some(true),
+        "prove_removal must reflect structural caller commerce: {remove}"
+    );
+    Ok(())
+}
+
 #[cfg(feature = "lang-rust")]
 #[test]
 fn dead_tails_propagates_liveness_across_cfg_siblings_and_const_fn_tables() -> Result<()> {

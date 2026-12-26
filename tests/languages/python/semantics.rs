@@ -1224,3 +1224,171 @@ fn agnostic_destructuring_callback_and_polymorphic_protocol_dispatch() {
         "resolved"
     );
 }
+
+#[test]
+fn python_structural_protocol_satisfaction_and_overflow() {
+    let mut overflow = String::from(
+        "from typing import Protocol\nclass Sink(Protocol):\n    def write(self): ...\nclass NomSink(Sink):\n    def write(self): pass\n",
+    );
+    for idx in 0..9 {
+        overflow.push_str(&format!(
+            "class DuckSink{idx}:\n    def write(self): pass\n"
+        ));
+    }
+    overflow.push_str("def send(s: Sink):\n    s.write()\n");
+
+    let conn = crate::languages::harness::index_in_memory(&[
+        ("overflow.py", &overflow),
+        (
+            "structural.py",
+            concat!(
+                "import typing as t\n",
+                "from abc import ABC, ABCMeta\n",
+                "from external_pkg import ExtBase\n",
+                "T = t.TypeVar('T')\n",
+                "class ChannelProtocol(t.Protocol):\n",
+                "    code: str\n",
+                "    def __init__(self, x: int): pass\n",
+                "    def open_snapshot(self) -> str:\n",
+                "        self._cache = {}\n",
+                "        return ''\n",
+                "class SubProto(ChannelProtocol, t.Protocol[T]):\n",
+                "    @property\n",
+                "    def label(self) -> str: ...\n",
+                "class EmptyMarker(t.Protocol): pass\n",
+                "class AbcContract(ABC):\n",
+                "    def ping(self): pass\n",
+                "class MetaContract(metaclass=ABCMeta):\n",
+                "    def pong(self): pass\n",
+                "class ExtProto(ExtBase, t.Protocol):\n",
+                "    def ext_op(self): pass\n",
+                "class HoroshopChannel:\n",
+                "    def __init__(self, code: str):\n",
+                "        self.code = code\n",
+                "    def open_snapshot(self) -> str:\n",
+                "        return self.code\n",
+                "class FullSub:\n",
+                "    code: str = 'x'\n",
+                "    @property\n",
+                "    def label(self) -> str:\n",
+                "        return self.code\n",
+                "    def open_snapshot(self) -> str:\n",
+                "        return self.code\n",
+                "class Partial:\n",
+                "    def open_snapshot(self) -> str:\n",
+                "        return ''\n",
+                "class NonCallableAttr:\n",
+                "    code: str = 'x'\n",
+                "    open_snapshot: int = 1\n",
+                "class StaticMethodMismatch:\n",
+                "    code: str = 'x'\n",
+                "    @staticmethod\n",
+                "    def open_snapshot() -> str:\n",
+                "        return ''\n",
+                "class BaseSnap:\n",
+                "    code: str = 'x'\n",
+                "    def open_snapshot(self) -> str:\n",
+                "        return self.code\n",
+                "class StaticShadow(BaseSnap):\n",
+                "    @staticmethod\n",
+                "    def open_snapshot() -> str:\n",
+                "        return ''\n",
+                "class PropSetterProto(t.Protocol):\n",
+                "    @property\n",
+                "    def code(self) -> str:\n",
+                "        raise NotImplementedError\n",
+                "    @code.setter\n",
+                "    def code(self, value: str) -> None:\n",
+                "        raise NotImplementedError\n",
+                "    def open_snapshot(self) -> str: ...\n",
+                "class PropSetter:\n",
+                "    @property\n",
+                "    def code(self) -> str:\n",
+                "        return 'p'\n",
+                "    @code.setter\n",
+                "    def code(self, value: str) -> None:\n",
+                "        pass\n",
+                "    def open_snapshot(self) -> str:\n",
+                "        return self.code\n",
+                "class MissingCode:\n",
+                "    def open_snapshot(self) -> str:\n",
+                "        return ''\n",
+                "class ExtBacked(ExtBase):\n",
+                "    pass\n",
+                "class AbcDuck:\n",
+                "    def ping(self): pass\n",
+                "class MetaDuck:\n",
+                "    def pong(self): pass\n",
+                "class ExtDuck:\n",
+                "    def ext_op(self): pass\n",
+                "def commerce(ch: ChannelProtocol):\n",
+                "    ch.open_snapshot()\n",
+                "def use_sub(s: SubProto):\n",
+                "    s.open_snapshot()\n",
+                "def use_prop_setter(p: PropSetterProto):\n",
+                "    p.open_snapshot()\n",
+                "def use_abc(a: AbcContract):\n",
+                "    a.ping()\n",
+                "def use_meta(m: MetaContract):\n",
+                "    m.pong()\n",
+                "def use_ext(e: ExtProto):\n",
+                "    e.ext_op()\n",
+            ),
+        ),
+    ]);
+    let targets = |path: &str, caller: &str| -> Vec<String> {
+        conn.prepare("SELECT d.qualname FROM edge_occurrences e JOIN path_dictionary p ON p.path_id=e.owner_id JOIN nodes s ON s.node_hash=e.src_hash JOIN nodes d ON d.node_hash=e.dst_hash WHERE p.path=?1 AND s.name=?2 AND e.kind='possible_calls' ORDER BY d.qualname")
+            .unwrap()
+            .query_map([path, caller], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    assert_eq!(
+        targets("structural.py", "commerce"),
+        vec![
+            "structural.BaseSnap.open_snapshot",
+            "structural.FullSub.open_snapshot",
+            "structural.HoroshopChannel.open_snapshot",
+            "structural.PropSetter.open_snapshot",
+        ]
+    );
+    assert_eq!(
+        targets("structural.py", "use_prop_setter"),
+        vec![
+            "structural.BaseSnap.open_snapshot",
+            "structural.FullSub.open_snapshot",
+            "structural.HoroshopChannel.open_snapshot",
+            "structural.PropSetter.open_snapshot",
+        ],
+        "@property + setter pair must remain Data requirement and candidate capability"
+    );
+    assert_eq!(
+        targets("structural.py", "use_sub"),
+        vec!["structural.FullSub.open_snapshot"]
+    );
+    for caller in ["use_abc", "use_meta", "use_ext"] {
+        assert!(targets("structural.py", caller).is_empty(), "{caller}");
+    }
+    let impl_edges: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM edge_occurrences e JOIN path_dictionary p ON p.path_id=e.owner_id JOIN nodes s ON s.node_hash=e.src_hash WHERE p.path='structural.py' AND e.kind='implements' AND s.name IN ('HoroshopChannel','FullSub')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(impl_edges, 0, "INV-STRUCTURAL-CALLSITE-GATED");
+    assert_eq!(
+        targets("overflow.py", "send"),
+        vec!["overflow.NomSink.write"],
+        "structural overflow must preserve nominal PossibleCalls"
+    );
+    let overflow_status: String = conn
+        .query_row(
+            "SELECT c.status FROM resolution_coverage c JOIN path_dictionary p ON p.path_id=c.path_id JOIN coverage_expressions x ON x.expression_id=c.expression_id WHERE p.path='overflow.py' AND x.expression='s.write'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(overflow_status, "resolved");
+}

@@ -347,6 +347,22 @@ impl ImportLinker for PythonLinker {
 }
 
 impl ReferenceLinker for PythonLinker {
+    fn structural_contract_prefilter(
+        &self,
+    ) -> Option<crate::languages::profile::references::StructuralContractPrefilter> {
+        Some(
+            crate::languages::profile::references::StructuralContractPrefilter {
+                node_kinds: &[crate::models::tags::NodeKind::Class],
+                ref_token: Some("Protocol"),
+            },
+        )
+    }
+    fn is_structural_member(&self, name: &str) -> bool {
+        !super::protocols::is_implicit_object_dunder(name)
+    }
+    fn is_structural_contract(&self, _path: &str, facts: &Facts, node: &Node) -> bool {
+        super::protocols::is_python_protocol_in_facts(facts, node)
+    }
     fn framework_magic_diagnostic(
         &self,
         profile: &dyn crate::languages::LanguageProfile,

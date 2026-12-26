@@ -1,47 +1,14 @@
-use super::protocols::{classify_contract, is_subscriptable_generic, PythonContractKind};
+use super::protocols::{
+    classify_contract, compute_python_structural_implementors, is_non_shadowing_marker_base,
+    is_python_stub_or_overload, is_subscriptable_generic, PythonContractKind,
+};
+pub(crate) use super::protocols::{Base, PythonReceiverMember};
 use crate::languages::profile::member_index::{
     ImplementorSet, LanguageMemberIndex, LanguageMemberResult,
 };
 use crate::models::Node;
 use hashbrown::{HashMap, HashSet};
 use rayon::prelude::*;
-
-#[derive(Clone, Debug)]
-pub(crate) enum Base<'a> {
-    Local(&'a str),
-    External(String, &'a str, usize),
-    Unknown,
-}
-
-impl PartialEq for Base<'_> {
-    fn eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Local(left), Self::Local(right)) => left == right,
-            (Self::External(left, ..), Self::External(right, ..)) => left == right,
-            (Self::Unknown, Self::Unknown) => true,
-            _ => false,
-        }
-    }
-}
-impl Eq for Base<'_> {}
-
-#[derive(Clone, Copy)]
-pub(crate) enum PythonReceiverMember<'a> {
-    Local(&'a Node),
-    External(
-        &'a str,
-        usize,
-        Option<&'a str>,
-        Option<(
-            &'a str,
-            &'a crate::languages::manifests::ClassHierarchyReceiverRule,
-        )>,
-    ),
-    /// An unindexed base may declare the member.
-    Open,
-    Ambiguous,
-    Unknown,
-}
 
 impl<'a> From<PythonReceiverMember<'a>> for LanguageMemberResult<'a> {
     fn from(member: PythonReceiverMember<'a>) -> Self {
@@ -62,31 +29,8 @@ impl<'a> From<PythonReceiverMember<'a>> for LanguageMemberResult<'a> {
     }
 }
 
-fn is_python_stub_or_overload(node: &Node) -> bool {
-    node.detail_entry(crate::models::details::NodeDetailKey::IS_STUB)
-        .as_bool()
-        .unwrap_or(false)
-        || node
-            .detail_entry(crate::models::details::NodeDetailKey::IS_OVERLOAD)
-            .as_bool()
-            .unwrap_or(false)
-}
-
 /// Canonical key, origin module, import line, and whether its member surface is unenumerated.
 type ExternalBase<'a> = (String, &'a str, usize, bool);
-
-/// Marker and structural Python bases whose runtime MRO entries do not shadow concrete mixin methods.
-fn is_non_shadowing_marker_base(key: &str) -> bool {
-    matches!(
-        key,
-        "abc.ABC"
-            | "typing.Protocol"
-            | "typing_extensions.Protocol"
-            | "typing.Generic"
-            | "typing_extensions.Generic"
-            | "builtins.object"
-    )
-}
 
 /// Precomputes Python C3 order and member lookup before generic reference linking.
 pub(crate) struct PythonMembers<'a> {
@@ -95,6 +39,7 @@ pub(crate) struct PythonMembers<'a> {
     external_bases: HashMap<&'a str, Vec<ExternalBase<'a>>>,
     super_external_bases: HashMap<&'a str, Vec<ExternalBase<'a>>>,
     implementors: HashMap<&'a str, Vec<&'a Node>>,
+    structural_implementors: HashMap<&'a str, Vec<&'a Node>>,
     contracts: HashMap<&'a str, PythonContractKind>,
     generic_classes: HashSet<&'a str>,
 }
@@ -169,6 +114,12 @@ fn collect_python_mutation_owners<'a>(
     (mutation_owners, assigned_members)
 }
 
+fn is_non_conditional_property_pair(existing: &Node, node: &Node, conditional: bool) -> bool {
+    !conditional
+        && existing.kind == crate::models::tags::NodeKind::Property
+        && node.kind == crate::models::tags::NodeKind::Property
+}
+
 fn insert_python_class_node_member<'a>(
     members: &mut HashMap<&'a str, PythonReceiverMember<'a>>,
     node: &'a Node,
@@ -199,6 +150,8 @@ fn insert_python_class_node_member<'a>(
                 // keep existing non-stub
             } else if existing_is_stub && node_is_stub {
                 // both are stubs/overloads; keep existing stub so runtime implementation can replace it
+            } else if is_non_conditional_property_pair(existing, node, conditional) {
+                // Keep getter/setter pairs as a single Property member rather than Ambiguous.
             } else if conditional || !callable {
                 members.insert(node.name.as_str(), PythonReceiverMember::Ambiguous);
             } else {
@@ -264,6 +217,7 @@ impl<'a> PythonMembers<'a> {
                 external_bases: HashMap::new(),
                 super_external_bases: HashMap::new(),
                 implementors: HashMap::new(),
+                structural_implementors: HashMap::new(),
                 contracts: HashMap::new(),
                 generic_classes: HashSet::new(),
             };
@@ -335,10 +289,17 @@ impl<'a> PythonMembers<'a> {
             external_bases: HashMap::new(),
             super_external_bases: HashMap::new(),
             implementors: HashMap::new(),
+            structural_implementors: HashMap::new(),
             contracts,
             generic_classes,
         }
-        .finish(&classes, &class_ids, &orders, &mut framework_receiver)
+        .finish(
+            &classes,
+            &class_ids,
+            &orders,
+            &assigned_members,
+            &mut framework_receiver,
+        )
     }
 
     fn collect_file_class_members(
@@ -523,6 +484,7 @@ impl<'a> PythonMembers<'a> {
         classes: &HashMap<&'a str, &'a Node>,
         class_ids: &[&'a str],
         orders: &HashMap<&'a str, Option<Vec<Base<'a>>>>,
+        assigned_members: &HashSet<(&'a str, &'a str)>,
         framework_receiver: &mut impl FnMut(
             &str,
             &str,
@@ -549,6 +511,15 @@ impl<'a> PythonMembers<'a> {
             list.sort_unstable_by(|a, b| a.id.cmp(&b.id));
             list.dedup_by(|a, b| a.id == b.id);
         }
+        self.structural_implementors = compute_python_structural_implementors(
+            classes,
+            class_ids,
+            orders,
+            &own,
+            assigned_members,
+            &self.contracts,
+            &self.implementors,
+        );
         self
     }
 
@@ -653,7 +624,10 @@ impl LanguageMemberIndex for PythonMembers<'_> {
     fn implementors(&self, base: &Node) -> Option<ImplementorSet<'_>> {
         Some(ImplementorSet {
             nominal: PythonMembers::implementors(self, base.id.as_str()),
-            structural: &[],
+            structural: self
+                .structural_implementors
+                .get(base.id.as_str())
+                .map_or(&[], Vec::as_slice),
         })
     }
 

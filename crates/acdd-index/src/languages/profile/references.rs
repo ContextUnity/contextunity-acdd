@@ -9,6 +9,15 @@ use crate::models::{Facts, Node, Reference};
 use hashbrown::HashMap;
 
 /// Language hooks for reference-phase resolution, member lookup, and builtin evidence.
+/// Declarative SQLite prefilter for locating persisted types that may act as
+/// structural contracts during incremental delta seeding.
+pub(crate) struct StructuralContractPrefilter {
+    pub(crate) node_kinds: &'static [crate::models::tags::NodeKind],
+    /// Optional `shared_keys` token (indexed via `idx_shared_owners_key`) required
+    /// in every file declaring a structural contract.
+    pub(crate) ref_token: Option<&'static str>,
+}
+
 pub(crate) trait ReferenceLinker: Send + Sync {
     /// Normalizes a method's lexical owner scope for member lookup.
     fn member_owner_scope<'a>(&self, scope: &'a str) -> &'a str {
@@ -206,6 +215,26 @@ pub(crate) trait ReferenceLinker: Send + Sync {
     fn special_reference(
         &self,
         _phase: &mut crate::linker::traits::ReferencePhase<'_, '_>,
+    ) -> bool {
+        false
+    }
+
+    /// Declarative SQLite prefilter for structural-contract delta seeding.
+    fn structural_contract_prefilter(&self) -> Option<StructuralContractPrefilter> {
+        None
+    }
+
+    /// Returns whether `name` participates in structural contract matching.
+    fn is_structural_member(&self, _name: &str) -> bool {
+        true
+    }
+
+    /// Resolves whether `node` in `facts` is a structural contract.
+    fn is_structural_contract(
+        &self,
+        _path: &str,
+        _facts: &crate::models::Facts,
+        _node: &crate::models::Node,
     ) -> bool {
         false
     }

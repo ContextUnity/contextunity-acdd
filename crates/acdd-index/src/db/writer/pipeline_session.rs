@@ -304,6 +304,78 @@ impl PipelineDbSession {
         )
     }
 
+    pub(crate) fn load_structural_contract_candidates(
+        &self,
+        member_names: &BTreeSet<String>,
+        language: &str,
+        node_kinds: &[NodeKind],
+        ref_token: Option<&str>,
+    ) -> Result<Vec<(String, String, i64)>> {
+        if member_names.is_empty() || node_kinds.is_empty() {
+            return Ok(Vec::new());
+        }
+        let token_filter = if let Some(tok) = ref_token {
+            let key_hash = crate::models::stable_hash64(tok);
+            let owner_ids = self.collect_i64_column(&format!(
+                "SELECT DISTINCT owner_id FROM shared_owners INDEXED BY idx_shared_owners_key WHERE kind_id = {} AND key_hash = {key_hash}",
+                db_commitments::SharedOwnerKind::Reference as i64
+            ))?;
+            if owner_ids.is_empty() {
+                return Ok(Vec::new());
+            }
+            self.populate_temp_frontier("delta_frontier_int", owner_ids)?;
+            "AND c.path_id IN (SELECT key FROM temp.delta_frontier_int)"
+        } else {
+            ""
+        };
+        let kinds = node_kinds
+            .iter()
+            .map(|k| format!("'{}'", k.as_str()))
+            .collect::<Vec<_>>()
+            .join(",");
+        self.populate_temp_frontier(
+            "delta_frontier_text",
+            member_names.iter().map(String::as_str),
+        )?;
+        let sql = format!(
+            "WITH RECURSIVE down(h) AS ( \
+                 SELECT cont.src_hash FROM nodes m INDEXED BY idx_nodes_name \
+                 JOIN edges cont ON cont.dst_hash=m.node_hash AND cont.kind='contains' \
+                 WHERE m.name IN (SELECT key FROM temp.delta_frontier_text) \
+                 UNION \
+                 SELECT e.src_hash FROM edges e JOIN down d ON d.h=e.dst_hash \
+                 WHERE e.kind IN ('inherits','implements') \
+             ), up(orig, h) AS ( \
+                 SELECT c.node_hash, c.node_hash FROM down d \
+                 JOIN nodes c ON c.node_hash=d.h \
+                 WHERE c.kind IN ({kinds}) AND c.language=?1 {token_filter} \
+                 UNION \
+                 SELECT u.orig, e.dst_hash FROM edges e JOIN up u ON u.h=e.src_hash \
+                 WHERE e.kind IN ('inherits','implements') \
+             ) \
+             SELECT DISTINCT p.path, c.id, u.h FROM up u \
+             JOIN nodes c ON c.node_hash=u.orig \
+             JOIN path_dictionary p ON p.path_id=c.path_id \
+             WHERE EXISTS ( \
+                 SELECT 1 FROM edges cont2 \
+                 JOIN edges call ON call.dst_hash=cont2.dst_hash \
+                 AND call.kind IN ('calls','possible_calls','references') \
+                 WHERE cont2.src_hash=u.h AND cont2.kind='contains' \
+             )"
+        );
+        let mut st = self.connection.prepare(&sql)?;
+        let rows = st
+            .query_map([language], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
     pub(crate) fn load_nominal_candidate_files(
         &self,
         nominal_base_ids: &BTreeSet<String>,
@@ -318,6 +390,83 @@ impl PipelineDbSession {
         self.collect_string_column(
             "WITH RECURSIVE cand(h) AS (SELECT e.src_hash FROM edges e JOIN nodes b ON b.node_hash=e.dst_hash WHERE b.id IN (SELECT key FROM temp.delta_frontier_text) AND e.kind IN ('inherits','implements') UNION SELECT e.src_hash FROM edges e JOIN cand c ON c.h=e.dst_hash WHERE e.kind IN ('inherits','implements')) SELECT DISTINCT p.path FROM cand c JOIN nodes n ON n.node_hash=c.h JOIN path_dictionary p ON p.path_id=n.path_id WHERE n.kind IN ('class','interface')",
         )
+    }
+
+    pub(crate) fn load_ancestor_member_names(
+        &self,
+        seed_hashes: &BTreeSet<i64>,
+    ) -> Result<BTreeSet<String>> {
+        if seed_hashes.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        self.populate_temp_frontier("delta_frontier_int", seed_hashes.iter().copied())?;
+        self.collect_string_column(
+            "WITH RECURSIVE up(h) AS (SELECT key FROM temp.delta_frontier_int UNION SELECT e.dst_hash FROM edges e JOIN up u ON u.h=e.src_hash WHERE e.kind IN ('inherits','implements')) SELECT DISTINCT m.name FROM up JOIN edges cont ON cont.src_hash=up.h AND cont.kind='contains' JOIN nodes m ON m.node_hash=cont.dst_hash",
+        )
+    }
+
+    pub(crate) fn load_structural_candidate_files(
+        &self,
+        contracts: &[(String, BTreeSet<String>, BTreeSet<String>)],
+    ) -> Result<BTreeSet<String>> {
+        let mut out = BTreeSet::new();
+        for (lang, callable_names, fallback_names) in contracts {
+            let search = if !callable_names.is_empty() {
+                (callable_names, "kind IN ('method','function')")
+            } else {
+                (
+                    fallback_names,
+                    "kind IN ('method','function','field','property','variable')",
+                )
+            };
+            if search.0.is_empty() {
+                continue;
+            }
+            self.populate_temp_frontier(
+                "delta_frontier_text",
+                search.0.iter().map(String::as_str),
+            )?;
+            let rarest: Option<String> = self
+                .connection
+                .query_row(
+                    &format!(
+                        "SELECT name FROM nodes INDEXED BY idx_nodes_name \
+                         WHERE name IN (SELECT key FROM temp.delta_frontier_text) \
+                         AND language=?1 AND {} \
+                         GROUP BY name ORDER BY COUNT(*) ASC, name ASC LIMIT 1",
+                        search.1
+                    ),
+                    [lang],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(rarest) = rarest else {
+                continue;
+            };
+            let mut st = self.connection.prepare(
+                "WITH RECURSIVE down(h) AS ( \
+                     SELECT cont.src_hash FROM nodes m INDEXED BY idx_nodes_name \
+                     JOIN edges cont ON cont.dst_hash=m.node_hash AND cont.kind='contains' \
+                     JOIN nodes c ON c.node_hash=cont.src_hash \
+                     WHERE m.name=?1 AND c.kind IN ('class','interface') AND c.language=?2 \
+                     UNION \
+                     SELECT e.src_hash FROM edges e JOIN down d ON d.h=e.dst_hash \
+                     WHERE e.kind IN ('inherits','implements') \
+                 ), up(h) AS ( \
+                     SELECT h FROM down \
+                     UNION \
+                     SELECT e.dst_hash FROM edges e JOIN up u ON u.h=e.src_hash \
+                     WHERE e.kind IN ('inherits','implements') \
+                 ) \
+                 SELECT DISTINCT p.path FROM up JOIN nodes n ON n.node_hash=up.h \
+                 JOIN path_dictionary p ON p.path_id=n.path_id \
+                 WHERE n.kind IN ('class','interface')",
+            )?;
+            for row in st.query_map([rarest.as_str(), lang.as_str()], |r| r.get::<_, String>(0))? {
+                out.insert(row?);
+            }
+        }
+        Ok(out)
     }
 
     pub(crate) fn load_unchanged_trait_dispatch_owners(
