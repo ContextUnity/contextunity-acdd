@@ -13,6 +13,7 @@ pub(super) struct CliCodeCtx<'a> {
     pub services: &'a crate::state_bridge::WorkspaceServices,
     pub root: &'a Path,
     pub db: &'a Path,
+    pub has_explicit_db: bool,
     pub state_db: Option<&'a Path>,
     pub adapter: &'a Adapter,
     pub explicit_config: Option<&'a Path>,
@@ -62,7 +63,7 @@ impl CliCodeCtx<'_> {
             adapter: self.adapter,
             lint: self.services.lint(),
             state_db: self.state_db,
-            code_db: Some(self.db),
+            code_db: self.has_explicit_db.then_some(self.db),
         }
     }
 }

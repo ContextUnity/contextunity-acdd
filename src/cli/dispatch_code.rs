@@ -64,6 +64,33 @@ fn cli_source(enabled: bool) -> Result<SourceOptions> {
     SourceOptions::resolve(&ResponsePolicy::default(), Some(enabled), None, None, 0)
 }
 
+fn dispatch_delta(ctx: &CliCodeCtx<'_>, modified_files: &[PathBuf]) -> Result<Value> {
+    if modified_files.is_empty() {
+        bail!("delta requires at least one modified file");
+    }
+    ctx.services.ensure_explicit_db_identity()?;
+    let adapter_path = resolve_cli_adapter_path(
+        ctx.root,
+        None,
+        ctx.has_explicit_config,
+        ctx.explicit_config,
+        false,
+    )?;
+    if ctx.has_explicit_db
+        && acdd_index::db::facade::overlay::boundary_entry(ctx.root, Some(ctx.db))?.is_some()
+    {
+        writer::validate_code_map_target(ctx.root, ctx.db, adapter_path.as_deref())?;
+        return writer::build(ctx.root, ctx.db, adapter_path.as_deref());
+    }
+    acdd_index::pipeline::delta_with_selection(
+        ctx.root,
+        ctx.db,
+        modified_files,
+        adapter_path.as_deref(),
+        ctx.cache_dir,
+    )
+}
+
 pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value, Option<String>)> {
     let val = match command {
         Command::Read {
@@ -168,24 +195,7 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
             modified,
         } => {
             modified_files.extend(modified);
-            if modified_files.is_empty() {
-                bail!("delta requires at least one modified file");
-            }
-            ctx.services.ensure_explicit_db_identity()?;
-            let adapter_path = resolve_cli_adapter_path(
-                ctx.root,
-                None,
-                ctx.has_explicit_config,
-                ctx.explicit_config,
-                false,
-            )?;
-            acdd_index::pipeline::delta_with_selection(
-                ctx.root,
-                ctx.db,
-                &modified_files,
-                adapter_path.as_deref(),
-                ctx.cache_dir,
-            )?
+            dispatch_delta(ctx, &modified_files)?
         }
         Command::Ast {
             command:

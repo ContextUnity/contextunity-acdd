@@ -309,7 +309,8 @@ async fn run_state_blocking(
             .map(Path::to_path_buf)
             .unwrap_or_else(|| primary_workspace_root_for(&server.root, &target_root));
         let state_db = server.state_db().map(Path::to_path_buf);
-        let code_db = Some(server.db.as_path());
+        let code_db = (server.db != acdd_core::config::resolve_code_db_path(&target_root, None))
+            .then_some(server.db.as_path());
         let lint = match server.lint(&adapter) {
             Ok(lint) => lint,
             Err(err) => {

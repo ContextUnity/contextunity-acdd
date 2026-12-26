@@ -549,7 +549,9 @@ impl Server {
         Arc<acdd_core::ports::CompositeDomainProvider>,
         acdd_core::errors::AcddError,
     > {
-        self.domain_providers_for(&self.root, Some(&self.db), adapter)
+        let code_db = (self.db != acdd_core::config::resolve_code_db_path(&self.root, None))
+            .then_some(self.db.as_path());
+        self.domain_providers_for(&self.root, code_db, adapter)
     }
 
     pub(crate) fn domain_providers_for(

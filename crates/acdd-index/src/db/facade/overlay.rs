@@ -40,6 +40,7 @@ use std::sync::{
 };
 
 mod graph_copy;
+use super::standalone::is_matching_standalone_worktree_db;
 use graph_copy::copy_graph_owned_tables;
 
 const OVERLAY_SCHEMA_DDL: &str = r#"
@@ -117,11 +118,21 @@ fn overlay_dir_confined(primary_root: &Path) -> Result<PathBuf> {
 /// The single overlay boundary router: `Some(primary_root)` when `root` is a linked Git worktree
 /// (never for primary or non-git dirs) and `db`, when given, is the default code-map path of `root`,
 /// so an explicit custom `--db` is never redirected to a linked-worktree overlay.
+///
+/// Also returns `None` when a valid, fresh standalone worktree database matching `root` and its
+/// policy/manifest digests exists at the default code-map path.
 pub fn boundary_entry(root: &Path, db: Option<&Path>) -> Result<Option<PathBuf>> {
-    if db.is_some_and(|db| db != acdd_core::config::resolve_code_db_path(root, None)) {
+    let default_db = acdd_core::config::resolve_code_db_path(root, None);
+    if db.is_some_and(|db| db != default_db) {
         return Ok(None);
     }
-    linked_worktree_primary(root)
+    let Some(primary) = linked_worktree_primary(root)? else {
+        return Ok(None);
+    };
+    if is_matching_standalone_worktree_db(root, &default_db) {
+        return Ok(None);
+    }
+    Ok(Some(primary))
 }
 
 fn linked_worktree_primary(root: &Path) -> Result<Option<PathBuf>> {

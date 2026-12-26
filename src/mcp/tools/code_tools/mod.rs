@@ -668,6 +668,7 @@ fn code_env<'a>(
         adapter,
         lint,
         state_db: server.state_db(),
-        code_db: Some(&server.db),
+        code_db: (server.db != acdd_core::config::resolve_code_db_path(&server.root, None))
+            .then_some(server.db.as_path()),
     }
 }

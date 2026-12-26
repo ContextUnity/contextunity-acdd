@@ -405,6 +405,7 @@ impl WorkspaceServices {
                 explicit_config,
                 None,
                 None,
+                self.code_db.is_some(),
             )?;
             if let Some(session) = self.open_linked_overlay_session(&db)? {
                 return Ok(session);
@@ -431,6 +432,9 @@ impl WorkspaceServices {
         &self,
         db: &Path,
     ) -> anyhow::Result<Option<LockedCodeMapSession>> {
+        if self.code_db.is_some() {
+            return Ok(None);
+        }
         let default_wt_db = acdd_core::config::resolve_code_db_path(&self.workspace_root, None);
         if db != default_wt_db {
             return Ok(None);
@@ -449,23 +453,21 @@ impl WorkspaceServices {
                 &overlay_path,
             )?));
         }
+        let Some(primary) =
+            acdd_index::db::facade::overlay::boundary_entry(&self.workspace_root, None)?
+        else {
+            return Ok(None);
+        };
         if primary_candidate.is_file() {
-            if let Some(primary) =
-                acdd_index::db::facade::overlay::boundary_entry(&self.workspace_root, None)?
-            {
-                return Ok(Some(CodeMapReader::open_locked(
-                    &primary_candidate,
-                    &primary,
-                )?));
-            }
+            return Ok(Some(CodeMapReader::open_locked(
+                &primary_candidate,
+                &primary,
+            )?));
         }
-        if acdd_index::db::facade::overlay::boundary_entry(&self.workspace_root, None)?.is_some() {
-            anyhow::bail!(
-                "PRIMARY_INDEX_MISSING: primary code-map not found at '{}'; run 'acdd build' in the primary worktree first",
-                primary_candidate.display()
-            );
-        }
-        Ok(None)
+        anyhow::bail!(
+            "PRIMARY_INDEX_MISSING: primary code-map not found at '{}'; run 'acdd build' in the primary worktree first",
+            primary_candidate.display()
+        );
     }
 
     /// Open a generation-locked [`LockedCodeMapSession`], rebuilding the index if missing or stale.
@@ -517,7 +519,9 @@ impl WorkspaceServices {
     fn code_db_path(&self) -> anyhow::Result<PathBuf> {
         let db =
             acdd_core::config::resolve_code_db_path(&self.workspace_root, self.code_db.as_deref());
-        if db != acdd_core::config::resolve_code_db_path(&self.workspace_root, None) {
+        if self.code_db.is_some()
+            || db != acdd_core::config::resolve_code_db_path(&self.workspace_root, None)
+        {
             CodeMapReader::ensure_workspace_identity(&db, &self.workspace_root)?;
         }
         Ok(db)

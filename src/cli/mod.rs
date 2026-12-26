@@ -574,11 +574,12 @@ impl Cli {
         let checkout_root = effective_root.map(std::path::absolute).transpose()?;
         let adapter_arc = std::sync::Arc::new(adapter);
         let adapter = adapter_arc.as_ref();
+        let explicit_db = self.db.as_ref().map(|_| db.clone());
         let services = crate::state_bridge::WorkspaceServices::new(
             root.clone(),
             checkout_root.clone().unwrap_or_else(|| root.clone()),
             state_db.clone(),
-            Some(db.clone()),
+            explicit_db,
             std::sync::Arc::clone(&adapter_arc),
             std::sync::Arc::new(lint),
         )?;
@@ -595,6 +596,7 @@ impl Cli {
             services: &services,
             root: &root,
             db: &db,
+            has_explicit_db: self.db.is_some(),
             state_db: state_db.as_deref(),
             adapter,
             explicit_config: explicit_config.as_deref(),

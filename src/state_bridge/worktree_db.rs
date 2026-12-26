@@ -58,7 +58,7 @@ pub(super) fn open_code_db_readonly_result(
 ) -> Result<Option<CodeMapReader>, AcddError> {
     let (wt_candidate, primary_candidate) = worktree_code_db_candidate(root, worktree, code_db);
     let default_wt_db = acdd_core::config::resolve_code_db_path(worktree, None);
-    if wt_candidate == default_wt_db {
+    if code_db.is_none() && wt_candidate == default_wt_db {
         if let Some((base_db, overlay_path)) =
             linked_worktree_overlay_paths(worktree, &primary_candidate)
         {

@@ -50,6 +50,7 @@ Worktree delta overlay updates fail closed with `OVERLAY_POLICY_DRIFT` when the 
 - **Recovery**:
   - Revert unintended worktree edits to `acdd.yaml` or dependency manifests, or restore a missing sibling linked workspace.
   - When the change is intentional, apply the matching `acdd.yaml`, lint zone, or dependency manifest change in the primary checkout first, run `acdd build` there, and retry the worktree delta. If the primary checkout already holds matching inputs and its index is older, run `acdd build` there and retry.
+  - To inspect or lint a linked worktree with its own divergent `acdd.yaml` or `.acdd/frameworks/*.yaml` pack without touching the primary index, run `acdd -C <worktree> build` to create a standalone `<worktree>/.acdd/code-map.sqlite`. Passing `--db <worktree>/.acdd/code-map.sqlite` (or omitting `--db` while that standalone DB matches the worktree root, schema, adapter digest, and manifest digest) reads and refreshes it directly without `OVERLAY_POLICY_DRIFT`. Delta overlays under `<primary>/.acdd/overlays/*.sqlite` remain strictly fail-closed on drift.
 
 ## Query and source safety
 

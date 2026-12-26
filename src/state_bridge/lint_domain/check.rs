@@ -181,17 +181,20 @@ pub(crate) fn ensure_fresh_worktree_index(
     adapter_path: Option<&Path>,
     cache_dir: Option<&Path>,
     pre_scan: Option<&ScanReport>,
+    explicit_db: bool,
 ) -> Result<()> {
     let store = CodeMapStore::new(worktree, db);
-    if super::super::worktree_db::try_refresh_linked_overlay(
-        worktree,
-        db,
-        adapter,
-        adapter_path,
-        cache_dir,
-        pre_scan,
-        None,
-    )? {
+    if !explicit_db
+        && super::super::worktree_db::try_refresh_linked_overlay(
+            worktree,
+            db,
+            adapter,
+            adapter_path,
+            cache_dir,
+            pre_scan,
+            None,
+        )?
+    {
         return Ok(());
     }
     store.validate_target()?;
@@ -348,8 +351,9 @@ impl LintDomainProvider {
 
         let (wt_db, primary_db) =
             worktree_code_db_candidate(&self.root, &req.worktree, self.code_db.as_deref());
-        let is_linked_default =
-            acdd_index::db::facade::overlay::boundary_entry(&req.worktree, Some(&wt_db))?.is_some();
+        let is_linked_default = self.code_db.is_none()
+            && acdd_index::db::facade::overlay::boundary_entry(&req.worktree, Some(&wt_db))?
+                .is_some();
         let pre_scan = if is_linked_default || !wt_db.is_file() {
             let scan = scanner::scan_with_adapter(&req.worktree, &worktree_adapter)?;
             if scan.entries.is_empty() {
@@ -372,6 +376,7 @@ impl LintDomainProvider {
             local_adapter_path.as_deref(),
             None,
             pre_scan.as_ref(),
+            self.code_db.is_some(),
         )?;
 
         let session = if is_linked_default || !wt_db.is_file() {

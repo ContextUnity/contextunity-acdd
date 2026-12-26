@@ -1066,3 +1066,161 @@ class LinkedCross(PrimaryPlugin):\n    def on_linked_cross(self):\n        retur
         pulse.findings
     );
 }
+
+#[test]
+fn standalone_worktree_db_bypasses_overlay_drift_while_overlay_stays_fail_closed() {
+    use acdd_index::db::facade::overlay;
+    use std::path::Path;
+    use std::process::Command;
+
+    let run = |prog: &str, dir: Option<&Path>, args: &[&str]| {
+        let mut cmd = Command::new(prog);
+        if let Some(dir) = dir {
+            cmd.current_dir(dir);
+        }
+        cmd.args(args)
+            .env_remove("ACDD_DB")
+            .env_remove("ACDD_RUN")
+            .env_remove("ACDD_WORKSPACE_ROOT")
+            .env_remove("ACDD_WORKTREE")
+            .output()
+            .expect("run command")
+    };
+    let acdd = env!("CARGO_BIN_EXE_acdd");
+    let cli = |args: &[&str]| run(acdd, None, args);
+    let cli_ok = |args: &[&str]| {
+        let out = cli(args);
+        assert!(
+            out.status.success(),
+            "acdd {args:?} failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    let cli_err = |args: &[&str], expected: &str| {
+        let out = cli(args);
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            !out.status.success(),
+            "acdd {args:?} unexpectedly succeeded: {text}"
+        );
+        assert!(text.contains(expected), "expected '{expected}' in: {text}");
+    };
+    let git = |dir: &Path, args: &[&str]| {
+        let mut full = vec![
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+        ];
+        full.extend_from_slice(args);
+        let out = run("git", Some(dir), &full);
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+
+    let dir = acdd_core::fs::temp::ScopedTempDir::create("contextunity-test-wt-standalone")
+        .expect("temp dir");
+    let primary = dir.path().join("primary");
+    fs::create_dir_all(primary.join("src")).unwrap();
+    fs::write(primary.join("acdd.yaml"), "roots:\n  - src\n").unwrap();
+    fs::write(primary.join("src/app.py"), "def run():\n    return 1\n").unwrap();
+    git(&primary, &["init", "-b", "main"]);
+    git(&primary, &["add", "-A"]);
+    git(&primary, &["commit", "-m", "initial"]);
+
+    let primary_str = primary.to_str().unwrap();
+    let primary_db = primary.join(".acdd/code-map.sqlite");
+    cli_ok(&["-C", primary_str, "build"]);
+
+    let wt = primary.join(".worktrees/wt-pack");
+    fs::create_dir_all(wt.parent().unwrap()).unwrap();
+    git(
+        &primary,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "wt-pack",
+            wt.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+    let wt_str = wt.to_str().unwrap();
+    let wt_db = wt.join(".acdd/code-map.sqlite");
+    let wt_db_str = wt_db.to_str().unwrap();
+
+    // Clean policy, NO --db, NO standalone DB -> writes primary overlay, never creates wt DB.
+    fs::write(wt.join("src/app.py"), "def run():\n    return 2\n").unwrap();
+    cli_ok(&["-C", wt_str, "query", "overview"]);
+    assert!(
+        !wt_db.exists(),
+        "overlay mode must not create standalone worktree DB"
+    );
+    assert!(
+        primary.join(".acdd/overlays").is_dir(),
+        "overlay dir should exist"
+    );
+
+    // Drifted framework pack, NO --db, NO standalone DB -> fails closed with OVERLAY_POLICY_DRIFT.
+    let pack = |id: &str| format!("subclass_entrypoints:\n  - {id}\n");
+    fs::create_dir_all(wt.join(".acdd/frameworks")).unwrap();
+    fs::write(wt.join(".acdd/frameworks/custom.yaml"), pack("custom-1")).unwrap();
+    cli_err(&["-C", wt_str, "query", "overview"], "OVERLAY_POLICY_DRIFT");
+    cli_err(&["-C", wt_str, "lint"], "OVERLAY_POLICY_DRIFT");
+    assert!(
+        !wt_db.exists(),
+        "drifted overlay must not silently build standalone DB"
+    );
+
+    // Standalone build in linked worktree -> query/lint WITH and WITHOUT --db succeed.
+    cli_ok(&["-C", wt_str, "build"]);
+    cli_ok(&["-C", wt_str, "--db", wt_db_str, "query", "overview"]);
+    cli_ok(&["-C", wt_str, "--db", wt_db_str, "lint"]);
+    cli_ok(&["-C", wt_str, "query", "overview"]);
+
+    // Stale standalone DB WITH explicit --db -> delta and lint refresh directly (0 drift).
+    fs::write(wt.join(".acdd/frameworks/custom.yaml"), pack("custom-2")).unwrap();
+    assert!(overlay::boundary_entry(&wt, None).unwrap().is_some());
+    cli_ok(&["-C", wt_str, "--db", wt_db_str, "delta", "src/app.py"]);
+    fs::write(wt.join(".acdd/frameworks/custom.yaml"), pack("custom-3")).unwrap();
+    cli_ok(&["-C", wt_str, "--db", wt_db_str, "lint"]);
+
+    // Explicit primary DB fails closed with DB_WORKSPACE_ROOT_MISMATCH.
+    cli_err(
+        &[
+            "-C",
+            wt_str,
+            "--db",
+            primary_db.to_str().unwrap(),
+            "query",
+            "overview",
+        ],
+        "DB_WORKSPACE_ROOT_MISMATCH",
+    );
+
+    // Symlink at worktree default DB path is rejected fail-closed before metadata inspection.
+    #[cfg(unix)]
+    {
+        fs::remove_file(&wt_db).unwrap();
+        std::os::unix::fs::symlink(&primary_db, &wt_db).unwrap();
+        assert!(overlay::boundary_entry(&wt, None).unwrap().is_some());
+    }
+
+    // Missing standalone DB + missing primary DB, NO --db -> fails closed with PRIMARY_INDEX_MISSING.
+    fs::remove_file(&wt_db).unwrap();
+    fs::remove_file(&primary_db).unwrap();
+    cli_err(
+        &["-C", wt_str, "query", "overview"],
+        "PRIMARY_INDEX_MISSING",
+    );
+}

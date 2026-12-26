@@ -589,10 +589,12 @@ fn prepare_tool_call_blocking(
     let is_static_route = Server::tool_router().has_route(tool_name_prep);
     let ws_root = primary_workspace_root_for(&server_prep.root, &target_root);
     // Lazily build CompositeDomainProvider only for dynamic plugin tools.
+    let code_db = (target_db != acdd_core::config::resolve_code_db_path(&target_root, None))
+        .then_some(target_db.as_path());
     let providers = if !is_static_route {
         loaded_adapter.as_ref().and_then(|a| {
             server_prep // allow-discard: static tool dispatch continues without providers
-                .domain_providers_for(&ws_root, Some(&target_db), a)
+                .domain_providers_for(&ws_root, code_db, a)
                 .ok()
         })
     } else {
