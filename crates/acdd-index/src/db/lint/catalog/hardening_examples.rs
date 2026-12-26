@@ -93,7 +93,7 @@ pub(super) fn intra_crate_type_homonym() -> [Vec<RuleExampleFixture>; 3] {
 pub(super) fn field_leak_conventions() -> [Vec<RuleExampleFixture>; 3] {
     let django = fixture_file("pyproject.toml", "[project]\nname = 'ev'\ndependencies = ['django>=5']\n");
     [
-        vec![multi_fixture("plain_class_leak", vec![django.clone(), fixture_file("app/plain.py", "class PlainBox:\n    total: int = 0\ndef bump(b: PlainBox):\n    b.total = 1\n")])],
+        vec![multi_fixture("plain_class_leak", vec![django.clone(), fixture_file("app/plain.py", "class Account:\n    total: int = 0\ndef bump(b: Account):\n    b.total = 1\n")])],
         vec![multi_fixture("django_abstract_model_carrier", vec![django, fixture_file("app/models.py", "from django.db import models as dm\nclass Base(dm.Model):\n    pass\nclass Row(Base):\n    total: int = 0\ndef bump(r: Row):\n    r.total = 1\n")])],
         vec![],
     ]

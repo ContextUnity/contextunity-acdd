@@ -353,12 +353,9 @@ fn field_leak(guarded: &[String], declares: Declares<'_>) -> Result<Fixtures, St
     fixtures[0].extend(conv_fail);
     fixtures[1].extend(conv_pass);
     fixtures[2].extend(conv_skip);
-    for fixture in fixtures.iter_mut().flatten() {
-        let (Some(path), Some(code)) = (&fixture.path, &mut fixture.code) else {
-            continue;
-        };
+    let rename = |path: &str, code: &mut String| -> Result<(), String> {
         if !code.contains("Account") {
-            continue;
+            return Ok(());
         }
         *code = code.replace("Account", owner);
         // The fixture language must parse the renamed source and declare the type under that name: a keyword or
@@ -367,6 +364,15 @@ fn field_leak(guarded: &[String], declares: Declares<'_>) -> Result<Fixtures, St
             return Err(format!(
                 "'guarded_types' starts with '{owner}', which fixture '{path}' cannot declare as a type"
             ));
+        }
+        Ok(())
+    };
+    for fixture in fixtures.iter_mut().flatten() {
+        if let (Some(path), Some(code)) = (&fixture.path, &mut fixture.code) {
+            rename(path, code)?;
+        }
+        for file in &mut fixture.files {
+            rename(&file.path, &mut file.code)?;
         }
     }
     Ok(fixtures)

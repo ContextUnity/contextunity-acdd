@@ -379,7 +379,12 @@ fn eval_without_a_code_map_runs_the_embedded_examples_the_catalog_lists_and_skip
             .iter()
             .filter(|r| {
                 matches!(r["kind"].as_str(), Some("builtin" | "builtin_diff"))
-                    || r["id"] == "docs.invariant_without_test_reach"
+                    || matches!(
+                        r["id"].as_str(),
+                        Some(
+                            "docs.invariant_without_test_reach" | "syntax.intra_crate_type_homonym"
+                        )
+                    )
             })
             .map(|r| r["id"].as_str().unwrap().to_owned())
             .collect();

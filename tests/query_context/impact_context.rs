@@ -986,13 +986,17 @@ class GreeterServicer:
         "call_health",
         "SayHello",
         "CheckHealth",
+        // LN-009 AC-2 (INV-CALLABLE-ROLE-SINGLE-OWNER): `.proto` `service`/`rpc`
+        // declarations are `CallableRole::ContractDeclaration` and intentionally
+        // exempt from `dead_tails` even without a workspace caller or servicer.
+        "UnusedRpc",
     ] {
         assert!(
             !dead.contains(&live_sym),
             "`{live_sym}` must be live in dead_tails: {dead:?}"
         );
     }
-    for dead_sym in ["unused_helper", "unused_method", "UnusedRpc"] {
+    for dead_sym in ["unused_helper", "unused_method"] {
         assert!(
             dead.contains(&dead_sym),
             "`{dead_sym}` must be flagged in dead_tails: {dead:?}"
