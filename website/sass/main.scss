@@ -567,7 +567,7 @@ main,
     width: min(860px, 88vmin);
     aspect-ratio: 1;
     transform: translate(-50%, -50%);
-    background: url("assets/acdd-mesh-bg.png") center / contain no-repeat;
+    background: url("assets/acdd-mesh-bg.webp") center / contain no-repeat;
     opacity: 0.12;
     mix-blend-mode: lighten;
     -webkit-mask-image: radial-gradient(circle at 50% 50%, #000 32%, rgba(0, 0, 0, 0.45) 56%, transparent 72%);
@@ -3237,6 +3237,134 @@ h3:hover .zola-anchor {
     .btn {
       padding: 10px 14px;
       font-size: 0.86rem;
+    }
+  }
+}
+
+/* ========================
+   VIDEO SHOWCASE (click-to-load YouTube facade)
+   ======================== */
+.video-showcase {
+  max-width: 960px;
+  margin: 0 auto;
+}
+
+.video-frame {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 16px;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  background: #0c0e14;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35);
+
+  iframe {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    border: 0;
+  }
+}
+
+.video-facade {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: #0c0e14;
+  cursor: pointer;
+  color: inherit;
+
+  img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    transition: transform 0.35s ease, filter 0.25s ease;
+  }
+
+  &::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: radial-gradient(circle at 50% 50%, rgba(12, 14, 20, 0.12), rgba(12, 14, 20, 0.45));
+    pointer-events: none;
+  }
+
+  &:hover img {
+    transform: scale(1.015);
+    filter: brightness(1.06);
+  }
+
+  &:hover .video-play-btn {
+    transform: translate(-50%, -50%) scale(1.07);
+    box-shadow: 0 0 0 10px rgba(235, 154, 82, 0.2), 0 12px 32px rgba(0, 0, 0, 0.45);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+}
+
+.video-play-btn {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  z-index: 2;
+  transform: translate(-50%, -50%);
+  width: 76px;
+  height: 76px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(20, 24, 34, 0.88);
+  border: 2px solid var(--accent);
+  color: var(--accent);
+  box-shadow: 0 0 0 6px rgba(235, 154, 82, 0.14), 0 10px 28px rgba(0, 0, 0, 0.45);
+  transition: transform 0.2s ease, box-shadow 0.2s ease;
+
+  svg {
+    margin-left: 4px;
+  }
+}
+
+.video-badge {
+  position: absolute;
+  right: 16px;
+  bottom: 16px;
+  z-index: 2;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: rgba(16, 19, 27, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #f3f5fa;
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  font-weight: 500;
+}
+
+.video-caption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin-top: 12px;
+  font-size: 0.84rem;
+  color: var(--text-muted);
+
+  a {
+    color: var(--text-secondary);
+    font-weight: 500;
+
+    &:hover {
+      color: var(--accent);
     }
   }
 }

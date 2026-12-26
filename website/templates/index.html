@@ -35,6 +35,7 @@
 
       <div class="hero-cta">
         <a class="btn btn-primary" href="{{ get_url(path='@/docs/getting-started/quickstart.md') }}">5-Minute Quickstart</a>
+        <a class="btn btn-outline" href="#watch">▶ Watch 2-min film</a>
         <a class="btn btn-outline" href="{{ get_url(path='@/docs/_index.md') }}">Documentation</a>
       </div>
     </div>
@@ -94,6 +95,50 @@
     </aside>
   </div>
 </section>
+
+<!-- 1b. TWO-MINUTE FILM -->
+<section class="section" id="watch">
+  <div class="container">
+    <div class="section-head">
+      <div class="section-kicker">2-Minute Walkthrough</div>
+      <h2>See ACDD in one continuous shot</h2>
+      <p>
+        Code, docs, and tasks in one graph, a task dependency DAG, a YAML gate state machine, augmented claim context, commit repack, and 110 architecture rules — two minutes, no cuts.
+      </p>
+    </div>
+
+    <div class="video-showcase">
+      <div class="video-frame" id="acddVideoFrame">
+        <button type="button" class="video-facade" data-yt-id="9545kAUrZ-A" aria-label="Play 2-minute ACDD walkthrough video on YouTube">
+          <img src="{{ get_url(path='assets/acdd-film-poster.webp') }}" alt="ACDD one-shot walkthrough: code, docs, and tasks graph" width="1280" height="720" loading="lazy" />
+          <span class="video-play-btn" aria-hidden="true">
+            <svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+          </span>
+          <span class="video-badge">2:00 · 1080p60</span>
+        </button>
+      </div>
+      <div class="video-caption">
+        <span>Loads from YouTube (privacy-enhanced mode) only when you click play.</span>
+        <a href="https://youtu.be/9545kAUrZ-A" target="_blank" rel="noopener">Open on YouTube →</a>
+      </div>
+    </div>
+  </div>
+</section>
+<script>
+(function () {
+  var btn = document.querySelector("#acddVideoFrame .video-facade");
+  if (!btn) return;
+  btn.addEventListener("click", function () {
+    var id = btn.getAttribute("data-yt-id");
+    var iframe = document.createElement("iframe");
+    iframe.src = "https://www.youtube-nocookie.com/embed/" + id + "?autoplay=1&rel=0";
+    iframe.title = "ContextUnity ACDD — 2-Minute Walkthrough";
+    iframe.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share";
+    iframe.allowFullscreen = true;
+    btn.replaceWith(iframe);
+  });
+})();
+</script>
 
 <!-- 2. WHY ACDD -->
 <section class="section section-band" id="meta-harness">
