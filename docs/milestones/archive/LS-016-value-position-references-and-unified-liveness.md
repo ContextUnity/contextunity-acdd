@@ -334,7 +334,7 @@ Audit across four production repositories (`contextunity-erp`, `grid-view-spec`,
 | [ADR 0011](../../adr/0011-language-linkers-and-framework-manifests.md) | Language syntax belongs in `SyntaxGrammarSpec` and language profiles; framework packs carry no entry for language syntax. |
 | [ADR 0016](../../adr/0016-subsystem-boundaries-lint-contract-crate-and-compile-time-features.md) | `db/traversal/` compiles without the `lint` feature; the unified `Liveness` graph lives in `db/traversal/`, and `db/lint/` + `db/analyze/score/` consumers read it. |
 | [LN-010](LN-010-shape-based-error-and-assertion-integrity.md) | Runs before `LS-016` so grammar files and `db/lint/hygiene/` have linear edits. |
-| [LN-009](../LN-009-framework-convention-facts-for-lint-rules.md) | Builds `CallableRole`, `ClassAncestry`, and framework-pack `RootReason::FrameworkInvoked` / `RootReason::PublicSurface` directly on top of LS-016's `Liveness` graph. |
+| [LN-009](LN-009-framework-convention-facts-for-lint-rules.md) | Builds `CallableRole`, `ClassAncestry`, and framework-pack `RootReason::FrameworkInvoked` / `RootReason::PublicSurface` directly on top of LS-016's `Liveness` graph. |
 
 This milestone changes no ADR text and requires no SQLite schema version bump (renaming `ReceiverHint::CallableArg` -> `ValuePosition` preserves binary discriminant `16` in `typed_facts/binary.rs`).
 
@@ -364,7 +364,7 @@ Rejected alternatives:
 ## Non-goals
 
 - Dynamic computed access (`Api[name]()`) and reflective registration (`Object.assign`).
-- Framework conventions, `CallableRole`, and `ClassAncestry` ([LN-009](../LN-009-framework-convention-facts-for-lint-rules.md)).
+- Framework conventions, `CallableRole`, and `ClassAncestry` ([LN-009](LN-009-framework-convention-facts-for-lint-rules.md)).
 - Import specifier identity and `forbid_cycles` parity ([LS-017](LS-017-import-specifier-identity-and-runtime-phase.md)).
 - Shape-based error handlers and test assertions ([LN-010](LN-010-shape-based-error-and-assertion-integrity.md)).
 - Structural subtyping for Python `typing.Protocol` / TypeScript `interface` ([LS-018](LS-018-structural-interface-and-protocol-satisfaction.md)).
