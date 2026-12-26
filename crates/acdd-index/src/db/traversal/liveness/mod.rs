@@ -4,6 +4,7 @@ mod graph;
 mod nodes;
 mod reachability;
 mod roots;
+mod test_drivers;
 mod types;
 
 pub(crate) use super::framework_conventions::decode_local_facts;

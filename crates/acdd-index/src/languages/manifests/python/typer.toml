@@ -4,6 +4,12 @@ language = "python"
 activation = [{ kind = "package", name = "typer" }]
 operation = { kind = "decorated_registration", modules = ["typer"], constructor = "Typer", member = "command", name_keyword = "name", provider = "typer", category = "cli_command" }
 
+[[syntax_rules]]
+id = "typer-callback"
+language = "python"
+activation = [{ kind = "package", name = "typer" }]
+operation = { kind = "decorated_registration", modules = ["typer"], constructor = "Typer", member = "callback", name_keyword = "name", provider = "typer", category = "cli_command" }
+
 [[class_hierarchy_receivers]]
 bases = ["typer.Typer", "typer.main.Typer"]
 provider = "typer.Typer"
@@ -25,3 +31,6 @@ id = "cli-runner"
 language = "python"
 activation = [{ kind = "package", name = "typer" }]
 operation = { kind = "receiver_type", receiver = { name = "typer.testing.CliRunner", module = "typer.testing", export = "CliRunner", members = ["invoke"], properties = {}, callback_callees = ["CliRunner", "typer.testing.CliRunner"], generic = false } }
+
+[[test_drivers]]
+pattern = "typer.testing.CliRunner.invoke"

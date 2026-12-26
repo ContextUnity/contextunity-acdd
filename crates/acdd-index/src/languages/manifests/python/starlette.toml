@@ -1,11 +1,13 @@
 [[class_hierarchy_receivers]]
 bases = ["starlette.responses.JSONResponse"]
 provider = "starlette.responses.JSONResponse"
+overrides = ["render"]
 members = ["render", "body", "headers", "media_type", "status_code"]
 
 [[class_hierarchy_receivers]]
 bases = ["starlette.responses.HTMLResponse"]
 provider = "starlette.responses.HTMLResponse"
+overrides = ["render"]
 members = ["render", "body", "headers", "media_type", "status_code"]
 
 [[route_calls]]
@@ -74,4 +76,20 @@ allow_relative_path = true
 [[class_hierarchy_receivers]]
 bases = ["starlette.middleware.base.BaseHTTPMiddleware"]
 provider = "starlette.middleware.base.BaseHTTPMiddleware"
+overrides = ["dispatch"]
 members = ["__init__"]
+
+[[test_drivers]]
+pattern = "starlette.testclient.TestClient.get"
+
+[[test_drivers]]
+pattern = "starlette.testclient.TestClient.post"
+
+[[test_drivers]]
+pattern = "starlette.testclient.TestClient.put"
+
+[[test_drivers]]
+pattern = "starlette.testclient.TestClient.patch"
+
+[[test_drivers]]
+pattern = "starlette.testclient.TestClient.delete"

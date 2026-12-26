@@ -1,0 +1,5 @@
+[[class_hierarchy_receivers]]
+bases = ["sqlmodel.SQLModel", "sqlmodel.main.SQLModel"]
+provider = "sqlmodel.SQLModel"
+data_carrier = true
+members = ["model_dump", "model_validate", "model_copy", "dict", "json", "from_orm"]

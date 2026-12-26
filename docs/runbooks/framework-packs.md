@@ -19,6 +19,10 @@ operations; it does not add a parser or execute framework code.
    replacement. To disable an effective pack, add `enabled = false` to a valid
    manifest; its rules may remain nonempty. Removing that file restores
    ordinary bundled eligibility. Linked workspaces have independent overrides.
+   Convention fields (`data_carrier`, `per_file_name`, `overrides`,
+   `data_carrier_decorators`, `exported_entrypoints`, `test_drivers`) follow the
+   same merge, `replace = true`, and `enabled = false` rules; `exported_entrypoints`
+   requires package activation and never applies when the package is undeclared.
 3. Refresh the index with the ordinary CLI `build` or `delta` command, or let MCP
    freshness admission refresh it. Invalid manifests abort publication. Inspect
    `framework_rule_diagnostics` in the build/update report for removed eligible

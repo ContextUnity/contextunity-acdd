@@ -30,6 +30,7 @@ operation = { kind = "named_binding", domain = "gridviewspec_action", binding = 
 [[class_hierarchy_receivers]]
 bases = ["grid_view_spec.types.spec.GridViewSpec", "grid_view_spec.types.GridViewSpec"]
 provider = "grid_view_spec.types.spec.GridViewSpec"
+data_carrier = true
 members = ["id", "title", "meta", "config", "blocks", "layout"]
 
 [[class_hierarchy_receivers]]
@@ -177,6 +178,7 @@ members = ["id", "title", "subtitle", "value", "href", "icon", "tone", "meta"]
 [[class_hierarchy_receivers]]
 bases = ["grid_view_spec.backends.django.host.DjangoGridViewHost"]
 provider = "grid_view_spec.backends.django.host.DjangoGridViewHost"
+overrides = ["translate", "url_for", "template_exists", "render_host_template", "get_grid_prefs", "save_grid_prefs", "filter_state_from_request", "current_subject_id"]
 members = [
     "request", "config", "translate", "url_for", "template_exists", "render_host_template",
     "get_grid_prefs", "save_grid_prefs", "filter_state_from_request", "current_subject_id",

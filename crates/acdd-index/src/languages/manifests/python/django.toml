@@ -36,6 +36,7 @@ operation = { kind = "receiver_registration", module = "rest_framework.routers",
 bases = ["django.core.management.base.BaseCommand", "django.core.management.BaseCommand"]
 provider = "django.core.management.base.BaseCommand"
 per_file_name = true
+overrides = ["add_arguments", "handle", "execute", "run_from_argv", "check", "check_migrations", "print_help", "create_parser"]
 members = ["stdout.write", "stdout.flush", "stderr.write", "stderr.flush", "style.SUCCESS", "style.WARNING", "style.ERROR", "style.NOTICE", "style.HTTP_INFO", "style.HTTP_SUCCESS", "style.HTTP_REDIRECT", "style.HTTP_NOT_MODIFIED", "style.HTTP_BAD_REQUEST", "style.HTTP_NOT_FOUND", "style.HTTP_SERVER_ERROR", "style.SQL_FIELD", "style.SQL_COLTYPE", "style.SQL_KEYWORD", "style.SQL_TABLE", "style.MIGRATE_HEADING", "style.MIGRATE_LABEL", "add_arguments", "execute", "handle", "run_from_argv", "check", "check_migrations", "print_help", "create_parser", "__init__"]
 
 [[syntax_rules]]
@@ -58,6 +59,7 @@ members = ["assertEqual", "assertNotEqual", "assertTrue", "assertFalse", "assert
 bases = ["django.db.models.Model", "django.db.models.base.Model"]
 provider = "django.db.models.Model"
 data_carrier = true
+overrides = ["save", "delete", "clean_fields", "full_clean", "validate_unique", "refresh_from_db", "get_absolute_url"]
 returns = { "objects.all" = { kind = "receiver", base = "django.db.models.QuerySet<Self>" }, "objects.filter" = { kind = "receiver", base = "django.db.models.QuerySet<Self>" }, "objects.exclude" = { kind = "receiver", base = "django.db.models.QuerySet<Self>" }, "objects.order_by" = { kind = "receiver", base = "django.db.models.QuerySet<Self>" }, "objects.select_related" = { kind = "receiver", base = "django.db.models.QuerySet<Self>" }, "objects.prefetch_related" = { kind = "receiver", base = "django.db.models.QuerySet<Self>" }, "objects.values" = { kind = "receiver", base = "django.db.models.QuerySet<Self>" }, "objects.values_list" = { kind = "receiver", base = "django.db.models.QuerySet<Self>" }, "objects.annotate" = { kind = "receiver", base = "django.db.models.QuerySet<Self>" }, "objects.alias" = { kind = "receiver", base = "django.db.models.QuerySet<Self>" }, "objects.none" = { kind = "receiver", base = "django.db.models.QuerySet<Self>" }, "objects.using" = { kind = "receiver", base = "django.db.models.QuerySet<Self>" }, "objects.only" = { kind = "receiver", base = "django.db.models.QuerySet<Self>" }, "objects.defer" = { kind = "receiver", base = "django.db.models.QuerySet<Self>" }, "objects.distinct" = { kind = "receiver", base = "django.db.models.QuerySet<Self>" }, "objects.reverse" = { kind = "receiver", base = "django.db.models.QuerySet<Self>" }, "objects.select_for_update" = { kind = "receiver", base = "django.db.models.QuerySet<Self>" }, "objects.first" = { kind = "receiver", base = "Option<Self>" }, "objects.last" = { kind = "receiver", base = "Option<Self>" }, "objects.get" = { kind = "self" }, "objects.create" = { kind = "self" } }
 members = ["save", "delete", "refresh_from_db", "full_clean", "clean", "clean_fields", "validate_unique", "get_deferred_fields", "serializable_value", "asave", "adelete", "arefresh_from_db", "__init__", "objects.all", "objects.filter", "objects.exclude", "objects.get", "objects.create", "objects.get_or_create", "objects.update_or_create", "objects.bulk_create", "objects.bulk_update", "objects.count", "objects.exists", "objects.first", "objects.last", "objects.order_by", "objects.values", "objects.values_list", "objects.select_related", "objects.prefetch_related", "objects.aggregate", "objects.annotate", "objects.alias", "objects.none", "objects.update", "objects.delete", "objects.using", "objects.only", "objects.defer", "objects.distinct", "objects.reverse", "objects.latest", "objects.earliest", "objects.select_for_update", "objects.in_bulk", "objects.iterator", "objects.aget", "objects.acreate", "objects.acount", "objects.aexists", "objects.afirst", "objects.alast"]
 
@@ -97,6 +99,12 @@ language = "python"
 activation = [{ kind = "package", name = "django" }]
 operation = { kind = "receiver_type", receiver = { name = "django.contrib.auth.models.AbstractUser", module = "django.contrib.auth", export = "get_user_model", members = ["objects.all", "objects.filter", "objects.exclude", "objects.get", "objects.create", "objects.create_user", "objects.create_superuser", "objects.get_by_natural_key", "objects.get_or_create", "objects.update_or_create", "objects.count", "objects.exists", "objects.first", "objects.last", "objects.order_by"], properties = {}, callback_callees = ["get_user_model", "django.contrib.auth.get_user_model"], generic = false } }
 
+[[syntax_rules]]
+id = "admin-action"
+language = "python"
+activation = [{ kind = "package", name = "django" }]
+operation = { kind = "decorated_registration", modules = ["django.contrib.admin"], constructor = "action", member = "action", name_keyword = "description", provider = "django.contrib.admin", imported_decorator = true, category = "cli_command" }
+
 [[class_hierarchy_receivers]]
 bases = ["django.db.models.ForeignKey", "django.db.models.fields.related.ForeignKey"]
 provider = "django.db.models.ForeignKey"
@@ -125,16 +133,19 @@ members = ["field", "model", "related_model", "remote_field", "get_accessor_name
 [[class_hierarchy_receivers]]
 bases = ["rest_framework.serializers.Serializer", "rest_framework.serializers.BaseSerializer"]
 provider = "rest_framework.serializers.Serializer"
+overrides = ["create", "update", "to_representation", "to_internal_value", "run_validation", "validate", "validate_*", "get_*"]
 members = ["data", "is_valid", "validated_data", "errors", "save", "create", "update", "to_representation", "to_internal_value", "run_validation", "initial_data"]
 
 [[class_hierarchy_receivers]]
 bases = ["rest_framework.serializers.ModelSerializer"]
 provider = "rest_framework.serializers.ModelSerializer"
+overrides = ["create", "update", "to_representation", "to_internal_value", "run_validation", "validate", "validate_*", "get_*"]
 members = ["data", "is_valid", "validated_data", "errors", "save", "create", "update", "to_representation", "to_internal_value", "run_validation", "initial_data"]
 
 [[class_hierarchy_receivers]]
 bases = ["rest_framework.views.APIView"]
 provider = "rest_framework.views.APIView"
+overrides = ["get", "post", "put", "patch", "delete", "dispatch", "initialize_request", "initial", "finalize_response", "handle_exception", "get_permissions", "check_permissions", "check_throttles", "get_authenticators", "get_parsers", "get_content_negotiator"]
 members = ["dispatch", "initialize_request", "initial", "finalize_response", "handle_exception", "get_permissions", "check_permissions", "check_throttles", "get_authenticators", "get_parsers", "get_content_negotiator"]
 
 [[class_hierarchy_receivers]]
@@ -155,6 +166,7 @@ members = ["get_queryset", "get_object", "filter_queryset", "get_serializer", "g
 [[class_hierarchy_receivers]]
 bases = ["rest_framework.viewsets.ModelViewSet", "rest_framework.viewsets.ReadOnlyModelViewSet"]
 provider = "rest_framework.viewsets.ModelViewSet"
+overrides = ["get_queryset", "get_object", "filter_queryset", "get_serializer", "get_serializer_class", "get_serializer_context", "paginate_queryset", "get_paginated_response", "list", "retrieve", "create", "update", "partial_update", "destroy", "perform_create", "perform_update", "perform_destroy"]
 members = ["get_queryset", "get_object", "filter_queryset", "get_serializer", "get_serializer_class", "get_serializer_context", "paginate_queryset", "get_paginated_response", "list", "retrieve", "create", "update", "partial_update", "destroy", "perform_create", "perform_update", "perform_destroy"]
 
 [[route_calls]]
@@ -258,9 +270,32 @@ operation = { kind = "class_attribute_to_symbol", language = "python", attribute
 [[class_hierarchy_receivers]]
 bases = ["django.forms.Form"]
 provider = "django.forms.Form"
+overrides = ["clean", "clean_*"]
 members = ["is_valid"]
 
 [[class_hierarchy_receivers]]
 bases = ["django.forms.ModelForm"]
 provider = "django.forms.ModelForm"
+overrides = ["clean", "clean_*", "save"]
 members = ["is_valid", "save"]
+
+[[test_drivers]]
+pattern = "call_command"
+
+[[test_drivers]]
+pattern = "run_checks"
+
+[[test_drivers]]
+pattern = "get_app_config"
+
+[[test_drivers]]
+pattern = "django.test.Client.get"
+
+[[test_drivers]]
+pattern = "django.test.Client.post"
+
+[[test_drivers]]
+pattern = "rest_framework.test.APIClient.get"
+
+[[test_drivers]]
+pattern = "rest_framework.test.APIClient.post"

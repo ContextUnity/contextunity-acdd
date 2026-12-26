@@ -3,3 +3,12 @@ id = "command"
 language = "python"
 activation = [{ kind = "package", name = "click" }]
 operation = { kind = "decorated_registration", modules = ["click"], constructor = "command", member = "command", name_keyword = "name", provider = "click", imported_decorator = true, category = "cli_command" }
+
+[[syntax_rules]]
+id = "group"
+language = "python"
+activation = [{ kind = "package", name = "click" }]
+operation = { kind = "decorated_registration", modules = ["click"], constructor = "group", member = "group", name_keyword = "name", provider = "click", imported_decorator = true, category = "cli_command" }
+
+[[test_drivers]]
+pattern = "click.testing.CliRunner.invoke"

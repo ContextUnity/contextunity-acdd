@@ -12,7 +12,7 @@
    - **Template masking**: In HTML, Vue, and Jinja/Django files, template directive spans (`{% ... %}`, `{{ ... }}`) are masked byte-for-byte without shifting line numbers.
 3. **Cross-file linking & framework packs**:
    - **Language linkers**: resolve relative imports, type-aliased Python/TS paths, and method receivers.
-   - **Framework packs**: evaluate declarative framework manifests for FastAPI/Starlette, Django, SQLAlchemy, Celery, Click/Typer, Pydantic, NestJS, Nuxt/Vue, HTMX, Alpine, and Rust (`axum`, `actix`, `clap`, `rmcp`, `sqlx`), plus your own packs in `.acdd/frameworks/`.
+   - **Framework packs**: evaluate declarative framework manifests for FastAPI/Starlette, Django/DRF, Flask, SQLAlchemy, SQLModel, Alembic, Celery, Click/Typer, Textual, Pydantic, attrs, msgspec, GridViewSpec, NestJS, Next.js, Storybook, Nuxt/Vue, HTMX, Alpine, and Rust (`axum`, `actix`, `clap`, `rmcp`, `sqlx`), plus your own packs in `.acdd/frameworks/`.
 4. **Documentation BM25 & code linking**:
    - **`DocSection` chunks**: splits Markdown/MDX under `docs:` at `##` / `###` headings for FTS5 BM25 search (`acdd_search(scope="docs")`, `get_doc`).
    - **Traceable edges**: resolves exact code claims and `INV-*` invariants into `governs` edges surfaced by `code_map_inspect` and `code_map_explain`.

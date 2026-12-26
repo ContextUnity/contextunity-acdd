@@ -1,0 +1,8 @@
+data_carrier_decorators = [
+  "attrs.define",
+  "attrs.frozen",
+  "attrs.mutable",
+  "attr.s",
+  "attr.attrs",
+  "attr.dataclass",
+]

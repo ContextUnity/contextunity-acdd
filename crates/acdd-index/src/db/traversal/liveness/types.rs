@@ -106,11 +106,22 @@ pub(crate) struct LivenessNode {
     /// Detail flags (visibility, entrypoint, trait, tool, and schema roots) projected once at load.
     pub(crate) flags: NodeDetailFlags,
     pub(crate) bases_raw: Option<String>,
-    pub(crate) has_decorators: bool,
+    pub(super) syntax_bits: u8,
     pub(super) exports_raw: Vec<StoredExportName>,
 }
 
 impl LivenessNode {
+    pub(super) const BIT_HAS_DECORATORS: u8 = 1 << 0;
+    pub(super) const BIT_DEFAULT_EXPORT: u8 = 1 << 1;
+
+    pub(super) const fn has_decorators(&self) -> bool {
+        (self.syntax_bits & Self::BIT_HAS_DECORATORS) != 0
+    }
+
+    pub(super) const fn is_default_export(&self) -> bool {
+        (self.syntax_bits & Self::BIT_DEFAULT_EXPORT) != 0
+    }
+
     /// Marks the node as living in test context.
     pub(super) fn mark_test_ctx(&mut self) {
         self.is_test_ctx = true;

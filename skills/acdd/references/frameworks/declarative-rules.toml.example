@@ -2,12 +2,23 @@
 # Default merging retains other bundled rules; matching identities are replaced. Use replace=true for full replacement.
 # Set enabled=false to disable this entire effective pack.
 enabled = true
+data_carrier_decorators = ["demo.attrs.record"]
 
 [[class_hierarchy_receivers]]
 bases = ["django.custom.Base"]
 provider = "django.custom.Base"
+data_carrier = false
+per_file_name = false
+overrides = ["handle", "clean_*"]
 members = ["deliver"]
 returns = { deliver = { kind = "self" } }
+
+[[exported_entrypoints]]
+name = "upgrade"
+activation = [{ kind = "package", name = "demo-runtime" }]
+
+[[test_drivers]]
+pattern = "demo.testing.Client.get"
 
 [[route_decorators]]
 callee = "portal.expose"

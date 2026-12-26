@@ -1,0 +1,7 @@
+[[exported_entrypoints]]
+name = "upgrade"
+activation = [{ kind = "package", name = "alembic" }]
+
+[[exported_entrypoints]]
+name = "downgrade"
+activation = [{ kind = "package", name = "alembic" }]

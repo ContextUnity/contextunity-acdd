@@ -2,7 +2,7 @@
 
 use super::types::LivenessNode;
 use crate::languages::dependency_registry::DependencyRegistry;
-use crate::models::{details::NodeDetailFlags, tags::NodeKind};
+use crate::models::{details::NodeDetailFlags, tags::NodeKind, NodeDetailKey};
 use anyhow::Result;
 use rusqlite::Connection;
 use std::collections::{HashMap, HashSet};
@@ -153,7 +153,18 @@ pub(super) fn load_liveness_nodes(conn: &Connection) -> Result<LoadedNodes> {
         let is_test_ctx = base_test || flags.has_cfg_test;
         let (bases_raw, exports_raw) =
             DependencyRegistry::parse_node_bases_and_exports(&details_raw);
-        let has_decorators = details_raw.contains("\"decorators\"");
+        let mut syntax_bits = 0u8;
+        if details_raw.contains("\"decorators\"") {
+            syntax_bits |= LivenessNode::BIT_HAS_DECORATORS;
+        }
+        if details_raw.contains(NodeDetailKey::DEFAULT_EXPORT)
+            && serde_json::from_str::<serde_json::Value>(&details_raw)
+                .ok()
+                .and_then(|v| v.get(NodeDetailKey::DEFAULT_EXPORT)?.as_bool())
+                .unwrap_or(false)
+        {
+            syntax_bits |= LivenessNode::BIT_DEFAULT_EXPORT;
+        }
 
         let node = LivenessNode {
             hash,
@@ -169,7 +180,7 @@ pub(super) fn load_liveness_nodes(conn: &Connection) -> Result<LoadedNodes> {
             language,
             flags,
             bases_raw,
-            has_decorators,
+            syntax_bits,
             exports_raw,
         };
         record_node_row_indexes(

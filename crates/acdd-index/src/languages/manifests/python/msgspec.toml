@@ -1,0 +1,5 @@
+[[class_hierarchy_receivers]]
+bases = ["msgspec.Struct"]
+provider = "msgspec.Struct"
+data_carrier = true
+overrides = ["__post_init__"]

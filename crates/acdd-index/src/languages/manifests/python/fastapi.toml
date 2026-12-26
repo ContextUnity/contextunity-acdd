@@ -266,3 +266,18 @@ namespace = "fastapi"
 scope = "project"
 activation = [{ kind = "package", name = "fastapi" }]
 operation = { kind = "symbol_attachment", language = "python", callee = { kind = "constructed_member", module = "fastapi", constructors = ["FastAPI", "APIRouter"], member = "add_exception_handler" }, source = { kind = "argument", index = 1 }, target = { kind = "argument", index = 0 }, relation = "references" }
+
+[[test_drivers]]
+pattern = "fastapi.testclient.TestClient.get"
+
+[[test_drivers]]
+pattern = "fastapi.testclient.TestClient.post"
+
+[[test_drivers]]
+pattern = "fastapi.testclient.TestClient.put"
+
+[[test_drivers]]
+pattern = "fastapi.testclient.TestClient.patch"
+
+[[test_drivers]]
+pattern = "fastapi.testclient.TestClient.delete"

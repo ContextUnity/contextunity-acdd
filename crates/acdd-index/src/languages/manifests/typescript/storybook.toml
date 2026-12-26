@@ -1,0 +1,8 @@
+[[exported_entrypoints]]
+name = "default"
+activation = [{ kind = "any", conditions = [
+  { kind = "package", name = "storybook" },
+  { kind = "package", name = "@storybook/react" },
+  { kind = "package", name = "@storybook/vue3" },
+  { kind = "package", name = "@storybook/html" },
+] }]

@@ -15,8 +15,8 @@ Built-in packs live under per-language subdirectories in [`crates/acdd-index/src
 
 - **Included packs**:
   - **Rust (`manifests/rust/`)**: `rust-std`, `rust-cargo`, `sqlx`, `clap`, `rmcp`, `axum`, `actix`.
-  - **Python (`manifests/python/`)**: `fastapi`, `starlette`, `django`, `sqlalchemy`, `celery`, `click`, `typer`, `fastmcp`, `jinja2`, `psycopg`, `pydantic`, `unittest`, `gridviewspec`.
-  - **TypeScript / JavaScript (`manifests/typescript/`)**: `h3`, `jest`, `nestjs`, `nuxt`, `playwright`, `vitest`, `vue-runtime`.
+  - **Python (`manifests/python/`)**: `fastapi`, `starlette`, `django`, `sqlalchemy`, `sqlmodel`, `attrs`, `msgspec`, `flask`, `alembic`, `celery`, `click`, `typer`, `textual`, `fastmcp`, `grpc`, `jinja2`, `psycopg`, `pydantic`, `python-stdlib`, `unittest`, `gridviewspec`.
+  - **TypeScript / JavaScript (`manifests/typescript/`)**: `h3`, `jest`, `nestjs`, `next`, `node-stdlib`, `nuxt`, `playwright`, `storybook`, `vitest`, `vue-runtime`.
   - **Web / HTML (`manifests/web/`)**: `alpinejs`, `htmx`, `web`.
 - **FastAPI & Starlette**: resolves imported `Depends`, HTTP route decorators (`response_model` `uses_model`, `exception_handler`), `Route(methods=[...])`, `Mount`, `WebSocketRoute`, and `BaseHTTPMiddleware`.
 - **Rust entrypoints**: `rmcp` (`#[tool]`), `axum` (`Router::route(...)`), `actix` (`#[get]`..`#[route]`, `App`/`Scope`/`ServiceConfig::route(...)`), and cross-file `clap` (`CommandDispatch`) project `mcp_tool`, `http_route`, and `cli_command` entrypoints.
@@ -71,14 +71,16 @@ Package activation checks declared dependencies in your project's manifest files
 
 ## Typed extraction rules
 
-Every manifest can declare up to six typed rule sections:
+Every manifest can declare up to eight typed rule sections:
 
 | Section | Required fields | Meaning |
 | --- | --- | --- |
-| `class_hierarchy_receivers` | `bases`, `provider`, `members` | Expose external base-class methods/properties on verified local subclasses. |
+| `class_hierarchy_receivers` | `bases`, `provider` (plus `members` or a convention flag) | Expose external base-class methods/properties on verified local subclasses. |
 | `route_decorators` | `callee`, `method`, `path_argument` | Extract HTTP routes from decorators using a zero-based path argument. |
 | `route_calls` | `callee`, `method`, `path_argument` | Extract HTTP routes from calls (optional `handler_argument` links the handler). |
 | `di_calls` | `callee`, `argument` | Extract dependency-injection edges from a zero-based call argument. |
+| `exported_entrypoints` | `name`, `activation` (package-gated) | Mark named exports as framework entrypoints when the required package is declared. |
+| `test_drivers` | `pattern` | Declare qualified test-driver call patterns that credit production reachability in tests. |
 | `semantic_rules` | `id`, `namespace`, `scope`, `operation` | Link an imported call or class attribute to a template file, symbol, or SQL table. |
 | `syntax_rules` | `id`, `language`, `operation` | Run a closed grammar operation (templates, components, factories, HTMX/Alpine attributes, CLI dispatch). |
 
@@ -91,6 +93,10 @@ Key extraction capabilities:
   - `macro_type_to_table` (`rust`): links typed SQL macros (such as `sqlx::query_as!`) to target SQL tables via `queries_table`.
 - **JS/TS `argument_factories`**: maps literal-argument factory calls (`document.createElement('input').value`) to concrete DOM receiver types (`index` `0..=3`, `<= 32` literals).
 - **Route composition**: supports `receiver_names`, router `prefixes` (e.g. class decorators or `Mount`), `include` mounts, `methods_keyword`, `name_keyword`, and `registration_guard` (`argument < 32`, `handler_argument != path_argument`).
+- **Convention facts (`data_carrier`, `per_file_name`, `overrides`, `data_carrier_decorators`)**:
+  - `class_hierarchy_receivers` rows may omit `members` when setting `data_carrier = true` (exempt from `arch.design_depth.field_leak`), `per_file_name = true` (exempt from `syntax.intra_crate_type_homonym`), or `overrides = [...]` (method names or `prefix_*` wildcards invoked by the framework).
+  - `data_carrier_decorators`: list of qualified decorator identities whose targets are data carriers (exempt from `arch.design_depth.field_leak`).
+  - Matches require import-binding-proven class ancestry (`INV-CONVENTION-PROVEN-MATCH`); bare class or method names never silence findings.
 - **Dead-tails reachability (`subclass_entrypoints`, `test_context_paths`)**:
   - `subclass_entrypoints`: list of base class, interface, or protocol names whose subclasses' methods are treated as live entrypoints by `dead_tails` (merged across bundled and local packs, and suppressed when a local pack sets `enabled = false`).
   - `test_context_paths`: list of relative path prefixes, segments, or filename wildcard patterns treated as test contexts by `dead_tails` (merged and disabled per pack alongside `subclass_entrypoints`).

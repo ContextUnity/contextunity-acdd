@@ -359,7 +359,7 @@ mod tests {
             language: "rust".into(),
             flags: Default::default(),
             bases_raw: None,
-            has_decorators: false,
+            syntax_bits: 0,
             exports_raw: Vec::new(),
         }
     }

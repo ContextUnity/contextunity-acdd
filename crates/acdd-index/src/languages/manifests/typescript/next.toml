@@ -1,0 +1,23 @@
+[[exported_entrypoints]]
+name = "default"
+activation = [{ kind = "package", name = "next" }]
+
+[[exported_entrypoints]]
+name = "generateMetadata"
+activation = [{ kind = "package", name = "next" }]
+
+[[exported_entrypoints]]
+name = "generateStaticParams"
+activation = [{ kind = "package", name = "next" }]
+
+[[exported_entrypoints]]
+name = "GET"
+activation = [{ kind = "package", name = "next" }]
+
+[[exported_entrypoints]]
+name = "POST"
+activation = [{ kind = "package", name = "next" }]
+
+[[exported_entrypoints]]
+name = "middleware"
+activation = [{ kind = "package", name = "next" }]

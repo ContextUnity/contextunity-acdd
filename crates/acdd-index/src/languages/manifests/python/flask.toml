@@ -1,0 +1,33 @@
+[[route_decorators]]
+callee = ".route"
+method = "ANY"
+methods_keyword = "methods"
+path_argument = 0
+receiver_names = ["app", "bp", "blueprint"]
+
+[[route_decorators]]
+callee = ".get"
+method = "GET"
+path_argument = 0
+receiver_names = ["app", "bp", "blueprint"]
+
+[[route_decorators]]
+callee = ".post"
+method = "POST"
+path_argument = 0
+receiver_names = ["app", "bp", "blueprint"]
+
+[[test_drivers]]
+pattern = "flask.testing.FlaskClient.get"
+
+[[test_drivers]]
+pattern = "flask.testing.FlaskClient.post"
+
+[[test_drivers]]
+pattern = "flask.testing.FlaskClient.put"
+
+[[test_drivers]]
+pattern = "flask.testing.FlaskClient.patch"
+
+[[test_drivers]]
+pattern = "flask.testing.FlaskClient.delete"
