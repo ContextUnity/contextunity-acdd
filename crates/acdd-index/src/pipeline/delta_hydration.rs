@@ -1,5 +1,8 @@
 use super::component_graph::assign_components;
-use super::delta_frontiers::{load_frontier_local_facts, DeltaAdmission, DeltaFrontiers};
+use super::delta_frontiers::{
+    load_frontier_local_facts, polymorphic::polymorphic_candidate_files, DeltaAdmission,
+    DeltaFrontiers,
+};
 use super::invalidation::named_projection_candidates;
 use crate::ast;
 use crate::db::writer::pipeline_session::PipelineDbSession;
@@ -80,9 +83,41 @@ pub(super) fn hydrate_and_link_delta(
             .collect();
         let mut attempted = BTreeSet::new();
         let mut named_frontier: BTreeSet<String> = facts.keys().cloned().collect();
+        let hydrate = |paths: Vec<String>,
+                       facts: &mut BTreeMap<String, TypedFacts>,
+                       frontier: &mut BTreeSet<String>,
+                       loaded: &mut usize|
+         -> Result<()> {
+            if paths.is_empty() {
+                return Ok(());
+            }
+            admitted
+                .populate_temp_frontier("delta_frontier_text", paths.iter().map(String::as_str))?;
+            let decoded: Vec<(String, TypedFacts)> = admitted
+                .load_frontier_local_facts_blobs()?
+                .into_par_iter()
+                .map(|(path, raw)| Ok((path, decode_facts(&raw)?)))
+                .collect::<Result<_>>()?;
+            for (path, typed) in decoded {
+                facts.insert(path.clone(), typed);
+                frontier.insert(path);
+                *loaded += 1;
+            }
+            Ok(())
+        };
+        let keep_missing = |iter: BTreeSet<String>,
+                            facts: &BTreeMap<String, TypedFacts>,
+                            attempted: &mut BTreeSet<String>| {
+            iter.into_iter()
+                .filter(|p| {
+                    !facts.contains_key(p)
+                        && inventory.contains_key(p.as_str())
+                        && !modified.contains(p)
+                        && attempted.insert(p.clone())
+                })
+                .collect::<Vec<_>>()
+        };
         loop {
-            // Cached providers can themselves reference another named definition.
-            // Query each newly hydrated frontier through the same compact index.
             named_candidates.extend(named_projection_candidates(
                 admitted,
                 &facts,
@@ -93,36 +128,48 @@ pub(super) fn hydrate_and_link_delta(
                 None,
             )?);
             named_frontier.clear();
-            let missing_paths: Vec<String> = linker::required_full_typed_facts(
+            let req = linker::required_full_typed_facts(
                 &facts,
                 &affected,
                 &catalog,
                 dependencies,
                 &named_candidates,
                 &route_catalog,
-            )
-            .into_iter()
-            .filter(|path| !facts.contains_key(path) && attempted.insert(path.clone()))
-            .collect();
-            if !missing_paths.is_empty() {
-                admitted.populate_temp_frontier(
-                    "delta_frontier_text",
-                    missing_paths.iter().map(String::as_str),
-                )?;
-                let raw_blobs = admitted.load_frontier_local_facts_blobs()?;
-                let decoded: Vec<(String, TypedFacts)> = raw_blobs
-                    .into_par_iter()
-                    .map(|(path, raw)| Ok((path, decode_facts(&raw)?)))
-                    .collect::<Result<_>>()?;
-                for (path, typed) in decoded {
-                    facts.insert(path.clone(), typed);
-                    named_frontier.insert(path);
-                    loaded_fact_files += 1;
-                }
-            }
+            );
+            hydrate(
+                keep_missing(req, &facts, &mut attempted),
+                &mut facts,
+                &mut named_frontier,
+                &mut loaded_fact_files,
+            )?;
             if named_frontier.is_empty() {
                 break;
             }
+        }
+        let caller_reachable: BTreeSet<String> = facts.keys().cloned().collect();
+        let poly = polymorphic_candidate_files(admitted, &facts, &caller_reachable, &affected)?;
+        hydrate(
+            keep_missing(poly, &facts, &mut attempted),
+            &mut facts,
+            &mut named_frontier,
+            &mut loaded_fact_files,
+        )?;
+        while !named_frontier.is_empty() {
+            named_frontier.clear();
+            let req = linker::required_full_typed_facts(
+                &facts,
+                &affected,
+                &catalog,
+                dependencies,
+                &named_candidates,
+                &route_catalog,
+            );
+            hydrate(
+                keep_missing(req, &facts, &mut attempted),
+                &mut facts,
+                &mut named_frontier,
+                &mut loaded_fact_files,
+            )?;
         }
     }
     let composed_routes = ast::route_includes::compose_route_includes(&mut facts);

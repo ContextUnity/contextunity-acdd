@@ -23,8 +23,10 @@ use std::{
 mod admission;
 #[cfg(feature = "lang-html")]
 mod page_globals;
+pub(super) mod polymorphic;
 mod template;
 pub(super) use admission::{load_frontier_local_facts, DeltaAdmission};
+use polymorphic::polymorphic_caller_owners;
 use template::{
     expand_template_and_named_frontiers, has_profile_flag, is_scoped_html_pair,
     is_template_language, renders_templates, template_family,
@@ -469,11 +471,17 @@ fn seed_initial_affected_owners(
         changed_rust_impl_methods(admitted, &changed_macro_paths, facts, old_modified_facts)?;
     affected.extend(persisted_possible_call_owners(
         admitted,
-        &changed_macro_paths,
+        changed_resolution,
     )?);
     affected.extend(unchanged_trait_dispatch_owners(
         admitted,
         &changed_impl_methods,
+    )?);
+    affected.extend(polymorphic_caller_owners(
+        admitted,
+        changed_resolution,
+        facts,
+        old_modified_facts,
     )?);
     Ok(affected)
 }

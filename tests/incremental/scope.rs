@@ -1001,3 +1001,272 @@ fn added_trait_implementor_refreshes_unchanged_caller_candidates() {
     );
     assert_eq!(candidates(&db).len(), 2);
 }
+
+#[cfg(feature = "lang-python")]
+#[test]
+fn python_protocol_dispatch_delta_matches_cold_builds() {
+    let candidates = "SELECT d.id FROM edges e JOIN nodes s ON s.node_hash=e.src_hash \
+        JOIN nodes d ON d.node_hash=e.dst_hash WHERE s.name='prod_send' \
+        AND e.kind='possible_calls' ORDER BY d.id";
+    let w = Workspace::new();
+    w.write(
+        "contracts.py",
+        "from typing import Protocol\nclass Sender(Protocol):\n    def send(self, msg: str) -> None: ...\n",
+    );
+    w.write(
+        "prod_a.py",
+        "from contracts import Sender\nclass ProdImpl(Sender):\n    def send(self, msg: str) -> None:\n        pass\n",
+    );
+    w.write(
+        "caller.py",
+        "from contracts import Sender\ndef prod_send(sender: Sender) -> None:\n    sender.send(\"hi\")\n",
+    );
+    w.write("helper.py", "def helper() -> int:\n    return 1\n");
+    w.build();
+    assert_eq!(strings(&w.open(), candidates).len(), 1);
+
+    // (a) Add new unimported implementor file
+    w.write(
+        "prod_b.py",
+        "from contracts import Sender\nclass BetaImpl(Sender):\n    def send(self, msg: str) -> None:\n        pass\n",
+    );
+    w.delta(&["prod_b.py"]);
+    assert_eq!(strings(&w.open(), candidates).len(), 2);
+    assert_cold_parity_and_local_facts(&w);
+
+    // (b) Edit ONLY caller file — must preserve existing PossibleCalls edges
+    w.write(
+        "caller.py",
+        "from contracts import Sender\ndef prod_send(sender: Sender) -> None:\n    sender.send(\"updated\")\n",
+    );
+    w.delta(&["caller.py"]);
+    assert_eq!(strings(&w.open(), candidates).len(), 2);
+    assert_cold_parity_and_local_facts(&w);
+
+    // (c) Implementor loses required method
+    w.write(
+        "prod_b.py",
+        "from contracts import Sender\nclass BetaImpl(Sender):\n    def other(self) -> None:\n        pass\n",
+    );
+    w.delta(&["prod_b.py"]);
+    assert_eq!(strings(&w.open(), candidates).len(), 1);
+    assert_cold_parity_and_local_facts(&w);
+
+    // (d) Delete implementor file
+    w.remove("prod_b.py");
+    w.delta(&["prod_b.py"]);
+    assert_eq!(strings(&w.open(), candidates).len(), 1);
+    assert_cold_parity_and_local_facts(&w);
+
+    // (e) Overflow 9 -> 8 transition (0 persisted possible_calls -> 8)
+    for i in 1..=8 {
+        let p = format!("extra_{i}.py");
+        w.write(
+            &p,
+            &format!("from contracts import Sender\nclass Extra{i}(Sender):\n    def send(self, msg: str) -> None:\n        pass\n"),
+        );
+        w.delta(&[&p]);
+    }
+    assert_eq!(strings(&w.open(), candidates).len(), 0);
+    assert_cold_parity_and_local_facts(&w);
+    w.remove("extra_8.py");
+    w.delta(&["extra_8.py"]);
+    assert_eq!(strings(&w.open(), candidates).len(), 8);
+    assert_cold_parity_and_local_facts(&w);
+
+    // (f) Unrelated helper edit does not hydrate candidates
+    w.write("helper.py", "def helper() -> int:\n    return 2\n");
+    let report = w.delta(&["helper.py"]);
+    assert_eq!(report["loaded_fact_files"], 0, "{report}");
+    assert_cold_parity_and_local_facts(&w);
+
+    // (g) Non-called required attribute edit seeds caller via upward contract walk
+    w.write(
+        "contracts.py",
+        "from typing import Protocol\nclass Sender(Protocol):\n    code: int\n    def send(self, msg: str) -> None: ...\n",
+    );
+    w.write(
+        "prod_a.py",
+        "from contracts import Sender\nclass ProdImpl(Sender):\n    code: int = 1\n    def send(self, msg: str) -> None:\n        pass\n",
+    );
+    w.delta(&["contracts.py", "prod_a.py"]);
+    w.write(
+        "prod_a.py",
+        "from contracts import Sender\nclass ProdImpl(Sender):\n    def send(self, msg: str) -> None:\n        pass\n",
+    );
+    w.delta(&["prod_a.py"]);
+    assert_cold_parity_and_local_facts(&w);
+
+    // (h) Plain base class (no bases of its own), caller-only edit
+    w.write(
+        "plain.py",
+        "class P:\n    def go(self) -> None:\n        pass\n",
+    );
+    w.write(
+        "p2.py",
+        "from plain import P\nclass P2(P):\n    def go(self) -> None:\n        pass\n",
+    );
+    w.write(
+        "ucall.py",
+        "from plain import P\ndef u_plain(x: P) -> None:\n    x.go()\n",
+    );
+    w.delta(&["plain.py", "p2.py", "ucall.py"]);
+    w.write(
+        "ucall.py",
+        "from plain import P\ndef u_plain(x: P) -> None:\n    x.go()  # edited\n",
+    );
+    w.delta(&["ucall.py"]);
+    assert_cold_parity_and_local_facts(&w);
+
+    // (i) Python union caller (Sender | Other) + add-implementor
+    w.write("other_proto.py", "from typing import Protocol\nclass Other(Protocol):\n    def send(self, msg: str) -> None: ...\n");
+    w.write("union_call.py", "from contracts import Sender\nfrom other_proto import Other\ndef u_send(x: Sender | Other) -> None:\n    x.send('u')\n");
+    w.delta(&["other_proto.py", "union_call.py"]);
+    w.write("u_impl.py", "from contracts import Sender\nclass UImpl(Sender):\n    def send(self, msg: str) -> None:\n        pass\n");
+    w.delta(&["u_impl.py"]);
+    assert_cold_parity_and_local_facts(&w);
+
+    // (j) Aliased inherited base add-implementor
+    w.write(
+        "mixin.py",
+        "class Mixin:\n    def send(self, msg: str) -> None:\n        pass\n",
+    );
+    w.delta(&["mixin.py"]);
+    w.write("aliased.py", "from contracts import Sender as S\nfrom mixin import Mixin as M\nclass N(M, S):\n    pass\n");
+    w.delta(&["aliased.py"]);
+    assert_cold_parity_and_local_facts(&w);
+
+    // (k) Scaling guard: 100 unrelated classes sharing __init__ and close (no contracts)
+    let sw = Workspace::new();
+    for i in 0..100 {
+        sw.write(
+            format!("s_{i}.py"),
+            &format!("class Base{i}:\n    pass\nclass Svc{i}(Base{i}):\n    def __init__(self) -> None:\n        pass\n    def close(self) -> int:\n        return {i}\n"),
+        );
+    }
+    sw.write(
+        "s_caller.py",
+        "from s_0 import Svc0\ndef run() -> int:\n    return Svc0().close()\n",
+    );
+    sw.build();
+    sw.write("s_0.py", "class Base0:\n    pass\nclass Svc0(Base0):\n    def __init__(self) -> None:\n        pass\n    def close(self) -> int:\n        return 999\n");
+    let body_report = sw.delta(&["s_0.py"]);
+    assert_eq!(
+        body_report["loaded_fact_files"], 0,
+        "body-only edit must not fan out: {body_report}"
+    );
+    assert_eq!(body_report["affected_owners"], 1, "{body_report}");
+    sw.write("s_0.py", "class Base0:\n    pass\nclass Svc0(Base0):\n    def __init__(self) -> None:\n        pass\n    def close(self, flag: bool = False) -> int:\n        return 999\n");
+    let sig_report = sw.delta(&["s_0.py"]);
+    assert!(
+        sig_report["loaded_fact_files"].as_u64().unwrap_or(99) <= 1,
+        "signature edit must stay O(frontier): {sig_report}"
+    );
+    assert_eq!(sig_report["affected_owners"], 2, "{sig_report}");
+}
+
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn typescript_interface_dispatch_delta_matches_cold_builds() {
+    let candidates = "SELECT d.id FROM edges e JOIN nodes s ON s.node_hash=e.src_hash \
+        JOIN nodes d ON d.node_hash=e.dst_hash WHERE s.name='invoke' \
+        AND e.kind='possible_calls' ORDER BY d.id";
+    let w = Workspace::new();
+    w.write("contracts.ts", "export interface Runner { run(): void; }\n");
+    w.write(
+        "alpha.ts",
+        "import { Runner } from './contracts';\nexport class Alpha implements Runner { run(): void {} }\n",
+    );
+    w.write(
+        "caller.ts",
+        "import { Runner } from './contracts';\nexport function invoke(r: Runner): void { r.run(); }\n",
+    );
+    w.build();
+    assert_eq!(strings(&w.open(), candidates).len(), 1);
+
+    // (a) Add new unimported implementor file
+    w.write(
+        "beta.ts",
+        "import { Runner } from './contracts';\nexport class Beta implements Runner { run(): void {} }\n",
+    );
+    w.delta(&["beta.ts"]);
+    assert_eq!(strings(&w.open(), candidates).len(), 2);
+    assert_cold_parity_and_local_facts(&w);
+
+    // (b) Edit ONLY caller file — must preserve existing PossibleCalls edges
+    w.write(
+        "caller.ts",
+        "import { Runner } from './contracts';\nexport function invoke(r: Runner): void { const x = r; x.run(); }\n",
+    );
+    w.delta(&["caller.ts"]);
+    assert_eq!(strings(&w.open(), candidates).len(), 2);
+    assert_cold_parity_and_local_facts(&w);
+
+    // (c) Implementor loses required method
+    w.write(
+        "beta.ts",
+        "import { Runner } from './contracts';\nexport class Beta implements Runner { other(): void {} }\n",
+    );
+    w.delta(&["beta.ts"]);
+    assert_eq!(strings(&w.open(), candidates).len(), 1);
+    assert_cold_parity_and_local_facts(&w);
+
+    // (d) Delete implementor file
+    w.remove("beta.ts");
+    w.delta(&["beta.ts"]);
+    assert_eq!(strings(&w.open(), candidates).len(), 1);
+    assert_cold_parity_and_local_facts(&w);
+
+    // (e) Overflow 9 -> 8 transition
+    for i in 1..=8 {
+        let p = format!("extra_{i}.ts");
+        w.write(
+            &p,
+            &format!("import {{ Runner }} from './contracts';\nexport class Extra{i} implements Runner {{ run(): void {{}} }}\n"),
+        );
+        w.delta(&[&p]);
+    }
+    assert_eq!(strings(&w.open(), candidates).len(), 0);
+    assert_cold_parity_and_local_facts(&w);
+    w.remove("extra_8.ts");
+    w.delta(&["extra_8.ts"]);
+    assert_eq!(strings(&w.open(), candidates).len(), 8);
+    assert_cold_parity_and_local_facts(&w);
+
+    // (f) Edit base class inherited by unimported subclass
+    w.write("base.ts", "export class Base { run(): void {} }\n");
+    w.write(
+        "sub.ts",
+        "import { Base } from './base';\nimport { Runner } from './contracts';\nexport class Sub extends Base implements Runner {}\n",
+    );
+    w.delta(&["base.ts", "sub.ts"]);
+    assert_cold_parity_and_local_facts(&w);
+    w.write("base.ts", "export class Base { helper(): void {} }\n");
+    w.delta(&["base.ts"]);
+    assert_cold_parity_and_local_facts(&w);
+
+    // (g) Plain base class (no bases of its own), caller-only edit
+    w.write("plain.ts", "export class R { run(): void {} }\n");
+    w.write(
+        "px.ts",
+        "import { R } from './plain';\nexport class X extends R { run(): void {} }\n",
+    );
+    w.write(
+        "pc.ts",
+        "import { R } from './plain';\nexport function inv(r: R): void { r.run(); }\n",
+    );
+    w.delta(&["plain.ts", "px.ts", "pc.ts"]);
+    w.write(
+        "pc.ts",
+        "import { R } from './plain';\nexport function inv(r: R): void { r.run(); /* edited */ }\n",
+    );
+    w.delta(&["pc.ts"]);
+    assert_cold_parity_and_local_facts(&w);
+
+    // (h) Aliased inherited base add-implementor
+    w.write("mix.ts", "export class M { run(): void {} }\n");
+    w.delta(&["mix.ts"]);
+    w.write("aliased.ts", "import { Runner as RR } from './contracts';\nimport { M as MM } from './mix';\nexport class Aliased extends MM implements RR {}\n");
+    w.delta(&["aliased.ts"]);
+    assert_cold_parity_and_local_facts(&w);
+}

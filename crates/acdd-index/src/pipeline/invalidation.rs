@@ -104,6 +104,27 @@ pub(super) fn rust_impl_shapes(facts: &Facts) -> Result<RustImplShapes> {
     Ok(shapes)
 }
 
+pub(super) fn load_missing_old_facts(
+    session: &PipelineDbSession,
+    paths: &BTreeSet<String>,
+    old_modified_facts: &BTreeMap<String, TypedFacts>,
+) -> Result<BTreeMap<String, TypedFacts>> {
+    let missing_paths: Vec<&str> = paths
+        .iter()
+        .filter(|path| !old_modified_facts.contains_key(*path))
+        .map(String::as_str)
+        .collect();
+    if missing_paths.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    session.populate_temp_frontier("delta_frontier_text", missing_paths)?;
+    session
+        .load_frontier_local_facts_blobs()?
+        .into_par_iter()
+        .map(|(path, blob)| Ok((path, decode_facts(&blob)?)))
+        .collect()
+}
+
 pub(super) fn changed_rust_impl_methods(
     session: &PipelineDbSession,
     changed_rust_paths: &BTreeSet<String>,
@@ -113,21 +134,7 @@ pub(super) fn changed_rust_impl_methods(
     if changed_rust_paths.is_empty() {
         return Ok(BTreeSet::new());
     }
-    let missing_paths: Vec<&str> = changed_rust_paths
-        .iter()
-        .filter(|path| !old_modified_facts.contains_key(*path))
-        .map(String::as_str)
-        .collect();
-    let fetched_old: BTreeMap<String, TypedFacts> = if missing_paths.is_empty() {
-        BTreeMap::new()
-    } else {
-        session.populate_temp_frontier("delta_frontier_text", missing_paths)?;
-        let raw_blobs = session.load_frontier_local_facts_blobs()?;
-        raw_blobs
-            .into_par_iter()
-            .map(|(path, blob)| Ok((path, decode_facts(&blob)?)))
-            .collect::<Result<BTreeMap<_, _>>>()?
-    };
+    let fetched_old = load_missing_old_facts(session, changed_rust_paths, old_modified_facts)?;
     let mut changed_methods = BTreeSet::new();
     for path in changed_rust_paths {
         let old_shapes = old_modified_facts

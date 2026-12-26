@@ -202,23 +202,122 @@ impl PipelineDbSession {
             return Ok(BTreeSet::new());
         }
         self.populate_temp_frontier("delta_frontier_text", keys.iter().map(String::as_str))?;
-        let mut owners = BTreeSet::new();
+        self.collect_string_column(sql)
+    }
+
+    fn collect_string_column(&self, sql: &str) -> Result<BTreeSet<String>> {
         let mut statement = self.connection.prepare(sql)?;
-        for row in statement.query_map([], |row| row.get::<_, String>(0))? {
-            owners.insert(row?);
-        }
-        Ok(owners)
+        let rows = statement
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<BTreeSet<_>>>()?;
+        Ok(rows)
     }
 
     pub(crate) fn load_persisted_possible_call_owners(
         &self,
-        changed_rust_paths: &BTreeSet<String>,
+        changed_paths: &BTreeSet<String>,
     ) -> Result<BTreeSet<String>> {
         self.query_frontier_text_set(
+            changed_paths,
+            "SELECT DISTINCT owner.path FROM edge_occurrences candidate JOIN nodes target ON target.node_hash=candidate.dst_hash JOIN path_dictionary target_path ON target_path.path_id=target.path_id JOIN path_dictionary owner ON owner.path_id=candidate.owner_id WHERE candidate.kind='possible_calls' AND target_path.path IN(SELECT key FROM temp.delta_frontier_text)",
+        )
+    }
 
-        changed_rust_paths,
-        "SELECT DISTINCT owner.path FROM edge_occurrences candidate JOIN nodes target ON target.node_hash=candidate.dst_hash JOIN path_dictionary target_path ON target_path.path_id=target.path_id JOIN path_dictionary owner ON owner.path_id=candidate.owner_id WHERE candidate.kind='possible_calls' AND target_path.path IN(SELECT key FROM temp.delta_frontier_text)",
-    )
+    fn collect_i64_column(&self, sql: &str) -> Result<BTreeSet<i64>> {
+        let mut statement = self.connection.prepare(sql)?;
+        let rows = statement
+            .query_map([], |row| row.get::<_, i64>(0))?
+            .collect::<rusqlite::Result<BTreeSet<_>>>()?;
+        Ok(rows)
+    }
+
+    pub(crate) fn load_resolved_base_type_hashes(
+        &self,
+        base_refs: &BTreeSet<(String, String)>,
+        language: &str,
+    ) -> Result<BTreeSet<i64>> {
+        if base_refs.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        let names: BTreeSet<&str> = base_refs.iter().map(|(_, sym)| sym.as_str()).collect();
+        self.populate_temp_frontier("delta_frontier_text_2", names)?;
+        let mut st = self.connection.prepare(
+            "SELECT n.node_hash, m.qualname, n.name FROM nodes n INDEXED BY idx_nodes_name JOIN nodes m ON m.path_id=n.path_id AND m.kind='module' WHERE n.name IN (SELECT key FROM temp.delta_frontier_text_2) AND n.kind IN ('class','interface') AND n.language=?1",
+        )?;
+        let mut out = BTreeSet::new();
+        for row in st.query_map([language], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })? {
+            let (hash, mod_qual, sym) = row?;
+            let norm_mod = mod_qual.replace('/', ".");
+            if base_refs.iter().any(|(ns, s)| {
+                let norm_ns = ns.replace('/', ".");
+                s == &sym && (norm_mod == norm_ns || norm_mod.ends_with(&format!(".{norm_ns}")))
+            }) {
+                out.insert(hash);
+            }
+        }
+        Ok(out)
+    }
+
+    pub(crate) fn load_nominal_contract_hashes(
+        &self,
+        seed_ids: &BTreeSet<String>,
+        resolved_base_hashes: &BTreeSet<i64>,
+    ) -> Result<BTreeSet<i64>> {
+        if seed_ids.is_empty() && resolved_base_hashes.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        let mut seed_hashes = resolved_base_hashes.clone();
+        if !seed_ids.is_empty() {
+            self.populate_temp_frontier(
+                "delta_frontier_text",
+                seed_ids.iter().map(String::as_str),
+            )?;
+            seed_hashes.extend(self.collect_i64_column(
+                "SELECT n.node_hash FROM nodes n WHERE n.id IN (SELECT key FROM temp.delta_frontier_text)",
+            )?);
+        }
+        if seed_hashes.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        self.populate_temp_frontier("delta_frontier_int", seed_hashes.iter().copied())?;
+        self.collect_i64_column(
+            "WITH RECURSIVE down(h) AS (SELECT key FROM temp.delta_frontier_int UNION SELECT e.src_hash FROM edges e JOIN down d ON d.h=e.dst_hash WHERE e.kind IN ('inherits','implements')), up(h) AS (SELECT h FROM down UNION SELECT e.dst_hash FROM edges e JOIN up u ON u.h=e.src_hash WHERE e.kind IN ('inherits','implements')) SELECT h FROM up",
+        )
+    }
+
+    pub(crate) fn load_polymorphic_caller_owners(
+        &self,
+        contract_hashes: &BTreeSet<i64>,
+    ) -> Result<BTreeSet<String>> {
+        if contract_hashes.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        self.populate_temp_frontier("delta_frontier_int", contract_hashes.iter().copied())?;
+        self.collect_string_column(
+            "SELECT DISTINCT owner.path FROM edges cont JOIN edges e ON e.dst_hash=cont.dst_hash AND e.kind IN ('calls','possible_calls','references') JOIN edge_occurrences occ ON occ.src_hash=e.src_hash AND occ.dst_hash=e.dst_hash AND occ.kind=e.kind JOIN path_dictionary owner ON owner.path_id=occ.owner_id WHERE cont.src_hash IN (SELECT key FROM temp.delta_frontier_int) AND cont.kind='contains'",
+        )
+    }
+
+    pub(crate) fn load_nominal_candidate_files(
+        &self,
+        nominal_base_ids: &BTreeSet<String>,
+    ) -> Result<BTreeSet<String>> {
+        if nominal_base_ids.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        self.populate_temp_frontier(
+            "delta_frontier_text",
+            nominal_base_ids.iter().map(String::as_str),
+        )?;
+        self.collect_string_column(
+            "WITH RECURSIVE cand(h) AS (SELECT e.src_hash FROM edges e JOIN nodes b ON b.node_hash=e.dst_hash WHERE b.id IN (SELECT key FROM temp.delta_frontier_text) AND e.kind IN ('inherits','implements') UNION SELECT e.src_hash FROM edges e JOIN cand c ON c.h=e.dst_hash WHERE e.kind IN ('inherits','implements')) SELECT DISTINCT p.path FROM cand c JOIN nodes n ON n.node_hash=c.h JOIN path_dictionary p ON p.path_id=n.path_id WHERE n.kind IN ('class','interface')",
+        )
     }
 
     pub(crate) fn load_unchanged_trait_dispatch_owners(
