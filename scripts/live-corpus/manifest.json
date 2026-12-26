@@ -1,0 +1,147 @@
+{
+  "schema_version": 1,
+  "milestone": "PF-012",
+  "repos": [
+    {
+      "name": "contextunity",
+      "layout_rel": "ContextUnity/contextunity",
+      "default_path": "~/ContextUnity/contextunity",
+      "commit": "277308f2da6ad52cfc68d4e369b8eacd3cf28015",
+      "config_mode": "tracked",
+      "run_docs_check": true,
+      "rules": {
+        "allow_partial_rules": false,
+        "require_zero_findings": false,
+        "max_errors": 0,
+        "max_warnings": 2700,
+        "min_score": 50,
+        "docs_check_must_pass": true,
+        "retained_defects": ["arch.design_depth.wide_directory:packages/cli/src/contextunity/cli", "dead_tails.unreachable:packages/cli/src/contextunity/cli/client.py"]
+      }
+    },
+    {
+      "name": "grid-view-spec",
+      "layout_rel": "ContextUnity/grid-view-spec",
+      "archive_also": ["ContextUnity/projects/grid-view-spec"],
+      "default_path": "~/ContextUnity/grid-view-spec",
+      "commit": "a302d404ef4b2c0ee08f6236e5199f976c831cef",
+      "config_mode": "tracked",
+      "run_docs_check": true,
+      "rules": {
+        "allow_partial_rules": false,
+        "require_zero_findings": false,
+        "max_errors": 0,
+        "max_warnings": 260,
+        "min_score": 70,
+        "docs_check_must_pass": false,
+        "retained_defects": ["arch.design_depth.pass_through:frontend/src/column-settings/host.ts", "syntax.cognitive_complexity_exceeded:frontend/src/grid-view/actions.ts"]
+      }
+    },
+    {
+      "name": "contextunity-ext-commerce",
+      "layout_rel": "ContextUnity/contextunity-ext-commerce",
+      "default_path": "~/ContextUnity/contextunity-ext-commerce",
+      "commit": "3ac27a195bca5efea1c850930f0b7781506b159b",
+      "config_mode": "tracked",
+      "run_docs_check": true,
+      "rules": {
+        "allow_partial_rules": false,
+        "require_zero_findings": false,
+        "max_errors": 0,
+        "max_warnings": 2650,
+        "min_score": 65,
+        "docs_check_must_pass": false,
+        "retained_defects": ["syntax.cognitive_complexity_exceeded:scripts/build_pim_tailwind_css.py", "dead_tails.unreachable:scripts/migrate_to_unified_db.sh"]
+      }
+    },
+    {
+      "name": "contextunity-erp",
+      "layout_rel": "ContextUnity/contextunity-erp",
+      "default_path": "~/ContextUnity/contextunity-erp",
+      "commit": "4a4ebc3c24dbb1c8c2a5741ab083da2f68aef3d1",
+      "config_mode": "tracked",
+      "run_docs_check": true,
+      "rules": {
+        "allow_partial_rules": false,
+        "require_zero_findings": false,
+        "max_errors": 0,
+        "max_warnings": 125,
+        "min_score": 85,
+        "docs_check_must_pass": true,
+        "retained_defects": ["docs.invariant_without_test_reach:docs/architecture/06-invariants.md", "syntax.intra_crate_type_homonym:src/contextunity/erp/catalog/migrations/0001_initial.py"]
+      }
+    },
+    {
+      "name": "traverse-pim",
+      "layout_rel": "ContextUnity/projects/traverse-pim",
+      "default_path": "~/ContextUnity/projects/traverse-pim",
+      "commit": "0d8079b4d78211b199ab6d82124027822ab3bf71",
+      "config_mode": "tracked",
+      "run_docs_check": true,
+      "rules": {
+        "allow_partial_rules": false,
+        "require_zero_findings": false,
+        "max_errors": 0,
+        "max_warnings": 220,
+        "min_score": 85,
+        "docs_check_must_pass": false,
+        "retained_defects": ["arch.design_depth.pass_through:horoshop-admin-api/src/horoshop_admin/admin.py", "dead_tails.phantom_tested:horoshop-admin-api/src/horoshop_admin/admin.py"]
+      }
+    },
+    {
+      "name": "mempalace",
+      "layout_rel": "Projects/mempalace",
+      "default_path": "~/Projects/mempalace",
+      "commit": "2b8b2a3199b35f569d161aab4f83e057a9d9c3b5",
+      "config_mode": "zero",
+      "run_docs_check": false,
+      "rules": {
+        "allow_partial_rules": false,
+        "require_zero_findings": false,
+        "max_errors": 30,
+        "max_warnings": 3450,
+        "min_score": 40,
+        "docs_check_must_pass": false,
+        "retained_defects": ["syntax.parse:hooks/antigravity/mempal_wake_hook_antigravity.sh"]
+      }
+    },
+    {
+      "name": "omarchy",
+      "layout_rel": "Projects/omarchy",
+      "default_path": "~/Projects/omarchy",
+      "commit": "28a6604f0537141304416775c67f97e2240bd0c8",
+      "config_mode": "zero",
+      "docs_check_config": "configs/omarchy.yaml",
+      "run_docs_check": true,
+      "rules": {
+        "allow_partial_rules": false,
+        "forbidden_partial_rules": ["syntax.test_without_production_path"],
+        "expected_skipped_files": ["translation-manifest.json"],
+        "require_zero_findings": false,
+        "max_errors": 106,
+        "max_warnings": 1490,
+        "min_score": 70,
+        "docs_check_must_pass": true,
+        "retained_defects": ["syntax.parse:default/chromium/extensions/whatsapp-slim/whatsapp.css", "syntax.parse:install/helpers/image-target.sh"]
+      }
+    },
+    {
+      "name": "contextunity-acdd",
+      "layout_rel": "ContextUnity/contextunity-acdd",
+      "default_path": ".",
+      "commit": "HEAD",
+      "config_mode": "tracked",
+      "self_check": true,
+      "run_docs_check": true,
+      "rules": {
+        "allow_partial_rules": false,
+        "require_zero_findings": true,
+        "max_errors": 0,
+        "max_warnings": 0,
+        "min_score": 95,
+        "docs_check_must_pass": true,
+        "retained_defects": []
+      }
+    }
+  ]
+}

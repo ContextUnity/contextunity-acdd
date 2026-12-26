@@ -60,7 +60,7 @@ linked_workspaces:
 
 ### File roles (`file_roles:`)
 
-Every indexed path has one role (`production`, `test`, `bench`, `archive`, `generated`, `documentation`) decided by `acdd_core::file_roles::FileRoleClassifier` and persisted as `files.file_role`; all lint, analysis, reader, submit-budget, and host consumers report that role. Built-in conventions (ASCII case-insensitive): `test`/`tests`/`__tests__` directories, `tests.rs`, `test_*`, `*.test.*`, `*.spec.*`, `*_test.go`/`*_test.py`/`*_spec.rb` are tests; `benches`/`bench`/`benchmarks` directories are benches; `generated/` trees, `*.generated.*`, `*.gen.*`, and protobuf/designer outputs are generated; an `archive` directory under a documentation root (`docs:` entries and spec collection paths) is archived; Markdown/rst/adoc files and anything under a documentation root are documentation. `src/foo_tests.rs` and `src/archive/mod.rs` are production, and `requirements.txt` is not documentation.
+Every indexed path has one role (`production`, `test`, `bench`, `archive`, `generated`, `documentation`) decided by `acdd_core::file_roles::FileRoleClassifier` and persisted as `files.file_role`; all lint, analysis, reader, submit-budget, and host consumers report that role. Built-in conventions (ASCII case-insensitive): `test`/`tests`/`__tests__` directories, `tests.rs`, `test_*`, `*.test.*`, `*.spec.*`, `*_test.go`/`*_test.py`/`*_spec.rb` are tests; `benches`/`bench`/`benchmarks` directories are benches; `generated/` trees, `*.generated.*`, `*.gen.*`, `*.min.js`, `*.min.css`, minified content shape (long lines or extreme character density), and protobuf/designer outputs are generated; an `archive` directory under a documentation root (`docs:` entries and spec collection paths) is archived; Markdown/rst/adoc files and anything under a documentation root are documentation. `src/foo_tests.rs` and `src/archive/mod.rs` are production, and `requirements.txt` is not documentation.
 
 ```yaml
 file_roles:
@@ -213,6 +213,7 @@ limits:
 - **`limits.max_snapshot_file_bytes`**: positive byte ceiling (`>= 1`); snapshot or commit candidates above this size fail closed with `EXTERNAL_GIT_DRIFT`.
 - **`limits.allowed_binary_extensions`**: case-insensitive list of allowed binary extensions (pass `[]` to reject all files containing NUL bytes in their first `8 KiB`).
 - **Always-on safety guards**: Git submodule gitlinks (`160000`), nested `.git` directories, and symlinks are always rejected regardless of `limits`.
+- **Indexer admission**: during cold and delta indexing, oversized (`max_file_bytes`), unreadable, and binary files are skipped gracefully as persisted non-indexed rows surfaced in `code_map_overview` / `acdd query overview`, while `max_total_bytes` remains a hard stop.
 
 ## Source-only linked libraries
 

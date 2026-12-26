@@ -120,7 +120,7 @@ Every static capability runs over identical index and state engines on both surf
 
 | MCP Tool | CLI Equivalent | Purpose |
 | --- | --- | --- |
-| `code_map_overview` | `acdd query overview` | Summarize workspace-wide counts, languages, docs hubs, entrypoints, topology, and per-workspace coverage, or scope counts/languages/files to one `path` / `file_path`. |
+| `code_map_overview` | `acdd query overview` | Summarize workspace-wide counts, languages, docs hubs, entrypoints, topology, skipped files (`oversized`/`unreadable`/`binary`), tracked-directory coverage, and per-workspace coverage, or scope counts/languages/files to one `path` / `file_path`. |
 | `acdd_search` | `acdd search` / `acdd query search` / `acdd docs search` | Unified federated search across code symbols (with `inbound_callers` counts and weighted RRF), indexed Markdown docs (`doc_type`, `include_excerpt`), `ARCH-*`/`INV-*` rules, and config (`scope`: `code` [default], `docs`, `rules`, `config`, `all`). |
 | `code_map_inspect` | `acdd query inspect` | Inspect one symbol's signature, docstring, caller/callee summary, governing invariants, and linked docs (`include_coverage` off by default). |
 | `acdd_read` | `acdd read` | Read line slices, search matches, Git deltas, outlines, or digest-verified symbol bodies (read-only; never writes files). |
@@ -386,7 +386,7 @@ Embedded rules appear in the rule catalog with `origin: embedded`; configure or 
 | `arch` | `arch.unresolved_import` | `warn` | Import that resolves to no workspace symbol, is no standard-library module (`LanguageProfile::is_stdlib`), and names no dependency of the nearest manifest (the finding names that manifest, or `no manifest`); languages without ecosystem manifests and dynamic imports are never reported | `settings` `enabled: false` |
 
 | `syntax` | `syntax.parse` | `error` | Stored Tree-sitter parse error in an admitted source file | — |
-| `syntax` | `syntax.fact_budget_exceeded` | `warn` | Callable exceeding the ValueFlow extraction fact budget | `settings` `severity`, `invariant` |
+| `syntax` | `syntax.fact_budget_exceeded` | `warn` | Callable exceeding the ValueFlow extraction fact budget, or `CONFIG_DATA` file exceeding the per-file non-module node budget (`1000` nodes; module node is retained) | `settings` `severity`, `invariant` |
 | `syntax` | `syntax.intra_crate_type_homonym` | `warn` | Duplicate module-scope nominal type name inside one crate/package (function-local types are exempt) | `settings` `severity`, `invariant` |
 | `syntax` | `syntax.file_prod_lines_exceeded` | `warn`; `error` for the ratchet | File whose last non-test production line exceeds `max_file_prod_lines`; above `max_file_prod_lines_error` it is an `error` only when the file is new or grew versus the Git baseline | Opt-in: `enabled: true` with `max_file_prod_lines` (required) and `max_file_prod_lines_error` |
 | `syntax` | `syntax.cognitive_complexity_exceeded` | `warn` | Production callable above the cognitive complexity limit; in a Git repository only new callables or scores that rose versus the Git baseline are reported, except callables above `max_cognitive_complexity_ceiling`, which are always reported regardless of the baseline (at the rule severity); `no_baseline: true` lists every callable above the limit | `max_cognitive_complexity` (`20`), optional `max_cognitive_complexity_ceiling` |

@@ -12,7 +12,7 @@ title: CLI reference
 | Option | Behavior |
 | --- | --- |
 | `-C <PATH>`, `--root <PATH>` | Workspace or worktree root for all commands. Defaults to the current directory; `ACDD_WORKSPACE_ROOT` or fallback `ACDD_WORKTREE` sets it when `--root`/`-C` is omitted. |
-| `--db <PATH>` | Code-index path, relative to the selected root. Defaults to `<root>/.acdd/code-map.sqlite`; `ACDD_DB` can set it. Does not select the state store. |
+| `--db <PATH>` | Code-index path, relative to the selected root. Defaults to `<root>/.acdd/code-map.sqlite`; `ACDD_DB` can set it. Does not select the state store. In a linked worktree, passing an explicit `--db` (or `ACDD_DB`) reads that standalone database directly, bypassing linked-worktree overlay composition (see [limits and freshness](../runbooks/limits-and-freshness.md)). |
 | `--state-db <PATH>` | State SQLite database path override (`ACDD_STATE_DB`). Defaults to `state_db` in `acdd.yaml` (`.acdd/state.sqlite` under the primary Git worktree). |
 | `--config <PATH>` | Root-confined ACDD YAML configuration; `ACDD_CONFIG` can set it. Explicit missing files fail. Defaults to `<root>/acdd.yaml` when present. |
 | `--workflow <REF>` | Explicit gate workflow name (`base \| code \| documentation \| debloat`), `workflows_dirs` entry, or root-confined YAML path (`[:<sha256_prefix>]`); `ACDD_WORKFLOW` can set it. |
@@ -36,7 +36,7 @@ acdd delta . src/module.py src/other.py
 ```
 
 - **`scan`**: reports admitted files without writing an index.
-- **`build`**: creates a full SQLite code & docs index. With `--format json`, reports explicit wall-clock parallel pipeline duration (`extract_wall_ms`, bracketing `run_cold_pipeline`) alongside process CPU time summed across all threads during that interval (`extract_cpu_ms`, via `CLOCK_PROCESS_CPUTIME_ID` on Unix; omitted on unsupported targets) and retains `extract_ms` (summed per-worker `Instant::elapsed()` extraction time) for compatibility.
+- **`build`**: creates a full SQLite code & docs index. Oversized (`max_file_bytes`), unreadable, and binary files are skipped gracefully as persisted non-indexed rows surfaced in `query overview` (`max_total_bytes` remains a hard stop). With `--format json`, reports explicit wall-clock parallel pipeline duration (`extract_wall_ms`, bracketing `run_cold_pipeline`), `link_wait_ms` (time spent waiting on overlapped linking), process CPU time summed across all threads during that interval (`extract_cpu_ms`, via `CLOCK_PROCESS_CPUTIME_ID` on Unix; omitted on unsupported targets), and `extract_ms` (summed per-worker `Instant::elapsed()` extraction time) for compatibility.
 - **`delta`**: updates the listed changed or deleted paths in an existing index.
 - **`--adapter <PATH>`**: selects a workspace configuration file for `scan`/`build` (fails if conflicting with `--config`).
 - **`open_or_rebuild`**: `query`, `docs`, and `ast grep` build a missing or schema-incompatible index automatically, though existing indexed files still require `build` or `delta` after source edits.
@@ -92,6 +92,7 @@ acdd --format json query overview
 ```
 
 - **`acdd search <pattern>`**: top-level unified federated search matching MCP `acdd_search` (`--scope all|code|docs|rules|config`, defaulting to `all`; plus `--kind`, `--classification`, `--path`, `--limit`, `--exact`, `--include-docs`, `--include-preview`, `--doc-type`, and `--include-excerpt`). Renders categorized Markdown buckets (`Nodes`, `Docs`, `Rules`, `Config`) or structured JSON.
+- **`query overview`**: summarizes indexed counts, tracked-directory coverage (`directory_coverage`), and persisted non-indexed skipped files (`skipped_files`: `total`, `by_reason`, `largest`).
 - **`query overview --aspects`**: accepts comma-separated aspects:
   - `entrypoints`: production entrypoints (excludes tests).
   - `entrypoints_with_tests`: entrypoints plus covering tests.
@@ -116,7 +117,7 @@ acdd docs get 'docs/architecture/indexing.md' --section 'Ownership and data flow
 acdd ast grep 'print($VALUE)' --lang python --path src
 ```
 
-- **`docs search` / `docs get`**: query indexed Markdown sections (`--component`, `--doc-type`, `--limit`); `acdd docs get` returns full content by default (`--detail full`), accepts `--detail compact` for a heading outline or `--section <heading>` for one section, and accepts `--include-candidates` to opt into ambiguous documentary symbol reference candidates (omitted by default).
+- **`docs search` / `docs get`**: query indexed Markdown sections (`--component`, `--doc-type`, `--limit`); `acdd docs get` returns full content by default (`--detail full`), accepts `--detail compact` for a heading outline or `--section <heading>` for one section, and accepts `--include-candidates` to opt into ambiguous documentary symbol reference candidates (omitted by default). `acdd --config <file> docs check` threads the resolved adapter through link and ignore checks without reloading the checkout default `acdd.yaml`.
 - **`ast grep`**: narrows candidate files from the index, verifies file digests, and matches Tree-sitter patterns (infers compatible language(s) from `--path` or pattern grammar when `--lang` is omitted, dropping `yaml`/`json`/`toml` whenever at least one programming language parses cleanly; omits empty capture entries for anonymous `$$$` wildcards; `--limit 1..=100` matches MCP page objects while defaulting to `100` on CLI vs `min(15, response.page_size)` (`15` by default) on MCP `ast_grep_search`, and `101..=10000` returns CLI-only aggregate matches).
 
 ### Architecture cleanliness scorecard (`acdd score`)

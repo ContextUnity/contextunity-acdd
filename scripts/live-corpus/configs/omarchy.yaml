@@ -1,0 +1,10 @@
+roots:
+  - bin
+  - config
+  - default
+  - install
+  - migrations
+docs:
+  - docs
+ignore:
+  - manual

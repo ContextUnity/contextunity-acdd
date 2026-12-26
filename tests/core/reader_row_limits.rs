@@ -354,7 +354,15 @@ fn lint_inherits_outer_workspace_scan_and_zero_budget_without_clamping() {
         page: &page,
     };
 
-    // Standalone file-backed lint opens WorkspaceScan and every inner loader + worker lane inherits 60s.
+    // Standalone file-backed lint opens WorkspaceScan (60s) and per-rule passes slice PER_RULE_PASS_BUDGET (15s).
+    let is_workspace_scan = |&(cls, dur): &(Option<QueryBudgetClass>, Duration)| {
+        cls == Some(QueryBudgetClass::WorkspaceScan) && dur == Duration::from_secs(60)
+    };
+    let is_lint_budget = |entry: &(Option<QueryBudgetClass>, Duration)| {
+        is_workspace_scan(entry)
+            || (entry.0.is_none()
+                && entry.1 == acdd_core::contracts::limits::lint::PER_RULE_PASS_BUDGET)
+    };
     let (standalone, observed) =
         capture_budget_acquisitions(&conn, || run_lint_with_diff(&conn, &req, None));
     standalone.unwrap();
@@ -363,11 +371,12 @@ fn lint_inherits_outer_workspace_scan_and_zero_budget_without_clamping() {
         "expected entrypoint + inner loaders + worker lanes, got {observed:?}"
     );
     assert!(
-        observed
-            .iter()
-            .all(|&(cls, dur)| cls == Some(QueryBudgetClass::WorkspaceScan)
-                && dur == Duration::from_secs(60)),
-        "expected every lint acquisition to inherit WorkspaceScan (60s), got {observed:?}"
+        observed.iter().all(is_lint_budget),
+        "expected every lint acquisition to be WorkspaceScan (60s) or PER_RULE_PASS_BUDGET (15s), got {observed:?}"
+    );
+    assert!(
+        observed.iter().any(is_workspace_scan),
+        "expected standalone lint to acquire WorkspaceScan (60s), got {observed:?}"
     );
     assert!(active_budget_snapshot(&conn).is_none());
 
@@ -380,11 +389,12 @@ fn lint_inherits_outer_workspace_scan_and_zero_budget_without_clamping() {
         });
     });
     assert!(
-        nested_observed
-            .iter()
-            .all(|&(cls, dur)| cls == Some(QueryBudgetClass::WorkspaceScan)
-                && dur == Duration::from_secs(60)),
-        "expected nested lint acquisitions to preserve WorkspaceScan (60s), got {nested_observed:?}"
+        nested_observed.iter().all(is_lint_budget),
+        "expected nested lint acquisitions to preserve WorkspaceScan (60s) or PER_RULE_PASS_BUDGET (15s), got {nested_observed:?}"
+    );
+    assert!(
+        nested_observed.iter().any(is_workspace_scan),
+        "expected nested lint to preserve WorkspaceScan (60s), got {nested_observed:?}"
     );
 
     // Expired outer budget fails deterministically with honest 0ms metadata.
