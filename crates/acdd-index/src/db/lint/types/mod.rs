@@ -1,34 +1,27 @@
 mod local_facts;
+mod records;
+mod scope;
 
-use crate::db::commitments::{read_metadata_optional, MetadataKey};
-use crate::db::paging;
-use crate::db::reader::{
-    selectors::{path_bounds, strip_selector_uri_prefix},
-    sql::{QueryBudget, UNRESOLVED_DEPENDENCIES_SQL},
-};
+use crate::db::reader::sql::{QueryBudget, UNRESOLVED_DEPENDENCIES_SQL};
 use crate::db::traversal::duplicates::workspace_dependency_registry;
 use crate::languages::dependency_registry::DependencyRegistry;
-use crate::models::{
-    details::persisted_detail_keys,
-    details::NodeDetailKey,
-    tags::{CoverageStatus, EdgeConfidence, EdgeKind, NodeKind},
-};
-use crate::semantic::types::primitives::{TypeAnnotation, TypeExpr};
-use acdd_core::config::LinkedWorkspace;
-use acdd_core::contracts::facts::{
-    EntrypointCategory, FileRole, TestRole, UnresolvedReason, Visibility,
-};
-use acdd_core::path_policy::{glob_matches, normalize_rel_path};
+use crate::models::tags::{CoverageStatus, EdgeKind};
+use acdd_core::contracts::facts::{FileRole, UnresolvedReason};
+pub(super) use acdd_core::file_roles::{classify_path, is_test_line, TestLineSpans};
 pub use acdd_lint::RuleSource;
 use acdd_lint::{AllowStatus, ScoreAxisId};
 use acdd_lint::{ArchitectureConfig, BuiltinRuleId, LintCategory, LintSeverity};
-use anyhow::{ensure, Context as _, Result};
+use anyhow::{Context as _, Result};
 pub(super) use local_facts::{CallSiteFacts, LocalFactsBundle, NodeTypeFacts};
+pub(super) use records::{
+    decode_json_col, is_external_symbol_reason, CallOccurrences, ExternalOccurrence, IndexedEdge,
+    IndexedFile, IndexedNode, NodeLintDetails,
+};
 use rusqlite::Connection;
+pub(super) use scope::{manifest_package_scope, LintScope};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Structured diagnostic emitted by [`super::run_lint_with_diff`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -204,268 +197,6 @@ pub(super) fn read_staged_blobs<'p>(
     rels.iter().copied().zip(blobs).collect()
 }
 
-#[derive(Debug, Clone)]
-pub(super) struct LintScope {
-    pub(super) target: String,
-    pub(super) target_is_glob: bool,
-    pub(super) paths: Vec<String>,
-    excluded_linked_workspaces: HashSet<String>,
-}
-
-fn load_excluded_linked_workspaces(conn: &Connection) -> Result<HashSet<String>> {
-    let Some(linked_json) = read_metadata_optional(conn, MetadataKey::AdapterLinkedWorkspaces)?
-    else {
-        return Ok(HashSet::new());
-    };
-    let workspaces: Vec<LinkedWorkspace> = serde_json::from_str(&linked_json)?;
-    Ok(workspaces
-        .into_iter()
-        .filter(|lw| !lw.lint)
-        .map(|lw| lw.name)
-        .collect())
-}
-
-/// Manifest-discovered package scope (nearest manifest directory) owning `path` for `language`.
-pub(super) fn manifest_package_scope<'a>(
-    registry: Option<&'a DependencyRegistry>,
-    language: &str,
-    path: &str,
-) -> Option<&'a str> {
-    let profile = crate::languages::by_id(language)?;
-    registry?.nearest_manifest_scope_for_path(profile.family(), path)
-}
-
-impl LintScope {
-    pub(super) fn from_request(
-        conn: &Connection,
-        target: Option<&str>,
-        paths: Option<&[String]>,
-    ) -> Result<Self> {
-        let raw_target = target.unwrap_or("").trim();
-        let stripped = strip_selector_uri_prefix(raw_target).trim_end_matches('/');
-        ensure!(
-            !stripped.starts_with('/')
-                && !stripped
-                    .split('/')
-                    .any(|part| part == ".." || (part == "." && stripped != ".")),
-            "lint target must be an indexed workspace-relative path or empty for the workspace"
-        );
-        let norm_target = if stripped.is_empty() || stripped == "." {
-            String::new()
-        } else {
-            normalize_rel_path(stripped).unwrap_or_else(|| stripped.to_owned())
-        };
-        let target_is_glob = is_glob_pattern(&norm_target);
-        if !norm_target.is_empty() && !target_is_glob {
-            let (prefix, end) = path_bounds(&norm_target);
-            let indexed = paging::count(
-                conn,
-                "SELECT count(*) FROM files WHERE path=?1 OR (path>=?2 AND path<?3)",
-                &[&norm_target, &prefix, &end],
-            )?;
-            ensure!(
-                indexed > 0,
-                "PATH_NOT_INDEXED: '{norm_target}' was not found in the indexed inventory"
-            );
-        }
-        let norm_paths = paths
-            .unwrap_or(&[])
-            .iter()
-            .filter_map(|p| {
-                let t = p.trim().trim_end_matches('/');
-                if t.is_empty() || t == "." {
-                    None
-                } else {
-                    normalize_rel_path(t).or_else(|| Some(t.to_owned()))
-                }
-            })
-            .collect();
-        let excluded_linked_workspaces = load_excluded_linked_workspaces(conn)?;
-        Ok(Self {
-            target: norm_target,
-            target_is_glob,
-            paths: norm_paths,
-            excluded_linked_workspaces,
-        })
-    }
-
-    pub(super) fn exact_prefix(&self) -> Option<&str> {
-        (!self.target.is_empty() && !self.target_is_glob).then_some(self.target.as_str())
-    }
-
-    pub(super) fn is_excluded_linked_workspace(&self, path: &str) -> bool {
-        if self.excluded_linked_workspaces.is_empty() {
-            return false;
-        }
-        if let Some(rest) = path.strip_prefix('[') {
-            if let Some((ws_name, _)) = rest.split_once("]/") {
-                return self.excluded_linked_workspaces.contains(ws_name);
-            }
-        }
-        false
-    }
-
-    pub(super) fn in_scope(&self, path: &str) -> bool {
-        if self.is_excluded_linked_workspace(path) {
-            return false;
-        }
-        let matches_target = if self.target.is_empty() {
-            true
-        } else if self.target_is_glob {
-            glob_matches(&self.target, path)
-        } else {
-            path == self.target
-                || (path.starts_with(&self.target)
-                    && path.as_bytes().get(self.target.len()) == Some(&b'/'))
-        };
-        if !matches_target {
-            return false;
-        }
-        if self.paths.is_empty() {
-            return true;
-        }
-        self.paths.iter().any(|pat| {
-            if is_glob_pattern(pat) {
-                glob_matches(pat, path)
-            } else {
-                path == pat
-                    || (path.starts_with(pat.as_str())
-                        && path.as_bytes().get(pat.len()) == Some(&b'/'))
-            }
-        })
-    }
-}
-
-pub(super) fn is_glob_pattern(pattern: &str) -> bool {
-    pattern.contains(['*', '?', '{'])
-}
-
-pub(super) use acdd_core::file_roles::{classify_path, is_test_line, TestLineSpans};
-
-#[derive(Debug, Clone)]
-pub(super) struct IndexedFile {
-    pub(super) language: Option<String>,
-    /// Persisted `files.file_role`.
-    pub(super) role: FileRole,
-    /// Indexed content digest that a verified source read must match.
-    pub(super) digest: String,
-}
-
-#[derive(Debug, Clone)]
-pub(super) struct IndexedNode {
-    pub(super) hash: i64,
-    pub(super) id: String,
-    pub(super) kind: String,
-    pub(super) name: String,
-    pub(super) qualname: String,
-    pub(super) path: String,
-    pub(super) line: usize,
-    pub(super) end_line: usize,
-    pub(super) is_test: bool,
-    pub(super) explicit_is_public: Option<bool>,
-    pub(super) language: String,
-    pub(super) generated: bool,
-    pub(super) decorators: Vec<String>,
-    pub(super) pass_through_exempt: bool,
-    pub(super) receiver_type: Option<TypeAnnotation>,
-    pub(super) impl_trait: Option<TypeAnnotation>,
-    pub(super) test_role: Option<TestRole>,
-    pub(super) entrypoint: Option<EntrypointCategory>,
-    pub(super) details_keys: Vec<NodeDetailKey>,
-    pub(super) field_type: Option<TypeAnnotation>,
-    pub(super) params: Vec<String>,
-    pub(super) param_types: Vec<(String, TypeAnnotation)>,
-    pub(super) return_type: Option<TypeAnnotation>,
-}
-
-#[derive(Debug, Clone)]
-pub(super) struct IndexedEdge {
-    pub(super) src_hash: i64,
-    pub(super) dst_hash: i64,
-    pub(super) kind: EdgeKind,
-    pub(super) path: String,
-    pub(super) line: usize,
-    pub(super) confidence: EdgeConfidence,
-    /// Persisted multiplicity of this edge.
-    pub(super) occurrence_count: i64,
-}
-
-impl IndexedEdge {
-    /// Whether this edge meets the canonical built-in confidence gate (`exact`/`inferred`, or `possible` on `possible_calls`).
-    pub(super) fn is_confident(&self) -> bool {
-        self.occurrence_count > 0
-            && super::catalog::rules::is_default_edge_confidence(self.kind, self.confidence)
-    }
-}
-
-#[derive(Debug, Clone)]
-pub(super) struct ExternalOccurrence {
-    pub(super) path: String,
-    pub(super) line: Option<usize>,
-    pub(super) symbol: String,
-    pub(super) module_symbol: Option<String>,
-    /// The module of an import with no indexed provider, also when it equals `symbol`; `None` for other rows.
-    pub(super) import_module: Option<String>,
-    /// Whether this occurrence lies inside a loop construct (`None` when sourced from summary dependencies without a site).
-    pub(super) in_loop: Option<bool>,
-}
-
-impl ExternalOccurrence {
-    /// The occurrence a persisted external coverage row records.
-    pub(super) fn from_coverage(
-        path: String,
-        line: usize,
-        symbol: String,
-        reason: UnresolvedReason,
-        evidence: &str,
-        in_loop: bool,
-    ) -> Self {
-        let module = external_module_subject(reason, evidence);
-        let import_module = module
-            .clone()
-            .filter(|_| reason == UnresolvedReason::MissingIndexedImport);
-        Self {
-            path,
-            line: Some(line),
-            module_symbol: module.filter(|m| m != &symbol),
-            import_module,
-            symbol,
-            in_loop: Some(in_loop),
-        }
-    }
-
-    pub(super) fn matches_prefix(&self, prefix: &str) -> bool {
-        acdd_lint::external_symbol_matches_prefix(&self.symbol, prefix)
-            || self
-                .module_symbol
-                .as_deref()
-                .is_some_and(|m| acdd_lint::external_symbol_matches_prefix(m, prefix))
-    }
-
-    pub(super) fn display_symbol(&self) -> &str {
-        if matches!(self.symbol.as_str(), "default" | "*") {
-            self.module_symbol.as_deref().unwrap_or(&self.symbol)
-        } else {
-            &self.symbol
-        }
-    }
-}
-
-/// Whether an external coverage row is a real external-symbol occurrence; unverified method calls
-/// (`NoWorkspaceMethod`) name no external symbol.
-pub(super) fn is_external_symbol_reason(reason: UnresolvedReason) -> bool {
-    reason != UnresolvedReason::NoWorkspaceMethod
-}
-
-/// The module named by an external coverage row's typed `subject`; only import-backed reasons carry one.
-pub(super) fn external_module_subject(reason: UnresolvedReason, subject: &str) -> Option<String> {
-    let trimmed = subject.trim();
-    (reason.subject_is_module() && !trimmed.is_empty()).then(|| trimmed.to_owned())
-}
-
-/// `(path, line, in_loop)` spots per `(caller, callee)` pair.
-pub(super) type CallOccurrences = HashMap<(i64, i64), Vec<(String, usize, bool)>>;
-
 pub(super) struct LintIndexData {
     pub(super) scope: LintScope,
     pub(super) files: BTreeMap<String, IndexedFile>,
@@ -477,6 +208,7 @@ pub(super) struct LintIndexData {
     pub(super) call_occurrences: Option<CallOccurrences>,
     pub(super) external_occurrences: Option<Vec<ExternalOccurrence>>,
     pub(super) externals_by_path: Option<HashMap<String, Vec<usize>>>,
+    workspace_root: Option<PathBuf>,
     /// Shared by every [`Self::fork`] of one lint run, so all rule lanes read one registry.
     dependency_registry: std::sync::Arc<std::sync::OnceLock<Option<DependencyRegistry>>>,
     /// Shared decoded `local_facts` bundle, decoded strictly at most once per lint run.
@@ -526,10 +258,20 @@ impl LintIndexData {
             call_occurrences: None,
             external_occurrences: None,
             externals_by_path: None,
+            workspace_root: None,
             dependency_registry: std::sync::Arc::default(),
             local_facts: std::sync::Arc::default(),
             liveness: std::sync::Arc::default(),
         })
+    }
+
+    pub(super) fn with_workspace_root(mut self, root: Option<&Path>) -> Self {
+        self.workspace_root = root.map(Path::to_path_buf);
+        self
+    }
+
+    pub(super) fn workspace_root(&self) -> Option<&Path> {
+        self.workspace_root.as_deref()
     }
 
     /// The scope, file, and test-span facts with no lazily loaded graph, sharing the dependency registry; a parallel
@@ -545,6 +287,7 @@ impl LintIndexData {
             call_occurrences: None,
             external_occurrences: None,
             externals_by_path: None,
+            workspace_root: self.workspace_root.clone(),
             dependency_registry: std::sync::Arc::clone(&self.dependency_registry),
             local_facts: std::sync::Arc::clone(&self.local_facts),
             liveness: std::sync::Arc::clone(&self.liveness),
@@ -555,11 +298,18 @@ impl LintIndexData {
     pub(super) fn liveness(
         &self,
         conn: &Connection,
-        workspace_root: Option<&Path>,
     ) -> Result<&std::sync::Arc<crate::db::traversal::liveness::Liveness>> {
         self.liveness
             .get_or_init(|| {
-                crate::db::traversal::liveness::Liveness::load(conn, workspace_root)
+                let bundled;
+                let registry = match self.dependency_registry(conn) {
+                    Some(reg) => reg,
+                    None => {
+                        bundled = DependencyRegistry::bundled_framework_rules();
+                        &bundled
+                    }
+                };
+                crate::db::traversal::liveness::Liveness::load(conn, registry)
                     .map(std::sync::Arc::new)
                     .map_err(|err| format!("{err:#}"))
             })
@@ -577,15 +327,11 @@ impl LintIndexData {
             .map_err(|msg| anyhow::anyhow!("{msg}"))
     }
 
-    /// The workspace dependency registry, collected once per lint run (from the explicit root or
-    /// the indexed root metadata of the first requester) and shared by the syntax and arch rules.
-    pub(super) fn dependency_registry(
-        &self,
-        conn: &Connection,
-        workspace_root: Option<&Path>,
-    ) -> Option<&DependencyRegistry> {
+    /// The workspace dependency registry, collected once per lint run from the bound workspace root
+    /// (or the indexed root metadata) and shared across all rule families.
+    pub(super) fn dependency_registry(&self, conn: &Connection) -> Option<&DependencyRegistry> {
         self.dependency_registry
-            .get_or_init(|| workspace_dependency_registry(conn, workspace_root))
+            .get_or_init(|| workspace_dependency_registry(conn, self.workspace_root.as_deref()))
             .as_ref()
     }
 
@@ -866,139 +612,6 @@ impl LintIndexData {
             .external_occurrences
             .as_deref()
             .expect("external occurrences initialized"))
-    }
-}
-
-/// Lint-relevant facts persisted in a node's details.
-#[derive(Default)]
-pub(super) struct NodeLintDetails {
-    pub(super) decorators: Vec<String>,
-    pub(super) pass_through_exempt: bool,
-    pub(super) receiver_type: Option<TypeAnnotation>,
-    pub(super) impl_trait: Option<TypeAnnotation>,
-    pub(super) explicit_is_public: Option<bool>,
-    pub(super) test_role: Option<TestRole>,
-    pub(super) entrypoint: Option<EntrypointCategory>,
-    pub(super) details_keys: Vec<NodeDetailKey>,
-    pub(super) field_type: Option<TypeAnnotation>,
-    pub(super) params: Vec<String>,
-    pub(super) param_types: Vec<(String, TypeAnnotation)>,
-    pub(super) return_type: Option<TypeAnnotation>,
-}
-
-/// Shared JSON column decoder that surfaces malformed persisted facts as SQLite conversion errors.
-pub(super) fn decode_json_col<T: serde::de::DeserializeOwned>(
-    col: usize,
-    raw: &str,
-) -> rusqlite::Result<T> {
-    serde_json::from_str(raw).map_err(|e| {
-        rusqlite::Error::FromSqlConversionFailure(col, rusqlite::types::Type::Text, Box::new(e))
-    })
-}
-
-impl NodeLintDetails {
-    pub(super) fn parse(raw: &str) -> Self {
-        serde_json::from_str::<Value>(raw).map_or_else(
-            |_| Self::default(),
-            |val| Self {
-                details_keys: persisted_detail_keys(&val),
-                ..Self::from_value(&val)
-            },
-        )
-    }
-
-    /// Facts of an already-decoded details object (live nodes carry the intrinsic `entrypoint_base`).
-    pub(super) fn from_value(val: &Value) -> Self {
-        let text = |key| val.get(key).and_then(Value::as_str);
-        let str_list = |key| {
-            val.get(key)
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_owned)
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
-        let annotation = |key| {
-            val.get(key)
-                .and_then(|v| TypeAnnotation::deserialize(v).ok())
-        };
-        Self {
-            decorators: str_list(NodeDetailKey::DECORATORS),
-            pass_through_exempt: crate::models::details::AttributeRoles::of(val)
-                .pass_through_exempt,
-            receiver_type: annotation(NodeDetailKey::RECEIVER_TYPE),
-            impl_trait: annotation(NodeDetailKey::IMPL_TRAIT),
-            explicit_is_public: val.get(NodeDetailKey::IS_PUBLIC).and_then(Value::as_bool),
-            test_role: text(NodeDetailKey::TEST_ROLE).and_then(TestRole::parse),
-            entrypoint: text(NodeDetailKey::ENTRYPOINT)
-                .or_else(|| text(NodeDetailKey::ENTRYPOINT_BASE))
-                .and_then(EntrypointCategory::parse),
-            field_type: annotation("field_type"),
-            params: str_list(NodeDetailKey::PARAMS),
-            param_types: val
-                .as_object()
-                .map(local_facts::decode_param_types_lenient)
-                .unwrap_or_default(),
-            return_type: annotation(NodeDetailKey::RETURN_TYPE),
-            ..Self::default()
-        }
-    }
-}
-
-impl IndexedNode {
-    pub(super) fn visibility(&self) -> Visibility {
-        if self.is_public() {
-            Visibility::Public
-        } else {
-            Visibility::Private
-        }
-    }
-
-    pub(super) fn is_public(&self) -> bool {
-        self.explicit_is_public == Some(true)
-    }
-
-    /// Unqualified receiver type name without generic arguments.
-    pub(super) fn receiver_base(&self) -> Option<&str> {
-        let TypeExpr::Path { segments, .. } = &self.receiver_type.as_ref()?.expr else {
-            return None;
-        };
-        segments.last().map(String::as_str)
-    }
-
-    pub(super) fn fill_missing_types(&mut self, facts: NodeTypeFacts) {
-        self.receiver_type = self.receiver_type.take().or(facts.receiver_type);
-        self.impl_trait = self.impl_trait.take().or(facts.impl_trait);
-        self.field_type = self.field_type.take().or(facts.field_type);
-        if self.param_types.is_empty() {
-            self.param_types = facts.param_types;
-        }
-        self.return_type = self.return_type.take().or(facts.return_type);
-    }
-
-    pub(super) fn merge_details_keys(&mut self, keys: &[NodeDetailKey]) {
-        for &key in keys {
-            if !self.details_keys.contains(&key) {
-                self.details_keys.push(key);
-            }
-        }
-    }
-
-    pub(super) fn is_type_declaration(&self) -> bool {
-        matches!(
-            NodeKind::parse(&self.kind),
-            Some(NodeKind::Class | NodeKind::Struct | NodeKind::Enum)
-        )
-    }
-
-    pub(super) fn is_callable(&self) -> bool {
-        matches!(
-            NodeKind::parse(&self.kind),
-            Some(NodeKind::Function | NodeKind::Method | NodeKind::Constructor)
-        )
     }
 }
 

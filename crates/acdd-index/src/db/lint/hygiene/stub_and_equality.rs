@@ -8,7 +8,6 @@ use acdd_lint::BuiltinRuleId;
 use anyhow::Result;
 use rusqlite::Connection;
 use std::collections::HashSet;
-use std::path::Path;
 
 struct FactRow {
     node_hash: i64,
@@ -128,7 +127,6 @@ fn check_always_true_equality(
 pub(in crate::db::lint) fn collect_stub_and_equality_violations(
     conn: &Connection,
     index: &LintIndexData,
-    workspace_root: Option<&Path>,
     enabled: &[BuiltinRuleId],
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
@@ -139,7 +137,7 @@ pub(in crate::db::lint) fn collect_stub_and_equality_violations(
     }
     let rows = load_fact_rows(conn)?;
     let reach = if want_stub && rows.iter().any(|r| r.stub.is_some()) {
-        let liveness = index.liveness(conn, workspace_root)?;
+        let liveness = index.liveness(conn)?;
         let (entry_live, entry_parents) = liveness.entry_live();
         Some((liveness.as_ref(), entry_live, entry_parents))
     } else {

@@ -3,7 +3,7 @@
 use super::types::{LivenessNode, RootReason, RootReasons};
 use crate::languages::dependency_registry::registry::ManifestEntrypoint;
 use crate::languages::dependency_registry::DependencyRegistry;
-use crate::languages::types::syntax_for_language;
+use crate::languages::types::{syntax_for_language, workspace_path};
 use crate::models::tags::NodeKind;
 use acdd_core::path_policy::normalize_rel_path;
 use anyhow::Result;
@@ -14,38 +14,43 @@ pub(super) fn seed_subclass_entrypoints(
     nodes: &HashMap<i64, LivenessNode>,
     contains_children: &HashMap<i64, Vec<i64>>,
     inherit_edges: &[(i64, i64)],
-    subclass_entrypoints: &HashSet<String>,
+    rules_by_ws: &HashMap<&str, (HashSet<String>, HashSet<&str>)>,
     candidates: &HashSet<i64>,
     roots: &mut HashMap<i64, RootReasons>,
 ) {
-    if subclass_entrypoints.is_empty() {
+    if rules_by_ws.values().all(|(eps, _)| eps.is_empty()) {
         return;
     }
-    let matches_ep = |name: &str| {
-        subclass_entrypoints
-            .iter()
-            .any(|ep| DependencyRegistry::symbol_name_matches(name, ep))
+    let matches_ep = |ws: &str, name: &str| {
+        rules_by_ws.get(ws).is_some_and(|(eps, _)| {
+            eps.iter()
+                .any(|ep| DependencyRegistry::symbol_name_matches(name, ep))
+        })
     };
     let mut active: HashSet<i64> = HashSet::new();
     for (&h, n) in nodes {
         let Some(raw) = n.bases_raw.as_deref() else {
             continue;
         };
+        let ws = workspace_path(&n.path).0;
         let trimmed = raw.trim_matches(|c| matches!(c, '(' | ')' | '[' | ']' | ' '));
         if trimmed
             .split(',')
             .filter_map(|p| p.split(['[', ':']).next())
-            .any(|b| !b.trim().is_empty() && matches_ep(b.trim()))
+            .any(|b| !b.trim().is_empty() && matches_ep(ws, b.trim()))
         {
             active.insert(h);
         }
     }
     for &(src, dst) in inherit_edges {
-        if nodes
-            .get(&dst)
-            .is_some_and(|d| matches_ep(&d.name) || matches_ep(&d.qualname))
-        {
-            active.insert(src);
+        if let Some(s) = nodes.get(&src) {
+            let ws = workspace_path(&s.path).0;
+            if nodes
+                .get(&dst)
+                .is_some_and(|d| matches_ep(ws, &d.name) || matches_ep(ws, &d.qualname))
+            {
+                active.insert(src);
+            }
         }
     }
     while inherit_edges.iter().fold(false, |ch, &(s, d)| {
@@ -216,7 +221,7 @@ pub(super) fn seed_external_base_overrides(
     contains_children: &HashMap<i64, Vec<i64>>,
     inherit_edges: &[(i64, i64)],
     candidates: &HashSet<i64>,
-    modeled: &HashSet<&str>,
+    rules_by_ws: &HashMap<&str, (HashSet<String>, HashSet<&str>)>,
     roots: &mut HashMap<i64, RootReasons>,
 ) {
     let mut workspace_bases: HashMap<i64, HashSet<&str>> = HashMap::new();
@@ -232,6 +237,9 @@ pub(super) fn seed_external_base_overrides(
         let Some(raw) = node.bases_raw.as_deref() else {
             continue;
         };
+        let modeled = rules_by_ws
+            .get(workspace_path(&node.path).0)
+            .map(|(_, m)| m);
         let syntax = syntax_for_language(&node.language);
         let external: Vec<&str> = raw
             .trim_matches(|c| matches!(c, '(' | ')' | ' '))
@@ -241,7 +249,7 @@ pub(super) fn seed_external_base_overrides(
             .filter(|base| !base.is_empty() && *base != "metaclass")
             .map(|base| syntax.last(base))
             .filter(|name| {
-                !modeled.contains(name)
+                !modeled.is_some_and(|m| m.contains(name))
                     && !workspace_bases
                         .get(hash)
                         .is_some_and(|names| names.contains(name))

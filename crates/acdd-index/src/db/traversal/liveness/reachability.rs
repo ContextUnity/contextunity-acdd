@@ -538,7 +538,11 @@ mod tests {
                     (1, 6, 'references', 1, 6, 1, 1, 1);",
         )
         .unwrap();
-        let liveness = Liveness::load(&conn, None).unwrap();
+        let liveness = Liveness::load(
+            &conn,
+            &crate::languages::dependency_registry::DependencyRegistry::bundled_framework_rules(),
+        )
+        .unwrap();
         let (live, _) = liveness.prod_live_excluding(RootReasons::EMPTY);
         assert!(live.contains(&1));
         assert!(!live.contains(&2));

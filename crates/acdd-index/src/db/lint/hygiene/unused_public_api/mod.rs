@@ -4,7 +4,6 @@ mod naming;
 mod over_wide;
 mod signatures;
 
-use crate::db::commitments::{read_metadata_optional, MetadataKey};
 use crate::db::lint::types::{LintScope, LintViolation};
 use crate::db::reader::sql::UNRESOLVED_DEPENDENCIES_SQL;
 use crate::db::traversal::dead_tails::DeadTailsNode;
@@ -23,7 +22,6 @@ use over_wide::{emit_over_wide_violations, OverWideInputs};
 use rusqlite::Connection;
 use signatures::{load_node_signatures, mark_signature_reachable_types};
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
 
 struct ExportResolutionCtx<'a> {
     nodes: &'a HashMap<i64, DeadTailsNode>,
@@ -612,7 +610,7 @@ pub(in crate::db::lint) struct SurfaceRules {
 pub(super) fn collect_public_surface_violations(
     conn: &Connection,
     scope: &LintScope,
-    workspace_root: Option<&Path>,
+    dep_registry: Option<&DependencyRegistry>,
     liveness: &Liveness,
     (rules, deferred_public_seams): (SurfaceRules, &[String]),
     violations: &mut Vec<LintViolation>,
@@ -639,17 +637,6 @@ pub(super) fn collect_public_surface_violations(
                 .push(hash);
         }
     }
-
-    let resolved_root = workspace_root.map(Path::to_path_buf).or_else(|| {
-        read_metadata_optional(conn, MetadataKey::WorkspaceRoot) // allow-discard: optional metadata fallback
-            .ok()
-            .flatten()
-            .map(PathBuf::from)
-    });
-    let dep_registry = resolved_root
-        .as_deref()
-        .filter(|root| root.is_dir())
-        .map(|root| DependencyRegistry::collect(Some(root)));
 
     let build_script_files = collect_build_script_files(conn, nodes)?;
     let (mut exports, paths_needing_lines) = load_module_exports(conn, nodes, &build_script_files)?;
@@ -701,7 +688,7 @@ pub(super) fn collect_public_surface_violations(
         &qual_to_hashes,
         &mut exports,
     );
-    let metas = export_metas(&exports, dep_registry.as_ref());
+    let metas = export_metas(&exports, dep_registry);
     let mut state = LiveExportState {
         live_exports: vec![false; exports.len()],
         live_targets_by_export: vec![HashSet::new(); exports.len()],
@@ -713,7 +700,7 @@ pub(super) fn collect_public_surface_violations(
         exports_by_module: &exports_by_module,
         exports: &exports,
         metas: &metas,
-        dep_registry: dep_registry.as_ref(),
+        dep_registry,
     };
     mark_live_exports(&ctx, &ev, &mut state);
     apply_unresolved_dependencies(
@@ -746,7 +733,7 @@ pub(super) fn collect_public_surface_violations(
             name_uses: &local_facts_data.name_uses,
             enum_qualnames: &enum_qualnames,
             build_script_files: &build_script_files,
-            dep_registry: dep_registry.as_ref(),
+            dep_registry,
         };
         emit_over_wide_violations(&sigs, &inputs, &ev, violations);
     }

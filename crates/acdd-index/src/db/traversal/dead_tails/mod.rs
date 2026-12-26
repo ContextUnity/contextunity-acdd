@@ -272,7 +272,19 @@ pub(crate) fn collect_dead_tails_with_root(
     scope: &str,
     workspace_root: Option<&Path>,
 ) -> Result<DeadTailsReport> {
-    let liveness = Liveness::load(conn, workspace_root)?;
+    let bundled;
+    let resolved =
+        crate::db::traversal::duplicates::workspace_dependency_registry(conn, workspace_root);
+    let registry = match resolved.as_ref() {
+        Some(reg) => reg,
+        None => {
+            bundled =
+                crate::languages::dependency_registry::DependencyRegistry::bundled_framework_rules(
+                );
+            &bundled
+        }
+    };
+    let liveness = Liveness::load(conn, registry)?;
     let lists = collect_dead_tails_lists(conn, scope, &liveness)?;
     let (nodes, fwd) = liveness.into_nodes_and_fwd();
 

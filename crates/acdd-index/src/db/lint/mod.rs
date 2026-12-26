@@ -146,7 +146,8 @@ fn evaluate_lint_uncached(
     let categories = resolve_categories(request.categories);
     let minimum_severity = request.minimum_severity.unwrap_or(LintSeverity::Warn);
     let arch_cfg = catalog::rules::resolve_architecture(request.architecture);
-    let mut index = LintIndexData::load_base(conn, scope)?;
+    let mut index =
+        LintIndexData::load_base(conn, scope)?.with_workspace_root(request.workspace_root);
 
     let mut violations: Vec<LintViolation> = Vec::new();
     let need_rules =
@@ -184,8 +185,7 @@ fn evaluate_lint_uncached(
         doc_rule_runs || (categories.contains(&LintCategory::Arch) && integrity_rules);
     let scoped_doc_findings = if need_doc_findings {
         let enforced = catalog::rules::enforced_set_from_rules(arch_cfg.as_ref(), &loaded_rules);
-        let root = request.workspace_root;
-        docs_lint::collect_scoped_doc_findings(conn, &index, &enforced, root)?
+        docs_lint::collect_scoped_doc_findings(conn, &index, &enforced)?
     } else {
         Vec::new()
     };
@@ -204,12 +204,6 @@ fn evaluate_lint_uncached(
             BaselineSource::Git(root, diff.and_then(|d| d.baseline_ref))
         }),
     };
-    let no_docs = registry::DocInputs {
-        findings: &[],
-        covered: &HashSet::new(),
-        rule_loading: &[],
-    };
-    registry::preload_dependency_registry(&inputs.cx(conn, &mut index, no_docs), &passes);
     // Worker lanes run their passes while the arch rules run here; the main lane needs the docs those rules cover.
     let (diff_reuse_hints, partial) =
         std::thread::scope(|scope| -> Result<(Vec<String>, Vec<SkippedRule>)> {
@@ -935,11 +929,13 @@ mod tests {
         )
         .unwrap();
         let scope = LintScope::from_request(&conn, None, None).unwrap();
-        let index = LintIndexData::load_base(&conn, scope).unwrap();
+        let index = LintIndexData::load_base(&conn, scope)
+            .unwrap()
+            .with_workspace_root(Some(&root));
         let forked = index.fork();
-        // The first requester (syntax family) fixes the root; the arch family gets the same value.
-        let syntax = index.dependency_registry(&conn, Some(&root)).unwrap();
-        let arch = index.dependency_registry(&conn, None).unwrap();
+        // The first requester (syntax family) fixes the registry; the arch family and forked lanes share it.
+        let syntax = index.dependency_registry(&conn).unwrap();
+        let arch = forked.dependency_registry(&conn).unwrap();
         assert!(std::ptr::eq(syntax, arch));
 
         // Liveness is loaded once and shared across forked lint lanes.
@@ -947,9 +943,18 @@ mod tests {
         live_conn
             .execute_batch(crate::db::schema::SCHEMA_DDL)
             .unwrap();
-        let main_live = index.liveness(&live_conn, None).unwrap();
-        let lane_live = forked.liveness(&live_conn, None).unwrap();
+        let main_live = index.liveness(&live_conn).unwrap();
+        let lane_live = forked.liveness(&live_conn).unwrap();
         assert!(std::sync::Arc::ptr_eq(main_live, lane_live));
+
+        // Missing workspace root falls back cleanly to bundled framework rules without error.
+        let missing = root.join("does-not-exist");
+        let missing_index =
+            LintIndexData::load_base(&conn, LintScope::from_request(&conn, None, None).unwrap())
+                .unwrap()
+                .with_workspace_root(Some(&missing));
+        assert!(missing_index.dependency_registry(&conn).is_none());
+        assert!(missing_index.liveness(&live_conn).is_ok());
     }
 
     #[test]

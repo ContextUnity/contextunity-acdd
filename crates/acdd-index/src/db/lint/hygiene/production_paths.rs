@@ -104,7 +104,7 @@ pub(in crate::db::lint) fn collect_production_path_violations(
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
     index.ensure_nodes(conn)?;
-    let liveness = index.liveness(conn, sources.root())?;
+    let liveness = index.liveness(conn)?;
     let Some(nodes) = &index.nodes else {
         return Ok(());
     };

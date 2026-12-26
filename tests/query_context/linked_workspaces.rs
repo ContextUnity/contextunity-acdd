@@ -867,3 +867,202 @@ fn test_linked_workspace_local_facts_reuse_commitment_parity_and_fail_closed() {
         "stale manifest fallback must match cold output_root bit-for-bit"
     );
 }
+
+#[test]
+fn registry_ownership_parity_across_dead_tails_query_full_and_isolated_lint() {
+    use acdd_index::db::lint::{run_lint_with_diff, LintRequest};
+    use acdd_index::db::traversal;
+    use std::collections::BTreeSet;
+
+    let temp_dir = acdd_core::fs::temp::ScopedTempDir::create("acdd-reg-owner").unwrap();
+    let base = temp_dir.path();
+    let ws_main = base.join("main");
+    let ws_ext = base.join("ext");
+    fs::create_dir_all(ws_main.join("app")).unwrap();
+    fs::create_dir_all(ws_main.join(".acdd/frameworks")).unwrap();
+    fs::create_dir_all(ws_ext.join("pkg")).unwrap();
+    fs::create_dir_all(ws_ext.join(".acdd/frameworks")).unwrap();
+
+    fs::write(
+        ws_main.join(".acdd/frameworks/main.toml"),
+        "subclass_entrypoints = [\"PrimaryPlugin\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        ws_main.join("app/mod.py"),
+        "class PrimaryPlugin:\n    pass\n\
+class LinkedPlugin:\n    pass\n\
+class PrimarySub(PrimaryPlugin):\n    def on_primary(self):\n        raise NotImplementedError\n\
+class PrimaryCross(LinkedPlugin):\n    def on_primary_cross(self):\n        return 2\n",
+    )
+    .unwrap();
+    fs::write(
+        ws_ext.join(".acdd/frameworks/ext.toml"),
+        "subclass_entrypoints = [\"LinkedPlugin\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        ws_ext.join("pkg/mod.py"),
+        "class PrimaryPlugin:\n    pass\n\
+class LinkedPlugin:\n    pass\n\
+class LinkedSub(LinkedPlugin):\n    def on_linked(self):\n        return 1\n\
+class LinkedCross(PrimaryPlugin):\n    def on_linked_cross(self):\n        return 2\n",
+    )
+    .unwrap();
+    fs::write(
+        ws_main.join("acdd.yaml"),
+        format!(
+            "adapter_version: 1\nroots: [app]\nlinked_workspaces:\n  - name: ext\n    path: \"{}\"\n    roots: [pkg]\n    lint: true\n",
+            ws_ext.display()
+        ),
+    )
+    .unwrap();
+
+    let db_path = ws_main.join(".acdd/code-map.sqlite");
+    acdd_index::pipeline::build(&ws_main, &db_path, None).expect("build indexed workspace");
+    let conn = rusqlite::Connection::open(&db_path).expect("open db");
+    let opts = page(100);
+
+    let run_dead_tail_names = |categories: &[acdd_lint::LintCategory],
+                               rule_ids: Option<&[String]>,
+                               root: Option<&std::path::Path>| {
+        let req = LintRequest {
+            target: None,
+            paths: None,
+            categories: Some(categories),
+            rule_ids,
+            minimum_severity: None,
+            architecture: None,
+            workspace_root: root,
+            page: &opts,
+        };
+        let report = run_lint_with_diff(&conn, &req, None).expect("run lint");
+        report["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|v| v["rule_id"].as_str() == Some("dead_tails.unreachable"))
+            .filter_map(|v| v["symbol"].as_str().map(str::to_owned))
+            .collect::<BTreeSet<_>>()
+    };
+
+    // Query path relies on metadata WorkspaceRoot fallback (no explicit root argument).
+    let query_res = crate::query_op(
+        &conn,
+        "dead_tails",
+        None,
+        None,
+        2,
+        traversal::ImpactDirection::Inbound,
+        &opts,
+    )
+    .expect("query dead_tails");
+    let query_dead: BTreeSet<String> = query_res["dead_tails"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v["qualname"].as_str().map(str::to_owned))
+        .collect();
+
+    // Running arch.design_depth.pass_through and dead_tails.unreachable in one request shares one LintIndexData.
+    let combined_ids = vec![
+        "arch.design_depth.pass_through".to_owned(),
+        "dead_tails.unreachable".to_owned(),
+    ];
+    let combined_dead = run_dead_tail_names(
+        &[
+            acdd_lint::LintCategory::Arch,
+            acdd_lint::LintCategory::DeadTails,
+        ],
+        Some(&combined_ids),
+        Some(&ws_main),
+    );
+    let isolated_ids = vec!["dead_tails.unreachable".to_owned()];
+    let isolated_dead = run_dead_tail_names(
+        &[acdd_lint::LintCategory::DeadTails],
+        Some(&isolated_ids),
+        Some(&ws_main),
+    );
+    let full_dead = run_dead_tail_names(acdd_lint::LintCategory::ALL, None, Some(&ws_main));
+
+    let has_suffix = |set: &BTreeSet<String>, suffix: &str| set.iter().any(|s| s.ends_with(suffix));
+    for (label, set) in [
+        ("query", &query_dead),
+        ("full", &full_dead),
+        ("isolated", &isolated_dead),
+        ("combined", &combined_dead),
+    ] {
+        assert!(
+            !has_suffix(set, "on_primary"),
+            "{label}: primary pack must keep on_primary live: {set:?}"
+        );
+        assert!(
+            has_suffix(set, "on_primary_cross"),
+            "{label}: linked pack must not leak into primary: {set:?}"
+        );
+        assert!(
+            !has_suffix(set, "on_linked"),
+            "{label}: linked pack must keep on_linked live: {set:?}"
+        );
+        assert!(
+            has_suffix(set, "on_linked_cross"),
+            "{label}: primary pack must not leak into linked: {set:?}"
+        );
+    }
+    assert_eq!(query_dead, full_dead);
+    assert_eq!(isolated_dead, full_dead);
+    assert_eq!(combined_dead, full_dead);
+
+    // Live-edit pulse and full lint must agree on a workspace with a local framework pack and no pyproject.toml.
+    let stub_rule = vec!["syntax.reachable_stub".to_owned()];
+    let full_stub_req = LintRequest {
+        target: None,
+        paths: None,
+        categories: Some(&[acdd_lint::LintCategory::Syntax]),
+        rule_ids: Some(&stub_rule),
+        minimum_severity: None,
+        architecture: None,
+        workspace_root: Some(&ws_main),
+        page: &opts,
+    };
+    let full_stub_report = run_lint_with_diff(&conn, &full_stub_req, None).expect("full stub lint");
+    let full_has_stub = full_stub_report["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| {
+            v["rule_id"].as_str() == Some("syntax.reachable_stub")
+                && v["symbol"]
+                    .as_str()
+                    .is_some_and(|s| s.ends_with("on_primary"))
+        });
+    assert!(
+        full_has_stub,
+        "full lint must report reachable stub on primary pack entrypoint: {full_stub_report}"
+    );
+    let policy = acdd_core::path_policy::WorkspacePathPolicy::default();
+    let pulse = acdd_index::db::evaluate_edit_pulse(
+        None,
+        &acdd_index::db::lint::EditPulseRequest {
+            workspace_root: &ws_main,
+            paths: &[String::from("app/mod.py")],
+            architecture: None,
+            policy: &policy,
+            git_baseline: None,
+            adapter: None,
+            link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+        },
+    )
+    .expect("edit pulse without pyproject.toml");
+    let pulse_has_stub = pulse.findings.iter().any(|f| {
+        f.kind == "rule"
+            && f.path == "app/mod.py"
+            && f.message.contains("syntax.reachable_stub")
+            && f.message.contains("on_primary")
+    });
+    assert!(
+        pulse_has_stub,
+        "edit_pulse must load .acdd/frameworks packs even without dependency manifests: {:?}",
+        pulse.findings
+    );
+}

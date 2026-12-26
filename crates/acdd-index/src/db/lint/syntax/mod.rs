@@ -19,7 +19,6 @@ use node_scan::{for_each_node_in_scope, for_each_prod_node_with_detail_key};
 use rusqlite::{Connection, ToSql};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
 
 mod file_lines;
 pub(super) use cognitive::{
@@ -242,7 +241,6 @@ pub(super) fn collect_type_homonym_violations(
     conn: &Connection,
     index: &LintIndexData,
     arch: &ArchitectureConfig,
-    workspace_root: Option<&Path>,
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
     let rule = arch
@@ -251,7 +249,7 @@ pub(super) fn collect_type_homonym_violations(
     if !rule.enabled() {
         return Ok(());
     }
-    let dep_registry = index.dependency_registry(conn, workspace_root);
+    let dep_registry = index.dependency_registry(conn);
 
     let sql = format!(
         "SELECT n.name, n.qualname, p.path, n.line, n.language,

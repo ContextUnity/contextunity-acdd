@@ -12,7 +12,6 @@ use acdd_lint::{ArchitectureConfig, BuiltinRuleId};
 use anyhow::Result;
 use rusqlite::Connection;
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
 
 /// Reports each import with no indexed provider that names no module reachable from the importing file, is no
 /// standard-library module, and is declared by no manifest of the importing file's nearest manifest scope; languages
@@ -21,12 +20,12 @@ pub(in crate::db::lint) fn collect_unresolved_import_violations(
     conn: &Connection,
     index: &mut LintIndexData,
     cfg: &ArchitectureConfig,
-    root: Option<&Path>,
     out: &mut Vec<LintViolation>,
 ) -> Result<()> {
     index.ensure_nodes(conn)?;
     index.ensure_external(conn)?;
-    let collected = index.dependency_registry(conn, root);
+    let root = index.workspace_root();
+    let collected = index.dependency_registry(conn);
     let fallback = DependencyRegistry::default();
     let registry = collected.unwrap_or(&fallback);
     let nodes = index.nodes.iter().flat_map(|nodes| nodes.values());

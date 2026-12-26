@@ -7,7 +7,7 @@ use super::types::{
     EdgeStrength, Liveness, LivenessEdge, LivenessEdgeKind, LivenessNode, RootReason, RootReasons,
 };
 use crate::languages::dependency_registry::DependencyRegistry;
-use crate::languages::types::syntax_for_file;
+use crate::languages::types::{syntax_for_file, workspace_path};
 use crate::models::{
     sql_usize,
     tags::{CoverageStatus, EdgeConfidence, EdgeKind, NodeKind, ReferenceKind},
@@ -18,7 +18,6 @@ use anyhow::Result;
 use rayon::prelude::*;
 use rusqlite::Connection;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::Path;
 
 /// The `(path, project(facts))` of the `local_facts` rows `sql` selects as `(path, facts_blob)` whose path `keep`
 /// admits, in row order; rows whose blob does not decode are skipped. Blobs are read sequentially and decoded in
@@ -347,17 +346,20 @@ fn collect_candidates_and_initial_roots(
 }
 
 impl Liveness {
-    /// Loads the unified liveness graph from SQLite and optional workspace manifest root.
-    pub(crate) fn load(conn: &Connection, workspace_root: Option<&Path>) -> Result<Self> {
-        let dep_registry = workspace_root
-            .map(|root| DependencyRegistry::collect(Some(root)))
-            .unwrap_or_else(DependencyRegistry::bundled_framework_rules);
-        let (subclass_entrypoints, modeled_bases) = dep_registry.dead_tails_manifest_rules("");
+    /// Loads the unified liveness graph from SQLite using the caller's resolved dependency registry.
+    pub(crate) fn load(conn: &Connection, dep_registry: &DependencyRegistry) -> Result<Self> {
         let LoadedNodes {
             nodes,
             node_names,
             module_names,
         } = load_liveness_nodes(conn)?;
+        let mut rules_by_ws: HashMap<&str, (HashSet<String>, HashSet<&str>)> = HashMap::new();
+        for node in nodes.values() {
+            let (ws, _) = workspace_path(&node.path);
+            rules_by_ws
+                .entry(ws)
+                .or_insert_with(|| dep_registry.dead_tails_manifest_rules(ws));
+        }
         let mut edges = load_liveness_edges(conn, &nodes)?;
         let enclosed_in_callable = collect_callable_enclosed(&nodes, &edges.contains_children);
         let (candidates, mut roots) =
@@ -368,17 +370,17 @@ impl Liveness {
             &nodes,
             &edges.contains_children,
             &edges.inherit_edges,
-            &subclass_entrypoints,
+            &rules_by_ws,
             &candidates,
             &mut roots,
         );
-        seed_manifest_entrypoints(&nodes, &dep_registry, &candidates, &mut roots);
+        seed_manifest_entrypoints(&nodes, dep_registry, &candidates, &mut roots);
         seed_external_base_overrides(
             &nodes,
             &edges.contains_children,
             &edges.inherit_edges,
             &candidates,
-            &modeled_bases,
+            &rules_by_ws,
             &mut roots,
         );
 

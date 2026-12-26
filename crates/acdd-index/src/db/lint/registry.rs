@@ -122,8 +122,8 @@ pub(super) fn evaluator(id: BuiltinRuleId) -> Evaluator {
 impl Cx<'_> {
     /// Runs the loop-I/O evaluator, recording its unknown-loop-context call sites as partial coverage.
     fn collect_perf_io(&mut self, out: &mut Vec<LintViolation>) -> Result<()> {
-        let at = (self.arch, self.sources.root());
-        let unresolved = arch_rules::collect_perf_io_violations(self.conn, self.index, at, out)?;
+        let unresolved =
+            arch_rules::collect_perf_io_violations(self.conn, self.index, self.arch, out)?;
         if !unresolved.is_empty() {
             const MAX_SAMPLES: usize = 5;
             let samples: Vec<String> = unresolved
@@ -167,7 +167,7 @@ impl Cx<'_> {
         let scope = &self.index.scope;
         let root = self.sources.root();
         let thresholds = duplicates::duplicate_thresholds(self.arch);
-        let registry = self.index.dependency_registry(self.conn, root);
+        let registry = self.index.dependency_registry(self.conn);
         let reuse_hints = duplicates::collect_duplicate_violations(
             self.conn,
             scope,
@@ -239,10 +239,7 @@ impl Evaluator {
         match self {
             Self::Parse => syntax::collect_parse_violations(conn, &cx.index.scope, out),
             Self::FactBudget => syntax::collect_fact_budget_violations(conn, cx.index, arch, out),
-            Self::TypeHomonym => {
-                let root = cx.sources.root();
-                syntax::collect_type_homonym_violations(conn, cx.index, arch, root, out)
-            }
+            Self::TypeHomonym => syntax::collect_type_homonym_violations(conn, cx.index, arch, out),
             Self::FileProdLines => {
                 syntax::collect_file_prod_lines_violations(conn, cx.index, arch, &cx.baseline, out)
             }
@@ -280,9 +277,8 @@ impl Evaluator {
                 out,
             ),
             Self::StubAndEquality => {
-                let root = cx.sources.root();
                 hygiene::stub_and_equality::collect_stub_and_equality_violations(
-                    conn, cx.index, root, enabled, out,
+                    conn, cx.index, enabled, out,
                 )
             }
             Self::ErrorHandling => {
@@ -318,9 +314,8 @@ impl Evaluator {
             }
             Self::PerfNoIoInLoop => cx.collect_perf_io(out),
             Self::UnresolvedImports => {
-                let root = cx.sources.root();
                 hygiene::unresolved_imports::collect_unresolved_import_violations(
-                    conn, cx.index, arch, root, out,
+                    conn, cx.index, arch, out,
                 )
             }
             Self::ParallelHelpers => hygiene::parallel_helpers::collect_parallel_helper_violations(
@@ -332,7 +327,6 @@ impl Evaluator {
             Self::Duplicates => cx.collect_duplicates(enabled, out),
             Self::DeadTails => {
                 let deferred = cx.diff.map_or(&[][..], |d| d.deferred_public_seams);
-                let root = cx.sources.root();
                 let on = |id| enabled.contains(&id);
                 let rules = hygiene::unused_public_api::SurfaceRules {
                     unused_public_api: on(BuiltinRuleId::DeadTailsUnusedPublicApi),
@@ -341,7 +335,7 @@ impl Evaluator {
                 let surface =
                     (rules.unused_public_api || rules.over_wide_visibility).then_some(rules);
                 hygiene::dead_tails::collect_dead_tails_violations(
-                    conn, cx.index, root, surface, deferred, out,
+                    conn, cx.index, surface, deferred, out,
                 )
             }
             Self::Cycles => hygiene::cycles::collect_cycle_violations(conn, &cx.index.scope, out),
@@ -433,23 +427,6 @@ pub(super) fn run(
         out.extend(pass.run(cx)?);
     }
     Ok(())
-}
-
-/// Collects the shared dependency registry once from the run's real workspace root, so no reader that passes no root
-/// (pass-through) can seed the shared `OnceLock` with `None`.
-pub(super) fn preload_dependency_registry(cx: &Cx<'_>, passes: &[Pass]) {
-    if passes.iter().any(|p| {
-        matches!(
-            p.evaluator,
-            Evaluator::TypeHomonym
-                | Evaluator::Duplicates
-                | Evaluator::UnresolvedImports
-                | Evaluator::PassThrough
-                | Evaluator::PerfNoIoInLoop
-        )
-    }) {
-        cx.index.dependency_registry(cx.conn, cx.sources.root());
-    }
 }
 
 // Parallel rule lanes: independent family passes run on their own read-only connections to the index file, pinned

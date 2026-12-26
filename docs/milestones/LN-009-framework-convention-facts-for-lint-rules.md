@@ -15,6 +15,8 @@ owners:
   - crates/acdd-index/src/languages/dependency_registry/
   - crates/acdd-index/src/languages/programming/
   - crates/acdd-index/src/languages/profile/
+  - crates/acdd-index/src/linker/python/value_flow.rs
+  - crates/acdd-index/src/models/details.rs
   - crates/acdd-index/src/db/traversal/
   - crates/acdd-index/src/db/lint/
   - tests/framework_manifests/
@@ -29,7 +31,7 @@ owners:
   - docs/milestones/LN-009-framework-convention-facts-for-lint-rules.md
 invariants:
   - 'INV-REGISTRY-CONTEXT-OWNED: `LintIndexData` binds `workspace_root` once at construction (no per-call `Option<&Path>` or `preload_dependency_registry` whitelist); `load_dead_tails_graph` / `Liveness` takes `&DependencyRegistry` (with metadata fallback for CLI queries), and framework packs always resolve per workspace (`workspace_path(&node.path).0`).'
-  - 'INV-CALLABLE-ROLE-SINGLE-OWNER: One `CallableRole` owner in `db/traversal/` classifies `ContractDeclaration` (`Trait | Interface | Service`, including `.proto` RPCs), `ContractImplementation` (existing `Implements | Overrides` edges), `LanguageHook` (profile-declared dunders and PEP 562 `__getattr__`/`__dir__`), `ExternalOverride` (`ClassAncestry` + `is_open_override`), and `FrameworkInvoked`. No rule duplicates `trait_members` or `override_members`.'
+  - 'INV-CALLABLE-ROLE-SINGLE-OWNER: One `CallableRole` owner in `db/traversal/` classifies `ContractDeclaration` (`Trait | Interface | Service`, including `.proto` RPCs), `ContractImplementation` (`impl Trait`, `Implements` edges, `has_trait_default`, and transitive contract-ancestor overrides), `WorkspaceOverride` (cycle-safe transitive ancestor walk over `Inherits | Bases | Implements | Extends` + `Contains` + direct `Overrides` edges), `LanguageHook` (profile-declared dunders and PEP 562 `__getattr__`/`__dir__`), `ExternalOverride` (`ClassAncestry` + `is_open_override`), and `FrameworkInvoked`. No rule duplicates `trait_members` or `override_members`.'
   - 'INV-CONVENTION-FACT-SINGLE-OWNER: Every rule needing framework facts (data carrier, per-file type name, invoked override, exported entrypoint, test driver) queries one resolver (`ClassAncestry` + `FrameworkConventions`) over effective per-workspace packs. No rule and no language profile holds framework base names (`INV-SINGLE-OWNER`, `INV-FRAMEWORK-DATA-BOUNDARY`).'
   - 'INV-CONVENTION-PROVEN-MATCH: A class convention applies only when `ClassAncestry` proves the base against per-file import bindings and transitive `inherits` edges. A matching class name, method name, or file name alone never silences a finding.'
   - 'INV-CONVENTION-KEEPS-DEFECTS: Every rule that reads convention facts keeps at least one failing example using the same framework, so a wider exemption breaks `acdd lint eval` or the corpus test.'
@@ -56,7 +58,7 @@ linked_to: []
 Audit across four production repositories (`contextunity-erp`, `grid-view-spec`, `traverse-pim`, `contextunity`) showed that framework false positives and cross-rule drift stem from three structural gaps:
 
 1. **Split `DependencyRegistry` ownership**: `LintIndexData::dependency_registry(conn, Option<&Path>)` lets the first caller poison a shared `OnceLock` (patched by a stale `preload_dependency_registry` whitelist in `lint/registry.rs`); `dead_tails_paged` ignores local `.acdd/frameworks/*`; and `dead_tails_manifest_rules("")` ignores linked workspaces.
-2. **Duplicated callable-role classification**: "Contract member" (`trait_members`) is duplicated across `dead_tails/graph.rs`, `design_depth/universal.rs`, and `duplicates.rs` (`dead_tails/graph.rs` misses `Interface` and `.proto` `service`, causing 57 false `.proto` `unreachable` findings), while `arch/edges.rs` (`InterfaceDispatchIndex`) tracks overlapping contract declarations separately; `override_members` in `design_depth/universal.rs` recomputes already-persisted `Implements`/`Overrides` edges; language hooks (Python dunders, PEP 562 `__getattr__`/`__dir__`) and external-base overrides (`HTMLParser.handle_startendtag`, `ast.NodeVisitor.visit_*`) have no single owner; and `typescript/visibility.rs` marks `export interface`/`export type` as `is_public = false` because it filters `!export.type_only`.
+2. **Duplicated callable-role classification**: "Contract member" (`trait_members`) is duplicated across `dead_tails/graph.rs`, `design_depth/universal.rs`, and `duplicates.rs` (`dead_tails/graph.rs` misses `Interface` and `.proto` `service`, causing 57 false `.proto` `unreachable` findings), while `arch/edges.rs` (`InterfaceDispatchIndex`) tracks overlapping contract declarations separately; `override_members` in `design_depth/universal.rs` owns a local transitive ancestor walk (`Inherits | Bases | Implements | Extends`) that should live once in `CallableRole` (since linker `emit_inherited_method_edges` only emits `Overrides` against direct bases); language hooks (Python dunders, PEP 562 `__getattr__`/`__dir__`) and external-base overrides (`HTMLParser.handle_startendtag`, `ast.NodeVisitor.visit_*`) have no single owner; and `typescript/visibility.rs` marks `export interface`/`export type` as `is_public = false` because it filters `!export.type_only`.
 3. **Missing pack convention facts & `ClassAncestry`**: Framework packs cannot express `data_carrier`, `per_file_name`, exact `overrides`, `data_carrier_decorators`, `exported_entrypoints`, or `test_drivers`; modeling a base in a pack currently *removes* its open-override root in `dead_tails`; and `Python::attribute_roles` hardcodes `BaseModel` and `models.Model` against `INV-FRAMEWORK-DATA-BOUNDARY`.
 
 ## Problem statement (pinned Django reference audit)
@@ -107,7 +109,7 @@ This milestone changes no ADR text and requires no SQLite schema version bump.
 ## Design decision
 
 1. **Registry owned by context**: Bind `workspace_root` once inside `LintIndexData` (deleting `Option<&Path>` from `dependency_registry` across all callers and deleting `preload_dependency_registry`). Pass `&DependencyRegistry` into `Liveness`/`dead_tails` (with `workspace_dependency_registry` fallback in `acdd query dead_tails`), and resolve manifests per workspace (`workspace_path(&node.path).0`).
-2. **One `CallableRole` resolver (`db/traversal/callable_roles.rs`)**: Classifies `ContractDeclaration` (`Trait | Interface | Service`), `ContractImplementation` (indexed `Implements | Overrides`), `LanguageHook` (one `LanguageProfile` method covering Python dunders and PEP 562 `__getattr__`/`__dir__`), `ExternalOverride` (`ClassAncestry` + `is_open_override`), and `FrameworkInvoked`. Replaces duplicate `trait_members` loops and `override_members`, and feeds contract-declaration checks in `arch/edges.rs` (`InterfaceDispatchIndex`).
+2. **One `CallableRole` resolver (`db/traversal/callable_roles.rs`)**: Classifies `ContractDeclaration` (`Trait | Interface | Service`), `ContractImplementation` (`impl Trait`, `Implements` edges, `has_trait_default`, and transitive contract-ancestor overrides), `WorkspaceOverride` (cycle-safe transitive ancestor walk over `Inherits | Bases | Implements | Extends` + `Contains` unioned with direct `Overrides` edges), `LanguageHook` (one `LanguageProfile` method covering Python dunders and PEP 562 `__getattr__`/`__dir__`), `ExternalOverride` (`ClassAncestry` + `is_open_override`), and `FrameworkInvoked`. Replaces duplicate `trait_members` loops and `override_members`, and feeds contract-declaration checks in `arch/edges.rs` (`InterfaceDispatchIndex`).
 3. **One `ClassAncestry` + `FrameworkConventions` resolver (`db/traversal/framework_conventions.rs`)**: Proves transitive external bases once via on-demand `local_facts` import bindings and `inherits` edges; serves `data_carrier`, `per_file_name`, `overrides` (refining rather than deleting open-override roots), `data_carrier_decorators`, `exported_entrypoints`, and `test_drivers`. Because `production_paths` and `docs_lint` already consume LS-016's single `Liveness` graph, adding `test_drivers` + ORM class-receiver + `inherits` edges in one place fixes both rules simultaneously.
 
 ## Non-goals
@@ -143,6 +145,7 @@ scope:
   - crates/acdd-index/src/db/lint/design_depth/universal.rs
   - crates/acdd-index/src/db/lint/hygiene/unresolved_imports.rs
   - crates/acdd-index/src/db/lint/hygiene/dead_tails.rs
+  - crates/acdd-index/src/db/lint/hygiene/production_paths.rs
   - crates/acdd-index/src/db/lint/hygiene/stub_and_equality.rs
   - crates/acdd-index/src/db/lint/hygiene/unused_public_api/mod.rs
   - crates/acdd-index/src/db/lint/docs_lint.rs
@@ -162,14 +165,14 @@ subtasks:
     title: "Add tests proving query dead_tails, full lint, and isolated --rule runs agree on primary and linked-workspace packs"
 ```
 
-- **Wave**: `0` | **Budget**: `~25` net production LOC (expected near 0 / net deletion).
+- **Wave**: `0` | **Budget**: `max_net_loc: 80` (`~25` expected / near 0 net deletion; headroom covers `db/lint/types/mod.rs` split module headers & per-workspace lookup).
 - **Mutation to catch**: passing `None` into `OnceLock` before `Some(root)`; hardcoding `""` workspace in `dead_tails_manifest_rules`; `dead_tails_paged` ignoring local `.acdd/frameworks/*`.
 
 ### task: callable-role-owner
 
 ```yaml
 task_ref: callable-role-owner
-target: "Introduce one CallableRole owner in db/traversal/ (ContractDeclaration incl. Interface/Service/.proto RPC, ContractImplementation via Implements/Overrides edges, LanguageHook via LanguageProfile, ExternalOverride), delete duplicate trait_members and override_members, harden pass_through for Mutates and external calls, fix TypeScript type_only export visibility (with unused_public_api coverage for export type), and respect Python __all__ and nested owner visibility in intra_crate_type_homonym"
+target: "Introduce one CallableRole owner in db/traversal/ (ContractDeclaration incl. Interface/Service/.proto RPC, ContractImplementation and WorkspaceOverride via transitive ancestor walk + Implements/Overrides edges, LanguageHook via LanguageProfile, ExternalOverride), delete duplicate trait_members and override_members, harden pass_through for Mutates and external calls, fix TypeScript type_only export visibility (with unused_public_api coverage for export type), and respect Python __all__ and nested owner visibility in intra_crate_type_homonym"
 contract_revision: 1
 depends_on:
   - registry-context-owner
@@ -185,7 +188,7 @@ scope:
   - crates/acdd-index/src/db/lint/syntax/mod.rs
   - crates/acdd-index/src/db/lint/arch/edges.rs
   - crates/acdd-index/src/db/lint/hygiene/unused_public_api/
-  - crates/acdd-index/src/db/lint/catalog/embedded_examples.rs
+  - crates/acdd-index/src/db/lint/catalog/
   - tests/framework_manifests/
   - tests/languages/
   - tests/query_context/
@@ -224,8 +227,10 @@ scope:
   - crates/acdd-lint/src/settings/
   - crates/acdd-index/src/languages/manifests/framework.rs
   - crates/acdd-index/src/languages/dependency_registry/language_context.rs
+  - crates/acdd-index/src/linker/python/value_flow.rs
   - crates/acdd-index/src/db/traversal/
   - tests/framework_manifests/
+  - tests/languages/rust/syntax.rs
 invariants:
   - 'INV-CONVENTION-PROVEN-MATCH: `ClassAncestry` proves external bases against per-file import bindings (on-demand `local_facts`) and transitive `inherits` edges; modeling a base in a pack refines `overrides` without deleting open-override roots.'
   - 'INV-CONVENTION-LOCAL-OVERRIDE: New pack fields merge, replace, disable, and validate strictly (allowing empty `members` on convention-only classes).'
@@ -259,7 +264,14 @@ tags:
 scope:
   - crates/acdd-index/src/languages/programming/python/mod.rs
   - crates/acdd-index/src/languages/programming/python/decorated_registration.rs
+  - crates/acdd-index/src/languages/manifests/python/django.toml
+  - crates/acdd-index/src/languages/manifests/python/pydantic.toml
+  - crates/acdd-index/src/languages/manifests/python/sqlalchemy.toml
+  - crates/acdd-index/src/models/details.rs
   - crates/acdd-index/src/db/traversal/
+  - crates/acdd-index/src/db/lint/types/
+  - crates/acdd-index/src/db/lint/mod.rs
+  - crates/acdd-index/src/db/lint/eval.rs
   - crates/acdd-index/src/db/lint/design_depth/field_leak.rs
   - crates/acdd-index/src/db/lint/syntax/mod.rs
   - crates/acdd-index/src/db/lint/duplicates.rs
@@ -282,7 +294,7 @@ subtasks:
     title: "Add eval examples and integration tests proving positive conventions and retained defects across all wired rules"
 ```
 
-- **Wave**: `3` | **Budget**: `~190` net production LOC. Escalate before `~280`.
+- **Wave**: `3` | **Budget**: `~220` engine Rust (escalate before `~280` Rust) + `~120` embedded catalog examples & minimal vertical-slice TOML = `~340` total scoped non-test LOC (`max_net_loc: 360`).
 - **Edge cases**: `test_drivers` shadowed by workspace function -> workspace function wins; `acdd-rule` naming a different invariant -> no effect; `public_surface_roots` unset -> strict default; `public_surface_roots` set -> roots declared public exports without rooting private helpers; Rust `#[derive(Serialize)]` and Python `@dataclass` stay in profiles; modeling a base in a pack refines `overrides` without deleting open-override roots.
 - **Mutation to catch**: making all members of a modeled base live; skipping all invariants when any `acdd-rule` exists; letting `public_surface_roots` root private helpers; leaving `BaseModel`/`models.Model` in `python/mod.rs`.
 
@@ -323,7 +335,7 @@ subtasks:
     title: "Update reference docs, runbooks, skill examples, and website; record before/after finding diffs on pinned contextunity-erp @ 4a4ebc3 and this repository"
 ```
 
-- **Wave**: `4` | **Budget**: `~50` net Rust LOC (remainder is TOML pack data, tests, and docs).
+- **Wave**: `4` | **Budget**: `~0..20` engine Rust (`<= 50` Rust) + `~220` TOML pack data + `~150` docs/examples/website = `~380` total scoped non-test LOC (`max_net_loc: 420`).
 - **New pack files**: `attrs.toml`, `msgspec.toml`, `sqlmodel.toml`, `flask.toml`, `alembic.toml` in `manifests/python/`; `next.toml`, `storybook.toml` in `manifests/typescript/` (auto-bundled by `build_manifests.rs`).
 - **Regression procedure**: export pinned commit `4a4ebc3` of `contextunity-erp` to a temp dir (never use consumer working tree), point linked workspaces at existing checkouts, capture the exact pre-LN-009 baseline (after `LS-016`/`LN-010`) and post-LN-009 finding lists per rule, and verify every eliminated finding is one of the 23 convention gaps while real defects stay reported.
 

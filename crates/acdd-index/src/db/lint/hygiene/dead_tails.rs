@@ -8,14 +8,13 @@ use rusqlite::Connection;
 pub(in crate::db::lint) fn collect_dead_tails_violations(
     conn: &Connection,
     index: &LintIndexData,
-    workspace_root: Option<&std::path::Path>,
     surface: Option<SurfaceRules>,
     deferred_public_seams: &[String],
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
     let scope = &index.scope;
     let sql_scope = scope.exact_prefix().unwrap_or("");
-    let liveness = index.liveness(conn, workspace_root)?;
+    let liveness = index.liveness(conn)?;
     let report = collect_dead_tails_lists(conn, sql_scope, liveness)?;
 
     for (rule_id, label, items) in [
@@ -74,7 +73,7 @@ pub(in crate::db::lint) fn collect_dead_tails_violations(
         super::unused_public_api::collect_public_surface_violations(
             conn,
             scope,
-            workspace_root,
+            index.dependency_registry(conn),
             liveness,
             (rules, deferred_public_seams),
             violations,

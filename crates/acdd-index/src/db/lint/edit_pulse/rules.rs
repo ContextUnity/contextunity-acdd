@@ -128,9 +128,6 @@ fn load_bounded_dependency_registry(root: &Path, live_code: &[LiveCodeFile]) -> 
             }
         }
     }
-    if manifests.is_empty() {
-        return DependencyRegistry::bundled_framework_rules();
-    }
     let manifest_vec: Vec<PathBuf> = manifests.into_iter().collect();
     DependencyRegistry::try_collect_with_paths(root, None, &manifest_vec) // allow-discard: fall back to bundled framework rules
         .unwrap_or_else(|_| DependencyRegistry::bundled_framework_rules())
@@ -636,24 +633,23 @@ fn evaluate_live_index_rules(
     super::super::eval::populate_eval_db(&mut eval_conn, &files, &eval_catalog, graph)?;
     let scope_paths: Vec<String> = owners.into_iter().collect();
     let scope = super::super::types::LintScope::from_request(&eval_conn, None, Some(&scope_paths))?;
-    let mut index = super::super::types::LintIndexData::load_base(&eval_conn, scope)?;
+    let mut index = super::super::types::LintIndexData::load_base(&eval_conn, scope)?
+        .with_workspace_root(Some(root));
+    index.preset_dependency_registry(registry);
     let mut violations = Vec::new();
     if check_stub {
         super::super::hygiene::stub_and_equality::collect_stub_and_equality_violations(
             &eval_conn,
             &index,
-            Some(root),
             &[acdd_lint::BuiltinRuleId::SyntaxReachableStub],
             &mut violations,
         )?;
     }
     if check_perf {
-        index.preset_dependency_registry(registry);
-        let live_io = (arch, Some(root));
         super::super::arch::collect_perf_io_violations(
             &eval_conn,
             &mut index,
-            live_io,
+            arch,
             &mut violations,
         )?;
     }

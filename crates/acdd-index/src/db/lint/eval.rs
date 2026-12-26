@@ -293,7 +293,7 @@ fn eval_single_fixture(
         Target::Repository(rule) => {
             let doc_findings = if rule.spec.kind == ArchRuleKind::DocIntegrity {
                 let enforced = rules::enforced_set_from_rules(arch, std::slice::from_ref(rule));
-                docs_lint::collect_scoped_doc_findings(&conn, &index, &enforced, None)?
+                docs_lint::collect_scoped_doc_findings(&conn, &index, &enforced)?
             } else {
                 Vec::new()
             };
@@ -383,7 +383,7 @@ fn builtin_doc_inputs(
 ) -> Result<(Vec<DocIntegrityFinding>, Vec<LintViolation>)> {
     let findings = if registry::evaluator(id) == registry::Evaluator::DocFindings {
         let enforced = rules::enforced_set_from_rules(arch, &[]);
-        docs_lint::collect_scoped_doc_findings(conn, index, &enforced, None)?
+        docs_lint::collect_scoped_doc_findings(conn, index, &enforced)?
     } else {
         Vec::new()
     };

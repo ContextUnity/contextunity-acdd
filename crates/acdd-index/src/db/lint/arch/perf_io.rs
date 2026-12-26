@@ -11,7 +11,6 @@ use acdd_lint::{
 use anyhow::Result;
 use rusqlite::Connection;
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
 
 /// Calls from a callable to the I/O sink it reaches, and the callable holding that sink call.
 #[derive(Clone, Copy)]
@@ -134,11 +133,11 @@ fn collect_direct_external_sinks<'a>(
 pub(in crate::db::lint) fn collect_perf_io_violations(
     conn: &Connection,
     index: &mut LintIndexData,
-    (arch, root): (&ArchitectureConfig, Option<&Path>),
+    arch: &ArchitectureConfig,
     out: &mut Vec<LintViolation>,
 ) -> Result<Vec<UnknownLoopSite>> {
     let fallback;
-    let registry = match index.dependency_registry(conn, root) {
+    let registry = match index.dependency_registry(conn) {
         Some(registry) => registry,
         None => {
             fallback = DependencyRegistry::bundled_framework_rules();

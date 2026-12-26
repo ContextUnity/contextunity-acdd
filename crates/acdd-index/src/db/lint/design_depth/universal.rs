@@ -165,7 +165,7 @@ pub(crate) fn collect_pass_through_violations(
     let mut outbound_calls: HashMap<i64, HashMap<i64, &IndexedEdge>> = HashMap::new();
     let mut trait_members = override_members(nodes, edges);
     let mut boundary_facades: HashSet<i64> = HashSet::new();
-    let registry = index.dependency_registry(conn, None);
+    let registry = index.dependency_registry(conn);
     for edge in edges {
         if matches!(edge.kind, EdgeKind::Calls | EdgeKind::PossibleCalls)
             && edge.src_hash != edge.dst_hash
@@ -474,7 +474,7 @@ pub(crate) fn collect_test_only_param_violations(
                 .insert(edge.src_hash);
         }
     }
-    let registry = index.dependency_registry(conn, None);
+    let registry = index.dependency_registry(conn);
     for node in sorted_prod_callables(index, nodes) {
         let Some(info) = sig_info.get(&node.hash).filter(|i| !i.params.is_empty()) else {
             continue;

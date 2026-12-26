@@ -656,7 +656,6 @@ fn check_duplicate_and_orphan_invariants(
     enforced_invariants: &BTreeSet<String>,
     declared_invariants: &[DeclaredInvariantRef],
     non_contract_by_id: &BTreeMap<String, Vec<DeclaredInvariantRef>>,
-    workspace_root: Option<&Path>,
     findings: &mut Vec<DocIntegrityFinding>,
 ) -> Result<()> {
     let scope = Some(&index.scope);
@@ -730,14 +729,8 @@ fn check_duplicate_and_orphan_invariants(
             }
             continue;
         };
-        if let Some(f) = check_invariant_test_reach(
-            conn,
-            index,
-            workspace_root,
-            inv,
-            targets,
-            &mut test_reachable,
-        )? {
+        if let Some(f) = check_invariant_test_reach(conn, index, inv, targets, &mut test_reachable)?
+        {
             findings.push(f);
         }
     }
@@ -747,18 +740,13 @@ fn check_duplicate_and_orphan_invariants(
 fn check_invariant_test_reach(
     conn: &Connection,
     index: &LintIndexData,
-    workspace_root: Option<&Path>,
     inv: &DeclaredInvariantRef,
     targets: &[i64],
     cache: &mut Option<HashSet<i64>>,
 ) -> Result<Option<DocIntegrityFinding>> {
     let reachable = match cache {
         Some(set) => set,
-        None => cache.insert(
-            index
-                .liveness(conn, workspace_root)?
-                .test_reachable_hashes(),
-        ),
+        None => cache.insert(index.liveness(conn)?.test_reachable_hashes()),
     };
     if targets.iter().any(|h| reachable.contains(h)) {
         return Ok(None);
@@ -783,7 +771,6 @@ fn collect_doc_findings(
     single_doc_path: Option<&str>,
     index: Option<&LintIndexData>,
     enforced_invariants: &BTreeSet<String>,
-    workspace_root: Option<&Path>,
     generation: Option<&str>,
 ) -> Result<Vec<DocIntegrityFinding>> {
     let scope = index.map(|i| &i.scope);
@@ -809,7 +796,7 @@ fn collect_doc_findings(
         conn,
         scope,
         &symbol_claims,
-        workspace_root,
+        index.and_then(LintIndexData::workspace_root),
         is_lint_mode,
         generation,
         &mut findings,
@@ -823,7 +810,6 @@ fn collect_doc_findings(
                 enforced_invariants,
                 &declared_invariants,
                 &non_contract_by_id,
-                workspace_root,
                 &mut findings,
             )?;
         }
@@ -836,16 +822,8 @@ pub(super) fn collect_scoped_doc_findings(
     conn: &Connection,
     index: &LintIndexData,
     enforced_invariants: &BTreeSet<String>,
-    workspace_root: Option<&Path>,
 ) -> Result<Vec<DocIntegrityFinding>> {
-    collect_doc_findings(
-        conn,
-        None,
-        Some(index),
-        enforced_invariants,
-        workspace_root,
-        None,
-    )
+    collect_doc_findings(conn, None, Some(index), enforced_invariants, None)
 }
 
 fn push_finding_violation(
@@ -949,14 +927,7 @@ pub(crate) fn document_diagnostics_paged(
 ) -> Result<Value> {
     const MAX_DOCUMENT_DIAGNOSTICS: usize = 2000;
     let empty_enforced = BTreeSet::new();
-    let findings = collect_doc_findings(
-        conn,
-        Some(path),
-        None,
-        &empty_enforced,
-        None,
-        Some(generation),
-    )?;
+    let findings = collect_doc_findings(conn, Some(path), None, &empty_enforced, Some(generation))?;
     let mut diagnostics: Vec<Value> = collect_broken_doc_links(conn, path)?;
     diagnostics.extend(findings.into_iter().filter_map(|f| f.raw_diagnostic));
     diagnostics.sort_by(|left, right| {
