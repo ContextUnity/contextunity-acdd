@@ -59,7 +59,7 @@ Multi-agent audits run through `debloat` and `audit.yaml` repeatedly surface thr
 
 | Decision | Constraint for this milestone |
 |---|---|
-| [PF-012](PF-012-scale-safe-ingestion-graph-budgets-and-standalone-worktree-db.md) | Provides content-shape `FileRole::Generated`, `CONFIG_DATA` guards, and the live-corpus verification gate. |
+| [PF-012](archive/PF-012-scale-safe-ingestion-graph-budgets-and-standalone-worktree-db.md) | Provides content-shape `FileRole::Generated`, `CONFIG_DATA` guards, and the live-corpus verification gate. |
 | [LS-016](archive/LS-016-value-position-references-and-unified-liveness.md) | Reuse cached `Liveness` graph and unified reference/read facts for unread-surface checks. |
 | [LS-018](LS-018-structural-interface-and-protocol-satisfaction.md) | Respect structural `Protocol`/`interface` satisfaction so contract parameters are not flagged as unread. |
 | [LN-009](LN-009-framework-convention-facts-for-lint-rules.md) | Reuse `CallableRole` and `FrameworkManifest` conventions (serializer/ORM/DTO carriers, `raw_html_sinks`). |

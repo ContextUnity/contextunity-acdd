@@ -54,7 +54,7 @@ In Omarchy, `751 / 751` core CLI scripts under `bin/omarchy-*` (and `792` tracke
 |---|---|
 | [ADR 0009](../adr/0009-incremental-delta-and-transitive-relinking.md) | Cold build and `acdd delta` (including changing a script's `#!` line) MUST agree on detected language. |
 | [ADR 0011](../adr/0011-language-linkers-and-framework-manifests.md) | Profiles declare `interpreters()`, `filenames()`, and dialect content claims; `scanner/` holds zero language names (`INV-SHARED-CODE-LANGUAGE-FREE`). |
-| [PF-012](PF-012-scale-safe-ingestion-graph-budgets-and-standalone-worktree-db.md) | Reuses the single admission file handle in `scanner/` so bounded head-byte sniffing adds zero extra file opens. |
+| [PF-012](archive/PF-012-scale-safe-ingestion-graph-budgets-and-standalone-worktree-db.md) | Reuses the single admission file handle in `scanner/` so bounded head-byte sniffing adds zero extra file opens. |
 
 Protected-path authorization: Task 2 explicitly updates `.acdd/lint/rules.yaml` to add the `languages::for_path` confinement rule.
 

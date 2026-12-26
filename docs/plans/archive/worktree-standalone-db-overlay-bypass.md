@@ -8,7 +8,7 @@ depends_on: []
 
 # Worktree Standalone `--db` Bypass for `OVERLAY_POLICY_DRIFT`
 
-> **Status: Superseded / Folded into [PF-012](../../milestones/PF-012-scale-safe-ingestion-graph-budgets-and-standalone-worktree-db.md) (`standalone-worktree-db-overlay-bypass`).**
+> **Status: Superseded / Folded into [PF-012](../../milestones/archive/PF-012-scale-safe-ingestion-graph-budgets-and-standalone-worktree-db.md) (`standalone-worktree-db-overlay-bypass`).**
 
 ## Problem
 

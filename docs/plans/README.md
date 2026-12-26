@@ -23,4 +23,4 @@ The `docs/plans/` directory holds design documents, architectural proposals, res
 
 ## Superseded / archived plans
 
-- [Worktree Standalone `--db` Bypass for `OVERLAY_POLICY_DRIFT`](archive/worktree-standalone-db-overlay-bypass.md) — folded into [PF-012](../milestones/PF-012-scale-safe-ingestion-graph-budgets-and-standalone-worktree-db.md).
+- [Worktree Standalone `--db` Bypass for `OVERLAY_POLICY_DRIFT`](archive/worktree-standalone-db-overlay-bypass.md) — folded into [PF-012](../milestones/archive/PF-012-scale-safe-ingestion-graph-budgets-and-standalone-worktree-db.md).
