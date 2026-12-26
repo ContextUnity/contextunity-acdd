@@ -63,9 +63,9 @@ pub(super) fn analyze_score_card(
     let mut denoms = DenominatorStats::default();
     denoms.load_files(conn, &scope, &roles, budget)?;
     denoms.load_nodes(conn, &scope, &roles, &prod_ends, budget)?;
-    let centrality = load_file_centrality(conn, &scope, budget)?;
-    let mut collector = ScoreCollector::default();
     let mut partial_reasons = Vec::new();
+    let centrality = load_file_centrality(conn, &scope, budget, &mut partial_reasons)?;
+    let mut collector = ScoreCollector::default();
     let inputs = ScoreInputs {
         conn,
         scope: &scope,

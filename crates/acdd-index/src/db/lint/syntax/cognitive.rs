@@ -83,6 +83,9 @@ fn over_limit_callables(
         index,
         NodeDetailKey::COGNITIVE_COMPLEXITY,
         |qualname, path, line, details| {
+            if !index.is_lintable_source_path(path) {
+                return;
+            }
             let score = cognitive_score(details).unwrap_or(0);
             if score > limit {
                 over_limit.push((qualname.to_owned(), path.to_owned(), line, score));

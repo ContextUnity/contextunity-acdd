@@ -362,6 +362,7 @@ fn atomic_build(
         {
             action(&output);
         }
+        let publishing = Instant::now();
         publish_staged_generation(
             root,
             &output,
@@ -370,6 +371,7 @@ fn atomic_build(
             before_publish,
             &mut report,
         )?;
+        report["publish_ms"] = json!(publishing.elapsed().as_secs_f64() * 1000.);
         Ok(report)
     })();
     let cleanup = cleanup_stage_dir(&stage, test_hooks.as_deref());

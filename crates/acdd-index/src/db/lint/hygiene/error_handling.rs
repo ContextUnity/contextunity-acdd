@@ -265,7 +265,8 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         crate::db::schema::initialize_code_map_schema(&conn).unwrap();
         conn.execute_batch(
-            "INSERT INTO path_dictionary VALUES (1, 'src/lib.rs');
+            "INSERT INTO files (path, status, digest, size, language, is_test, generated, path_hash, file_role) VALUES ('src/lib.rs', 'indexed', 'd', 0, 'rust', 0, 0, 1, 'production');
+             INSERT INTO path_dictionary VALUES (1, 'src/lib.rs');
              INSERT INTO coverage_evidence VALUES (1, 'call');",
         )
         .unwrap();

@@ -8,7 +8,10 @@ use crate::db::{
     paging::{self, QueryBudget},
     symbols,
 };
-use acdd_core::{contracts::limits::QueryBudgetClass, response::QueryOptions};
+use acdd_core::{
+    contracts::limits::{pagerank, QueryBudgetClass},
+    response::QueryOptions,
+};
 use anyhow::{ensure, Result};
 use rusqlite::Connection;
 use serde_json::{json, Value};
@@ -34,17 +37,19 @@ impl Default for PageRankConfig {
             damping: 0.85,
             max_iterations: 100,
             tolerance: 1e-6,
-            max_nodes: 100_000,
-            max_edges: 500_000,
+            max_nodes: pagerank::MAX_CONNECTED_NODES,
+            max_edges: pagerank::MAX_EDGES,
             budget: QueryBudgetClass::Interactive.duration(),
         }
     }
 }
 
-/// Deterministic PageRank output keyed by ascending `node_hash`.
+/// Deterministic PageRank output keyed by ascending `node_hash` for connected nodes.
 #[derive(Debug, Clone, Default)]
 pub struct PageRankResult {
     pub scores: BTreeMap<i64, f64>,
+    pub isolated_score: f64,
+    pub connected_node_count: usize,
     pub iterations: usize,
     pub converged: bool,
     pub node_count: usize,
@@ -54,12 +59,23 @@ pub struct PageRankResult {
     fan_out: HashMap<i64, usize>,
 }
 
+impl PageRankResult {
+    /// Returns the PageRank score for `hash`, falling back to the closed-form isolated score.
+    pub fn score_for(&self, hash: i64) -> f64 {
+        self.scores
+            .get(&hash)
+            .copied()
+            .unwrap_or(self.isolated_score)
+    }
+}
+
 fn round6(value: f64) -> f64 {
     (value * 1_000_000.0).round() / 1_000_000.0
 }
 
 fn compute_pagerank(
-    nodes: &[i64],
+    connected_nodes: &[i64],
+    total_nodes: usize,
     edges: &[(i64, i64)],
     config: &PageRankConfig,
     budget: &QueryBudget<'_>,
@@ -72,23 +88,34 @@ fn compute_pagerank(
         config.max_iterations >= 1,
         "PageRank max_iterations must be >= 1"
     );
-    let mut sorted = nodes.to_vec();
+    let mut sorted = connected_nodes.to_vec();
     sorted.sort_unstable();
     sorted.dedup();
-    let n = sorted.len();
+    let c = sorted.len();
     ensure!(
-        n <= config.max_nodes,
+        c <= config.max_nodes,
         "PageRank graph exceeds {} node budget",
         config.max_nodes
     );
     budget.check()?;
+    let n = total_nodes.max(c);
     if n == 0 {
         return Ok(PageRankResult {
             converged: true,
             ..Default::default()
         });
     }
-    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let n_f64 = n as f64;
+    if c == 0 {
+        return Ok(PageRankResult {
+            isolated_score: 1.0 / n_f64,
+            iterations: 1,
+            converged: true,
+            node_count: n,
+            ..Default::default()
+        });
+    }
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); c];
     for &(src, dst) in edges {
         if src != dst {
             if let (Ok(u), Ok(v)) = (sorted.binary_search(&src), sorted.binary_search(&dst)) {
@@ -107,26 +134,36 @@ fn compute_pagerank(
             config.max_edges
         );
     }
-    let n_f64 = n as f64;
-    let (mut rank, mut next, mut iterations, mut converged) =
-        (vec![1.0 / n_f64; n], vec![0.0; n], 0, false);
+    // Collapse all zero-edge isolated nodes into one exact scalar rank class (`n_iso`).
+    let n_iso = (n - c) as f64;
+    let init = 1.0 / n_f64;
+    let (mut rank, mut next, mut iso_rank, mut iterations, mut converged) =
+        (vec![init; c], vec![0.0; c], init, 0, false);
     for _ in 0..config.max_iterations {
         budget.check()?;
         iterations += 1;
-        let dangling: f64 = adj
+        let conn_dangling: f64 = adj
             .iter()
             .enumerate()
             .filter_map(|(u, nb)| nb.is_empty().then_some(rank[u]))
             .sum();
-        next.fill((1.0 - config.damping + config.damping * dangling) / n_f64);
+        let base =
+            (1.0 - config.damping + config.damping * (conn_dangling + n_iso * iso_rank)) / n_f64;
+        next.fill(base);
         for (u, nb) in adj.iter().enumerate().filter(|(_, nb)| !nb.is_empty()) {
             let share = config.damping * rank[u] / nb.len() as f64;
             for &v in nb {
                 next[v] += share;
             }
         }
-        let delta: f64 = rank.iter().zip(&next).map(|(a, b)| (b - a).abs()).sum();
+        let delta: f64 = rank
+            .iter()
+            .zip(&next)
+            .map(|(a, b)| (b - a).abs())
+            .sum::<f64>()
+            + n_iso * (base - iso_rank).abs();
         std::mem::swap(&mut rank, &mut next);
+        iso_rank = base;
         if delta < config.tolerance {
             converged = true;
             break;
@@ -135,6 +172,8 @@ fn compute_pagerank(
     budget.check()?;
     Ok(PageRankResult {
         scores: sorted.into_iter().zip(rank).collect(),
+        isolated_score: if n > c { iso_rank } else { 0.0 },
+        connected_node_count: c,
         iterations,
         converged,
         node_count: n,
@@ -147,35 +186,63 @@ fn compute_pagerank(
 pub fn pagerank_centrality(conn: &Connection, config: &PageRankConfig) -> Result<PageRankResult> {
     let budget = QueryBudget::with_duration(conn, config.budget);
     budget.check()?;
-    let node_sql = format!(
-        "SELECT {NODE_COLS} FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE n.is_test=0 AND n.generated=0 AND n.kind NOT IN('document','invariant') ORDER BY n.node_hash"
-    );
-    let nodes = NodeSummary::load(conn, &node_sql, &[], Some(config.max_nodes), true, &budget)?;
-    let eligible: HashSet<i64> = nodes.iter().map(|n| n.hash).collect();
     let mut edge_stmt = conn.prepare(&format!(
         "SELECT DISTINCT e.src_hash,e.dst_hash FROM edges e JOIN nodes s ON s.node_hash=e.src_hash JOIN nodes d ON d.node_hash=e.dst_hash \
-         WHERE e.kind NOT IN({NON_DEP_EDGES}) AND e.src_hash!=e.dst_hash AND s.is_test=0 AND s.generated=0 AND d.is_test=0 AND d.generated=0 ORDER BY e.src_hash,e.dst_hash"
+         WHERE e.kind NOT IN({NON_DEP_EDGES}) AND e.src_hash!=e.dst_hash AND s.is_test=0 AND s.generated=0 AND s.kind NOT IN('document','invariant') \
+         AND d.is_test=0 AND d.generated=0 AND d.kind NOT IN('document','invariant') ORDER BY e.src_hash,e.dst_hash"
     ))?;
     let mut edges = Vec::new();
+    let mut connected: HashSet<i64> = HashSet::new();
     for row in edge_stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))? {
         budget.check()?;
         let (src, dst) = row?;
-        if eligible.contains(&src) && eligible.contains(&dst) {
-            edges.push((src, dst));
-            ensure!(
-                edges.len() <= config.max_edges,
-                "PageRank graph exceeds {} edge budget",
-                config.max_edges
-            );
-        }
+        edges.push((src, dst));
+        ensure!(
+            edges.len() <= config.max_edges,
+            "PageRank graph exceeds {} edge budget",
+            config.max_edges
+        );
+        connected.insert(src);
+        connected.insert(dst);
+        ensure!(
+            connected.len() <= config.max_nodes,
+            "PageRank graph exceeds {} node budget",
+            config.max_nodes
+        );
     }
+    let total_nodes: usize = conn.query_row(
+        "SELECT count(*) FROM nodes WHERE is_test=0 AND generated=0 AND kind NOT IN('document','invariant')",
+        [],
+        |r| Ok(usize::try_from(r.get::<_, i64>(0)?).unwrap_or(0)),
+    )?;
     budget.check()?;
-    let hashes: Vec<i64> = nodes.iter().map(|n| n.hash).collect();
-    let mut pr = compute_pagerank(&hashes, &edges, config, &budget)?;
+    let connected_hashes: Vec<i64> = connected.iter().copied().collect();
+    let mut pr = compute_pagerank(&connected_hashes, total_nodes, &edges, config, &budget)?;
     for &(src, dst) in &edges {
         *pr.fan_out.entry(src).or_default() += 1;
         *pr.fan_in.entry(dst).or_default() += 1;
     }
+    let nodes = if total_nodes <= config.max_nodes {
+        let node_sql = format!(
+            "SELECT {NODE_COLS} FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE n.is_test=0 AND n.generated=0 AND n.kind NOT IN('document','invariant') ORDER BY n.node_hash"
+        );
+        NodeSummary::load(conn, &node_sql, &[], Some(config.max_nodes), true, &budget)?
+    } else if !connected_hashes.is_empty() {
+        let json = serde_json::to_string(&connected_hashes)?;
+        let node_sql = format!(
+            "SELECT {NODE_COLS} FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE n.node_hash IN (SELECT value FROM json_each(?1)) ORDER BY n.node_hash"
+        );
+        NodeSummary::load(
+            conn,
+            &node_sql,
+            &[&json],
+            Some(config.max_nodes),
+            true,
+            &budget,
+        )?
+    } else {
+        Vec::new()
+    };
     pr.nodes = nodes;
     budget.check()?;
     Ok(pr)
@@ -210,7 +277,7 @@ pub(super) fn analyze_hotspots(
 
     let max_pr = scoped
         .iter()
-        .filter_map(|n| pr.scores.get(&n.hash).copied())
+        .map(|n| pr.score_for(n.hash))
         .fold(0.0_f64, f64::max);
     let max_cx = scoped
         .iter()
@@ -229,7 +296,7 @@ pub(super) fn analyze_hotspots(
     let mut ranked: Vec<(&NodeSummary, f64, f64, usize, usize, usize, bool)> = scoped
         .into_iter()
         .map(|node| {
-            let pr_val = pr.scores.get(&node.hash).copied().unwrap_or(0.0);
+            let pr_val = pr.score_for(node.hash);
             let fi = pr.fan_in.get(&node.hash).copied().unwrap_or(0);
             let fo = pr.fan_out.get(&node.hash).copied().unwrap_or(0);
             let cx = node.cognitive_complexity.unwrap_or_else(|| node.loc());
@@ -275,4 +342,27 @@ pub(super) fn analyze_hotspots(
         "hotspots": paging::value(items, total, options, &generation),
         "generation": generation,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pagerank_isolated_collapse_matches_full_graph_and_handles_100k_isolated() {
+        let conn = Connection::open_in_memory().unwrap();
+        let cfg = PageRankConfig::default();
+        let budget = QueryBudget::with_duration(&conn, cfg.budget);
+        let iso = compute_pagerank(&[], 100_005, &[], &cfg, &budget).unwrap();
+        assert!(iso.converged && iso.iterations == 1 && iso.connected_node_count == 0);
+        assert!((iso.isolated_score - 1.0 / 100_005.0).abs() < 1e-15);
+
+        let all_nodes = vec![1, 2, 3, 4, 5];
+        let edges = vec![(1, 2), (2, 3), (3, 1), (1, 3)];
+        let collapsed = compute_pagerank(&[1, 2, 3], 5, &edges, &cfg, &budget).unwrap();
+        let naive = compute_pagerank(&all_nodes, 5, &edges, &cfg, &budget).unwrap();
+        for &h in &all_nodes {
+            assert!((collapsed.score_for(h) - naive.score_for(h)).abs() < 1e-9);
+        }
+    }
 }

@@ -1,3 +1,5 @@
+//! Lint target scope matching, package ownership lookup, and diff provenance.
+
 use crate::db::commitments::{read_metadata_optional, MetadataKey};
 use crate::db::paging;
 use crate::db::reader::selectors::{path_bounds, strip_selector_uri_prefix};
@@ -142,4 +144,18 @@ impl LintScope {
 
 pub(in crate::db::lint) fn is_glob_pattern(pattern: &str) -> bool {
     pattern.contains(['*', '?', '{'])
+}
+
+/// Explicit candidate diff provenance for diff-aware lint checks.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LintDiffContext<'a> {
+    pub diff_paths: &'a [String],
+    pub baseline_ref: Option<&'a str>,
+    pub deferred_public_seams: &'a [String],
+    pub custom_allow_path: Option<&'a std::path::Path>,
+    pub bypass_allow: bool,
+    /// Skip Git baseline suppression for `syntax.cognitive_complexity_exceeded` so every callable above the limit is listed.
+    pub no_baseline: bool,
+    /// Current sources are the Git index (`--staged`), not the working tree.
+    pub staged: bool,
 }

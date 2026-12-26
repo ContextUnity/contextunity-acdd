@@ -117,8 +117,18 @@ pub(super) fn load_local_facts_bundle(conn: &Connection) -> Result<LocalFactsBun
         acdd_core::contracts::limits::QueryBudgetClass::Interactive,
     );
     budget.check()?;
-    let mut stmt = conn.prepare("SELECT path, facts_blob FROM local_facts")?;
-    let mut rows = stmt.query([])?;
+    let mut stmt = conn.prepare(
+        "SELECT lf.path, lf.facts_blob
+         FROM local_facts lf
+         JOIN files f ON f.path = lf.path
+         WHERE f.status = ?1 AND f.file_role NOT IN (?2, ?3, ?4)",
+    )?;
+    let mut rows = stmt.query([
+        acdd_core::contracts::facts::FileStatus::Indexed.as_str(),
+        acdd_core::contracts::facts::FileRole::Documentation.as_str(),
+        acdd_core::contracts::facts::FileRole::Archive.as_str(),
+        acdd_core::contracts::facts::FileRole::Generated.as_str(),
+    ])?;
     let mut out = LocalFactsBundle::default();
     while let Some(row) = rows.next()? {
         let (path, blob): (String, Vec<u8>) = (row.get(0)?, row.get(1)?);

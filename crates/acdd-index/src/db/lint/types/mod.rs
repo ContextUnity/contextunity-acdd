@@ -1,16 +1,20 @@
 mod local_facts;
 mod records;
 mod scope;
+mod violation;
 
 use crate::db::reader::sql::{QueryBudget, UNRESOLVED_DEPENDENCIES_SQL};
 use crate::db::traversal::duplicates::workspace_dependency_registry;
 use crate::languages::dependency_registry::DependencyRegistry;
-use crate::models::tags::{CoverageStatus, EdgeKind};
+use crate::languages::profile::language_profile::ProfileFlags;
+use crate::models::{
+    details::NodeDetailKey,
+    tags::{CoverageStatus, EdgeKind},
+};
 use acdd_core::contracts::facts::{FileRole, UnresolvedReason};
 pub(super) use acdd_core::file_roles::{classify_path, is_test_line, TestLineSpans};
 pub use acdd_lint::RuleSource;
-use acdd_lint::{AllowStatus, ScoreAxisId};
-use acdd_lint::{ArchitectureConfig, BuiltinRuleId, LintCategory, LintSeverity};
+use acdd_lint::{ArchitectureConfig, BuiltinRuleId};
 use anyhow::{Context as _, Result};
 pub(super) use local_facts::{CallSiteFacts, LocalFactsBundle, NodeTypeFacts};
 pub(super) use records::{
@@ -18,138 +22,24 @@ pub(super) use records::{
     IndexedFile, IndexedNode, NodeLintDetails,
 };
 use rusqlite::Connection;
-pub(super) use scope::{manifest_package_scope, LintScope};
-use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-/// Structured diagnostic emitted by [`super::run_lint_with_diff`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LintViolation {
-    pub category: LintCategory,
-    pub rule_id: acdd_core::contracts::ids::RuleId,
-    pub severity: LintSeverity,
-    pub path: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub line: Option<usize>,
-    /// 1-based column telling apart findings of one rule on the same line.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub column: Option<usize>,
-    pub message: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub invariant: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub rule_source: Option<RuleSource>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub symbol: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub target: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub suggestion: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub fix: Option<String>,
-    /// Rule-specific escalation of a built-in finding: keeps its severity when the rule's settings are applied.
-    #[serde(skip)]
-    pub escalated: bool,
-    /// Canonical duplicated LOC from `DuplicateGroup.duplicated_lines` when emitted by the duplicates lane.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub duplicated_lines: Option<usize>,
-    /// Qualname of the enclosing callable (loop owner) the finding was raised in.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub caller: Option<String>,
-    /// Intermediate helper a one-hop finding reaches its target through.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub via: Option<String>,
-    /// Score axis charged for the finding.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub axis: Option<ScoreAxisId>,
-    /// How the allow baseline accepted the finding, when it did.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub allow_status: Option<AllowStatus>,
-    /// A higher-ranked finding on the same `(path, symbol)` already reports this one.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub suppressed_by_dominance: bool,
-}
-
-impl LintViolation {
-    /// Canonical typed conversion for static built-in rule identifier literals.
-    ///
-    /// Built-in IDs are statically declared in `acdd_lint::BuiltinRuleId` and always match `RuleId`.
-    pub(in crate::db::lint) fn static_rule_id(
-        id: &'static str,
-    ) -> acdd_core::contracts::ids::RuleId {
-        acdd_core::contracts::ids::RuleId::new(id).expect("static rule_id must be valid")
-    }
-}
-
-/// Base for struct update: every optional field unset; the caller sets the category, rule, severity, path, message.
-impl Default for LintViolation {
-    fn default() -> Self {
-        Self {
-            category: LintCategory::Syntax,
-            rule_id: Self::static_rule_id("unset"),
-            severity: LintSeverity::Warn,
-            path: String::new(),
-            line: None,
-            column: None,
-            message: String::new(),
-            invariant: None,
-            rule_source: None,
-            symbol: None,
-            target: None,
-            suggestion: None,
-            fix: None,
-            escalated: false,
-            duplicated_lines: None,
-            caller: None,
-            via: None,
-            axis: None,
-            allow_status: None,
-            suppressed_by_dominance: false,
-        }
-    }
-}
-
-impl LintViolation {
-    /// Records the suppression pipeline's classification: the rule's score axis and the enclosing callable (a finding that
-    /// already names its `caller` keeps it).
-    pub(super) fn classify(&mut self, axis: ScoreAxisId, caller: Option<String>) {
-        self.axis = Some(axis);
-        self.caller = caller.or(self.caller.take());
-    }
-
-    /// Marks the finding as already reported by a higher-ranked finding on the same symbol.
-    pub(super) fn set_dominated(&mut self, dominated: bool) {
-        self.suppressed_by_dominance = dominated;
-    }
-
-    /// The finding with its built-in rule's resolved severity (a rule-specific escalation keeps its own) and
-    /// invariant; `None` when that rule is disabled. A finding of another rule is kept as it is.
-    pub(super) fn with_rule_settings(mut self, arch: &ArchitectureConfig) -> Option<Self> {
-        let Ok(id) = self.rule_id.as_str().parse::<BuiltinRuleId>() else {
-            return Some(self);
-        };
-        let rule = arch.settings.rule(id);
-        if !self.escalated {
-            self.severity = rule.severity();
-        }
-        if let Some(invariant) = rule.invariant() {
-            self.invariant = Some(invariant.to_owned());
-        }
-        rule.enabled().then_some(self)
-    }
-}
+pub use scope::LintDiffContext;
+pub(super) use scope::{manifest_package_scope, LintScope};
+pub(super) use violation::LintViolation;
 
 /// Source provider for architecture rule evaluation (`Disk` for live lint, `InMemory` for evals).
 #[derive(Clone, Copy)]
-pub(super) enum ArchSourceProvider<'a> {
+pub(in crate::db::lint) enum ArchSourceProvider<'a> {
     Disk(Option<&'a std::path::Path>),
     InMemory(&'a BTreeMap<String, String>),
 }
 
 impl<'a> ArchSourceProvider<'a> {
     /// The workspace root of disk sources (`None` for in-memory sources).
-    pub(super) fn root(&self) -> Option<&'a std::path::Path> {
+    pub(in crate::db::lint) fn root(&self) -> Option<&'a std::path::Path> {
         match *self {
             Self::Disk(root) => root,
             Self::InMemory(_) => None,
@@ -157,7 +47,7 @@ impl<'a> ArchSourceProvider<'a> {
     }
 
     /// The source of `path`; a disk read is verified against the digest preloaded in `index`.
-    pub(super) fn read_source<'s>(
+    pub(in crate::db::lint) fn read_source<'s>(
         &'s self,
         conn: &Connection,
         cache: &mut crate::db::source::VerifiedSourceCache,
@@ -171,8 +61,10 @@ impl<'a> ArchSourceProvider<'a> {
                     .ok_or_else(|| anyhow::anyhow!("missing in-memory source for '{path}'"))?,
             )),
             Self::Disk(Some(root)) => {
-                let file = index.files.get(path);
-                let file = file.with_context(|| format!("'{path}' is not indexed"))?;
+                let file = index
+                    .files
+                    .get(path)
+                    .with_context(|| format!("'{path}' is not indexed"))?;
                 let source = cache.read_with_digest(conn, root, path, &file.digest)?;
                 Ok(std::borrow::Cow::Owned(source))
             }
@@ -182,7 +74,7 @@ impl<'a> ArchSourceProvider<'a> {
 }
 
 /// Reads the selected paths' Git index blobs in one batch; absent or unreadable blobs stay distinct from disk.
-pub(super) fn read_staged_blobs<'p>(
+pub(in crate::db::lint) fn read_staged_blobs<'p>(
     root: &std::path::Path,
     rels: &[&'p str],
 ) -> HashMap<&'p str, Result<Option<String>, ()>> {
@@ -220,6 +112,8 @@ pub(super) fn collect_public_surface_roots(arch: &ArchitectureConfig) -> Vec<Str
 pub(super) struct LintIndexData {
     pub(super) scope: LintScope,
     pub(super) files: BTreeMap<String, IndexedFile>,
+    /// Indexed `CONFIG_DATA` paths whose module node tripped `FACT_LIMIT_EXCEEDED`.
+    pub(super) over_budget_data_paths: HashSet<String>,
     pub(super) test_line_spans: TestLineSpans,
     pub(super) nodes: Option<HashMap<i64, IndexedNode>>,
     pub(super) nodes_by_path: Option<HashMap<String, Vec<i64>>>,
@@ -233,12 +127,10 @@ pub(super) struct LintIndexData {
     /// Shared by every [`Self::fork`] of one lint run, so all rule lanes read one registry.
     dependency_registry: std::sync::Arc<std::sync::OnceLock<Option<DependencyRegistry>>>,
     /// Shared decoded `local_facts` bundle, decoded strictly at most once per lint run.
-    local_facts: std::sync::Arc<std::sync::OnceLock<std::result::Result<LocalFactsBundle, String>>>,
+    local_facts: std::sync::Arc<std::sync::OnceLock<LocalFactsBundle>>,
     /// Shared unified liveness graph, loaded at most once per lint run across forked lanes.
     liveness: std::sync::Arc<
-        std::sync::OnceLock<
-            std::result::Result<std::sync::Arc<crate::db::traversal::liveness::Liveness>, String>,
-        >,
+        std::sync::OnceLock<std::sync::Arc<crate::db::traversal::liveness::Liveness>>,
     >,
 }
 
@@ -268,10 +160,12 @@ impl LintIndexData {
                 );
             }
         }
+        let over_budget_data_paths = load_over_budget_data_paths(conn, &files)?;
         let test_line_spans = crate::db::test_scope::load_test_line_spans(conn)?;
         Ok(Self {
             scope,
             files,
+            over_budget_data_paths,
             test_line_spans,
             nodes: None,
             nodes_by_path: None,
@@ -307,6 +201,7 @@ impl LintIndexData {
         Self {
             scope: self.scope.clone(),
             files: self.files.clone(),
+            over_budget_data_paths: self.over_budget_data_paths.clone(),
             test_line_spans: self.test_line_spans.clone(),
             nodes: None,
             nodes_by_path: None,
@@ -323,30 +218,28 @@ impl LintIndexData {
     }
 
     /// Shared unified liveness graph, loaded at most once per lint run across forked lanes.
+    /// Failed or interrupted loads are never memoized, preserving typed errors for `run_pass_with_slice`.
     pub(super) fn liveness(
         &self,
         conn: &Connection,
     ) -> Result<&std::sync::Arc<crate::db::traversal::liveness::Liveness>> {
-        self.liveness
-            .get_or_init(|| {
-                let bundled;
-                let registry = match self.dependency_registry(conn) {
-                    Some(reg) => reg,
-                    None => {
-                        bundled = DependencyRegistry::bundled_framework_rules();
-                        &bundled
-                    }
-                };
-                crate::db::traversal::liveness::Liveness::load(
-                    conn,
-                    registry,
-                    &self.public_surface_roots,
-                )
-                .map(std::sync::Arc::new)
-                .map_err(|err| format!("{err:#}"))
-            })
-            .as_ref()
-            .map_err(|msg| anyhow::anyhow!("{msg}"))
+        if let Some(loaded) = self.liveness.get() {
+            return Ok(loaded);
+        }
+        let bundled;
+        let registry = match self.dependency_registry(conn) {
+            Some(reg) => reg,
+            None => {
+                bundled = DependencyRegistry::bundled_framework_rules();
+                &bundled
+            }
+        };
+        let loaded = std::sync::Arc::new(crate::db::traversal::liveness::Liveness::load(
+            conn,
+            registry,
+            &self.public_surface_roots,
+        )?);
+        Ok(self.liveness.get_or_init(|| loaded))
     }
 
     /// Cached import-proven framework conventions derived from the shared unified [`Liveness`] graph.
@@ -359,13 +252,13 @@ impl LintIndexData {
     }
 
     /// Decode `local_facts` strictly once per lint run and cache types, call-site facts, and evicted keys.
+    /// Failed or interrupted loads are never memoized, preserving typed errors for `run_pass_with_slice`.
     pub(super) fn local_facts(&self, conn: &Connection) -> Result<&LocalFactsBundle> {
-        self.local_facts
-            .get_or_init(|| {
-                local_facts::load_local_facts_bundle(conn).map_err(|err| format!("{err:#}"))
-            })
-            .as_ref()
-            .map_err(|msg| anyhow::anyhow!("{msg}"))
+        if let Some(loaded) = self.local_facts.get() {
+            return Ok(loaded);
+        }
+        let loaded = local_facts::load_local_facts_bundle(conn)?;
+        Ok(self.local_facts.get_or_init(|| loaded))
     }
 
     /// The workspace dependency registry, collected once per lint run from the bound workspace root
@@ -393,6 +286,28 @@ impl LintIndexData {
         by_path
             .get(path)
             .is_some_and(|hashes| hashes.iter().filter_map(|h| nodes.get(h)).any(pred))
+    }
+
+    /// Whether `path` belongs to a `CONFIG_DATA` language profile.
+    pub(super) fn is_config_data_path(&self, path: &str) -> bool {
+        self.file_language(path)
+            .and_then(crate::languages::by_id)
+            .is_some_and(|l| l.flags().has(ProfileFlags::CONFIG_DATA))
+    }
+
+    /// Whether `path` is a lintable source file (skips Generated, Documentation, Archive, and over-budget CONFIG_DATA).
+    pub(super) fn is_lintable_source_path(&self, path: &str) -> bool {
+        let role = self.file_role(path);
+        !role.is_generated() && !role.is_doc() && !self.over_budget_data_paths.contains(path)
+    }
+
+    /// Single role-filtered source file set shared by source-reading lint rules.
+    pub(super) fn lintable_source_paths(&self) -> Vec<&str> {
+        self.files
+            .keys()
+            .map(String::as_str)
+            .filter(|p| self.is_lintable_source_path(p))
+            .collect()
     }
 
     /// Persisted role of `path`; unindexed live paths fall back to the built-in classifier.
@@ -656,16 +571,34 @@ impl LintIndexData {
     }
 }
 
-/// Explicit candidate diff provenance for diff-aware lint checks.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct LintDiffContext<'a> {
-    pub diff_paths: &'a [String],
-    pub baseline_ref: Option<&'a str>,
-    pub deferred_public_seams: &'a [String],
-    pub custom_allow_path: Option<&'a std::path::Path>,
-    pub bypass_allow: bool,
-    /// Skip Git baseline suppression for `syntax.cognitive_complexity_exceeded` so every callable above the limit is listed.
-    pub no_baseline: bool,
-    /// Current sources are the Git index (`--staged`), not the working tree.
-    pub staged: bool,
+fn load_over_budget_data_paths(
+    conn: &Connection,
+    files: &BTreeMap<String, IndexedFile>,
+) -> Result<HashSet<String>> {
+    let pat = format!("%{}%", NodeDetailKey::FACT_LIMIT_EXCEEDED);
+    let mut stmt = conn.prepare(
+        "SELECT p.path, n.details FROM nodes n JOIN path_dictionary p ON p.path_id = n.path_id \
+         WHERE n.kind = 'module' AND n.details LIKE ?1",
+    )?;
+    let mut out = HashSet::new();
+    for row in stmt.query_map([pat], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })? {
+        let (path, raw) = row?;
+        let is_config_data = files
+            .get(&path)
+            .and_then(|f| f.language.as_deref())
+            .and_then(crate::languages::by_id)
+            .is_some_and(|l| l.flags().has(ProfileFlags::CONFIG_DATA));
+        if is_config_data
+            && serde_json::from_str::<Value>(&raw).is_ok_and(|d| {
+                d.get(NodeDetailKey::FACT_LIMIT_EXCEEDED)
+                    .and_then(Value::as_bool)
+                    == Some(true)
+            })
+        {
+            out.insert(path);
+        }
+    }
+    Ok(out)
 }

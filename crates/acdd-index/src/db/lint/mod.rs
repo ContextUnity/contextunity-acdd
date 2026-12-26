@@ -15,6 +15,7 @@ pub mod edit_pulse;
 pub mod eval;
 
 mod registry;
+pub(crate) use registry::is_interrupted_err;
 mod syntax;
 mod types;
 
@@ -268,10 +269,16 @@ impl LintReport {
     ) -> Result<allow::Partitioned> {
         let (allow, path) = allow::load_for(request.workspace_root, diff)?;
         let full = is_full_superset(request, &self.categories, diff);
+        let partial_ids: std::collections::HashSet<&str> = self
+            .partial_rules
+            .iter()
+            .map(|r| r.rule_id.as_str())
+            .collect();
         Ok(allow::partition(
             &self.violations,
             allow.as_ref(),
             full.then_some(path.as_str()),
+            &partial_ids,
         ))
     }
 
@@ -922,13 +929,8 @@ mod tests {
     fn dependency_registry_is_collected_once_and_shared_across_rule_families() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/languages/manifests/rust");
         let conn = test_conn_with_linked_workspaces(&[]);
-        conn.execute_batch(
-            "DROP TABLE files;
-             CREATE TABLE files (path TEXT PRIMARY KEY, language TEXT, file_role TEXT, digest TEXT);
-             CREATE TABLE path_dictionary (path_id INTEGER PRIMARY KEY, path TEXT);
-             CREATE TABLE nodes (path_id INTEGER, line INTEGER, end_line INTEGER, is_test INTEGER, details TEXT);",
-        )
-        .unwrap();
+        conn.execute_batch("DROP TABLE files;").unwrap();
+        crate::db::schema::initialize_code_map_schema(&conn).unwrap();
         let scope = LintScope::from_request(&conn, None, None).unwrap();
         let index = LintIndexData::load_base(&conn, scope)
             .unwrap()

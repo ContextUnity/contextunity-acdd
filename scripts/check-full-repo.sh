@@ -104,7 +104,7 @@ count_tmp_leaks_in_dir() {
     fi
     local matches=()
     shopt -s nullglob
-    matches=("$dir"/contextunity-test-*)
+    matches=("$dir"/contextunity-test-* "$dir"/acdd-*)
     shopt -u nullglob
     printf '%s\n' "${#matches[@]}"
 }
@@ -160,6 +160,6 @@ if [ "$linux_rc" -ne 0 ] || [ "$macos_rc" -ne 0 ]; then
     exit 1
 fi
 if [ "$after_tmp" -ne "$before_tmp" ]; then
-    echo "error: local contextunity-test-* count changed during run ($before_tmp -> $after_tmp)" >&2
+    echo "error: local contextunity-test-* / acdd-* count changed during run ($before_tmp -> $after_tmp)" >&2
     exit 1
 fi

@@ -104,11 +104,14 @@ pub(in crate::db::lint) fn collect_production_path_violations(
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
     index.ensure_nodes(conn)?;
+    let want_unreached = enabled.contains(&BuiltinRuleId::SyntaxTestWithoutProductionPath);
+    if want_unreached {
+        index.ensure_edges(conn)?;
+    }
     let liveness = index.liveness(conn)?;
     let Some(nodes) = &index.nodes else {
         return Ok(());
     };
-    let want_unreached = enabled.contains(&BuiltinRuleId::SyntaxTestWithoutProductionPath);
     let graph = ReachGraph {
         index,
         nodes,
@@ -522,12 +525,12 @@ fn special_case(
 ) -> Result<()> {
     let cands = collect_candidates(conn, graph, sources, staged)?;
     let (scoped_paths, all_prod, cbs_by_path, mods, test_spans) = partition_nodes(graph);
-    let mut stmt = conn.prepare("SELECT path FROM files WHERE status = 'indexed' ORDER BY path")?;
-    let cfg_paths: Vec<String> = stmt
-        .query_map([], |r| r.get::<_, String>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?
+    let cfg_paths: Vec<String> = graph
+        .index
+        .lintable_source_paths()
         .into_iter()
         .filter(|p| is_config_path(p))
+        .map(str::to_owned)
         .collect();
     let mut all_paths: Vec<&str> = all_prod.iter().copied().collect();
     all_paths.extend(cfg_paths.iter().map(String::as_str));
@@ -569,6 +572,84 @@ fn special_case(
     Ok(())
 }
 
+/// Collects reverse confirmed edges and marks nodes with uncertain outgoing call edges,
+/// matching `Liveness` / `ReachGraph::reach` edge semantics.
+fn build_reverse_edges(
+    graph: &ReachGraph<'_>,
+    mark: &mut impl FnMut(i64),
+) -> HashMap<i64, Vec<i64>> {
+    use crate::models::tags::{EdgeConfidence, EdgeKind};
+    let mut rev: HashMap<i64, Vec<i64>> = HashMap::new();
+    let Some(edges) = &graph.index.edges else {
+        return rev;
+    };
+    for e in edges {
+        if e.occurrence_count <= 0
+            || e.src_hash == e.dst_hash
+            || !graph.nodes.contains_key(&e.src_hash)
+            || !graph.nodes.contains_key(&e.dst_hash)
+        {
+            continue;
+        }
+        match e.kind {
+            EdgeKind::PossibleCalls
+                if matches!(
+                    e.confidence,
+                    EdgeConfidence::Exact | EdgeConfidence::Inferred | EdgeConfidence::Possible
+                ) =>
+            {
+                mark(e.src_hash);
+            }
+            EdgeKind::Calls | EdgeKind::References
+                if matches!(
+                    e.confidence,
+                    EdgeConfidence::Exact | EdgeConfidence::Inferred
+                ) =>
+            {
+                rev.entry(e.dst_hash).or_default().push(e.src_hash);
+            }
+            _ => {}
+        }
+    }
+    rev
+}
+
+/// Computes the O(|V|+|E|) set of nodes proven to reach a production, harness, unknown, diverged, or `Possible`-edge node.
+fn proven_reached_good(graph: &ReachGraph<'_>, roots: &[String]) -> HashSet<i64> {
+    let mut queue = std::collections::VecDeque::new();
+    let mut reached = HashSet::new();
+    let mut mark = |h: i64| {
+        if reached.insert(h) {
+            queue.push_back(h);
+        }
+    };
+    for n in graph.nodes.values() {
+        let is_harness = roots
+            .iter()
+            .any(|rt| under_root(&n.path, rt) || n.qualname == *rt || n.name == *rt);
+        if graph.diverged.contains(&n.path)
+            || graph.is_unknown(n)
+            || is_harness
+            || graph.is_production(n)
+        {
+            mark(n.hash);
+        }
+    }
+    let rev = build_reverse_edges(graph, &mut mark);
+    while let Some(v) = queue.pop_front() {
+        for &u in rev.get(&v).into_iter().flatten() {
+            let is_div = graph
+                .nodes
+                .get(&u)
+                .is_some_and(|n| graph.diverged.contains(&n.path));
+            if !is_div && reached.insert(u) {
+                queue.push_back(u);
+            }
+        }
+    }
+    reached
+}
+
 /// Test cases whose closure reaches no production callable, no declared harness root, and no unknown call.
 fn test_without_production_path(
     graph: &ReachGraph<'_>,
@@ -588,6 +669,7 @@ fn test_without_production_path(
     } else {
         HashMap::new()
     };
+    let good = proven_reached_good(graph, roots);
     for t in cases {
         if graph.diverged.contains(&t.path) {
             continue;
@@ -596,9 +678,12 @@ fn test_without_production_path(
             && staged_facts
                 .get(&(t.path.clone(), t.qualname.clone()))
                 .is_some_and(|(_, has_calls)| !has_calls);
-        let r = graph.reach(t.hash, roots);
-        if (staged_no_calls && !r.unknown) || (r.production.is_empty() && !r.harness && !r.unknown)
-        {
+        let should_flag = if staged_no_calls {
+            !graph.reach(t.hash, roots).unknown
+        } else {
+            !good.contains(&t.hash)
+        };
+        if should_flag {
             flag(
                 t,
                 BuiltinRuleId::SyntaxTestWithoutProductionPath,

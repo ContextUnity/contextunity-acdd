@@ -361,3 +361,181 @@ fn minified_bundles_and_config_data_fact_budgets_enforce_degradation_and_parity(
     );
     assert_eq!(overridden, ["production|0"]);
 }
+
+#[test]
+fn non_config_data_module_fact_limit_reports_module_value_flow_message() {
+    let ws = Workspace::new();
+    ws.write("src/big.rs", "pub fn ok() -> usize { 1 }\n");
+    ws.build();
+    let conn = rusqlite::Connection::open(ws.db()).unwrap();
+    conn.execute(
+        "UPDATE nodes SET details = '{\"fact_limit_exceeded\":true}' WHERE kind = 'module'",
+        [],
+    )
+    .unwrap();
+    let report = run_lint_with_diff(
+        &conn,
+        &LintRequest {
+            target: None,
+            paths: None,
+            categories: Some(&[LintCategory::Syntax]),
+            rule_ids: Some(&["syntax.fact_budget_exceeded".to_owned()]),
+            minimum_severity: None,
+            architecture: None,
+            workspace_root: Some(ws.root()),
+            page: &options(50),
+        },
+        None,
+    )
+    .unwrap();
+    let msgs: Vec<&str> = report["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v["message"].as_str())
+        .collect();
+    assert!(
+        msgs.iter().any(|m| m.contains("exceeded ValueFlow")),
+        "{msgs:?}"
+    );
+    assert!(!msgs.iter().any(|m| m.contains("CONFIG_DATA")), "{msgs:?}");
+}
+
+#[test]
+fn production_paths_reverse_bfs_parity_matrix() {
+    let ws = Workspace::new();
+    ws.write(
+        "src/lib.rs",
+        "pub fn prod_fn() -> i32 { 1 }\n\
+         pub fn helper_a() -> i32 { helper_b() }\n\
+         pub fn helper_b() -> i32 { helper_a() }\n",
+    );
+    ws.write(
+        "tests/t.rs",
+        "fn helper_test() -> i32 { helper_test_b() }\n\
+         fn helper_test_b() -> i32 { helper_test() }\n\
+         #[test] fn direct_prod() { let _ = crate::prod_fn(); }\n\
+         #[test] fn cycle_only() { let _ = helper_test(); }\n\
+         #[test] fn calls_possible() { let _ = 1; }\n\
+         #[test] fn missing_dst() { let _ = 2; }\n\
+         #[test] fn self_loop_possible() { let _ = 3; }\n\
+         #[test] fn possible_calls_unknown() { let _ = 4; }\n",
+    );
+    ws.build();
+    let conn = rusqlite::Connection::open(ws.db()).unwrap();
+    let node_hash = |name: &str| -> i64 {
+        conn.query_row(
+            "SELECT node_hash FROM nodes WHERE name = ?1 LIMIT 1",
+            [name],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    let path_id: i64 = conn
+        .query_row(
+            "SELECT path_id FROM path_dictionary WHERE path = 'tests/t.rs'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let conf_id = |name: &str| -> i64 {
+        conn.execute(
+            "INSERT OR IGNORE INTO coverage_evidence(evidence) VALUES(?1)",
+            [name],
+        )
+        .unwrap();
+        conn.query_row(
+            "SELECT evidence_id FROM coverage_evidence WHERE evidence = ?1",
+            [name],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    let exact = conf_id("exact");
+    let possible = conf_id("possible");
+    let prod_h = node_hash("prod_fn");
+    let calls_poss_h = node_hash("calls_possible");
+    let missing_dst_h = node_hash("missing_dst");
+    let self_loop_h = node_hash("self_loop_possible");
+    let poss_calls_h = node_hash("possible_calls_unknown");
+    conn.execute_batch(&format!(
+        "INSERT INTO edges(src_hash,kind,dst_hash,path_id,line,evidence_id,confidence_id,occurrence_count) VALUES
+           ({calls_poss_h},'calls',{prod_h},{path_id},5,{exact},{possible},1),
+           ({missing_dst_h},'calls',-999999,{path_id},6,{exact},{exact},1),
+           ({self_loop_h},'possible_calls',{self_loop_h},{path_id},7,{possible},{possible},1),
+           ({poss_calls_h},'possible_calls',{prod_h},{path_id},8,{possible},{possible},1);"
+    ))
+    .unwrap();
+    let report = run_lint_with_diff(
+        &conn,
+        &LintRequest {
+            target: None,
+            paths: None,
+            categories: Some(&[LintCategory::Syntax]),
+            rule_ids: Some(&["syntax.test_without_production_path".to_owned()]),
+            minimum_severity: None,
+            architecture: None,
+            workspace_root: Some(ws.root()),
+            page: &options(50),
+        },
+        None,
+    )
+    .unwrap();
+    let mut flagged: Vec<&str> = report["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v["symbol"].as_str())
+        .collect();
+    flagged.sort_unstable();
+    assert_eq!(
+        flagged,
+        [
+            "tests.t.calls_possible",
+            "tests.t.cycle_only",
+            "tests.t.missing_dst",
+            "tests.t.self_loop_possible",
+        ],
+        "reverse BFS must match Liveness edge semantics: {report:#?}"
+    );
+}
+
+#[test]
+fn role_filtered_lint_skips_generated_and_doc_sources() {
+    let ws = Workspace::new();
+    ws.write("src/real.rs", "pub fn ok() -> i32 { 1 }\n");
+    ws.write(
+        "src/gen.generated.rs",
+        "pub fn gen_bad() { let _ = std::fs::read(\"x\"); }\n",
+    );
+    ws.write("docs/guide.md", "# Guide\n\nSome prose.\n");
+    ws.build();
+    let conn = ws.open();
+    let report = run_lint_with_diff(
+        &conn,
+        &LintRequest {
+            target: None,
+            paths: None,
+            categories: Some(&[LintCategory::Syntax]),
+            rule_ids: None,
+            minimum_severity: None,
+            architecture: None,
+            workspace_root: Some(ws.root()),
+            page: &options(50),
+        },
+        None,
+    )
+    .unwrap();
+    let paths: Vec<&str> = report["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v["path"].as_str())
+        .collect();
+    assert!(
+        paths
+            .iter()
+            .all(|p| !p.ends_with(".generated.rs") && !p.ends_with(".md")),
+        "lint must skip generated and documentation files: {paths:?}"
+    );
+}

@@ -379,23 +379,39 @@ fn collect_graph_dead_and_dups(
     Ok(())
 }
 
+fn is_pagerank_degradable(err: &anyhow::Error, budget: &QueryBudget<'_>) -> bool {
+    let msg = err.to_string();
+    msg.contains("node budget")
+        || msg.contains("edge budget")
+        || (budget.check().is_ok() && crate::db::lint::is_interrupted_err(err))
+}
+
 pub(super) fn load_file_centrality(
     conn: &Connection,
     scope: &str,
     budget: &QueryBudget<'_>,
+    partial_reasons: &mut Vec<String>,
 ) -> Result<HashMap<String, f64>> {
-    let pr = pagerank_centrality(
+    let pr = match pagerank_centrality(
         conn,
         &PageRankConfig {
             budget: acdd_core::contracts::limits::QueryBudgetClass::WorkspaceScan.duration(),
             ..PageRankConfig::default()
         },
-    )?;
+    ) {
+        Ok(pr) => Some(pr),
+        Err(err) if is_pagerank_degradable(&err, budget) => {
+            partial_reasons.push(format!("centrality degraded to uniform weights: {err}"));
+            None
+        }
+        Err(err) => return Err(err),
+    };
     let mut by_path: HashMap<String, f64> = HashMap::new();
     let (lower, upper) = path_bounds(scope);
     let mut stmt = conn.prepare(
         "SELECT n.node_hash, p.path FROM nodes n JOIN path_dictionary p ON p.path_id = n.path_id
-         WHERE (?1 = '' OR p.path = ?1 OR (p.path >= ?2 AND p.path < ?3))",
+         WHERE n.is_test = 0 AND n.generated = 0 AND n.kind NOT IN ('document', 'invariant')
+           AND (?1 = '' OR p.path = ?1 OR (p.path >= ?2 AND p.path < ?3))",
     )?;
     for row in stmt.query_map(rusqlite::params![scope, lower, upper], |r| {
         Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
@@ -403,10 +419,20 @@ pub(super) fn load_file_centrality(
         budget.check()?;
         let (hash, path) = row?;
         if path_in_scope(&path, scope) {
-            if let Some(&score) = pr.scores.get(&hash) {
+            if let Some(pr) = &pr {
+                let score = pr.score_for(hash);
                 let entry = by_path.entry(path).or_insert(0.0);
                 *entry = entry.max(score);
+            } else {
+                by_path.entry(path).or_insert(0.0);
             }
+        }
+    }
+    budget.check()?;
+    if pr.is_none() && !by_path.is_empty() {
+        let uniform = 1.0 / by_path.len() as f64;
+        for val in by_path.values_mut() {
+            *val = uniform;
         }
     }
     Ok(by_path)
@@ -450,4 +476,63 @@ pub(super) fn rank_hotspots(
     });
     items.truncate(limit);
     items
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::facade::codemap_handle::IndexError;
+    use acdd_core::contracts::limits::QueryBudgetClass;
+    use std::time::Duration;
+
+    #[test]
+    fn pagerank_degradable_matrix_respects_outer_budget() {
+        let conn = Connection::open_in_memory().unwrap();
+        let active = QueryBudget::inherit_or(&conn, QueryBudgetClass::WorkspaceScan);
+        let expired = QueryBudget::with_duration(&conn, Duration::ZERO);
+        let sqlite_intr = anyhow::Error::new(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_INTERRUPT),
+            None,
+        ));
+        let index_intr = anyhow::Error::from(IndexError::from_anyhow(anyhow::anyhow!(
+            rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_INTERRUPT),
+                None,
+            )
+        )));
+        assert!(is_pagerank_degradable(
+            &anyhow::anyhow!("node budget exceeded"),
+            &active
+        ));
+        assert!(is_pagerank_degradable(
+            &anyhow::anyhow!("edge budget exceeded"),
+            &active
+        ));
+        assert!(is_pagerank_degradable(&sqlite_intr, &active));
+        assert!(is_pagerank_degradable(&index_intr, &active));
+        assert!(!is_pagerank_degradable(&sqlite_intr, &expired));
+        assert!(!is_pagerank_degradable(&index_intr, &expired));
+        assert!(!is_pagerank_degradable(
+            &anyhow::anyhow!("unrelated io error"),
+            &active
+        ));
+    }
+
+    #[test]
+    fn load_file_centrality_fails_closed_on_expired_outer_budget_with_empty_scope() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::schema::initialize_code_map_schema(&conn).unwrap();
+        let expired = QueryBudget::with_duration(&conn, Duration::ZERO);
+        let mut partial = Vec::new();
+        let res = load_file_centrality(&conn, "nonexistent/scope", &expired, &mut partial);
+        let err = res.expect_err("empty scope must not swallow expired outer budget");
+        assert!(
+            crate::db::lint::is_interrupted_err(&err),
+            "expired outer budget must return OperationInterrupted, got: {err:#}"
+        );
+        assert!(
+            partial.is_empty(),
+            "must not degrade outer expiry: {partial:?}"
+        );
+    }
 }

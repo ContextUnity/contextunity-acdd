@@ -1193,3 +1193,67 @@ fn assert_verify_all_failure_blocks_debloat(
         "claim handoff must fail with GATE_VERIFICATION_FAILED when verify_score failed: {blocked_handoff_err}"
     );
 }
+
+#[test]
+fn cold_build_emits_link_wait_and_ci_scripts_guard_acdd_temp_prefixes() {
+    let dir = acdd_core::fs::temp::ScopedTempDir::create("pf012-telemetry-").unwrap();
+    std::fs::create_dir_all(dir.path().join("src")).unwrap();
+    std::fs::write(dir.path().join("src/lib.rs"), "pub fn f() -> i32 { 1 }\n").unwrap();
+    let db = dir.path().join(".acdd/code-map.sqlite");
+    let report = acdd_index::pipeline::build(dir.path(), &db, None).unwrap();
+    let link_wait = report["link_wait_ms"]
+        .as_f64()
+        .expect("link_wait_ms emitted");
+    assert!(link_wait >= 0.0, "link_wait_ms must be non-negative");
+    let sum: f64 = [
+        "scan_ms",
+        "extract_wall_ms",
+        "components_ms",
+        "persist_ms",
+        "link_wait_ms",
+        "verify_ms",
+        "publish_ms",
+    ]
+    .into_iter()
+    .map(|k| report[k].as_f64().unwrap_or_else(|| panic!("missing {k}")))
+    .sum();
+    let elapsed = report["elapsed_ms"].as_f64().expect("elapsed_ms emitted");
+    assert!(
+        sum > 0.0 && sum <= elapsed + 50.0 && elapsed >= sum * 0.5,
+        "phase sum {sum} must reconcile positively with elapsed {elapsed}"
+    );
+
+    let leak_probe = dir.path().join("tmp-probe");
+    std::fs::create_dir_all(leak_probe.join("contextunity-test-one")).unwrap();
+    std::fs::create_dir_all(leak_probe.join("acdd-two")).unwrap();
+    std::fs::create_dir_all(leak_probe.join("unrelated-dir")).unwrap();
+    for rel in ["scripts/check-full-repo.sh", "scripts/test-macos-ssh.sh"] {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(rel);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains(r#""$dir"/contextunity-test-* "$dir"/acdd-*"#),
+            "{rel} must watch both contextunity-test-* and acdd-* inside run_tmp"
+        );
+    }
+    let script =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/check-full-repo.sh");
+    let fn_text = std::fs::read_to_string(&script)
+        .unwrap()
+        .lines()
+        .skip_while(|l| !l.starts_with("count_tmp_leaks_in_dir()"))
+        .take_while(|l| *l != "}")
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n}";
+    let out = std::process::Command::new("bash")
+        .args([
+            "-c",
+            &format!("{fn_text}\ncount_tmp_leaks_in_dir \"$1\""),
+            "_",
+            &leak_probe.to_string_lossy(),
+        ])
+        .output()
+        .expect("run count_tmp_leaks_in_dir");
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "2");
+}

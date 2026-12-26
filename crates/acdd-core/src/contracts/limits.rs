@@ -102,3 +102,19 @@ pub mod ingestion {
     /// Maximum non-module nodes extracted from a single `CONFIG_DATA` file before degradation.
     pub const CONFIG_DATA_MAX_NON_MODULE_NODES: usize = 1_000;
 }
+
+/// Canonical PageRank connected-subgraph budget constants.
+pub mod pagerank {
+    /// Maximum connected nodes evaluated directly by PageRank before uniform fallback.
+    pub const MAX_CONNECTED_NODES: usize = 100_000;
+    /// Maximum directed dependency edges loaded by PageRank before uniform fallback.
+    pub const MAX_EDGES: usize = 500_000;
+}
+
+/// Canonical per-rule lint pass budget slice constants.
+pub mod lint {
+    use std::time::Duration;
+
+    /// Per-pass execution budget slice inside a `WorkspaceScan` lint run (15s).
+    pub const PER_RULE_PASS_BUDGET: Duration = Duration::from_secs(15);
+}

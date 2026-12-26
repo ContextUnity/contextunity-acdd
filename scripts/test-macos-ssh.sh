@@ -435,7 +435,7 @@ count_tmp_leaks_in_dir() {
     fi
     local matches=()
     shopt -s nullglob
-    matches=("$dir"/contextunity-test-*)
+    matches=("$dir"/contextunity-test-* "$dir"/acdd-*)
     shopt -u nullglob
     printf '%s\n' "${#matches[@]}"
 }
@@ -489,7 +489,7 @@ if [ "$rc" -ne 0 ]; then
     exit "$rc"
 fi
 if [ "$after_tmp" -gt "$before_tmp" ]; then
-    echo "error: leaked contextunity-test-* directories on macOS ($before_tmp -> $after_tmp)" >&2
+    echo "error: leaked contextunity-test-* / acdd-* directories on macOS ($before_tmp -> $after_tmp)" >&2
     exit 1
 fi
 EOF

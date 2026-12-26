@@ -230,18 +230,26 @@ pub(super) fn collect_fact_budget_violations(
                     == Some(true)
             });
             if flagged {
+                let (message, hint) = if index.is_config_data_path(path) {
+                    (
+                        format!(
+                            "data file '{path}' exceeded CONFIG_DATA fact extraction budget (limit {limit})"
+                        ),
+                        "Split bulk data files or classify generated bundles under file_roles.generated.",
+                    )
+                } else {
+                    (
+                        format!("module '{qualname}' exceeded ValueFlow fact extraction budget"),
+                        "Split oversized module so static value-flow analysis stays within budget.",
+                    )
+                };
                 push_syntax(
                     violations,
                     &rule,
                     false,
                     (path, line, qualname),
-                    format!(
-                        "data file '{path}' exceeded CONFIG_DATA fact extraction budget (limit {limit})"
-                    ),
-                    (
-                        Some("Split bulk data files or classify generated bundles under file_roles.generated."),
-                        None,
-                    ),
+                    message,
+                    (Some(hint), None),
                 );
             }
             Ok(())

@@ -191,11 +191,13 @@ pub(super) fn enrich(
 }
 
 /// Splits `violations` into visible, allow-suppressed, and dominated findings. With `stale_path` set (a
-/// full-workspace run), every allow entry matching nothing becomes a visible `lint.stale_allow_entry` warning.
+/// full-workspace run), every allow entry matching nothing (except rules in `partial_rules`) becomes a
+/// visible `lint.stale_allow_entry` warning.
 pub(super) fn partition(
     violations: &[LintViolation],
     allow: Option<&LintAllowFile>,
     stale_path: Option<&str>,
+    partial_rules: &std::collections::HashSet<&str>,
 ) -> Partitioned {
     let entries = allow.map_or(&[][..], |a| a.entries.as_slice());
     let mut by_finding: HashMap<LintAllowEntry, Vec<usize>> = HashMap::new();
@@ -232,7 +234,11 @@ pub(super) fn partition(
         }
     }
     if let Some(path) = stale_path {
-        for (entry, _) in entries.iter().zip(&matched).filter(|(_, m)| !**m) {
+        for (entry, _) in entries
+            .iter()
+            .zip(&matched)
+            .filter(|(e, m)| !**m && !partial_rules.contains(e.rule_id.as_str()))
+        {
             out.visible.push(LintViolation {
                 category: LintCategory::Arch,
                 rule_id: LintViolation::static_rule_id(STALE_ALLOW_RULE_ID),
@@ -326,7 +332,12 @@ mod tests {
         for (allow_entry, caller, visible, status, stale) in rows {
             let allow = LintAllowFile::from_entries(vec![allow_entry]);
             let findings = [found("PERF-X", "read", caller)];
-            let out = partition(&findings, Some(&allow), Some(".acdd/lint/allow.yaml"));
+            let out = partition(
+                &findings,
+                Some(&allow),
+                Some(".acdd/lint/allow.yaml"),
+                &std::collections::HashSet::new(),
+            );
             let stale_seen = out
                 .visible
                 .iter()
@@ -336,17 +347,45 @@ mod tests {
             assert_eq!(out.suppressed.first().and_then(|v| v.allow_status), status);
             assert_eq!(stale_seen, stale);
             assert_eq!(
-                partition(&findings, Some(&allow), None).visible.len(),
+                partition(
+                    &findings,
+                    Some(&allow),
+                    None,
+                    &std::collections::HashSet::new()
+                )
+                .visible
+                .len(),
                 visible
             );
         }
+        let partial_allow =
+            LintAllowFile::from_entries(vec![entry(Some("A::run"), Some("bounded"))]);
+        let partial_set = std::collections::HashSet::from(["PERF-X"]);
+        let partial_out = partition(
+            &[],
+            Some(&partial_allow),
+            Some(".acdd/lint/allow.yaml"),
+            &partial_set,
+        );
+        assert!(
+            partial_out
+                .visible
+                .iter()
+                .all(|v| v.rule_id.as_str() != STALE_ALLOW_RULE_ID),
+            "partial rule must not emit lint.stale_allow_entry"
+        );
     }
 
     #[test]
     fn dominated_findings_leave_the_visible_set_but_are_counted() {
         let mut dominated = found("PERF-X", "read", None);
         dominated.set_dominated(true);
-        let out = partition(&[dominated, found("PERF-Y", "read", None)], None, None);
+        let out = partition(
+            &[dominated, found("PERF-Y", "read", None)],
+            None,
+            None,
+            &std::collections::HashSet::new(),
+        );
         assert_eq!((out.visible.len(), out.dominated), (1, 1));
     }
 }
