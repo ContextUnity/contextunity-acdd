@@ -112,46 +112,6 @@ fn sorted_prod_callables<'a>(
     out
 }
 
-/// Members that override a same-named member of an ancestor type, whose shape the ancestor dictates.
-fn override_members(nodes: &HashMap<i64, IndexedNode>, edges: &[IndexedEdge]) -> HashSet<i64> {
-    let mut members: HashMap<i64, Vec<&IndexedNode>> = HashMap::new();
-    let mut parents: HashMap<i64, Vec<i64>> = HashMap::new();
-    for edge in edges {
-        match edge.kind {
-            EdgeKind::Contains => members
-                .entry(edge.src_hash)
-                .or_default()
-                .extend(nodes.get(&edge.dst_hash)),
-            EdgeKind::Inherits | EdgeKind::Bases | EdgeKind::Implements | EdgeKind::Extends => {
-                parents
-                    .entry(edge.src_hash)
-                    .or_default()
-                    .push(edge.dst_hash);
-            }
-            _ => {}
-        }
-    }
-    let mut overrides = HashSet::new();
-    for (owner, direct) in &parents {
-        let mut seen = HashSet::from([*owner]);
-        let mut stack = direct.clone();
-        let mut inherited: HashSet<&str> = HashSet::new();
-        while let Some(ancestor) = stack.pop() {
-            if seen.insert(ancestor) {
-                let declared = members.get(&ancestor).into_iter().flatten();
-                inherited.extend(declared.map(|m| m.name.as_str()));
-                stack.extend(parents.get(&ancestor).into_iter().flatten());
-            }
-        }
-        let own = members.get(owner).into_iter().flatten();
-        overrides.extend(
-            own.filter(|m| inherited.contains(m.name.as_str()))
-                .map(|m| m.hash),
-        );
-    }
-    overrides
-}
-
 pub(crate) fn collect_pass_through_violations(
     conn: &Connection,
     index: &LintIndexData,
@@ -162,8 +122,9 @@ pub(crate) fn collect_pass_through_violations(
 ) -> Result<()> {
     let sig_info = load_callable_sig_info(conn);
     let call_sites = &index.local_facts(conn)?.call_sites;
+    let callable_roles = index.liveness(conn)?.callable_roles();
     let mut outbound_calls: HashMap<i64, HashMap<i64, &IndexedEdge>> = HashMap::new();
-    let mut trait_members = override_members(nodes, edges);
+    let mut mutating_callables: HashSet<i64> = HashSet::new();
     let mut boundary_facades: HashSet<i64> = HashSet::new();
     let registry = index.dependency_registry(conn);
     for edge in edges {
@@ -178,17 +139,13 @@ pub(crate) fn collect_pass_through_violations(
                 .or_default()
                 .entry(edge.dst_hash)
                 .or_insert(edge);
-        } else if edge.kind == EdgeKind::Contains
-            && nodes.get(&edge.src_hash).is_some_and(|owner| {
-                owner.impl_trait.is_some() || matches!(owner.kind.as_str(), "trait" | "interface")
-            })
-        {
-            trait_members.insert(edge.dst_hash);
+        } else if edge.kind == EdgeKind::Mutates {
+            mutating_callables.insert(edge.src_hash);
         }
     }
     for node in sorted_prod_callables(index, nodes) {
-        if node.impl_trait.is_some()
-            || trait_members.contains(&node.hash)
+        if callable_roles.get(node.hash).is_pass_through_exempt()
+            || mutating_callables.contains(&node.hash)
             || boundary_facades.contains(&node.hash)
             || node.entrypoint.is_some()
             || node.pass_through_exempt
@@ -208,6 +165,7 @@ pub(crate) fn collect_pass_through_violations(
             continue;
         };
         let wrapper_sites = call_sites.get(&node.hash);
+        let spots = pair_spots(index, (node.hash, call.dst_hash));
         if span
             > cfg
                 .settings
@@ -218,7 +176,12 @@ pub(crate) fn collect_pass_through_violations(
             || adapts_other_package(nodes, registry, node, call)
             || wrapper_sites.is_some_and(|s| s.truncated)
             || !nodes.get(&call.dst_hash).is_some_and(|callee| {
-                forwards_only_params(index, info, wrapper_sites, node.hash, callee)
+                !wrapper_sites.is_some_and(|s| {
+                    s.sites.iter().any(|site| {
+                        site.callee != callee.name
+                            || !spots.iter().any(|(_, line, _)| *line == site.line)
+                    })
+                }) && forwards_only_params(index, info, wrapper_sites, node.hash, callee)
             })
         {
             continue;

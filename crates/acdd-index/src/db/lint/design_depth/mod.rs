@@ -294,10 +294,7 @@ fn shallow_member_depth(
         || implements_trait
         || member.details_keys.contains(&NodeDetailKey::Synthesized)
         || container.is_some_and(|c| {
-            matches!(
-                NodeKind::parse(&c.kind),
-                Some(NodeKind::Trait | NodeKind::Interface)
-            )
+            crate::db::traversal::callable_roles::is_contract_container_kind(&c.kind)
         })
         || !matches!(
             NodeKind::parse(&member.kind),

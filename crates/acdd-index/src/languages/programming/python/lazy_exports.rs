@@ -4,7 +4,7 @@ use crate::languages::types::LazyExport;
 use std::collections::HashMap;
 use tree_sitter::Node;
 
-fn literal_set<'a>(mut node: Node<'_>, source: &'a str) -> Option<Vec<&'a str>> {
+pub(super) fn literal_set<'a>(mut node: Node<'_>, source: &'a str) -> Option<Vec<&'a str>> {
     if node.kind() == "call" {
         if field(node, source, "function") != Some("frozenset") {
             return None;
@@ -20,6 +20,7 @@ fn literal_set<'a>(mut node: Node<'_>, source: &'a str) -> Option<Vec<&'a str>> 
     }
     let mut cursor = node.walk();
     node.named_children(&mut cursor)
+        .filter(|item| item.kind() != "comment")
         .map(|item| literal(item, source))
         .collect()
 }

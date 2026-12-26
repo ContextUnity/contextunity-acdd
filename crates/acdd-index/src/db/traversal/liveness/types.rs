@@ -1,5 +1,6 @@
 //! Core typed data structures for the unified liveness graph.
 
+use crate::db::traversal::callable_roles::CallableRoles;
 use crate::languages::dependency_registry::StoredExportName;
 use crate::models::NodeDetailFlags;
 use std::collections::{HashMap, HashSet};
@@ -123,9 +124,15 @@ pub(crate) struct Liveness {
     pub(super) module_names: HashSet<String>,
     /// Each callable declared inside another callable, mapped to that enclosing one.
     pub(super) enclosing: HashMap<i64, i64>,
+    pub(super) callable_roles: CallableRoles,
 }
 
 impl Liveness {
+    /// Precomputed canonical callable roles (`INV-CALLABLE-ROLE-SINGLE-OWNER`).
+    pub(crate) fn callable_roles(&self) -> &CallableRoles {
+        &self.callable_roles
+    }
+
     /// All declaration vertices indexed by `node_hash`.
     pub(crate) fn nodes(&self) -> &HashMap<i64, LivenessNode> {
         &self.nodes

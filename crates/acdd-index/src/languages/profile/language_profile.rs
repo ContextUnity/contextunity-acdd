@@ -105,6 +105,10 @@ pub trait LanguageProfile: Send + Sync {
     fn is_open_override(&self, _base: &str, _member: &str) -> bool {
         true
     }
+    /// Whether `name` of `kind` is a language-defined hook protocol (dunders, PEP 562 module hooks).
+    fn is_language_hook(&self, _kind: &str, _name: &str, _in_class: bool) -> bool {
+        false
+    }
     /// Whether this profile tracks reads of top-level data containers so non-callable owners
     /// need not remain fail-open liveness roots (`INV-DATA-OWNER-FAIL-OPEN`).
     fn tracks_data_container_reads(&self) -> bool {

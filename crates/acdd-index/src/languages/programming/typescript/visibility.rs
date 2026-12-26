@@ -106,7 +106,7 @@ pub(super) fn finalize_file_visibility(
 ) {
     let exported_locals = exports
         .iter()
-        .filter(|export| !export.type_only && export.module.is_none())
+        .filter(|export| export.module.is_none())
         .filter_map(|export| export.local.as_deref())
         .collect::<HashSet<_>>();
     if exported_locals.is_empty() {

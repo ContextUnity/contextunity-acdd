@@ -1,5 +1,6 @@
 //! Graph traversal, directory slice, Git change impact, duplicate detection, and dead-tail queries.
 
+pub(crate) mod callable_roles;
 pub(crate) mod change_impact;
 pub mod cycles;
 pub(crate) mod dead_tails;

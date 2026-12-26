@@ -19,6 +19,8 @@ pub(super) fn signature_homonym() -> [Vec<RuleExampleFixture>; 3] {
         vec![
             single_fixture("methods_excluded", "src/a.rs", "pub struct A;\nimpl A { pub fn run(&self, x: i32) -> i32 { x } }\n"),
             pair("trait_impl_excluded", ("src/a.rs", "pub trait Run { fn run(&self, x: i32) -> i32; }\npub struct A;\nimpl Run for A { fn run(&self, x: i32) -> i32 { x } }\n"), ("src/b.rs", "pub trait Run { fn run(&self, x: i32) -> i32; }\npub struct B;\nimpl Run for B { fn run(&self, x: i32) -> i32 { x } }\n")),
+            pair("pep562_getattr_excluded", ("app/a.py", "def __getattr__(name):\n    return name\n"), ("app/b.py", "def __getattr__(name):\n    return name\n")),
+            pair("pep562_dir_excluded", ("app/a.py", "def __dir__():\n    return []\n"), ("app/b.py", "def __dir__():\n    return []\n")),
         ],
     ]
 }

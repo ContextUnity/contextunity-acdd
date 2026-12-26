@@ -235,6 +235,26 @@ fn package_bucket_for_node(
     }
 }
 
+fn is_homonym_row_visible(
+    language: &str,
+    has_parent: bool,
+    own_public: Option<bool>,
+    top_owner_public: Option<bool>,
+) -> bool {
+    let is_file_and_barrel = crate::languages::by_id(language).is_some_and(|p| {
+        p.visibility_model()
+            == crate::languages::profile::visibility::VisibilityModel::FileAndBarrel
+    });
+    if !is_file_and_barrel {
+        return true;
+    }
+    if has_parent {
+        top_owner_public == Some(true)
+    } else {
+        own_public == Some(true)
+    }
+}
+
 /// Function-local types cannot be reached by suffix resolution from other files, so only
 /// module-scope nominal types participate in homonym detection.
 pub(super) fn collect_type_homonym_violations(
@@ -255,7 +275,18 @@ pub(super) fn collect_type_homonym_violations(
         "SELECT n.name, n.qualname, p.path, n.line, n.language,
                 (SELECT owner.name FROM edges c JOIN nodes owner ON owner.node_hash = c.src_hash
                  WHERE c.kind = '{contains}' AND c.dst_hash = n.node_hash
-                   AND owner.kind IN ('{class}', '{strukt}', '{enm}', '{trt}', '{iface}') LIMIT 1) AS parent
+                   AND owner.kind IN ('{class}', '{strukt}', '{enm}', '{trt}', '{iface}') LIMIT 1) AS parent,
+                json_extract(n.details, '$.is_public') AS is_public,
+                (WITH RECURSIVE anc(h, depth) AS (
+                     SELECT c.src_hash, 1 FROM edges c
+                     WHERE c.kind = '{contains}' AND c.dst_hash = n.node_hash
+                     UNION
+                     SELECT c.src_hash, anc.depth + 1 FROM edges c JOIN anc ON c.dst_hash = anc.h
+                     WHERE c.kind = '{contains}')
+                 SELECT json_extract(owner.details, '$.is_public') FROM anc
+                 JOIN nodes owner ON owner.node_hash = anc.h
+                 WHERE owner.kind IN ('{class}', '{strukt}', '{enm}', '{trt}', '{iface}')
+                 ORDER BY anc.depth DESC LIMIT 1) AS top_owner_is_public
          FROM nodes n
          JOIN path_dictionary p ON p.path_id = n.path_id
          WHERE n.kind IN ('{class}', '{strukt}', '{enm}', '{trt}', '{iface}')
@@ -294,8 +325,12 @@ pub(super) fn collect_type_homonym_violations(
         if index.file_role(&path).is_archive() || index.is_test_location(&path, line) {
             continue;
         }
+        let parent = row.get::<_, Option<String>>(5)?;
+        if !is_homonym_row_visible(&language, parent.is_some(), row.get(6)?, row.get(7)?) {
+            continue;
+        }
         // A nested type is only reached through its owner, so it is keyed as `Parent.Inner`.
-        let name = match row.get::<_, Option<String>>(5)? {
+        let name = match parent {
             Some(parent) => format!("{parent}.{name}"),
             None => name,
         };

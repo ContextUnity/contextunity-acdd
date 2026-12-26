@@ -1,5 +1,6 @@
 //! Reachability roots that no call edge proves: manifests, subclasses, planned seams, and overrides.
 
+use super::super::callable_roles::CallableRoles;
 use super::types::{LivenessNode, RootReason, RootReasons};
 use crate::languages::dependency_registry::registry::ManifestEntrypoint;
 use crate::languages::dependency_registry::DependencyRegistry;
@@ -222,6 +223,7 @@ pub(super) fn seed_external_base_overrides(
     inherit_edges: &[(i64, i64)],
     candidates: &HashSet<i64>,
     rules_by_ws: &HashMap<&str, (HashSet<String>, HashSet<&str>)>,
+    callable_roles: &mut CallableRoles,
     roots: &mut HashMap<i64, RootReasons>,
 ) {
     let mut workspace_bases: HashMap<i64, HashSet<&str>> = HashMap::new();
@@ -268,6 +270,7 @@ pub(super) fn seed_external_base_overrides(
         };
         if let Some(children) = contains_children.get(hash) {
             for &c in children.iter().filter(overridable) {
+                callable_roles.mark_external_override(c);
                 roots
                     .entry(c)
                     .or_default()

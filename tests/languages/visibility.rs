@@ -293,3 +293,142 @@ fn rust_use_paths_headed_by_a_lexically_bound_name_resolve() {
     );
     assert_eq!(found, owned(&[(UNRESOLVED, "absent::Missing")]));
 }
+
+#[cfg(all(
+    feature = "lang-typescript",
+    feature = "lang-python",
+    feature = "lang-proto"
+))]
+#[test]
+fn callable_role_and_file_barrel_visibility_matrix() {
+    const DEAD: &str = "dead_tails.unreachable";
+    const UNUSED_API: &str = "dead_tails.unused_public_api";
+    const HOMONYM: &str = "syntax.intra_crate_type_homonym";
+    let workspace = fixture_workspace(&[
+        ("acdd.yaml", "roots: [.]\n"),
+        (
+            ".acdd/lint/rules.yaml",
+            "settings:\n  dead_tails.unused_public_api:\n    enabled: true\n",
+        ),
+        (
+            "protos/svc.proto",
+            "syntax = \"proto3\";\npackage acme;\nmessage Req {}\nmessage Resp {}\nservice Auth {\n  rpc Login(Req) returns (Resp);\n}\n",
+        ),
+        (
+            "web/a.ts",
+            "export interface Props { a: string; }\ninterface Local { x: number; }\nexport type UnusedType = { id: string };\nexport type UsedType = { ok: boolean };\ninterface Port { send(x: string): string; }\nclass Mid implements Port {}\nfunction fmt(x: string): string { return x; }\nexport class Leaf extends Mid { send(x: string): string { return fmt(x); } }\n",
+        ),
+        (
+            "web/b.ts",
+            "import type { UsedType } from './a';\ninterface Props { b: number; }\nexport { Props };\ninterface Local { y: string; }\nexport function check(u: UsedType): boolean { return u.ok; }\n",
+        ),
+        (
+            "py/mod_a.py",
+            "__all__ = ['_Exported']\nclass _Exported:\n    pass\nclass Hidden:\n    pass\n",
+        ),
+        (
+            "py/mod_b.py",
+            "__all__ = ['_Exported']\nclass _Exported:\n    pass\nclass Hidden:\n    pass\n",
+        ),
+        (
+            "py/dyn_a.py",
+            "__all__ = ['Base']\n__all__.extend(['ViaExtend'])\n__all__.append('ViaAppend')\n__all__[:] = ['ViaSub']\n__all__, _z = ['ViaTup'], 1\nif True:\n    __all__ += ['ViaIf']\nclass Base:\n    pass\nclass ViaExtend:\n    pass\nclass ViaAppend:\n    pass\nclass ViaIf:\n    pass\nclass ViaSub:\n    pass\nclass ViaTup:\n    pass\nclass _B:\n    pass\n",
+        ),
+        (
+            "py/dyn_b.py",
+            "from other import __all__\nclass Base:\n    pass\nclass ViaExtend:\n    pass\nclass ViaAppend:\n    pass\nclass ViaIf:\n    pass\nclass ViaSub:\n    pass\nclass ViaTup:\n    pass\nclass _B:\n    pass\n",
+        ),
+    ]);
+    let conn = workspace.build_and_open();
+    let page = acdd_core::response::QueryOptions {
+        limit: 100,
+        offset: 0,
+        detail: acdd_core::response::Detail::Compact,
+        generation: None,
+    };
+    let adapter = acdd_core::config::load_adapter(workspace.root(), None).unwrap();
+    let arch = crate::common::lint_of(workspace.root(), &adapter);
+    let rules = vec![
+        DEAD.to_owned(),
+        UNUSED_API.to_owned(),
+        HOMONYM.to_owned(),
+        "arch.design_depth.pass_through".to_owned(),
+    ];
+    let report = acdd_index::db::lint::run_lint_with_diff(
+        &conn,
+        &acdd_index::db::lint::LintRequest {
+            target: None,
+            paths: None,
+            categories: Some(&[
+                acdd_lint::LintCategory::Arch,
+                acdd_lint::LintCategory::DeadTails,
+                acdd_lint::LintCategory::Syntax,
+            ]),
+            rule_ids: Some(&rules),
+            minimum_severity: Some(acdd_lint::LintSeverity::Warn),
+            architecture: Some(&arch),
+            workspace_root: Some(workspace.root()),
+            page: &page,
+        },
+        None,
+    )
+    .unwrap();
+    let items = report["items"].as_array().unwrap();
+    let has = |rule: &str, needle: &str| {
+        items.iter().any(|v| {
+            v["rule_id"] == rule
+                && (v["message"].as_str().is_some_and(|m| m.contains(needle))
+                    || v["symbol"].as_str().is_some_and(|s| s.contains(needle)))
+        })
+    };
+    assert!(
+        !has(DEAD, "Login"),
+        ".proto rpc must be ContractDeclaration: {items:#?}"
+    );
+    assert!(
+        has(HOMONYM, "'Props'"),
+        "exported TS interface homonym must report: {items:#?}"
+    );
+    assert!(
+        !has(HOMONYM, "'Local'"),
+        "non-exported TS interface must stay silent: {items:#?}"
+    );
+    assert!(
+        has(UNUSED_API, "UnusedType"),
+        "unused TS export type must be tracked: {items:#?}"
+    );
+    assert!(
+        !has(UNUSED_API, "UsedType"),
+        "used TS export type must stay clean: {items:#?}"
+    );
+    assert!(
+        has(HOMONYM, "'_Exported'"),
+        "Python _-class in static __all__ is public: {items:#?}"
+    );
+    assert!(
+        !has(HOMONYM, "'Hidden'"),
+        "Python class omitted from static __all__ is private: {items:#?}"
+    );
+    for (name, msg) in [
+        ("'Base'", "dynamic __all__"),
+        ("'ViaExtend'", "__all__.extend"),
+        ("'ViaAppend'", "__all__.append"),
+        ("'ViaIf'", "nested __all__ +="),
+        ("'ViaSub'", "subscript __all__[:]"),
+        ("'ViaTup'", "tuple target __all__"),
+    ] {
+        assert!(has(HOMONYM, name), "{msg} must fail open: {items:#?}");
+    }
+    assert!(
+        !has(HOMONYM, "'_B'"),
+        "dynamic __all__ must keep _-prefix private: {items:#?}"
+    );
+    assert!(
+        !has(DEAD, "Leaf.send"),
+        "transitive interface impl must be rooted: {items:#?}"
+    );
+    assert!(
+        !has("arch.design_depth.pass_through", "Leaf.send"),
+        "transitive interface impl must be pass_through-exempt: {items:#?}"
+    );
+}

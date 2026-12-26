@@ -32,10 +32,16 @@ fn structural_lint_guard_matrix() {
         "[project]\nname = \"shop\"\nversion = \"0.1.0\"\n",
     );
     // Nested `Meta` classes are keyed by owner; same-named top-level types still collide.
+    // Public `Parent.Inner` homonyms collide; `_Private.Inner` does not.
     for (path, owner) in [("shop/order.py", "Order"), ("shop/invoice.py", "Invoice")] {
         ws.write(
             path,
-            &format!("class {owner}:\n    class Meta:\n        ordering = 1\n\nclass Shared:\n    pass\n"),
+            &format!(
+                "class {owner}:\n    class Meta:\n        ordering = 1\n\n\
+                 class Parent:\n    class Inner:\n        pass\n\n\
+                 class _Private:\n    class Inner:\n        pass\n\n\
+                 class Shared:\n    pass\n"
+            ),
         );
     }
     // Mutating a data carrier's field leaks nothing; a domain entity still does.
@@ -53,19 +59,39 @@ fn structural_lint_guard_matrix() {
          def touch(row: Row, payload: Payload, record: Record, account: Account):\n\
          \x20   row.total = 1\n    payload.total = 1\n    record.total = 1\n    account.total = 1\n",
     );
-    // A public option tests set by name is library surface; a private one is a test seam. Overrides and `main`
-    // are not pass-through layers; a plain wrapper is, also on a subclass that adds it.
+    // A public option tests set by name is library surface; a private one is a test seam. Overrides (incl.
+    // transitive multi-hop), dunders, mutations, external calls, and `main` are not pass-through layers;
+    // a plain wrapper or `_helper` is, also on a subclass that adds a non-override method.
     ws.write(
         "shop/net.py",
-        "def fetch(url, timeout=30):\n    return url\n\n\
+        "import ast\n\
+         from html.parser import HTMLParser\n\
+         import logging\n\
+         from shop.models import Account\n\
+         logger = logging.getLogger(__name__)\n\n\
+         def fetch(url, timeout=30):\n    return url\n\n\
          def _probe(url, hook=None):\n    return url\n\n\
          def use():\n    return fetch(1), _probe(1)\n\n\
          def inner(x):\n    return x\n\n\
          def plain_wrapper(x):\n    return inner(x)\n\n\
+         def typed_wrapper(x: str) -> str:\n    return inner(x)\n\n\
+         def _helper_wrapper(x):\n    return inner(x)\n\n\
+         def mutating_wrapper(order: Account):\n    order.total = 1\n    return inner(order)\n\n\
+         def logging_wrapper(x):\n    logger.info(x)\n    return inner(x)\n\n\
+         def feeder(tree, x):\n    tree.feed(x)\n    return inner(x)\n\n\
          def main(x):\n    return inner(x)\n\n\
+         class MyParser(HTMLParser):\n    def handle_startendtag(self, tag, attrs):\n        return inner(tag)\n\n\
+         class MyVisitor(ast.NodeVisitor):\n    def visit_Name(self, node):\n        return inner(node)\n\n\
          class Base:\n    def teardown(self, x):\n        return x\n\n\
-         class Hooked(Base):\n    def setup(self, x):\n        return inner(x)\n\n\
-         \x20   def teardown(self, x):\n        return inner(x)\n",
+         class Middle(Base):\n    pass\n\n\
+         class Leaf(Middle):\n    def teardown(self, x):\n        return inner(x)\n\n\
+         class Lone(Middle):\n    def shutdown(self, x):\n        return inner(x)\n\n\
+         class Hooked(Base):\n    def __init__(self, x):\n        inner(x)\n\n\
+         \x20   def __enter__(self, x):\n        return inner(x)\n\n\
+         \x20   def setup(self, x):\n        return inner(x)\n\n\
+         \x20   def teardown(self, x):\n        return inner(x)\n\n\
+         class DeadBase:\n    def unused(self):\n        return 1\n\n\
+         class DeadSub(DeadBase):\n    def unused(self):\n        return 2\n",
     );
     ws.write(
         "tests/test_net.py",
@@ -76,11 +102,14 @@ fn structural_lint_guard_matrix() {
          def test_outcomes(result):\n    result.assert_outcomes(passed=1)\n\n\
          def test_fails():\n    pytest.fail('unreachable')\n",
     );
-    // Short guard loops and `main` repeat by convention; a short signature pair without a loop does not.
+    // Short guard loops, `main`, and PEP 562 module hooks repeat by convention;
+    // a short signature pair without a loop does not.
     for path in ["shop/first.py", "shop/second.py"] {
         ws.write(
             path,
-            "def guard(items):\n    for item in items:\n        if not item:\n            return False\n\
+            "def __getattr__(name):\n    return name\n\n\
+             def __dir__():\n    return []\n\n\
+             def guard(items):\n    for item in items:\n        if not item:\n            return False\n\
              \x20   return True\n\ndef main(argv):\n    return argv\n\ndef convert(value):\n    return value\n\n\
              def pick(rows):\n    if not rows:\n        return None\n    if rows[0]:\n        return rows\n    return []\n",
         );
@@ -118,6 +147,7 @@ fn structural_lint_guard_matrix() {
             LintCategory::Arch,
             LintCategory::Syntax,
             LintCategory::Duplicates,
+            LintCategory::DeadTails,
         ],
     );
     let reported = |rule: &str, needle: &str| {
@@ -132,9 +162,12 @@ fn structural_lint_guard_matrix() {
     let strength = "syntax.test_strength";
     let signature = "duplicates.signature_homonym";
     let hint = "duplicates.reuse_hint";
+    let dead = "dead_tails.unreachable";
     for (rule, needle, expected) in [
         (homonym, "'Meta'", false),
         (homonym, ".Meta'", false),
+        (homonym, "'Parent.Inner'", true),
+        (homonym, "'_Private.Inner'", false),
         (homonym, "type 'Shared'", true),
         (leak, "'Row.total'", false),
         (leak, "'Payload.total'", false),
@@ -143,9 +176,23 @@ fn structural_lint_guard_matrix() {
         (option, "'timeout'", false),
         (option, "'hook'", true),
         (wrapper, "plain_wrapper", true),
+        (wrapper, "typed_wrapper", true),
+        (wrapper, "_helper_wrapper", true),
+        (wrapper, "mutating_wrapper", false),
+        (wrapper, "logging_wrapper", false),
+        (wrapper, "feeder", false),
+        (wrapper, "MyParser.handle_startendtag", false),
+        (dead, "MyParser.handle_startendtag", false),
+        (wrapper, "MyVisitor.visit_Name", false),
+        (dead, "MyVisitor.visit_Name", false),
         (wrapper, "shop.net.main", false),
+        (wrapper, "Leaf.teardown", false),
+        (wrapper, "Lone.shutdown", true),
+        (wrapper, "Hooked.__init__", false),
+        (wrapper, "Hooked.__enter__", false),
         (wrapper, "Hooked.setup", true),
         (wrapper, "Hooked.teardown", false),
+        (dead, "DeadSub.unused", true),
         (
             strength,
             "'tests.test_net.test_yields' uses a wall-clock sleep",
@@ -159,6 +206,7 @@ fn structural_lint_guard_matrix() {
         (strength, "test_outcomes", false),
         (strength, "test_fails", false),
         (signature, "`guard(items)`", false),
+        (signature, "`__getattr__(name)`", false),
         (signature, "`main(argv)`", false),
         (signature, "`convert(value)`", true),
         (signature, "`pick(rows)`", true),

@@ -456,6 +456,7 @@ mod tests {
             node_names: HashSet::new(),
             module_names: HashSet::new(),
             enclosing: HashMap::new(),
+            callable_roles: Default::default(),
         };
         let (entry_live, entry_parents) = liveness.entry_live();
         assert_eq!(

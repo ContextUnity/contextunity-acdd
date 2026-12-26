@@ -165,6 +165,52 @@ pub(super) fn metadata_from_ancestors(
     }
 }
 
+/// Whether `name` is a Python language hook: dunder methods inside classes or PEP 562 module hooks.
+pub(super) fn is_language_hook(kind: &str, name: &str, in_class: bool) -> bool {
+    if in_class {
+        matches!(
+            name,
+            "__init__" | "__enter__" | "__exit__" | "__aenter__" | "__aexit__"
+        ) || (name.starts_with("__") && name.ends_with("__") && name.len() > 4)
+    } else {
+        kind == "function" && matches!(name, "__getattr__" | "__dir__")
+    }
+}
+
+fn is_python_property_decorator(decorator: &str) -> bool {
+    let d = decorator.trim_start_matches('@').trim();
+    let name = d.split('(').next().unwrap_or(d).trim();
+    matches!(
+        name,
+        "property" | "cached_property" | "functools.cached_property"
+    ) || name
+        .rsplit_once('.')
+        .is_some_and(|(_, suffix)| matches!(suffix, "setter" | "deleter" | "getter"))
+}
+
+pub(super) fn python_callable_kind(
+    decorated_parent: Option<Syntax<'_>>,
+    class_owner: Option<Syntax<'_>>,
+    source: &str,
+) -> &'static str {
+    if class_owner.is_none() {
+        return "function";
+    }
+    let is_prop = decorated_parent.is_some_and(|parent| {
+        let mut cursor = parent.walk();
+        let hit = parent
+            .named_children(&mut cursor)
+            .filter(|n| n.kind() == "decorator")
+            .any(|n| is_python_property_decorator(text(n, source)));
+        hit
+    });
+    if is_prop {
+        "property"
+    } else {
+        "method"
+    }
+}
+
 /// Whether an external `base` may call `member` of a subclass: built-in and typing bases declare
 /// nothing a subclass overrides, and no library overrides by a private name.
 pub(super) fn is_open_override(base: &str, member: &str) -> bool {

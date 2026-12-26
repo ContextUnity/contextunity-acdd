@@ -86,7 +86,7 @@ impl<'a> InterfaceDispatchIndex<'a> {
         let mut trait_by_name: HashMap<&'a str, Vec<&'a IndexedNode>> = HashMap::new();
         let mut impls_by_path: HashMap<&'a str, Vec<&'a IndexedNode>> = HashMap::new();
         for node in nodes.values() {
-            if matches!(node.kind.as_str(), "trait" | "interface") {
+            if crate::db::traversal::callable_roles::is_contract_container_kind(&node.kind) {
                 trait_by_name
                     .entry(node.name.as_str())
                     .or_default()

@@ -269,6 +269,18 @@ impl LanguageProfile for Python {
     fn is_open_override(&self, base: &str, member: &str) -> bool {
         metadata::is_open_override(base, member)
     }
+    fn is_language_hook(&self, kind: &str, name: &str, in_class: bool) -> bool {
+        metadata::is_language_hook(kind, name, in_class)
+    }
+    fn finalize_file_visibility(
+        &self,
+        root: Syntax<'_>,
+        source: &str,
+        facts: &mut Facts,
+        _exports: &[crate::semantic::types::model::ExportBinding],
+    ) {
+        module_exports::finalize_file_visibility(root, source, facts);
+    }
     fn symbol_kind(&self, k: &str) -> Option<&'static str> {
         match k {
             "assignment" => Some("variable"),
@@ -301,7 +313,11 @@ impl LanguageProfile for Python {
         } else if node.kind() == "function_definition" {
             let mut parents = std::iter::successors(node.parent(), |n| n.parent());
             let (decorated_parent, class_owner, _, _) = collect_python_ancestor_info(&mut parents);
-            Some(python_callable_kind(decorated_parent, class_owner, source))
+            Some(metadata::python_callable_kind(
+                decorated_parent,
+                class_owner,
+                source,
+            ))
         } else {
             self.symbol(node)
         }
@@ -332,7 +348,11 @@ impl LanguageProfile for Python {
             "function_definition" => {
                 let (decorated_parent, class_owner, _, _) =
                     collect_python_ancestor_info(ancestors.iter().rev().copied());
-                Some(python_callable_kind(decorated_parent, class_owner, source))
+                Some(metadata::python_callable_kind(
+                    decorated_parent,
+                    class_owner,
+                    source,
+                ))
             }
             _ => python_kind(node_kind),
         }
@@ -572,7 +592,6 @@ impl LanguageProfile for Python {
     ) -> SymbolMetadata {
         metadata::metadata_from_ancestors(node, node_kind, Some(ancestors), source, name, file)
     }
-
     fn metadata(
         &self,
         node: Syntax<'_>,
@@ -797,39 +816,5 @@ pub(crate) fn python_kind(kind: &str) -> Option<&'static str> {
         "class_definition" => Some("class"),
         "type_alias_statement" => Some("type"),
         _ => None,
-    }
-}
-
-fn is_python_property_decorator(decorator: &str) -> bool {
-    let d = decorator.trim_start_matches('@').trim();
-    let name = d.split('(').next().unwrap_or(d).trim();
-    matches!(
-        name,
-        "property" | "cached_property" | "functools.cached_property"
-    ) || name
-        .rsplit_once('.')
-        .is_some_and(|(_, suffix)| matches!(suffix, "setter" | "deleter" | "getter"))
-}
-
-fn python_callable_kind(
-    decorated_parent: Option<Syntax<'_>>,
-    class_owner: Option<Syntax<'_>>,
-    source: &str,
-) -> &'static str {
-    if class_owner.is_none() {
-        return "function";
-    }
-    let is_prop = decorated_parent.is_some_and(|parent| {
-        let mut cursor = parent.walk();
-        let matched = parent
-            .named_children(&mut cursor)
-            .filter(|n| n.kind() == "decorator")
-            .any(|n| is_python_property_decorator(text(n, source)));
-        matched
-    });
-    if is_prop {
-        "property"
-    } else {
-        "method"
     }
 }

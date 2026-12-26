@@ -1,3 +1,4 @@
+use super::super::callable_roles::{CallableRole, CallableRoles, RoleGraph, RoleNode};
 use super::nodes::{load_liveness_nodes, LoadedNodes};
 use super::roots::{
     seed_external_base_overrides, seed_manifest_entrypoints, seed_planned_seams,
@@ -109,8 +110,8 @@ struct LoadedLivenessEdges {
     contains_children: HashMap<i64, Vec<i64>>,
     inherit_edges: Vec<(i64, i64)>,
     doc_edges: Vec<(i64, i64)>,
-    trait_members: HashSet<i64>,
     implements_connected: HashSet<i64>,
+    direct_overrides: HashSet<i64>,
     registration_targets: HashSet<i64>,
     framework_invoked: HashSet<i64>,
 }
@@ -163,17 +164,16 @@ fn record_liveness_edge(
             edges.framework_invoked.extend([src, dst]);
         }
         EdgeKind::Contains => {
-            if src_node.is_some_and(|p| {
-                p.kind == NodeKind::Trait.as_str()
-                    || (p.kind == NodeKind::Impl.as_str() && p.flags.has_impl_trait)
-            }) {
-                edges.trait_members.insert(dst);
-            }
             if known_other_dst && src_node.is_some() {
                 edges.contains_children.entry(src).or_default().push(dst);
             }
         }
-        EdgeKind::Inherits | EdgeKind::Bases => edges.inherit_edges.push((src, dst)),
+        EdgeKind::Inherits | EdgeKind::Bases | EdgeKind::Extends => {
+            edges.inherit_edges.push((src, dst));
+        }
+        EdgeKind::Overrides => {
+            edges.direct_overrides.insert(src);
+        }
         EdgeKind::ReferencesDoc | EdgeKind::Documents | EdgeKind::Governs => {
             edges.doc_edges.push((src, dst));
         }
@@ -208,13 +208,15 @@ fn load_liveness_edges(
         "SELECT e.src_hash, e.kind, e.dst_hash, c.evidence, e.occurrence_count
          FROM edges e
          JOIN coverage_evidence c ON c.evidence_id = e.confidence_id
-         WHERE e.kind IN ('{calls}', '{refs}', '{possible}', '{impls}', '{inherits}', '{bases}', '{contains}', '{handles}', '{ref_doc}', '{docs}', '{gov}', '{decorates}')",
+         WHERE e.kind IN ('{calls}', '{refs}', '{possible}', '{impls}', '{inherits}', '{bases}', '{extends}', '{overrides}', '{contains}', '{handles}', '{ref_doc}', '{docs}', '{gov}', '{decorates}')",
         calls = EdgeKind::Calls.as_str(),
         refs = EdgeKind::References.as_str(),
         possible = EdgeKind::PossibleCalls.as_str(),
         impls = EdgeKind::Implements.as_str(),
         inherits = EdgeKind::Inherits.as_str(),
         bases = EdgeKind::Bases.as_str(),
+        extends = EdgeKind::Extends.as_str(),
+        overrides = EdgeKind::Overrides.as_str(),
         contains = EdgeKind::Contains.as_str(),
         handles = EdgeKind::Handles.as_str(),
         ref_doc = EdgeKind::ReferencesDoc.as_str(),
@@ -292,6 +294,7 @@ fn seed_non_callable_root(
 fn seed_callable_candidate_roots(
     node: &LivenessNode,
     edges: &LoadedLivenessEdges,
+    callable_roles: &CallableRoles,
     candidates: &mut HashSet<i64>,
     roots: &mut HashMap<i64, RootReasons>,
 ) {
@@ -309,13 +312,11 @@ fn seed_callable_candidate_roots(
     {
         reasons.insert(RootReason::Entrypoint);
     }
-    if edges.implements_connected.contains(&node.hash)
-        || edges.trait_members.contains(&node.hash)
-        || node.flags.has_trait_default
-    {
+    let roles = callable_roles.get(node.hash);
+    if roles.is_liveness_contract_member() {
         reasons.insert(RootReason::ContractMember);
     }
-    if edges.framework_invoked.contains(&node.hash) {
+    if roles.contains(CallableRole::FrameworkInvoked) {
         reasons.insert(RootReason::FrameworkInvoked);
     }
     if reasons.is_empty() {
@@ -326,6 +327,7 @@ fn seed_callable_candidate_roots(
 fn collect_candidates_and_initial_roots(
     nodes: &HashMap<i64, LivenessNode>,
     edges: &LoadedLivenessEdges,
+    callable_roles: &CallableRoles,
     enclosed_in_callable: &HashSet<i64>,
 ) -> (HashSet<i64>, HashMap<i64, RootReasons>) {
     let mut candidates = HashSet::new();
@@ -337,7 +339,7 @@ fn collect_candidates_and_initial_roots(
                 .or_default()
                 .insert(RootReason::GeneratedOwner);
         } else if is_dead_tail_callable_kind(&node.kind) {
-            seed_callable_candidate_roots(node, edges, &mut candidates, &mut roots);
+            seed_callable_candidate_roots(node, edges, callable_roles, &mut candidates, &mut roots);
         } else {
             seed_non_callable_root(node, edges, enclosed_in_callable, &mut roots);
         }
@@ -361,9 +363,38 @@ impl Liveness {
                 .or_insert_with(|| dep_registry.dead_tails_manifest_rules(ws));
         }
         let mut edges = load_liveness_edges(conn, &nodes)?;
+        let role_nodes: HashMap<i64, RoleNode<'_>> = nodes
+            .iter()
+            .map(|(&h, n)| {
+                (
+                    h,
+                    RoleNode {
+                        kind: &n.kind,
+                        name: &n.name,
+                        language: &n.language,
+                        has_impl_trait: n.flags.has_impl_trait,
+                        has_trait_default: n.flags.has_trait_default,
+                    },
+                )
+            })
+            .collect();
+        let mut callable_roles = CallableRoles::build(
+            &role_nodes,
+            &RoleGraph {
+                contains_children: &edges.contains_children,
+                inherit_edges: &edges.inherit_edges,
+                implements_connected: &edges.implements_connected,
+                direct_overrides: &edges.direct_overrides,
+                framework_invoked: &edges.framework_invoked,
+            },
+        );
         let enclosed_in_callable = collect_callable_enclosed(&nodes, &edges.contains_children);
-        let (candidates, mut roots) =
-            collect_candidates_and_initial_roots(&nodes, &edges, &enclosed_in_callable);
+        let (candidates, mut roots) = collect_candidates_and_initial_roots(
+            &nodes,
+            &edges,
+            &callable_roles,
+            &enclosed_in_callable,
+        );
 
         seed_planned_seams(conn, &nodes, &edges.doc_edges, &candidates, &mut roots)?;
         seed_subclass_entrypoints(
@@ -381,6 +412,7 @@ impl Liveness {
             &edges.inherit_edges,
             &candidates,
             &rules_by_ws,
+            &mut callable_roles,
             &mut roots,
         );
 
@@ -401,6 +433,7 @@ impl Liveness {
             node_names,
             module_names,
             enclosing,
+            callable_roles,
         })
     }
 }

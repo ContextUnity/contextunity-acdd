@@ -225,24 +225,11 @@ pub(in crate::db::lint) fn collect_signature_homonym_violations(
         is_conventional_callable, is_node_excluded, is_source_language, push_violation,
     };
     use super::design_depth::universal::load_callable_sig_info;
-    use crate::models::tags::EdgeKind;
     use std::collections::BTreeMap;
 
     index.ensure_nodes(conn)?;
-    index.ensure_edges(conn)?;
+    let callable_roles = index.liveness(conn)?.callable_roles();
     let nodes = index.nodes.as_ref().expect("nodes initialized");
-    let edges = index.edges.as_deref().expect("edges initialized");
-    let trait_members: HashSet<i64> = edges
-        .iter()
-        .filter(|e| {
-            e.kind == EdgeKind::Contains
-                && nodes.get(&e.src_hash).is_some_and(|owner| {
-                    owner.impl_trait.is_some()
-                        || matches!(owner.kind.as_str(), "trait" | "interface")
-                })
-        })
-        .map(|e| e.dst_hash)
-        .collect();
     type SignatureGroups = BTreeMap<(String, Vec<String>), BTreeMap<String, (usize, String)>>;
     let sig_info = load_callable_sig_info(conn);
     let mut groups: SignatureGroups = BTreeMap::new();
@@ -250,9 +237,8 @@ pub(in crate::db::lint) fn collect_signature_homonym_violations(
         if node.kind != "function"
             || node.is_test
             || node.generated
-            || node.impl_trait.is_some()
             || node.receiver_type.is_some()
-            || trait_members.contains(&node.hash)
+            || callable_roles.get(node.hash).is_signature_homonym_exempt()
             || is_node_excluded(index, node)
             || is_conventional_callable(node, sig_info.get(&node.hash))
             || !index

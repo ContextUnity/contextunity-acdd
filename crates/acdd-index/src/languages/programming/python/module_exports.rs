@@ -357,3 +357,101 @@ pub(super) fn direct_module_assignment(node: Syntax<'_>) -> bool {
             .and_then(|parent| parent.parent())
             .is_some_and(|parent| parent.kind() == "module")
 }
+
+fn target_mentions_all(node: Syntax<'_>, source: &str) -> bool {
+    match node.kind() {
+        "identifier" => text(node, source) == "__all__",
+        "subscript" => node
+            .child_by_field_name("value")
+            .is_some_and(|v| target_mentions_all(v, source)),
+        _ => {
+            let mut c = node.walk();
+            let hit = node
+                .named_children(&mut c)
+                .any(|child| target_mentions_all(child, source));
+            hit
+        }
+    }
+}
+
+fn has_nested_all_mutation(node: Syntax<'_>, source: &str) -> bool {
+    let k = node.kind();
+    if matches!(k, "function_definition" | "class_definition" | "lambda") {
+        return false;
+    }
+    let mutated = match k {
+        "assignment" | "augmented_assignment" => node
+            .child_by_field_name("left")
+            .is_some_and(|l| target_mentions_all(l, source)),
+        "call" => node
+            .child_by_field_name("function")
+            .and_then(|f| (f.kind() == "attribute").then(|| f.child_by_field_name("object"))?)
+            .is_some_and(|o| o.kind() == "identifier" && text(o, source) == "__all__"),
+        "import_statement" | "import_from_statement" => {
+            let mut imported = HashMap::new();
+            let _ = lazy_exports::imported_binding(node, source, &mut imported);
+            imported.contains_key("__all__")
+        }
+        "delete_statement" => target_mentions_all(node, source),
+        _ => false,
+    };
+    mutated || {
+        let mut c = node.walk();
+        let hit = node
+            .named_children(&mut c)
+            .any(|ch| has_nested_all_mutation(ch, source));
+        hit
+    }
+}
+
+fn static_all_exports(root: Syntax<'_>, source: &str) -> Option<HashSet<String>> {
+    let mut found: Option<HashSet<String>> = None;
+    let mut cursor = root.walk();
+    for statement in root.named_children(&mut cursor) {
+        if let Some(expr) = statement
+            .named_child(0)
+            .filter(|_| statement.kind() == "expression_statement")
+            .filter(|e| e.kind() == "assignment")
+            .filter(|e| {
+                e.child_by_field_name("left")
+                    .is_some_and(|l| l.kind() == "identifier" && text(l, source) == "__all__")
+            })
+        {
+            if found.is_some() {
+                return None;
+            }
+            let names = lazy_exports::literal_set(expr.child_by_field_name("right")?, source)?;
+            found = Some(names.into_iter().map(str::to_owned).collect());
+        } else if has_nested_all_mutation(statement, source) {
+            return None;
+        }
+    }
+    found
+}
+
+/// Applies static module-level `__all__` declarations to module-level Python node visibility.
+pub(super) fn finalize_file_visibility(
+    root: Syntax<'_>,
+    source: &str,
+    facts: &mut crate::models::Facts,
+) {
+    let Some(all_names) = static_all_exports(root, source) else {
+        return;
+    };
+    let Some(mod_node) = facts
+        .nodes
+        .iter()
+        .find(|n| n.kind == crate::models::tags::NodeKind::Module)
+    else {
+        return;
+    };
+    let prefix = format!("{}.", mod_node.qualname);
+    for node in &mut facts.nodes {
+        if node.qualname.strip_prefix(&prefix) == Some(node.name.as_str()) {
+            node.set_detail(
+                crate::models::details::NodeDetailKey::IS_PUBLIC,
+                serde_json::json!(all_names.contains(node.name.as_str())),
+            );
+        }
+    }
+}
