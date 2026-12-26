@@ -383,7 +383,7 @@ fn is_pagerank_degradable(err: &anyhow::Error, budget: &QueryBudget<'_>) -> bool
     let msg = err.to_string();
     msg.contains("node budget")
         || msg.contains("edge budget")
-        || (budget.check().is_ok() && crate::db::lint::is_interrupted_err(err))
+        || (budget.check().is_ok() && crate::db::is_interrupted_err(err))
 }
 
 pub(super) fn load_file_centrality(
@@ -527,7 +527,7 @@ mod tests {
         let res = load_file_centrality(&conn, "nonexistent/scope", &expired, &mut partial);
         let err = res.expect_err("empty scope must not swallow expired outer budget");
         assert!(
-            crate::db::lint::is_interrupted_err(&err),
+            crate::db::is_interrupted_err(&err),
             "expired outer budget must return OperationInterrupted, got: {err:#}"
         );
         assert!(

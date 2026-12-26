@@ -427,19 +427,6 @@ pub(super) fn plan(
     passes
 }
 
-pub(crate) fn is_interrupted_err(err: &anyhow::Error) -> bool {
-    err.chain().any(|cause| {
-        matches!(
-            cause.downcast_ref::<IndexError>(),
-            Some(IndexError::OperationInterrupted(_))
-        ) || matches!(
-            cause.downcast_ref::<rusqlite::Error>(),
-            Some(rusqlite::Error::SqliteFailure(sqlite_err, _))
-                if sqlite_err.code == rusqlite::ErrorCode::OperationInterrupted
-        )
-    })
-}
-
 /// Runs one pass inside a per-rule budget slice, degrading only that family into `cx.partial`
 /// when the slice expires while the outer `WorkspaceScan` budget remains active.
 fn run_pass_with_slice(
@@ -453,7 +440,7 @@ fn run_pass_with_slice(
     match pass.run(cx) {
         Ok(found) => Ok(found),
         Err(err)
-            if is_interrupted_err(&err)
+            if crate::db::is_interrupted_err(&err)
                 && pass_budget.check().is_err()
                 && outer_budget.check().is_ok() =>
         {

@@ -15,7 +15,6 @@ pub mod edit_pulse;
 pub mod eval;
 
 mod registry;
-pub(crate) use registry::is_interrupted_err;
 mod syntax;
 mod types;
 

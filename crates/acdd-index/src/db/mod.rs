@@ -34,3 +34,17 @@ impl rusqlite::types::ToSql for crate::models::SymbolNodeId {
         ))
     }
 }
+
+/// Returns `true` when `err` or any error in its cause chain is a SQLite / index interrupt.
+pub(crate) fn is_interrupted_err(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<IndexError>(),
+            Some(IndexError::OperationInterrupted(_))
+        ) || matches!(
+            cause.downcast_ref::<rusqlite::Error>(),
+            Some(rusqlite::Error::SqliteFailure(sqlite_err, _))
+                if sqlite_err.code == rusqlite::ErrorCode::OperationInterrupted
+        )
+    })
+}
