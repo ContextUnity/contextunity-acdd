@@ -367,7 +367,7 @@ Rejected alternatives:
 - Framework conventions, `CallableRole`, and `ClassAncestry` ([LN-009](../LN-009-framework-convention-facts-for-lint-rules.md)).
 - Import specifier identity and `forbid_cycles` parity ([LS-017](LS-017-import-specifier-identity-and-runtime-phase.md)).
 - Shape-based error handlers and test assertions ([LN-010](LN-010-shape-based-error-and-assertion-integrity.md)).
-- Structural subtyping for Python `typing.Protocol` / TypeScript `interface` ([LS-018](../LS-018-structural-interface-and-protocol-satisfaction.md)).
+- Structural subtyping for Python `typing.Protocol` / TypeScript `interface` ([LS-018](LS-018-structural-interface-and-protocol-satisfaction.md)).
 
 ## Tasks in this milestone
 

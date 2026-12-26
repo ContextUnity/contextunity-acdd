@@ -112,7 +112,7 @@ This milestone changes no ADR text and requires no SQLite schema version bump.
 
 ## Non-goals
 
-- Structural subtyping for Python `typing.Protocol` / TypeScript `interface` implementations without explicit inheritance ([LS-018](LS-018-structural-interface-and-protocol-satisfaction.md)).
+- Structural subtyping for Python `typing.Protocol` / TypeScript `interface` implementations without explicit inheritance ([LS-018](archive/LS-018-structural-interface-and-protocol-satisfaction.md)).
 - String-referenced callables in settings (`MIDDLEWARE`, `context_processors`); consumers may list them via local `exported_entrypoints`.
 - Raw database cursor calls in tests (still reported: cursor proves no target model).
 - Distribution-to-import package aliases (`arch.unresolved_import`).
