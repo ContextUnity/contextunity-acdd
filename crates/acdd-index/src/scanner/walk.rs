@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::traverse::{skips_entry, workspace_walk, WalkOptions};
+use super::traverse::{workspace_walk, CompiledWalkIgnore, WalkOptions};
 use acdd_core::config::Adapter;
 use acdd_core::fs::confined_io::checked_child;
 use acdd_core::subsystems::SubsystemId;
@@ -101,7 +101,7 @@ fn walk_non_symlinked(
     base: &Path,
     rel_prefix: &str,
 ) -> ignore::Walk {
-    let ignored = ignored_names.clone();
+    let compiled = CompiledWalkIgnore::new(ignored_names.clone());
     let watch_entry = watch.cloned();
     let watch_root = base.to_path_buf();
     let watch_prefix = rel_prefix.to_owned();
@@ -114,8 +114,10 @@ fn walk_non_symlinked(
             watch.observe(item, &watch_root, &watch_prefix);
         }
         !item.path_is_symlink()
-            && !ignored.contains(&item.file_name().to_string_lossy().to_string())
-            && !skips_entry(item, &watch_root, &ignored)
+            && !compiled
+                .ignored_names()
+                .contains(item.file_name().to_string_lossy().as_ref())
+            && !compiled.skips_entry(item, &watch_root)
     })
 }
 

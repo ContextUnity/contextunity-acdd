@@ -471,12 +471,13 @@ fn line_range(anchor: &str) -> Option<Result<(usize, usize)>> {
     }
 }
 
-fn collect_doc_files(root: &Path, scoped_rel_paths: Option<&[String]>) -> Result<Vec<PathBuf>> {
+fn collect_doc_files(
+    root: &Path,
+    ignored_names: std::collections::BTreeSet<String>,
+    scoped_rel_paths: Option<&[String]>,
+) -> Result<Vec<PathBuf>> {
     std::fs::metadata(root)
         .with_context(|| format!("failed to read docs check root {}", root.display()))?;
-    let ignored_names = acdd_core::config::load_checkout_adapter(root)
-        .map(|adapter| adapter.ignored_names)
-        .unwrap_or_default();
     let options = crate::scanner::WalkOptions {
         prune_acdd_dirs: true,
         ..Default::default()
@@ -634,18 +635,27 @@ fn check_link_target(
     Ok(())
 }
 
+/// Validate Markdown links and anchors using the checkout's resolved adapter.
 pub fn collect_link_errors(
     root: &Path,
     scoped_rel_paths: Option<&[String]>,
 ) -> Result<(usize, Vec<String>)> {
-    let files = collect_doc_files(root, scoped_rel_paths)?;
+    // allow-discard: fall back to default adapter when checkout config is unavailable
+    let adapter = acdd_core::config::load_checkout_adapter(root).unwrap_or_default();
+    collect_link_errors_with_adapter(root, &adapter, scoped_rel_paths)
+}
+
+/// Validate Markdown links and anchors using the caller-supplied `adapter` without reloading checkout config.
+pub fn collect_link_errors_with_adapter(
+    root: &Path,
+    adapter: &acdd_core::config::Adapter,
+    scoped_rel_paths: Option<&[String]>,
+) -> Result<(usize, Vec<String>)> {
+    let files = collect_doc_files(root, adapter.ignored_names.clone(), scoped_rel_paths)?;
     let files_checked = files.len();
     let mut documents: HashMap<PathBuf, MarkdownDocument> = HashMap::new();
     let mut errors = Vec::new();
-    let roles = acdd_core::config::load_checkout_adapter(root).map_or_else(
-        |_| acdd_core::file_roles::FileRoleClassifier::default(),
-        |adapter| crate::pipeline::effective_file_role_classifier(root, &adapter),
-    );
+    let roles = crate::pipeline::effective_file_role_classifier(root, adapter);
     for source in files {
         let is_archive = roles
             .classify(

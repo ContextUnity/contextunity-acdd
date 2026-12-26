@@ -351,6 +351,8 @@ impl Cli {
                 ) {
                     docs_check::check(
                         effective_root.as_deref().unwrap_or_else(|| Path::new(".")),
+                        &acdd_core::config::Adapter::default(),
+                        &acdd_index::lint_config::LintConfig::default(),
                         OutputFormat::from(self.format),
                         output,
                     )?;
@@ -533,7 +535,13 @@ impl Cli {
                 )
                 .into());
             }
-            return docs_check::check(&root, output_format, output);
+            return docs_check::check(
+                &root,
+                &settings.adapter,
+                &settings.lint,
+                output_format,
+                output,
+            );
         }
 
         let (operation, title, explain) = command_presentation(&command);

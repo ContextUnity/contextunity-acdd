@@ -15,24 +15,37 @@ owners:
   - crates/acdd-index/src/scanner/
   - crates/acdd-index/src/pipeline/
   - crates/acdd-index/src/docs/
-  - crates/acdd-index/src/db/facade/overlay.rs
+  - crates/acdd-index/src/db/facade/
   - crates/acdd-index/src/db/analyze/
   - crates/acdd-index/src/db/lint/
-  - crates/acdd-index/src/db/writer/mod.rs
-  - crates/acdd-index/src/db/writer/ingest/mod.rs
-  - crates/acdd-index/src/db/writer/pipeline_session.rs
+  - crates/acdd-index/src/db/writer/
   - crates/acdd-index/src/db/reader/
+  - crates/acdd-index/src/db/source.rs
+  - crates/acdd-index/src/db/symbols/search/mod.rs
+  - crates/acdd-index/src/db/test_scope.rs
+  - crates/acdd-index/src/db/traversal/change_impact/snapshot.rs
+  - crates/acdd-index/src/db/traversal/duplicates/mod.rs
+  - src/cli/ctx.rs
+  - src/cli/dispatch_code.rs
   - src/cli/docs_check.rs
   - src/cli/mod.rs
-  - src/format/discovery/overview.rs
+  - src/format/discovery/
+  - src/mcp/server/admission.rs
+  - src/mcp/server/types.rs
+  - src/mcp/tools/code_tools/mod.rs
+  - src/mcp/tools/dispatch.rs
+  - src/mcp/tools/state_tools.rs
+  - src/state_bridge/lint_domain/check.rs
   - src/state_bridge/services.rs
   - src/state_bridge/worktree_db.rs
   - scripts/
   - tests/core/
+  - tests/framework_manifests/support/virtual_workspace.rs
   - tests/query_context/
   - tests/acdd/
   - docs/reference/configuration.md
   - docs/reference/cli.md
+  - docs/reference/mcp-tools.md
   - docs/runbooks/limits-and-freshness.md
   - ROADMAP.md
   - docs/milestones/PF-012-scale-safe-ingestion-graph-budgets-and-standalone-worktree-db.md
@@ -103,6 +116,7 @@ tags:
 scope:
   - crates/acdd-core/src/path_policy.rs
   - crates/acdd-index/src/scanner/traverse.rs
+  - crates/acdd-index/src/scanner/walk.rs
   - crates/acdd-index/src/docs/
   - src/cli/docs_check.rs
   - src/cli/mod.rs
@@ -131,8 +145,16 @@ depends_on: []
 tags:
   - default
 scope:
-  - crates/acdd-index/src/db/facade/overlay.rs
+  - crates/acdd-index/src/db/facade/
   - crates/acdd-index/src/pipeline/delta.rs
+  - src/cli/ctx.rs
+  - src/cli/dispatch_code.rs
+  - src/cli/mod.rs
+  - src/mcp/server/types.rs
+  - src/mcp/tools/code_tools/mod.rs
+  - src/mcp/tools/dispatch.rs
+  - src/mcp/tools/state_tools.rs
+  - src/state_bridge/lint_domain/check.rs
   - src/state_bridge/services.rs
   - src/state_bridge/worktree_db.rs
   - tests/query_context/
@@ -166,25 +188,42 @@ scope:
   - crates/acdd-core/src/contracts/facts.rs
   - crates/acdd-index/src/scanner/
   - crates/acdd-index/src/pipeline/
-  - crates/acdd-index/src/db/writer/ingest/mod.rs
-  - crates/acdd-index/src/db/writer/pipeline_session.rs
+  - crates/acdd-index/src/db/facade/codemap.rs
+  - crates/acdd-index/src/db/facade/overlay.rs
+  - crates/acdd-index/src/db/writer/
   - crates/acdd-index/src/db/reader/
-  - src/format/discovery/overview.rs
+  - crates/acdd-index/src/db/source.rs
+  - crates/acdd-index/src/db/symbols/search/mod.rs
+  - crates/acdd-index/src/db/test_scope.rs
+  - crates/acdd-index/src/db/traversal/change_impact/snapshot.rs
+  - crates/acdd-index/src/db/traversal/duplicates/mod.rs
+  - crates/acdd-index/src/db/analyze/common.rs
+  - crates/acdd-index/src/db/analyze/score/axes.rs
+  - crates/acdd-index/src/db/lint/catalog/rules.rs
+  - crates/acdd-index/src/db/lint/docs_lint.rs
+  - crates/acdd-index/src/db/lint/types/mod.rs
+  - crates/acdd-index/src/db/lint/syntax/mod.rs
+  - crates/acdd-index/src/db/lint/hygiene/production_paths.rs
+  - src/format/discovery/
+  - src/mcp/server/admission.rs
+  - src/state_bridge/lint_domain/check.rs
+  - src/state_bridge/worktree_db.rs
   - tests/core/
+  - tests/framework_manifests/support/virtual_workspace.rs
   - tests/query_context/
 invariants:
-  - 'INV-ADMISSION-SINGLE-OWNER: Both cold and delta paths call one scanner admission function; oversized files skip with recorded status while `max_total_bytes` stays a hard stop.'
+  - 'INV-ADMISSION-SINGLE-OWNER: Both cold and delta paths call one scanner admission function; oversized files skip with recorded status (filtered cleanly from duplicates, score axes, lint/test readers, and freshness/Merkle verification) while `max_total_bytes` stays a hard stop.'
 acceptance_criteria:
-  - 'AC-1: GIVEN a file exceeding `max_file_bytes`, WHEN default `acdd build` and `acdd query overview` run, THEN build succeeds, the oversized file is recorded as skipped and surfaced in overview, and `max_total_bytes` still fails closed.'
+  - 'AC-1: GIVEN a file exceeding `max_file_bytes`, WHEN default `acdd build` and `acdd query overview` run, THEN build succeeds, the oversized file is recorded as skipped and surfaced in overview, skipped files produce zero false file-duplicates or score distortion, freshness catches skipped-file edits, and `max_total_bytes` still fails closed.'
 status: planned
 subtasks:
   - subtask_ref: single-admission-owner
-    title: "Consolidate cold and delta size/read checks into one AdmissionOutcome function persisting skipped status rows in ingest/pipeline_session"
+    title: "Consolidate cold and delta size/read checks into one AdmissionOutcome function persisting skipped status rows across ingest/pipeline_session/seal/delta and filtering skipped rows in readers/duplicates/score/freshness"
   - subtask_ref: overview-skipped-and-coverage-summary
-    title: "Surface skipped files and tracked-file indexed share by top-level directory in db/reader and format/discovery/overview.rs with tests"
+    title: "Surface skipped files and tracked-file indexed share by top-level directory in db/reader and format/discovery/ with tests"
 ```
 
-- **Wave**: `1` | **Budget**: `~220` net production LOC. Escalate before `~310`.
+- **Wave**: `1` | **Budget**: `~310` net production LOC. Escalate before `~420`.
 
 ### task: content-shape-role-and-data-fact-budget
 
@@ -269,6 +308,7 @@ scope:
   - scripts/
   - docs/reference/configuration.md
   - docs/reference/cli.md
+  - docs/reference/mcp-tools.md
   - ROADMAP.md
 invariants:
   - 'INV-ADMISSION-SINGLE-OWNER: Live-corpus verification exports pinned commits read-only via layout-preserving `git archive` into scoped temp directories with manifest-embedded configs, explicit pass/fail diff/tolerance rules, and `BEFORE == AFTER` cleanup.'

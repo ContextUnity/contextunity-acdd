@@ -871,3 +871,39 @@ fn cli_show_artifact_context_detail_and_submit_evidence_routing_matrix() {
         ],
     );
 }
+
+#[test]
+fn cli_docs_check_alt_config_ignores_archive_and_missing_root() {
+    let ws = Workspace::new();
+    let root = ws.root().canonicalize().unwrap();
+    ws.write("manual/uk/broken.md", "[missing](does-not-exist.md)\n");
+    ws.write("kb/archive/old.md", "[dead](src/removed.rs)\n");
+    ws.write("README.md", "# Ok\n");
+    ws.write(
+        "alt.yaml",
+        "preset: full\ndocs:\n  - kb\nignore:\n  - manual/uk/**\n",
+    );
+
+    // Without checkout acdd.yaml, --config alt.yaml applies ignore: and custom docs: archive root.
+    acdd_ok(&root, &[], &["--config", "alt.yaml", "docs", "check"]);
+
+    // Checkout acdd.yaml without ignoring manual/uk/** still fails on the broken link.
+    ws.write("acdd.yaml", "preset: full\n");
+    let default_out = acdd_cmd(&root, &[], &["docs", "check"]);
+    assert!(!default_out.status.success());
+    assert!(String::from_utf8_lossy(&default_out.stderr).contains("manual/uk/broken.md"));
+
+    // Even when checkout acdd.yaml exists and does NOT ignore manual/uk/**, --config alt.yaml passes.
+    acdd_ok(&root, &[], &["--config", "alt.yaml", "docs", "check"]);
+
+    // Non-existent root fails closed with a clear root-read error.
+    let missing = root.join("no-such-root");
+    let out = acdd_cmd(
+        &root,
+        &[],
+        &["--root", missing.to_str().unwrap(), "docs", "check"],
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(stderr.contains("failed to read docs check root") || stderr.contains("no-such-root"));
+}

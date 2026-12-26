@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-use acdd_core::path_policy::{glob_matches, should_skip_walk_dir};
+use acdd_core::path_policy::{normalize_rel_path, should_skip_walk_dir, CompiledGlob};
 use anyhow::Result;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use ignore::{DirEntry, Walk, WalkBuilder};
@@ -84,8 +84,9 @@ fn files_ignoring(
     ignored_names: BTreeSet<String>,
 ) -> impl Iterator<Item = Result<PathBuf, ignore::Error>> {
     let base = workspace.to_path_buf();
+    let compiled = CompiledWalkIgnore::new(ignored_names);
     regular_files(workspace_walk(root, options, move |entry| {
-        !skips_entry(entry, &base, &ignored_names)
+        !compiled.skips_entry(entry, &base)
             && !(options.prune_acdd_dirs && entry.depth() > 0 && entry.file_name() == ".acdd")
     }))
 }
@@ -100,22 +101,43 @@ fn regular_files(walk: Walk) -> impl Iterator<Item = Result<PathBuf, ignore::Err
     })
 }
 
-/// Returns `true` when the shared walk skip policy prunes `entry` (never the walk root):
-/// `should_skip_walk_dir` names plus `ignored_names` path globs matched relative to `base`.
-pub(super) fn skips_entry(entry: &DirEntry, base: &Path, ignored_names: &BTreeSet<String>) -> bool {
-    entry.depth() > 0
-        && (should_skip_walk_dir(
-            entry
-                .path()
-                .parent()
-                .and_then(Path::file_name)
-                .and_then(OsStr::to_str),
-            &entry.file_name().to_string_lossy(),
+/// Precompiled walk skip matcher combining `should_skip_walk_dir` names with
+/// workspace-relative path globs from `ignored_names` compiled once per walk.
+#[derive(Debug, Clone)]
+pub(super) struct CompiledWalkIgnore {
+    ignored_names: BTreeSet<String>,
+    path_globs: Vec<CompiledGlob>,
+}
+
+impl CompiledWalkIgnore {
+    pub(super) fn new(ignored_names: BTreeSet<String>) -> Self {
+        let path_globs = compile_path_globs(&ignored_names);
+        Self {
             ignored_names,
-        ) || ignored_names.iter().any(|pattern| is_path_glob(pattern)) && {
-            let rel = entry.path().strip_prefix(base).unwrap_or(entry.path());
-            matches_ignored_glob(&rel.to_string_lossy().replace('\\', "/"), ignored_names)
-        })
+            path_globs,
+        }
+    }
+
+    pub(super) fn ignored_names(&self) -> &BTreeSet<String> {
+        &self.ignored_names
+    }
+
+    /// Returns `true` when the shared walk skip policy prunes `entry` (never the walk root).
+    pub(super) fn skips_entry(&self, entry: &DirEntry, base: &Path) -> bool {
+        entry.depth() > 0
+            && (should_skip_walk_dir(
+                entry
+                    .path()
+                    .parent()
+                    .and_then(Path::file_name)
+                    .and_then(OsStr::to_str),
+                &entry.file_name().to_string_lossy(),
+                &self.ignored_names,
+            ) || (!self.path_globs.is_empty() && {
+                let rel = entry.path().strip_prefix(base).unwrap_or(entry.path());
+                matches_compiled_globs(&rel.to_string_lossy().replace('\\', "/"), &self.path_globs)
+            }))
+    }
 }
 
 /// Workspace-relative twin of the walk skip policy for a path the walk did not visit: `true` when
@@ -124,23 +146,37 @@ pub(super) fn skips_entry(entry: &DirEntry, base: &Path, ignored_names: &BTreeSe
 pub fn skips_rel_path(rel: &str, ignored_names: &BTreeSet<String>) -> bool {
     let parts: Vec<&str> = rel.split('/').collect();
     let dirs = &parts[..parts.len() - 1];
-    dirs.iter().enumerate().any(|(depth, name)| {
+    if dirs.iter().enumerate().any(|(depth, name)| {
         should_skip_walk_dir(depth.checked_sub(1).map(|up| dirs[up]), name, ignored_names)
-    }) || rel
-        .match_indices('/')
-        .map(|(end, _)| &rel[..end])
-        .chain([rel])
-        .any(|prefix| matches_ignored_glob(prefix, ignored_names))
+    }) {
+        return true;
+    }
+    let path_globs = compile_path_globs(ignored_names);
+    !path_globs.is_empty()
+        && rel
+            .match_indices('/')
+            .map(|(end, _)| &rel[..end])
+            .chain([rel])
+            .any(|prefix| matches_compiled_globs(prefix, &path_globs))
+}
+
+fn compile_path_globs(ignored_names: &BTreeSet<String>) -> Vec<CompiledGlob> {
+    ignored_names
+        .iter()
+        .filter(|pattern| is_path_glob(pattern))
+        .map(|pattern| CompiledGlob::new(pattern))
+        .collect()
 }
 
 fn is_path_glob(pattern: &str) -> bool {
     pattern.contains(['/', '*', '?', '{'])
 }
 
-fn matches_ignored_glob(rel: &str, ignored_names: &BTreeSet<String>) -> bool {
-    ignored_names
-        .iter()
-        .any(|pattern| is_path_glob(pattern) && glob_matches(pattern, rel))
+fn matches_compiled_globs(rel: &str, path_globs: &[CompiledGlob]) -> bool {
+    normalize_rel_path(rel).is_some_and(|norm| {
+        let segs: Vec<&str> = norm.split('/').collect();
+        path_globs.iter().any(|glob| glob.matches_segments(&segs))
+    })
 }
 
 /// Builds a workspace walk over `root`; `keep` returning `false` prunes an entry and its subtree.
@@ -202,5 +238,52 @@ impl PathPatterns {
         self.matcher
             .matched_path_or_any_parents(rel_path, false)
             .is_ignore()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use acdd_core::path_policy::glob_matches;
+
+    #[test]
+    fn compiled_walk_ignore_matches_names_globs_and_braces() {
+        let empty = CompiledWalkIgnore::new(BTreeSet::new());
+        assert!(empty.path_globs.is_empty());
+        assert!(!skips_rel_path("manual/uk/guide.md", empty.ignored_names()));
+
+        let exact_only: BTreeSet<String> = ["generated".to_owned()].into_iter().collect();
+        let exact = CompiledWalkIgnore::new(exact_only.clone());
+        assert!(exact.path_globs.is_empty());
+        assert!(skips_rel_path("generated/file.rs", &exact_only));
+        assert!(!skips_rel_path("src/generated.rs", &exact_only));
+
+        let patterns = ["manual/{uk,de}/**", "**/vendor/**"];
+        let ignored: BTreeSet<String> = patterns.iter().map(|p| (*p).to_owned()).collect();
+        let compiled = CompiledWalkIgnore::new(ignored.clone());
+        assert_eq!(compiled.path_globs.len(), patterns.len());
+        for (rel, expect) in [
+            ("manual/uk/page.md", true),
+            ("manual/de/nested/page.md", true),
+            ("manual\\uk\\page.md", true),
+            ("manual/en/page.md", false),
+            ("web/vendor/lib.js", true),
+            ("vendor/lib.js", true),
+            ("src/app.rs", false),
+        ] {
+            let norm = rel.replace('\\', "/");
+            let legacy = patterns.iter().any(|p| glob_matches(p, &norm));
+            assert_eq!(legacy, expect, "legacy glob_matches({rel:?})");
+            assert_eq!(
+                matches_compiled_globs(&norm, &compiled.path_globs),
+                expect,
+                "matches_compiled_globs({rel:?})"
+            );
+            assert_eq!(
+                skips_rel_path(&norm, &ignored),
+                expect,
+                "skips_rel_path({rel:?})"
+            );
+        }
     }
 }
