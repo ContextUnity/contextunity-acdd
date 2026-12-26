@@ -4,6 +4,7 @@ pub(crate) mod base_resolution;
 pub(crate) mod package_exports;
 #[cfg(feature = "lang-python")]
 pub(crate) mod profile_linker;
+pub(crate) mod protocols;
 pub(crate) mod receivers;
 pub(in crate::linker) mod resolution;
 pub(in crate::linker) mod semantic_context;

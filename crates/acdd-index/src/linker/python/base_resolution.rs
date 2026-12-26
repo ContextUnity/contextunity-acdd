@@ -191,10 +191,9 @@ fn resolve_python_imported_base<'a>(
 fn resolve_python_base<'a>(
     ctx: &PythonBaseLookupCtx<'_, 'a>,
     class: &Node,
-    reference: &Reference,
+    expression: &str,
 ) -> crate::linker::python::receivers::Base<'a> {
     use crate::linker::python::receivers::Base;
-    let expression = reference.expression.as_str();
     let (head, tail) = expression.split_once('.').unwrap_or((expression, ""));
     let Some(head_id) = ctx.interner.lookup_symbol(head) else {
         return Base::Unknown;
@@ -311,7 +310,7 @@ pub(in crate::linker) fn build_python_members<'a>(
 
     PythonMembers::build(
         all,
-        |class, reference| resolve_python_base(&lookup_ctx, class, reference),
+        |class, expression| resolve_python_base(&lookup_ctx, class, expression),
         |path, base| {
             let (pack, rule) =
                 dependency_registry.class_hierarchy_authority_for_path(path, base, None)?;

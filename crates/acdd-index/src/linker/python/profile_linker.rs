@@ -424,10 +424,6 @@ impl ReferenceLinker for PythonLinker {
         "invocation of a typed Python Callable binding"
     }
 
-    fn has_protocol_or_abc_base(&self, candidate: &Node) -> bool {
-        crate::linker::python::receivers::has_protocol_or_abc_base(candidate)
-    }
-
     fn class_type_uses_associated_lookup(&self) -> bool {
         true
     }

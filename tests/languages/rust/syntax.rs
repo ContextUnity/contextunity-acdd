@@ -557,4 +557,29 @@ fn apply_v2() {}
             graph.coverage
         );
     }
+
+    // Inline modules inside a Rust test file keep their namespace imports when Module.is_test is stamped upstream.
+    let suite_facts = ExtractorHarness::for_lang("rust")
+        .at_path("tests/suite.rs")
+        .extract(
+            "mod common { pub mod fixtures { pub fn make() {} } }\nmod helpers { pub mod deep { pub fn inner() {} } }\nuse common::fixtures::make;\nuse helpers::deep::inner;\n#[test]\nfn run() { make(); inner(); }\n",
+        );
+    let suite_graph = ExtractorHarness::link_graph(&std::collections::BTreeMap::from([(
+        "tests/suite.rs".to_owned(),
+        suite_facts.clone(),
+    )]));
+    let suite_nodes: std::collections::HashMap<&str, &str> = suite_facts
+        .nodes
+        .iter()
+        .map(|n| (n.id.as_str(), n.qualname.as_str()))
+        .collect();
+    for expected_dst in ["tests.suite.common.fixtures", "tests.suite.helpers.deep"] {
+        assert!(
+            suite_graph.edges.iter().any(|e| {
+                e.kind == "imports" && suite_nodes.get(e.dst.as_str()) == Some(&expected_dst)
+            }),
+            "missing inline test-file module import edge to `{expected_dst}`: {:#?}",
+            suite_graph.edges
+        );
+    }
 }

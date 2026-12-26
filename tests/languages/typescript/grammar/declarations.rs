@@ -413,6 +413,20 @@ fn typescript_destructuring_callback_and_interface_polymorphism_matrix() {
     let conn = crate::languages::harness::index_in_memory(&[
         ("overflow.ts", overflow_ts.as_str()),
         (
+            "transitive.ts",
+            r#"
+interface Base { go(): void; }
+interface Sub extends Base {}
+class X implements Sub { go() {} }
+class Y extends X { go() {} }
+function callBase(b: Base) { b.go(); }
+interface CycA extends CycB { tick(): void; }
+interface CycB extends CycA {}
+class CycImpl implements CycA { tick() {} }
+function callCyc(c: CycA) { c.tick(); }
+"#,
+        ),
+        (
             "app.ts",
             r#"
 class User { save() {} }
@@ -467,5 +481,17 @@ function draw(r: Renderer) { r.render(); }
     assert_eq!(
         overflow_reason,
         acdd_core::contracts::facts::UnresolvedReason::AnalysisGap.id()
+    );
+    let transitive_targets: Vec<String> = conn
+        .prepare("SELECT d.qualname FROM edge_occurrences e JOIN path_dictionary p ON p.path_id=e.owner_id JOIN nodes s ON s.node_hash=e.src_hash JOIN nodes d ON d.node_hash=e.dst_hash WHERE p.path='transitive.ts' AND s.name='callBase' AND e.kind='possible_calls' ORDER BY d.qualname")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(
+        transitive_targets,
+        vec!["transitive.X.go", "transitive.Y.go"],
+        "TS transitive nominal implementors through Sub extends Base and Y extends X"
     );
 }

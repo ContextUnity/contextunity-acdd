@@ -9,10 +9,17 @@ guidance:
   hitl: pro
 owners:
   - crates/acdd-core/src/contracts/facts.rs
+  - crates/acdd-index/src/ast/mod.rs
   - crates/acdd-index/src/ast/declarations.rs
   - crates/acdd-index/src/ast/mutation.rs
+  - crates/acdd-index/src/models/tags.rs
   - crates/acdd-index/src/languages/types/mod.rs
   - crates/acdd-index/src/languages/profile/member_index.rs
+  - crates/acdd-index/src/languages/profile/references.rs
+  - crates/acdd-index/src/languages/programming/python/mod.rs
+  - crates/acdd-index/src/languages/programming/python/mutations.rs
+  - crates/acdd-index/src/languages/programming/rust/mutations.rs
+  - crates/acdd-index/src/languages/programming/typescript/grammar.rs
   - crates/acdd-index/src/languages/programming/typescript/metadata.rs
   - crates/acdd-index/src/languages/programming/typescript/mutations.rs
   - crates/acdd-index/src/linker/
@@ -78,7 +85,7 @@ This milestone changes no ADR text and requires no SQLite schema version bump. A
    - In `resolve_candidate_join` (Python unions): compute coverage status from declared union members, check `member_visible_at` on expanded targets, and bound unique expanded targets by `MAX_CANDIDATE_BRANCH_JOINS` (propagating nominal overflow cleanly).
 3. **Polymorphic delta frontier & full candidate hydration (`pipeline/delta_frontiers/mod.rs`, `db/writer/pipeline_session.rs`)**:
    - When a file changes class members (old ∪ new member names) or contract declarations, seed `affected` with owners of calls to same-named contract methods (Python & TS) and hydrate complete file facts for all candidate classes of those contracts so `acdd delta` computes the exact same implementor sets and cap decisions as cold `acdd build`.
-4. **One language-agnostic inverted-index matcher (`linker/structural.rs`) + explicit `Callable | Data` compatibility**:
+4. **One language-agnostic inverted-index matcher (`linker/model/structural.rs`) + explicit `Callable | Data` compatibility**:
    - Build inverted index `member_name -> Vec<candidate_idx>` in $O(\sum |M(C)|)$, intersecting from the rarest required member, excluding empty/marker contracts, incomplete contracts (external/unindexed base chain or TS unmodeled call/construct/index signatures), and already-nominal implementors.
    - Explicit member compatibility matrix:
 
@@ -90,7 +97,7 @@ This milestone changes no ADR text and requires no SQLite schema version bump. A
      | Either | `Open` / `External` / unindexed base claim | No (never proves satisfaction) |
 
    - Python Protocol required members: own + inherited Protocol methods (including default methods) and annotated class attributes / `@property`, EXCLUDING `__init__`, undeclared `object` dunders, and `self._attr = ...` mutations inside default method bodies.
-   - TypeScript interface required members: direct `interface_body` children only (ignoring nested object-type members inside `opts: { ... }`), excluding `IS_OPTIONAL` (`?`) members and static/private concrete members.
+   - TypeScript interface required members: direct `interface_body` children only (ignoring nested `object_type` members inside `opts: { ... }` while preserving `declare class`, overload `method_signature`, and top-level `type Alias = { ... }` members), excluding `IS_OPTIONAL` (`?`) members and static/private concrete members.
 
 Rejected alternatives:
 
@@ -101,7 +108,7 @@ Rejected alternatives:
 
 ## Non-goals
 
-- Go `interface` structural dispatch (requires a Go `LanguageMemberIndex` and value-flow receiver linker first; `linker/structural.rs` is ready once Go gets one).
+- Go `interface` structural dispatch (requires a Go `LanguageMemberIndex` and value-flow receiver linker first; `linker/model/structural.rs` is ready once Go gets one).
 - TypeScript `abstract_class_declaration` indexing (`IS_ABSTRACT` extraction), TypeScript parameter-property field extraction (`constructor(private dep: Base)`), TypeScript union `Base | X` receiver resolution, and TypeScript `type Alias = { ... }` object-type aliases.
 - Python runtime `ABC.register(Cls)` virtual subclass registration and parameter-type variance checking.
 - Emitting `EdgeKind::Implements` edges for structural matches.
@@ -120,10 +127,14 @@ depends_on: []
 tags:
   - default
 scope:
+  - crates/acdd-index/src/ast/mod.rs
+  - crates/acdd-index/src/models/tags.rs
   - crates/acdd-index/src/languages/profile/member_index.rs
+  - crates/acdd-index/src/languages/profile/references.rs
+  - crates/acdd-index/src/languages/programming/python/mod.rs
   - crates/acdd-index/src/linker/python/
   - crates/acdd-index/src/linker/typescript/members.rs
-  - crates/acdd-index/src/linker/semantic_context/context.rs
+  - crates/acdd-index/src/linker/semantic_context/
   - crates/acdd-index/src/linker/resolution/value_flow_phase/inferred.rs
   - crates/acdd-index/src/linker/resolution/value_flow_phase/members.rs
   - crates/acdd-index/src/linker/resolution/value_flow_phase/candidates.rs
@@ -162,24 +173,29 @@ depends_on:
 tags:
   - default
 scope:
+  - crates/acdd-index/src/languages/profile/references.rs
+  - crates/acdd-index/src/linker/python/base_resolution.rs
+  - crates/acdd-index/src/linker/python/package_exports.rs
+  - crates/acdd-index/src/linker/python/profile_linker.rs
+  - crates/acdd-index/src/linker/python/protocols.rs
+  - crates/acdd-index/src/linker/typescript/profile_linker.rs
+  - crates/acdd-index/src/linker/typescript/required_facts.rs
   - crates/acdd-index/src/pipeline/
   - crates/acdd-index/src/db/writer/pipeline_session.rs
-  - crates/acdd-index/src/linker/python/package_exports.rs
-  - crates/acdd-index/src/linker/typescript/required_facts.rs
   - tests/incremental/
 invariants:
-  - 'INV-POLYMORPHIC-DELTA-PARITY: For Python and TypeScript contracts, `acdd delta` seeds affected contract-method callers from old ∪ new changed class members and hydrates complete candidate class files so delta edges equal cold build edges.'
+  - 'INV-POLYMORPHIC-DELTA-PARITY: For Python and TypeScript contracts, `acdd delta` separates nominal (`inherits`/`implements`) from language-owned structural (`Protocol`/`interface`) delta frontiers so delta edges equal cold build edges while preserving `O(affected)` scaling on non-contract edits.'
 acceptance_criteria:
   - 'AC-5: GIVEN Python and TypeScript workspaces where (a) a new file adds an implementor, (b) an implementor loses a method, or (c) only a caller file is edited, WHEN `acdd delta` runs vs cold `acdd build`, THEN both produce identical `PossibleCalls` and coverage rows.'
 status: planned
 subtasks:
   - subtask_ref: polymorphic-affected-seed-and-hydration
-    title: "Seed affected owners of calls to same-named contract methods for changed class members (old union new) and hydrate full candidate class files in delta"
+    title: "Split nominal vs language-owned structural delta seeding and bounded two-phase candidate hydration preserving O(affected) scaling"
   - subtask_ref: polymorphic-delta-parity-tests
-    title: "Add Python and TypeScript cold-vs-delta parity tests in tests/incremental/ mirroring dyn_trait_dispatch_add_change_and_remove_impls_match_cold_builds"
+    title: "Add Python and TypeScript cold-vs-delta parity and non-contract scaling tests in tests/incremental/ mirroring dyn_trait_dispatch_add_change_and_remove_impls_match_cold_builds"
 ```
 
-- **Wave**: `1` | **Budget**: `~180` net production LOC. Escalate before `~270`.
+- **Wave**: `1` | **Budget**: `~375` net production LOC. Escalate before `~420`.
 - **Reference pattern**: `dyn_trait_dispatch_add_change_and_remove_impls_match_cold_builds` (`tests/incremental/scope.rs:676`).
 - **Edge cases**: caller does not import the implementor file -> still re-linked when implementor gains/loses a matching method; editing only the caller file -> candidate implementor files are hydrated with their full methods so existing `PossibleCalls` edges are preserved (never dropped to 0); deleting an implementor file -> stale `PossibleCalls` removed while remaining implementors stay intact.
 - **Mutation to catch**: hydrating only bare class nodes without their methods (breaking matcher and cap 8); forgetting old member names when a method is deleted from an implementor; dropping all sibling edges when one implementor loses a method.
@@ -188,21 +204,20 @@ subtasks:
 
 ```yaml
 task_ref: structural-matcher-and-python-protocol
-target: "Implement one inverted-index structural matcher in linker/structural.rs with explicit Callable|Data compatibility and wire Python typing.Protocol structural satisfaction in PythonMembers::finish with dead_tails, impact, and delta parity tests"
+target: "Implement one inverted-index structural matcher in linker/model/structural.rs with explicit Callable|Data compatibility and wire Python typing.Protocol structural satisfaction in PythonMembers::finish with dead_tails, impact, and delta parity tests"
 contract_revision: 1
 depends_on:
   - polymorphic-delta-frontier
 tags:
   - default
 scope:
-  - crates/acdd-index/src/linker/mod.rs
-  - crates/acdd-index/src/linker/
+  - crates/acdd-index/src/linker/model/
   - crates/acdd-index/src/linker/python/
   - tests/languages/
   - tests/query_context/
   - tests/incremental/
 invariants:
-  - 'INV-STRUCTURAL-MATCHER-SINGLE-OWNER: Inverted-index structural set intersection and `Callable | Data` compatibility live once in `linker/structural.rs`.'
+  - 'INV-STRUCTURAL-MATCHER-SINGLE-OWNER: Inverted-index structural set intersection and `Callable | Data` compatibility live once in `linker/model/structural.rs`.'
   - 'INV-STRUCTURAL-CALLSITE-GATED: Structural matches emit `PossibleCalls` only at contract call sites, never blanket `Implements` roots.'
 acceptance_criteria:
   - 'AC-1: GIVEN `ChannelProtocol(Protocol)` (incl. `t.Protocol`, `Protocol[T]`, inherited `SubProto(ChannelProtocol, Protocol)`, `@property`, annotated class attrs, and default methods) and concrete `HoroshopChannel` without inheritance, WHEN `Commerce` calls `channel.open_snapshot()`, THEN `PossibleCalls` links `Commerce -> HoroshopChannel.open_snapshot` and `dead_tails` reports 0 false `unreachable`; GIVEN a partial implementor, an uncalled protocol method, or a Protocol with an unindexed external base, THEN 0 structural `possible_calls` are emitted.'
@@ -211,7 +226,7 @@ acceptance_criteria:
 status: planned
 subtasks:
   - subtask_ref: shared-structural-matcher
-    title: "Implement inverted-index structural matcher and Callable|Data compatibility table in linker/structural.rs"
+    title: "Implement inverted-index structural matcher and Callable|Data compatibility table in linker/model/structural.rs"
   - subtask_ref: python-protocol-structural-wiring
     title: "Extract required Protocol members (excluding default-method self.* mutations, __init__, and incomplete base chains) and populate PythonMembers structural implementors"
   - subtask_ref: python-structural-corpus-and-liveness
@@ -226,7 +241,7 @@ subtasks:
 
 ```yaml
 task_ref: typescript-structural-interfaces-and-docs
-target: "Record NodeDetailKey::IS_OPTIONAL on TypeScript optional interface method/property signatures, restrict interface member extraction to direct interface_body children, wire TypeScript interface structural satisfaction through linker/structural.rs, verify cold/delta parity, and document structural satisfaction in docs/reference/languages.md"
+target: "Record NodeDetailKey::IS_OPTIONAL on TypeScript optional interface method/property signatures, restrict interface member extraction to direct interface_body children, wire TypeScript interface structural satisfaction through linker/model/structural.rs, verify cold/delta parity, and document structural satisfaction in docs/reference/languages.md"
 contract_revision: 1
 depends_on:
   - structural-matcher-and-python-protocol
@@ -237,6 +252,9 @@ scope:
   - crates/acdd-index/src/ast/declarations.rs
   - crates/acdd-index/src/ast/mutation.rs
   - crates/acdd-index/src/languages/types/mod.rs
+  - crates/acdd-index/src/languages/programming/python/mutations.rs
+  - crates/acdd-index/src/languages/programming/rust/mutations.rs
+  - crates/acdd-index/src/languages/programming/typescript/grammar.rs
   - crates/acdd-index/src/languages/programming/typescript/metadata.rs
   - crates/acdd-index/src/languages/programming/typescript/mutations.rs
   - crates/acdd-index/src/linker/typescript/members.rs
@@ -244,8 +262,9 @@ scope:
   - tests/query_context/
   - tests/incremental/
   - docs/reference/languages.md
+  - ROADMAP.md
 invariants:
-  - 'INV-STRUCTURAL-MATCHER-SINGLE-OWNER: `TypeScriptMembers::build` delegates structural matching to `linker/structural.rs` with zero duplicated set-intersection logic.'
+  - 'INV-STRUCTURAL-MATCHER-SINGLE-OWNER: `TypeScriptMembers::build` delegates structural matching to `linker/model/structural.rs` with zero duplicated set-intersection logic.'
   - 'INV-STRUCTURAL-CALLSITE-GATED: Uncalled TypeScript interface methods, partial implementors, and private/static concrete methods emit 0 structural `PossibleCalls` edges.'
 acceptance_criteria:
   - 'AC-4: GIVEN a TypeScript `interface Channel { openSnapshot(): Snapshot; label?: string; opts: { nested: string; deep(): void }; }` (including `interface Sub extends Base`) and concrete `class HoroshopChannel { openSnapshot() {} opts = ... }` without `implements`, WHEN called via `channel: Channel`, THEN `PossibleCalls` links to `HoroshopChannel.openSnapshot` and `dead_tails` reports 0 false `unreachable`; GIVEN nested object-type fields, optional `?` members, empty/all-optional interfaces, interfaces with call/construct/index signatures (`(x): void`), or `private openSnapshot()` on a class, THEN each behaves per contract.'
@@ -255,7 +274,7 @@ subtasks:
   - subtask_ref: ts-optional-and-direct-interface-members
     title: "Add NodeDetailKey::IS_OPTIONAL in acdd-core, wire optionality through SymbolMetadata/declarations.rs and ast/mutation.rs/typescript/mutations.rs, and restrict interface members to direct interface_body children"
   - subtask_ref: ts-structural-interface-wiring
-    title: "Wire TypeScript interface structural satisfaction in TypeScriptMembers::build via linker/structural.rs (excluding private/static concrete members and interfaces with unmodeled call/construct/index signatures)"
+    title: "Wire TypeScript interface structural satisfaction in TypeScriptMembers::build via linker/model/structural.rs (excluding private/static concrete members and interfaces with unmodeled call/construct/index signatures)"
   - subtask_ref: ts-structural-tests-and-docs
     title: "Add TS structural interface, optional member, nested opts object, private-method negative, call-signature negative, dead_tails, and cold/delta parity tests, and document in docs/reference/languages.md"
 ```

@@ -942,4 +942,285 @@ fn agnostic_destructuring_callback_and_polymorphic_protocol_dispatch() {
         overflow_reason,
         acdd_core::contracts::facts::UnresolvedReason::AnalysisGap.id()
     );
+    drop(conn);
+
+    // LS-018 AC-1/AC-2/AC-3: resolved Protocol/ABC classification, dedupe, prod-vs-test, union expansion.
+    let mut shared_py = String::from(
+        "from typing import Protocol\nclass Shared(Protocol):\n    def close(self): pass\nclass SharedBase(Shared):\n    def close(self): pass\n",
+    );
+    for idx in 0..9 {
+        shared_py.push_str(&format!("class Sub{idx}(SharedBase):\n    pass\n"));
+    }
+    shared_py.push_str("def close_shared(s: Shared):\n    s.close()\n");
+
+    let fakes_py = String::from(
+        "from typing import Protocol\nclass Channel(Protocol):\n    def send(self): pass\nclass RealChannel(Channel):\n    def send(self): pass\ndef prod_send(c: Channel):\n    c.send()\n",
+    );
+    let mut test_fakes_py = String::from("from fakes import Channel\n");
+    for idx in 0..8 {
+        test_fakes_py.push_str(&format!(
+            "class FakeChannel{idx}(Channel):\n    def send(self): pass\n"
+        ));
+    }
+
+    let ls018 = crate::languages::harness::index_in_memory(&[
+        ("shared.py", &shared_py),
+        ("fakes.py", &fakes_py),
+        ("tests/test_fakes.py", &test_fakes_py),
+        (
+            "protocols.py",
+            concat!(
+                "import typing as t\n",
+                "import abc as a\n",
+                "from asyncio import Protocol as AsyncProto\n",
+                "from typing_extensions import Protocol as ExtProtocol\n",
+                "T = t.TypeVar('T')\n",
+                "class AliasedProto(t.Protocol):\n    def ping(self): pass\n",
+                "class ExtGenericProto(ExtProtocol[T]):\n    def value(self): pass\n",
+                "class TransportProto(AsyncProto):\n    def send_data(self): pass\n",
+                "class MyTransport(TransportProto):\n    def send_data(self): pass\n",
+                "class MetaBase(metaclass=a.ABCMeta):\n    def execute(self): pass\n",
+                "class MetaImpl(MetaBase):\n    def execute(self): pass\n",
+                "class CommentedMetaBase(\n    # unmatched ( in comment\n    metaclass=a.ABCMeta  # abstract\n):\n    def execute(self): pass\n",
+                "class CommentedMetaImpl(CommentedMetaBase):\n    def execute(self): pass\n",
+                "class ParenMetaBase(metaclass=(  # why\n    a.ABCMeta)):\n    def execute(self): pass\n",
+                "class ParenMetaImpl(ParenMetaBase):\n    def execute(self): pass\n",
+                "class ChannelProtocol(t.Protocol):\n    def go(self): pass\n",
+                "class SubProto(ChannelProtocol, t.Protocol):\n    def go(self): pass\n",
+                "class Concrete(ChannelProtocol):\n    def go(self): pass\n",
+                "class Leaf(Concrete):\n    def go(self): pass\n",
+                "class HoroshopChannel(ChannelProtocol):\n    def go(self): pass\n",
+                "class SharedUnionBase:\n    def ping(self): pass\n",
+                "class UnionA(SharedUnionBase):\n    pass\n",
+                "class UnionB(SharedUnionBase):\n    pass\n",
+                "class UnionA2(UnionA):\n    def ping(self): pass\n",
+                "def use_alias(p: AliasedProto[int], e: ExtGenericProto[int]):\n",
+                "    p.ping()\n    e.value()\n",
+                "def use_union(u: HoroshopChannel | ChannelProtocol):\n",
+                "    u.go()\n",
+                "def use_shared_union(u: UnionA | UnionB):\n",
+                "    u.ping()\n",
+            ),
+        ),
+        (
+            "union_overflow.py",
+            &format!(
+                "{overflow_impls}class DirectHandler(ManyHandler):\n    def handle(self): pass\ndef run_union_overflow(u: DirectHandler | ManyHandler):\n    u.handle()\n"
+            ),
+        ),
+    ]);
+
+    let edge_kind = |path: &str, src: &str, dst: &str| -> String {
+        ls018
+            .query_row(
+                "SELECT e.kind FROM edge_occurrences e JOIN path_dictionary p ON p.path_id=e.owner_id JOIN nodes s ON s.node_hash=e.src_hash JOIN nodes d ON d.node_hash=e.dst_hash WHERE p.path=?1 AND s.name=?2 AND d.name=?3",
+                [path, src, dst],
+                |row| row.get(0),
+            )
+            .unwrap_or_else(|e| panic!("missing edge {path}: {src}->{dst}: {e}"))
+    };
+    assert_eq!(
+        edge_kind("protocols.py", "MyTransport", "TransportProto"),
+        "inherits"
+    );
+    assert_eq!(
+        edge_kind("protocols.py", "MetaImpl", "MetaBase"),
+        "implements"
+    );
+    assert_eq!(
+        edge_kind("protocols.py", "CommentedMetaImpl", "CommentedMetaBase"),
+        "implements"
+    );
+    assert_eq!(
+        edge_kind("protocols.py", "ParenMetaImpl", "ParenMetaBase"),
+        "implements"
+    );
+    assert_eq!(
+        edge_kind("protocols.py", "SubProto", "ChannelProtocol"),
+        "inherits"
+    );
+    assert_eq!(
+        edge_kind("protocols.py", "Concrete", "ChannelProtocol"),
+        "implements"
+    );
+    assert_eq!(edge_kind("protocols.py", "Leaf", "Concrete"), "inherits");
+    let leaf_go_edges: Vec<String> = ls018
+        .prepare("SELECT e.kind FROM edge_occurrences e JOIN path_dictionary p ON p.path_id=e.owner_id JOIN nodes s ON s.node_hash=e.src_hash JOIN nodes d ON d.node_hash=e.dst_hash WHERE p.path='protocols.py' AND s.qualname='protocols.Leaf.go' AND d.qualname='protocols.Concrete.go'")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(
+        leaf_go_edges,
+        vec!["overrides"],
+        "Leaf.go -> Concrete.go must be overrides"
+    );
+
+    // 9 subclasses inheriting 1 SharedBase.close dedupe to 1 unique PossibleCalls edge.
+    let shared_possible: i64 = ls018
+        .query_row(
+            "SELECT count(*) FROM edge_occurrences e JOIN path_dictionary p ON p.path_id=e.owner_id WHERE p.path='shared.py' AND e.kind='possible_calls'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        shared_possible, 1,
+        "9 subclasses sharing SharedBase.close dedupe to 1"
+    );
+    let shared_status: String = ls018
+        .query_row(
+            "SELECT c.status FROM resolution_coverage c JOIN path_dictionary p ON p.path_id=c.path_id JOIN coverage_expressions x ON x.expression_id=c.expression_id WHERE p.path='shared.py' AND x.expression='s.close'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(shared_status, "resolved");
+
+    // 1 prod RealChannel + 8 test FakeChannel -> prod caller sees only RealChannel.
+    let prod_possible: i64 = ls018
+        .query_row(
+            "SELECT count(*) FROM edge_occurrences e JOIN path_dictionary p ON p.path_id=e.owner_id WHERE p.path='fakes.py' AND e.kind='possible_calls'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(prod_possible, 1, "prod caller must exclude is_test fakes");
+
+    // Aliased t.Protocol and typing_extensions.Protocol[T] are subscriptable generics.
+    for expr in ["p.ping", "e.value"] {
+        let status: String = ls018
+            .query_row(
+                "SELECT c.status FROM resolution_coverage c JOIN path_dictionary p ON p.path_id=c.path_id JOIN coverage_expressions x ON x.expression_id=c.expression_id WHERE p.path='protocols.py' AND x.expression=?1",
+                [expr],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(status, "resolved", "protocols.py: {expr}");
+    }
+
+    // Union receiver HoroshopChannel | ChannelProtocol expands exact bounded PossibleCalls.
+    let union_targets: Vec<String> = ls018
+        .prepare("SELECT d.qualname FROM edge_occurrences e JOIN path_dictionary p ON p.path_id=e.owner_id JOIN nodes s ON s.node_hash=e.src_hash JOIN nodes d ON d.node_hash=e.dst_hash WHERE p.path='protocols.py' AND s.name='use_union' AND e.kind='possible_calls' ORDER BY d.qualname")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(
+        union_targets,
+        vec![
+            "protocols.ChannelProtocol.go",
+            "protocols.Concrete.go",
+            "protocols.HoroshopChannel.go",
+            "protocols.Leaf.go",
+        ],
+        "expected exact bounded expanded targets"
+    );
+    let union_status: String = ls018
+        .query_row(
+            "SELECT c.status FROM resolution_coverage c JOIN path_dictionary p ON p.path_id=c.path_id JOIN coverage_expressions x ON x.expression_id=c.expression_id WHERE p.path='protocols.py' AND x.expression='u.go'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(union_status, "ambiguous");
+
+    // Union A | B sharing Base.ping + undeclared A2(A) stays unresolved/NoVerifiedMethod.
+    let (shared_u_status, shared_u_reason): (String, i64) = ls018
+        .query_row(
+            "SELECT c.status, c.reason_id FROM resolution_coverage c JOIN path_dictionary p ON p.path_id=c.path_id JOIN coverage_expressions x ON x.expression_id=c.expression_id WHERE p.path='protocols.py' AND x.expression='u.ping'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(shared_u_status, "unresolved");
+    assert_eq!(
+        shared_u_reason,
+        acdd_core::contracts::facts::UnresolvedReason::NoVerifiedMethod.id()
+    );
+    let shared_u_targets: Vec<String> = ls018
+        .prepare("SELECT d.qualname FROM edge_occurrences e JOIN path_dictionary p ON p.path_id=e.owner_id JOIN nodes s ON s.node_hash=e.src_hash JOIN nodes d ON d.node_hash=e.dst_hash WHERE p.path='protocols.py' AND s.name='use_shared_union' AND e.kind='possible_calls' ORDER BY d.qualname")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(
+        shared_u_targets,
+        vec!["protocols.SharedUnionBase.ping", "protocols.UnionA2.ping"]
+    );
+
+    // Union receiver containing ManyHandler widens to unresolved AnalysisGap with 0 PossibleCalls.
+    let union_overflow_possible: i64 = ls018
+        .query_row(
+            "SELECT count(*) FROM edge_occurrences e JOIN path_dictionary p ON p.path_id=e.owner_id JOIN nodes s ON s.node_hash=e.src_hash WHERE p.path='union_overflow.py' AND s.name='run_union_overflow' AND e.kind='possible_calls'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        union_overflow_possible, 0,
+        "union nominal overflow must emit 0 possible_calls"
+    );
+    let (uo_status, uo_reason): (String, i64) = ls018
+        .query_row(
+            "SELECT c.status, c.reason_id FROM resolution_coverage c JOIN path_dictionary p ON p.path_id=c.path_id JOIN coverage_expressions x ON x.expression_id=c.expression_id WHERE p.path='union_overflow.py' AND x.expression='u.handle'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(uo_status, "unresolved");
+    assert_eq!(
+        uo_reason,
+        acdd_core::contracts::facts::UnresolvedReason::AnalysisGap.id()
+    );
+    drop(ls018);
+
+    // Configured acdd.yaml file_roles override default path conventions for prod-vs-test filtering.
+    let roles_w = fixture_workspace(&[]);
+    roles_w.write(
+        "acdd.yaml",
+        "roots: [app, qa_support]\nfile_roles:\n  test:\n    - qa_support\n  production:\n    - app/tests\n",
+    );
+    roles_w.write("app/__init__.py", "");
+    roles_w.write(
+        "app/prod.py",
+        concat!(
+            "from typing import Protocol\n",
+            "class Channel(Protocol):\n    def send(self): pass\n",
+            "class RealChannel(Channel):\n    def send(self): pass\n",
+            "def prod_send(c: Channel):\n    c.send()\n",
+        ),
+    );
+    roles_w.write(
+        "app/tests/prod_impl.py",
+        "from app.prod import Channel\nclass ProdImpl(Channel):\n    def send(self): pass\n",
+    );
+    let mut qa_fakes = String::from("from app.prod import Channel\n");
+    for idx in 0..8 {
+        qa_fakes.push_str(&format!(
+            "class FakeChannel{idx}(Channel):\n    def send(self): pass\n"
+        ));
+    }
+    roles_w.write("qa_support/fakes.py", &qa_fakes);
+    roles_w.build();
+    let roles_conn = roles_w.open();
+    let configured_targets: Vec<String> = roles_conn
+        .prepare("SELECT d.qualname FROM edge_occurrences e JOIN path_dictionary p ON p.path_id=e.owner_id JOIN nodes s ON s.node_hash=e.src_hash JOIN nodes d ON d.node_hash=e.dst_hash WHERE p.path='app/prod.py' AND s.name='prod_send' AND e.kind='possible_calls' ORDER BY d.qualname")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(
+        configured_targets,
+        vec!["app.prod.RealChannel.send", "app.tests.prod_impl.ProdImpl.send"],
+        "configured file_roles must exclude qa_support fakes and keep declared-production app/tests"
+    );
+    assert_eq!(
+        persisted_status(&roles_conn, "app/prod.py", 7, "c.send"),
+        "resolved"
+    );
 }

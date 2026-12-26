@@ -26,11 +26,16 @@ impl<'a> NamespaceIndexes<'a> {
         profiles: &HashMap<&str, &'static dyn LanguageProfile>,
         dependency_registry: &'a DependencyRegistry,
     ) -> ModulesByNamespace<'a> {
+        let test_files: hashbrown::HashSet<&str> = nodes
+            .iter()
+            .filter(|node| node.kind == NodeKind::Module && node.is_test)
+            .map(|node| node.path.as_str())
+            .collect();
         let mut modules_by_namespace: ModulesByNamespace<'a> = HashMap::new();
         for node in nodes.iter().filter(|node| {
             node.kind == NodeKind::Module
                 || (node.kind == NodeKind::ModuleDeclaration
-                    && !node.is_test
+                    && (!node.is_test || test_files.contains(node.path.as_str()))
                     && node.detail_entry(crate::models::details::NodeDetailKey::INLINE_MODULE)
                         == true)
         }) {

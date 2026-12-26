@@ -9,6 +9,7 @@ mod components;
 pub(crate) mod context;
 mod factories;
 mod file_imports;
+mod polymorphism;
 mod preparation;
 mod return_projection;
 mod shadowing;

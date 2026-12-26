@@ -148,14 +148,76 @@ fn emit_computed_receiver_member(
     });
     super::inferred::emit_resolved_with_polymorphism(
         graph,
-        path,
-        reference,
+        (path, reference, owner.is_test),
         (resolved_receiver, final_member),
         result,
         origin,
         input.semantic_context,
     );
     true
+}
+
+fn member_is_visible(method: &Node, path: &str, reference: &Reference) -> bool {
+    crate::languages::by_id(method.language.as_str()).is_none_or(|profile| {
+        profile
+            .linker()
+            .member_visible_at(method, path, reference.line, reference.column)
+    })
+}
+
+fn collect_union_call_targets<'a>(
+    targets: &[&'a Node],
+    member: &str,
+    owner: &'a Node,
+    path: &str,
+    reference: &Reference,
+    semantic_context: &semantic_context::Context<'a>,
+) -> (usize, Vec<String>, Vec<String>, bool) {
+    let mut declared = Vec::new();
+    let mut nominal = Vec::new();
+    let mut structural = Vec::new();
+    let mut complete = true;
+    for class in targets {
+        let receiver = value_flow::TypeTarget::Local(class);
+        let semantic_context::Member::Local(method) =
+            semantic_context.lookup_member_mode(&receiver, member, owner, false)
+        else {
+            complete = false;
+            continue;
+        };
+        if method.kind != crate::models::tags::NodeKind::Method
+            || !member_is_visible(method, path, reference)
+        {
+            complete = false;
+            continue;
+        }
+        declared.push(method.id.clone());
+        nominal.push(method.id.clone());
+        if let Some(poly) =
+            semantic_context.polymorphic_implementors(class, member, method, owner.is_test)
+        {
+            nominal.extend(
+                poly.nominal
+                    .into_iter()
+                    .filter(|m| member_is_visible(m, path, reference))
+                    .map(|m| m.id.clone()),
+            );
+            structural.extend(
+                poly.structural
+                    .into_iter()
+                    .filter(|m| member_is_visible(m, path, reference))
+                    .map(|m| m.id.clone()),
+            );
+        }
+    }
+    declared.sort_unstable();
+    declared.dedup();
+    nominal.sort_unstable();
+    nominal.dedup();
+    structural.sort_unstable();
+    structural.dedup();
+    structural.retain(|id| nominal.binary_search(id).is_err());
+    (declared.len(), nominal, structural, complete)
 }
 
 pub(super) fn resolve_candidate_join(
@@ -180,58 +242,37 @@ pub(super) fn resolve_candidate_join(
     }
 
     let (fields, member) = tail.rsplit_once('.').unwrap_or(("", tail));
-    let mut candidates = Vec::new();
-    let mut member_complete = *complete && !*exhausted && fields.is_empty();
-    if fields.is_empty() && !member.is_empty() && !exhausted {
-        for class in targets {
-            match semantic_context.lookup_member_mode(
-                &value_flow::TypeTarget::Local(class),
-                member,
-                owner,
-                false,
-            ) {
-                semantic_context::Member::Local(method)
-                    if method.kind == crate::models::tags::NodeKind::Method
-                        && crate::languages::by_id(method.language.as_str()).is_none_or(
-                            |profile| {
-                                profile.linker().member_visible_at(
-                                    method,
-                                    path,
-                                    reference.line,
-                                    reference.column,
-                                )
-                            },
-                        ) =>
-                {
-                    candidates.push(method.id.clone());
-                }
-                _ => member_complete = false,
-            }
-        }
-    }
-    candidates.sort();
-    candidates.dedup();
+    let (declared_count, nominal, structural, resolved_all) =
+        if fields.is_empty() && !member.is_empty() && !exhausted {
+            collect_union_call_targets(targets, member, owner, path, reference, semantic_context)
+        } else {
+            (0, Vec::new(), Vec::new(), false)
+        };
+    let member_complete = *complete && !*exhausted && fields.is_empty() && resolved_all;
+    let nominal_overflow = nominal.len() > value_flow::MAX_CANDIDATE_BRANCH_JOINS;
     let candidate_names = targets
         .iter()
         .map(|target| target.qualname.as_str())
         .collect::<Vec<_>>()
         .join(", ");
-    // An overflowing or incomplete join is an analysis gap; a complete single-target join is unverified.
-    let (status, reason) = if !member_complete {
+    // An overflowing or incomplete join is an analysis gap; declared union members govern ambiguity.
+    let (status, reason) = if !member_complete || nominal_overflow {
         ("unresolved", UnresolvedReason::AnalysisGap)
-    } else if candidates.len() > 1 {
+    } else if declared_count > 1 {
         ("ambiguous", UnresolvedReason::Unclassified)
     } else {
         ("unresolved", UnresolvedReason::NoVerifiedMethod)
     };
     graph.reference_coverage_reason(path, reference, status, reason, candidate_names.into());
-    for target in candidates {
-        graph.reference_edge(
+    if !nominal_overflow {
+        let nominal_refs: Vec<&str> = nominal.iter().map(String::as_str).collect();
+        let structural_refs: Vec<&str> = structural.iter().map(String::as_str).collect();
+        super::inferred::emit_bounded_possible_calls(
+            graph,
             path,
             reference,
-            target,
-            crate::models::tags::EdgeKind::PossibleCalls,
-            crate::models::tags::EdgeConfidence::Possible,
+            &nominal_refs,
+            &structural_refs,
         );
     }
     true

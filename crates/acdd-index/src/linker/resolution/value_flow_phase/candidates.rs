@@ -396,15 +396,20 @@ where
 
 /// Classifies a resolved reference edge: a base that is an interface (or protocol/ABC) of a
 /// non-interface owner is `Implements`, other bases `Inherits`; any other kind keeps its tag.
-fn resolved_edge_kind(r: &Reference, candidate: &Node, owner: Option<&Node>) -> Option<EdgeKind> {
+fn resolved_edge_kind(
+    r: &Reference,
+    candidate: &Node,
+    owner: Option<&Node>,
+    semantic_context: &crate::linker::semantic_context::Context<'_>,
+) -> Option<EdgeKind> {
     if r.kind != EdgeKind::Bases.as_str() && r.kind != EdgeKind::Inherits.as_str() {
         return EdgeKind::parse(&r.kind);
     }
-    let is_interface = candidate.kind == NodeKind::Interface
-        || crate::languages::by_id(candidate.language.as_str())
-            .is_some_and(|profile| profile.linker().has_protocol_or_abc_base(candidate));
+    let is_abstract = |node: &Node| {
+        node.kind == NodeKind::Interface || semantic_context.is_abstract_contract(node)
+    };
     Some(
-        if is_interface && owner.is_some_and(|n| n.kind != NodeKind::Interface) {
+        if is_abstract(candidate) && owner.is_some_and(|n| !is_abstract(n)) {
             EdgeKind::Implements
         } else {
             EdgeKind::Inherits
@@ -466,7 +471,7 @@ fn emit_resolution_outcome<'a, 'file, 'res>(
     } else {
         (source.as_str(), target)
     };
-    let Some(kind) = resolved_edge_kind(r, candidate, q.owner) else {
+    let Some(kind) = resolved_edge_kind(r, candidate, q.owner, ctx.input.semantic_context) else {
         return;
     };
     let confidence = if source_heuristic {

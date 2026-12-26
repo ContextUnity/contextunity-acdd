@@ -77,8 +77,12 @@ fn register_rust_crate_anchors<'a>(
 
 #[cfg(feature = "lang-rust")]
 fn shadows_root_name(facts: &Facts, root_name: &str) -> bool {
+    let file_is_test = facts
+        .nodes
+        .iter()
+        .any(|node| node.kind == crate::models::tags::NodeKind::Module && node.is_test);
     facts.nodes.iter().any(|node| {
-        !node.is_test
+        (!node.is_test || file_is_test)
             && node.name == root_name
             && matches!(
                 node.kind,

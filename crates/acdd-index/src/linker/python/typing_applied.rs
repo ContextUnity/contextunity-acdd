@@ -79,12 +79,7 @@ pub(in crate::linker) fn resolve_applied<'a>(
     }
     if let Symbol::Type(TypeTarget::Local(node)) = nominal {
         let is_generic = node.kind == crate::models::tags::NodeKind::Class
-            && node
-                .detail_entry(crate::models::details::NodeDetailKey::BASES)
-                .as_str()
-                .is_some_and(|bases| {
-                    bases.contains("Generic") || bases.contains("Protocol") || bases.contains('[')
-                });
+            && context.is_subscriptable_generic(node);
         return Some(if is_generic {
             TypeTarget::Local(node)
         } else {

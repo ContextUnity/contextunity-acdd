@@ -51,15 +51,7 @@ pub(crate) fn extract_typed_with_role(
     role: acdd_core::contracts::facts::FileRole,
 ) -> Result<TypedFacts> {
     let registry = languages::dependency_registry::DependencyRegistry::bundled_framework_rules();
-    let mut typed = extract_typed_with_registry(path, language, source, role, &registry)?;
-    if role.is_test() {
-        typed
-            .facts
-            .nodes_mut()
-            .iter_mut()
-            .for_each(crate::models::Node::mark_test);
-    }
-    Ok(typed)
+    extract_typed_with_registry(path, language, source, role, &registry)
 }
 
 fn is_direct_module_callable(facts: &Facts, callable: &str) -> bool {
@@ -149,7 +141,7 @@ pub fn extract_typed_with_registry(
         path: path.into(),
         line: 1,
         end_line: source.lines().count().max(1),
-        is_test: false,
+        is_test: file_role.is_test(),
         language: LanguageId::parse(language).expect("recognized language profile"),
         generated: false,
         details: serde_json::Value::Null,
@@ -226,6 +218,13 @@ pub fn extract_typed_with_registry(
     }
     typed.facts.semantic.mark_complete();
     compact_node_details(&mut typed.facts, path);
+    if file_role.is_test() {
+        typed
+            .facts
+            .nodes_mut()
+            .iter_mut()
+            .for_each(crate::models::Node::mark_test);
+    }
     Ok(typed)
 }
 

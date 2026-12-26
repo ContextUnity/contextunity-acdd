@@ -514,35 +514,6 @@ impl<'a> Context<'a> {
         candidates.next().is_none().then_some(first)
     }
 
-    pub(in crate::linker) fn polymorphic_implementors(
-        &self,
-        abstract_type: &Node,
-        member: &str,
-        contract_decl: &Node,
-    ) -> Option<Vec<&'a Node>> {
-        let state = self.member_state(abstract_type.language.as_str())?;
-        let impls = state.implementors(abstract_type)?;
-        let methods: Vec<_> = impls
-            .iter()
-            .filter_map(|implementor| {
-                match self.lookup_language_member(
-                    abstract_type.language.as_str(),
-                    implementor,
-                    member,
-                    false,
-                    contract_decl,
-                ) {
-                    languages::profile::member_index::LanguageMemberResult::Local(node)
-                        if node.id != contract_decl.id =>
-                    {
-                        Some(node)
-                    }
-                    _ => None,
-                }
-            })
-            .collect();
-        (!methods.is_empty()).then_some(methods)
-    }
     pub(in crate::linker) fn hierarchy_authority_for_base(
         &self,
         path: &str,

@@ -53,10 +53,6 @@ pub(crate) trait ReferenceLinker: Send + Sync {
     fn admits_static_receiver_candidate(&self, _candidate: &Node, _expression: &str) -> bool {
         true
     }
-    /// Whether a class is a language-specific protocol or abstract base.
-    fn has_protocol_or_abc_base(&self, _candidate: &Node) -> bool {
-        false
-    }
     /// Whether references first resolve through property lookup.
     fn property_before_member(&self) -> bool {
         false

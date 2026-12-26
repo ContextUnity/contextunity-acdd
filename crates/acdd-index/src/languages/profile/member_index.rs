@@ -2,6 +2,13 @@
 
 use crate::models::Node;
 
+/// Concrete implementors of a trait, interface, or protocol, split by satisfaction kind.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ImplementorSet<'a> {
+    pub(crate) nominal: &'a [&'a Node],
+    pub(crate) structural: &'a [&'a Node],
+}
+
 /// Language-owned, borrowed index of members for one or more compiled profiles.
 pub(crate) trait LanguageMemberIndex: Send + Sync {
     /// Returns every language profile ID served by this member index.
@@ -51,8 +58,18 @@ pub(crate) trait LanguageMemberIndex: Send + Sync {
     }
 
     /// Returns indexed concrete implementors for a trait or interface declaration.
-    fn implementors(&self, _base: &Node) -> Option<&[&Node]> {
+    fn implementors(&self, _base: &Node) -> Option<ImplementorSet<'_>> {
         None
+    }
+
+    /// Reports whether `candidate` is an abstract contract (e.g. Python Protocol or ABC).
+    fn is_abstract_contract(&self, _candidate: &Node) -> bool {
+        false
+    }
+
+    /// Reports whether `candidate` is a subscriptable generic class.
+    fn is_subscriptable_generic(&self, _candidate: &Node) -> bool {
+        false
     }
 
     /// Returns the `impl` / struct receiver node associated with `method`.

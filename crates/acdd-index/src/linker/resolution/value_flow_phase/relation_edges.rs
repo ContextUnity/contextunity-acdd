@@ -1,5 +1,4 @@
 use super::super::input::ResolutionInput;
-use crate::languages::profile::ProfileLinker;
 use crate::models::{compact_graph::CompactGraph as Graph, Node};
 
 pub(super) fn emit_inherited_method_edges(
@@ -25,8 +24,7 @@ pub(super) fn emit_inherited_method_edges(
     };
     let is_interface = candidate.kind == crate::models::tags::NodeKind::Interface
         || candidate.kind == crate::models::tags::NodeKind::Trait
-        || crate::languages::by_id(candidate.language.as_str())
-            .is_some_and(|profile| profile.linker().has_protocol_or_abc_base(candidate));
+        || input.semantic_context.is_abstract_contract(candidate);
     let method_kind = if is_interface {
         crate::models::tags::EdgeKind::Implements
     } else {

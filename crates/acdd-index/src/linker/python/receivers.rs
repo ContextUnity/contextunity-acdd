@@ -1,5 +1,8 @@
-use crate::languages::profile::member_index::{LanguageMemberIndex, LanguageMemberResult};
-use crate::models::{Node, Reference};
+use super::protocols::{classify_contract, is_subscriptable_generic, PythonContractKind};
+use crate::languages::profile::member_index::{
+    ImplementorSet, LanguageMemberIndex, LanguageMemberResult,
+};
+use crate::models::Node;
 use hashbrown::{HashMap, HashSet};
 use rayon::prelude::*;
 
@@ -92,6 +95,8 @@ pub(crate) struct PythonMembers<'a> {
     external_bases: HashMap<&'a str, Vec<ExternalBase<'a>>>,
     super_external_bases: HashMap<&'a str, Vec<ExternalBase<'a>>>,
     implementors: HashMap<&'a str, Vec<&'a Node>>,
+    contracts: HashMap<&'a str, PythonContractKind>,
+    generic_classes: HashSet<&'a str>,
 }
 
 fn find_enclosing_python_class<'a>(
@@ -233,7 +238,7 @@ fn mark_member_unknown<'k, 'a>(
 impl<'a> PythonMembers<'a> {
     pub(crate) fn build(
         all: &'a dyn crate::FactsLookup,
-        mut resolve: impl FnMut(&'a Node, &'a Reference) -> Base<'a>,
+        mut resolve: impl FnMut(&'a Node, &str) -> Base<'a>,
         mut framework_receiver: impl FnMut(
             &str,
             &str,
@@ -259,9 +264,12 @@ impl<'a> PythonMembers<'a> {
                 external_bases: HashMap::new(),
                 super_external_bases: HashMap::new(),
                 implementors: HashMap::new(),
+                contracts: HashMap::new(),
+                generic_classes: HashSet::new(),
             };
         }
         let mut bases: HashMap<&str, Vec<Base<'a>>> = HashMap::new();
+        let mut metaclasses: HashMap<&str, Base<'a>> = HashMap::new();
         let mut own: HashMap<&str, HashMap<&str, PythonReceiverMember<'a>>> = HashMap::new();
         let mut class_names: HashMap<(&str, &str), Vec<&'a Node>> = HashMap::new();
         for class in classes.values() {
@@ -280,24 +288,27 @@ impl<'a> PythonMembers<'a> {
         for facts in all.values_facts() {
             Self::collect_file_class_members(facts, &class_names, &assigned_members, &mut own);
             for reference in &facts.references {
-                match (
-                    reference.kind.as_str(),
-                    reference.expression.split_once('.'),
-                ) {
-                    ("inherits", _) => {
-                        if let Some(class) = classes.get(reference.source.as_str()) {
-                            bases
-                                .entry(class.id.as_str())
-                                .or_default()
-                                .push(resolve(class, reference));
+                let Some(class) = classes.get(reference.source.as_str()) else {
+                    if let ("mutates", Some(("self" | "cls", member))) = (
+                        reference.kind.as_str(),
+                        reference.expression.split_once('.'),
+                    ) {
+                        if let Some(owner) = mutation_owners.get(reference.source.as_str()) {
+                            mark_member_unknown(own.entry(owner.id.as_str()).or_default(), member);
                         }
                     }
-                    ("mutates", Some(("self" | "cls", member))) => {
-                        if let Some(class) = mutation_owners.get(reference.source.as_str()) {
-                            mark_member_unknown(own.entry(class.id.as_str()).or_default(), member);
-                        }
-                    }
-                    _ => {}
+                    continue;
+                };
+                if reference.kind == "inherits" {
+                    bases
+                        .entry(class.id.as_str())
+                        .or_default()
+                        .push(resolve(class, reference.expression.as_str()));
+                } else if reference.kind == crate::models::tags::ReferenceKind::Metaclass.as_str() {
+                    metaclasses.insert(
+                        class.id.as_str(),
+                        resolve(class, reference.expression.as_str()),
+                    );
                 }
             }
         }
@@ -306,6 +317,7 @@ impl<'a> PythonMembers<'a> {
                 mark_member_unknown(own.entry(class.id.as_str()).or_default(), binding);
             }
         }
+        let (contracts, generic_classes) = classify_python_classes(&classes, &bases, &metaclasses);
         let mut class_ids: Vec<&'a str> = classes.keys().copied().collect();
         class_ids.sort_unstable();
         let orders = class_ids
@@ -323,6 +335,8 @@ impl<'a> PythonMembers<'a> {
             external_bases: HashMap::new(),
             super_external_bases: HashMap::new(),
             implementors: HashMap::new(),
+            contracts,
+            generic_classes,
         }
         .finish(&classes, &class_ids, &orders, &mut framework_receiver)
     }
@@ -478,7 +492,7 @@ impl<'a> PythonMembers<'a> {
             &'a crate::languages::manifests::ClassHierarchyReceiverRule,
         )>,
     ) {
-        if !is_python_stub_or_overload(class_node) && !has_protocol_or_abc_base(class_node) {
+        if !is_python_stub_or_overload(class_node) && !self.contracts.contains_key(id) {
             for base_id in order.iter().skip(1).filter_map(|base| match base {
                 Base::Local(base_id) => Some(*base_id),
                 _ => None,
@@ -636,8 +650,19 @@ impl LanguageMemberIndex for PythonMembers<'_> {
         self.lookup(receiver, member, super_call).into()
     }
 
-    fn implementors(&self, base: &Node) -> Option<&[&Node]> {
-        Some(PythonMembers::implementors(self, base.id.as_str()))
+    fn implementors(&self, base: &Node) -> Option<ImplementorSet<'_>> {
+        Some(ImplementorSet {
+            nominal: PythonMembers::implementors(self, base.id.as_str()),
+            structural: &[],
+        })
+    }
+
+    fn is_abstract_contract(&self, candidate: &Node) -> bool {
+        self.contracts.contains_key(candidate.id.as_str())
+    }
+
+    fn is_subscriptable_generic(&self, candidate: &Node) -> bool {
+        self.generic_classes.contains(candidate.id.as_str())
     }
 
     fn return_policy(
@@ -653,10 +678,36 @@ impl LanguageMemberIndex for PythonMembers<'_> {
     }
 }
 
-pub(in crate::linker) fn has_protocol_or_abc_base(node: &Node) -> bool {
-    node.detail_get(crate::models::details::NodeDetailKey::BASES)
-        .and_then(|bases| bases.as_str())
-        .is_some_and(|bases| bases.contains("Protocol") || bases.contains("ABC"))
+fn classify_python_classes<'a>(
+    classes: &HashMap<&'a str, &'a Node>,
+    bases: &HashMap<&'a str, Vec<Base<'a>>>,
+    metaclasses: &HashMap<&'a str, Base<'a>>,
+) -> (HashMap<&'a str, PythonContractKind>, HashSet<&'a str>) {
+    let mut contracts = HashMap::new();
+    let mut generic_classes = HashSet::new();
+    for (&id, &class) in classes {
+        let external_keys = || {
+            bases
+                .get(id)
+                .into_iter()
+                .flatten()
+                .filter_map(|base| match base {
+                    Base::External(key, ..) => Some(key.as_str()),
+                    _ => None,
+                })
+        };
+        let metaclass_key = match metaclasses.get(id) {
+            Some(Base::External(key, ..)) => Some(key.as_str()),
+            _ => None,
+        };
+        if let Some(kind) = classify_contract(external_keys(), metaclass_key) {
+            contracts.insert(id, kind);
+        }
+        if is_subscriptable_generic(class, external_keys()) {
+            generic_classes.insert(id);
+        }
+    }
+    (contracts, generic_classes)
 }
 
 fn linearize<'a>(

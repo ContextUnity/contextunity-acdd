@@ -1,4 +1,6 @@
-use crate::languages::profile::member_index::{LanguageMemberIndex, LanguageMemberResult};
+use crate::languages::profile::member_index::{
+    ImplementorSet, LanguageMemberIndex, LanguageMemberResult,
+};
 use crate::linker::value_flow::types::{SemanticResolver, Symbol, SymbolRole, TypeTarget};
 use crate::models::Node;
 use crate::semantic::types::primitives::SourcePosition;
@@ -132,8 +134,11 @@ impl LanguageMemberIndex for TypeScriptMembers<'_> {
         LanguageMemberResult::from_hits(self.lookup_field(receiver, member))
     }
 
-    fn implementors(&self, base: &Node) -> Option<&[&Node]> {
-        Some(TypeScriptMembers::implementors(self, base.id.as_str()))
+    fn implementors(&self, base: &Node) -> Option<ImplementorSet<'_>> {
+        Some(ImplementorSet {
+            nominal: TypeScriptMembers::implementors(self, base.id.as_str()),
+            structural: &[],
+        })
     }
 }
 
@@ -323,24 +328,56 @@ fn record_concrete_implementors<'a>(
     {
         return;
     }
+    let mut visited = HashSet::new();
+    visited.insert(class.id.as_str());
+    let mut stack: Vec<(&'a Node, usize)> = Vec::new();
+    push_direct_bases(
+        class.id.as_str(),
+        implements_targets,
+        parents,
+        1,
+        &mut stack,
+    );
+    while let Some((base, depth)) = stack.pop() {
+        if depth > 128 || !visited.insert(base.id.as_str()) {
+            continue;
+        }
+        implementors
+            .entry(base.id.as_str())
+            .or_default()
+            .push(class);
+        push_direct_bases(
+            base.id.as_str(),
+            implements_targets,
+            parents,
+            depth + 1,
+            &mut stack,
+        );
+    }
+}
+
+fn push_direct_bases<'a>(
+    id: &str,
+    implements_targets: &HashMap<&'a str, Vec<&'a Node>>,
+    parents: &HashMap<&'a str, Option<Vec<&'a Node>>>,
+    next_depth: usize,
+    stack: &mut Vec<(&'a Node, usize)>,
+) {
     for base in implements_targets
-        .get(class.id.as_str())
+        .get(id)
         .into_iter()
         .flatten()
         .copied()
         .chain(
             parents
-                .get(class.id.as_str())
+                .get(id)
                 .and_then(|o| o.as_ref())
                 .into_iter()
                 .flatten()
                 .copied(),
         )
     {
-        implementors
-            .entry(base.id.as_str())
-            .or_default()
-            .push(class);
+        stack.push((base, next_depth));
     }
 }
 

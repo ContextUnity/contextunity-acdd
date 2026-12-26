@@ -75,6 +75,7 @@ wire_tags!(ReferenceKind {
     Includes => "includes",
     Member => "member",
     Extends => "extends",
+    Metaclass => "metaclass",
     DefinesTable => "defines_table",
     ReferencesRoute => "references_route",
     SemanticNamedDefinition => "semantic_named_definition",
@@ -139,7 +140,7 @@ mod tests {
 
         assert_eq!(NodeKind::ALL.len(), 36);
         assert_eq!(EdgeKind::ALL.len(), 34);
-        assert_eq!(ReferenceKind::ALL.len(), 22);
+        assert_eq!(ReferenceKind::ALL.len(), 23);
         for (tag, wire) in ReferenceKind::ALL.iter().zip(ReferenceKind::WIRE_NAMES) {
             assert_eq!(tag.as_str(), *wire);
             assert_eq!(ReferenceKind::parse(wire), Some(*tag));

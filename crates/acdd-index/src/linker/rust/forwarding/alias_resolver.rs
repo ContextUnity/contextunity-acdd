@@ -263,6 +263,9 @@ impl<'a, 'lookup> AliasResolver<'a, 'lookup> {
                     candidates,
                 )
             }
+        } else if target_module.id == step.module.id && tail == step.name {
+            // `use self::name` inside the module binding `name` re-imports that binding: no target.
+            true
         } else {
             match self.resolve(target_module, tail, require_public, step.depth + 1) {
                 Some(targets) if !targets.nodes.is_empty() => {

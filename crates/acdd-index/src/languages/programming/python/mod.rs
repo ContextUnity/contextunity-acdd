@@ -18,6 +18,55 @@ use acdd_core::contracts::facts::TestRole;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+fn extract_superclass_relations(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
+    let Some(bases) = ctx.node.child_by_field_name("superclasses") else {
+        return;
+    };
+    let mut c = bases.walk();
+    for base in bases.named_children(&mut c) {
+        match base.kind() {
+            "comment" => continue,
+            "keyword_argument" => {
+                if let Some(expr) = metaclass_argument_expr(base, ctx.source) {
+                    relations::reference(
+                        facts,
+                        ctx.owner,
+                        expr,
+                        crate::models::tags::ReferenceKind::Metaclass.as_str(),
+                        ctx.line(),
+                    );
+                }
+            }
+            _ => relations::reference(
+                facts,
+                ctx.owner,
+                relations::type_name(base, ctx.source, PYTHON_SPEC.type_wrappers),
+                "inherits",
+                ctx.line(),
+            ),
+        }
+    }
+}
+
+fn metaclass_argument_expr<'a>(node: Syntax<'_>, source: &'a str) -> Option<&'a str> {
+    let name = node.child_by_field_name("name")?;
+    if text(name, source).trim() != "metaclass" {
+        return None;
+    }
+    let mut expr = node.child_by_field_name("value")?;
+    while expr.kind() == "parenthesized_expression" {
+        let mut cursor = expr.walk();
+        let Some(inner) = expr
+            .named_children(&mut cursor)
+            .find(|child| child.kind() != "comment")
+        else {
+            break;
+        };
+        expr = inner;
+    }
+    Some(text(expr, source).trim())
+}
+
 pub(crate) fn begin_visit<'tree>(
     root: Syntax<'tree>,
     source: &'tree str,
@@ -576,21 +625,7 @@ impl LanguageProfile for Python {
         Some(TestRole::TestHelper)
     }
     fn extract_relations(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
-        if let Some(bases) = ctx.node.child_by_field_name("superclasses") {
-            let mut c = bases.walk();
-            for base in bases
-                .named_children(&mut c)
-                .filter(|n| n.kind() != "keyword_argument")
-            {
-                relations::reference(
-                    facts,
-                    ctx.owner,
-                    relations::type_name(base, ctx.source, PYTHON_SPEC.type_wrappers),
-                    "inherits",
-                    ctx.line(),
-                );
-            }
-        }
+        extract_superclass_relations(ctx, facts);
         let syntax = ctx.syntax.expect("Python syntax spec");
         if ctx.node.kind() == "function_definition" {
             if let Some(parameters) = ctx.node.child_by_field_name("parameters") {

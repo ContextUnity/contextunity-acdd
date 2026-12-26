@@ -50,57 +50,81 @@ impl ReferenceState<'_> {
     }
 }
 
-pub(super) fn emit_resolved_with_polymorphism(
+pub(super) fn emit_bounded_possible_calls(
     graph: &mut Graph,
     path: &str,
     reference: &Reference,
+    nominal: &[&str],
+    structural: &[&str],
+) {
+    let mut emit = |targets: &[&str]| {
+        for &target in targets {
+            graph.reference_edge(
+                path,
+                reference,
+                target.to_owned(),
+                EdgeKind::PossibleCalls,
+                crate::models::tags::EdgeConfidence::Possible,
+            );
+        }
+    };
+    emit(nominal);
+    if nominal.len() + structural.len() <= value_flow::MAX_CANDIDATE_BRANCH_JOINS {
+        emit(structural);
+    }
+}
+
+pub(super) fn emit_resolved_with_polymorphism(
+    graph: &mut Graph,
+    (path, reference, caller_is_test): (&str, &Reference, bool),
     receiver: (&value_flow::TypeTarget<'_>, &str),
     result: semantic_context::Member<'_>,
     origin: Option<&str>,
     semantic_context: &semantic_context::Context<'_>,
 ) {
     let (resolved_receiver, member) = receiver;
-    if matches!(reference.kind.as_str(), "calls" | "references") {
-        if let (
-            value_flow::TypeTarget::Local(abstract_type),
-            semantic_context::Member::Local(contract_decl),
-        ) = (resolved_receiver, &result)
-        {
-            if let Some(implementors) =
-                semantic_context.polymorphic_implementors(abstract_type, member, contract_decl)
-            {
-                if implementors.len() > value_flow::MAX_CANDIDATE_BRANCH_JOINS {
-                    graph.reference_coverage_reason(
-                        path,
-                        reference,
-                        "unresolved",
-                        acdd_core::contracts::facts::UnresolvedReason::AnalysisGap,
-                        contract_decl.qualname.to_string().into(),
-                    );
-                    graph.reference_edge(
-                        path,
-                        reference,
-                        contract_decl.id.clone(),
-                        crate::models::tags::EdgeKind::parse(&reference.kind),
-                        crate::models::tags::EdgeConfidence::Inferred,
-                    );
-                    return;
-                }
-                emit_inferred(graph, path, reference, result, origin);
-                for target in implementors {
-                    graph.reference_edge(
-                        path,
-                        reference,
-                        target.id.clone(),
-                        crate::models::tags::EdgeKind::PossibleCalls,
-                        crate::models::tags::EdgeConfidence::Possible,
-                    );
-                }
-                return;
-            }
-        }
+    let (
+        value_flow::TypeTarget::Local(abstract_type),
+        semantic_context::Member::Local(contract_decl),
+    ) = (resolved_receiver, &result)
+    else {
+        emit_inferred(graph, path, reference, result, origin);
+        return;
+    };
+    if !matches!(reference.kind.as_str(), "calls" | "references") {
+        emit_inferred(graph, path, reference, result, origin);
+        return;
     }
+    let Some(targets) = semantic_context.polymorphic_implementors(
+        abstract_type,
+        member,
+        contract_decl,
+        caller_is_test,
+    ) else {
+        emit_inferred(graph, path, reference, result, origin);
+        return;
+    };
+    if targets.nominal.len() > value_flow::MAX_CANDIDATE_BRANCH_JOINS {
+        graph.reference_coverage_reason(
+            path,
+            reference,
+            "unresolved",
+            acdd_core::contracts::facts::UnresolvedReason::AnalysisGap,
+            contract_decl.qualname.to_string().into(),
+        );
+        graph.reference_edge(
+            path,
+            reference,
+            contract_decl.id.clone(),
+            EdgeKind::parse(&reference.kind),
+            crate::models::tags::EdgeConfidence::Inferred,
+        );
+        return;
+    }
+    let nominal_ids: Vec<&str> = targets.nominal.iter().map(|n| n.id.as_str()).collect();
+    let structural_ids: Vec<&str> = targets.structural.iter().map(|n| n.id.as_str()).collect();
     emit_inferred(graph, path, reference, result, origin);
+    emit_bounded_possible_calls(graph, path, reference, &nominal_ids, &structural_ids);
 }
 
 fn emit_resolved_member<'a, 'file, 'res>(
@@ -378,8 +402,7 @@ where
             .builtin_member_origin(resolved_receiver, q.builtin_origin, false);
     emit_resolved_with_polymorphism(
         graph,
-        ctx.path,
-        q.r,
+        (ctx.path, q.r, owner.is_test),
         (resolved_receiver, member),
         result,
         origin,
