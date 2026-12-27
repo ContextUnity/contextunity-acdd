@@ -42,5 +42,4 @@ footer_links = [
   { label = "Lint", path = "@/docs/lint/_index.md" },
   { label = "Workflows", path = "@/docs/workflows/_index.md" },
   { label = "acdd@contextunity.com", url = "mailto:acdd@contextunity.com" },
-  { label = "GitHub", url = "https://github.com/ContextUnity/contextunity-acdd" },
 ]

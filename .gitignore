@@ -31,5 +31,6 @@ __pycache__/
 /docs/memories/retrospectives/
 website/public/
 website/content/docs/
+website/themes/
 .acdd/extraction-cache/
 .acdd/overlays/
