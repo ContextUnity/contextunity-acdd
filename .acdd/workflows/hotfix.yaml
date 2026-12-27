@@ -3,6 +3,15 @@ inherit: .acdd/workflows/default.yaml
 
 gates_patch:
   - blueprint_synthesis: null
+  - id: tasks.impl_review
+    pass: deliver
+  - tasks.arch_review: null
+  - id: tasks.deliver
+    need:
+      - build
+      - any_of:
+          - impl_review
+          - quick_fix
   - reconcile: null
   - id: run_tests
     pass: handoff
