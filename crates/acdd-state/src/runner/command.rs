@@ -147,31 +147,6 @@ fn render_invocation_command(
         .collect()
 }
 
-/// Reject file-path-like `--test` filters (`.rs::` or `tests/` prefix) with a module-path hint.
-pub(crate) fn validate_test_target_filter(test_target: Option<&str>) -> Result<(), AcddError> {
-    let Some(raw) = test_target else {
-        return Ok(());
-    };
-    let trimmed = raw.trim();
-    if trimmed.contains(".rs::")
-        || trimmed.starts_with("tests/")
-        || trimmed.starts_with("./tests/")
-        || trimmed.starts_with("tests\\")
-        || trimmed.starts_with(".\\tests\\")
-    {
-        return Err(AcddError::new(
-            ErrorCode::CommandTestFilterUnsupported,
-            format!(
-                "invalid --test filter '{trimmed}': looks like a file path, not a test/module filter"
-            ),
-        )
-        .with_hint(
-            "pass a Rust module/test filter (e.g. 'module_path::test_fn'), not a file path like 'tests/foo.rs::bar'",
-        ));
-    }
-    Ok(())
-}
-
 /// Parses executed test count (`passed + failed`, excluding `ignored`) from Cargo/libtest
 /// `test result:` summary lines. Does not count `running N tests`, which includes `#[ignore]`.
 fn parse_tests_executed_from_line(line: &str) -> Option<usize> {
@@ -281,7 +256,6 @@ pub(crate) fn render_deduped_segments(
     profile_scope_args: &BTreeMap<String, String>,
     test_target: Option<&str>,
 ) -> Result<Vec<(usize, String)>, AcddError> {
-    validate_test_target_filter(test_target)?;
     let mut seen = std::collections::BTreeSet::new();
     let mut out = Vec::new();
     for (idx, inv) in invocations.iter().enumerate() {
@@ -542,31 +516,6 @@ mod tests {
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(!stdout.contains("LEAK:"), "unexpected env leak: {stdout}");
         assert!(stdout.contains("KEEP:yes"));
-    }
-
-    #[test]
-    fn validate_test_target_filter_matrix() {
-        use super::validate_test_target_filter;
-        use acdd_core::errors::ErrorCode;
-
-        let cases = [
-            (None, true),
-            (Some("module_path::test_fn"), true),
-            (Some("core_test"), true),
-            (Some("tests/core.rs::test_fn"), false),
-            (Some("./tests/core.rs::test_fn"), false),
-            (Some("tests/core"), false),
-            (Some("src/foo.rs::bar"), false),
-        ];
-        for (target, ok) in cases {
-            let res = validate_test_target_filter(target);
-            assert_eq!(res.is_ok(), ok, "target={target:?}");
-            if !ok {
-                let err = res.unwrap_err();
-                assert_eq!(err.code, ErrorCode::CommandTestFilterUnsupported);
-                assert!(err.hint.is_some());
-            }
-        }
     }
 
     #[test]
