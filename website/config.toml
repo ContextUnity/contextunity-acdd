@@ -27,7 +27,7 @@ nav = [
   { label = "Profiles", path = "/", anchor = "workflows" },
   { label = "Roadmap", path = "/", anchor = "coming-soon" },
 ]
-version = "0.9.4"
+version = "0.9.5"
 next_minor = "0.10"
 github_url = "https://github.com/ContextUnity/contextunity-acdd"
 github_issues_url = "https://github.com/ContextUnity/contextunity-acdd/issues"

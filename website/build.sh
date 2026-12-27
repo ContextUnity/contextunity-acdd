@@ -5,6 +5,9 @@ cd "$(dirname "$0")"
 
 if [[ ! -e themes/contextunity/theme.toml ]]; then
   theme="${CU_THEME_ROOT:-../../contextunity-theme/templates/zola}"
+  if [[ ! -e "$theme/theme.toml" && -z "${CU_THEME_ROOT:-}" && -e "../../../../contextunity-theme/templates/zola/theme.toml" ]]; then
+    theme="../../../../contextunity-theme/templates/zola"
+  fi
   if [[ ! -e "$theme/theme.toml" ]]; then
     echo "Shared theme not found at $theme. Clone ContextUnity/contextunity-theme or set CU_THEME_ROOT." >&2
     exit 1

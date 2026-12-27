@@ -1361,3 +1361,17 @@
   gap: 8px;
   margin-bottom: 6px;
 }
+
+/* Override shared theme page backdrop with the ACDD octopus mascot */
+.page-bg-sphere::before {
+  background: url("assets/octo-mascot.webp") center / contain no-repeat;
+  -webkit-mask-image: radial-gradient(circle at 50% 50%, #000 58%, rgba(0, 0, 0, 0.55) 78%, transparent 95%);
+  mask-image: radial-gradient(circle at 50% 50%, #000 58%, rgba(0, 0, 0, 0.55) 78%, transparent 95%);
+  opacity: 0.14;
+  mix-blend-mode: normal;
+}
+
+html[data-theme="light"] .page-bg-sphere::before {
+  opacity: 0.09;
+  mix-blend-mode: multiply;
+}

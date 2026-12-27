@@ -161,7 +161,7 @@ Full reference: **[MCP tools](docs/reference/mcp-tools.md)** · **[CLI](docs/ref
 
 ## What's Next
 
-Current stable: `v0.9.4` ([changelog](CHANGELOG.md)). Details in [`ROADMAP.md`](ROADMAP.md) and the [next-release page](https://acdd.contextunity.com/docs/releases/next/).
+Current stable: `v0.9.5` ([changelog](CHANGELOG.md)). Details in [`ROADMAP.md`](ROADMAP.md) and the [next-release page](https://acdd.contextunity.com/docs/releases/next/).
 
 - **Next (`v0.10`)** — Live Gate Board with Prometheus/OTLP telemetry (`AC-007`), offline Web UI architecture map and diff viewer (`UX-007`), structured specification indexing (`LS-010`), graph-anchored incident ledger with CI PR gatekeeper (`AC-014`/`AC-015`), zero-daemon approvals and timers (`acdd tick`, `AC-008`), and an ACP multi-harness connector (`AC-010`).
 - **Later** — authenticated HTTP MCP, interactive web steering, HMAC webhook ingress, and pluggable domain crates.

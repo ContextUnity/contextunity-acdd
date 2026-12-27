@@ -46,12 +46,20 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Checkout shared theme
+        uses: actions/checkout@v4
+        with:
+          repository: ContextUnity/contextunity-theme
+          path: _theme
+
       - name: Install Zola
         uses: taiki-e/install-action@v2
         with:
           tool: zola@0.23.6
 
       - name: Build website and check links
+        env:
+          CU_THEME_ROOT: ${{ github.workspace }}/_theme/templates/zola
         run: ./website/build.sh check
 
       - name: Upload GitHub Pages artifact

@@ -5,7 +5,7 @@ doc_type: guide
 
 # Installation, Workspace Setup, and Operational Guide
 
-ContextUnity ACDD (`0.9.4`) is a local-first, zero-daemon Rust engine for AI coding agents. It provides deep code graph navigation, documentation indexing, and a unified `WorkflowDef` state machine — a system that injects tailored context into verified gates. The same binary serves both as a standard stdio [Model Context Protocol (MCP)](https://modelcontextprotocol.io) server (17 built-in tools plus optional `DomainProvider` plugin tools) and as a command-line interface (CLI).
+ContextUnity ACDD (`0.9.5`) is a local-first, zero-daemon Rust engine for AI coding agents. It provides deep code graph navigation, documentation indexing, and a unified `WorkflowDef` state machine — a system that injects tailored context into verified gates. The same binary serves both as a standard stdio [Model Context Protocol (MCP)](https://modelcontextprotocol.io) server (17 built-in tools plus optional `DomainProvider` plugin tools) and as a command-line interface (CLI).
 
 This guide walks you through installing ACDD MCP, configuring your workspace, selecting workflows, installing companion skills globally, establishing repository rules, authoring indexed documentation, and running milestones, plans, and workflows.
 
@@ -358,7 +358,7 @@ If an `inherit:` reference includes a SHA-256 prefix (`<path>:<sha256_prefix>`),
 ACDD embeds three `version: 2` core workflows (`crates/acdd-state/src/workflow/embedded/`):
 
 - **`base`**: domain-pure worktree baseline (`gates: []`, 7 core tools, universal guidance, 3 core contours) with `git.isolation: worktree` and `save: commit`.
-- **`code`**: full engineering lifecycle inheriting `base` (`blueprint_synthesis` -> per-task `build`/`review`/`deliver`/`rearchitect` -> `run_tests`/`polish`/`integration_review`/`handoff`), 18 tools, `code.seam` + `lint.lint` checks, and `docs.*`/`code.*` context lenses.
+- **`code`**: full engineering lifecycle inheriting `base` (`blueprint_synthesis` -> per-task `build`/`review`/`deliver`/`rearchitect` -> `run_tests`/`polish`/`integration_review`/`handoff`), 17 tools, `code.seam` + `lint.lint` checks, and `docs.*`/`code.*` context lenses.
 - **`documentation`**: compiler-free living docs & invariant authoring pipeline inheriting `base` (`modules.required: [docs, code]`) gated on `docs.links` and `lint.lint` (`[arch, docs]`).
 - **Copyable templates (`skills/acdd/references/acdd-workflow-examples/`)**: `audit.yaml` (read-only `recon -> analyze -> triage`), `spec_planning.yaml` (read-only spec synthesis & review), and `hotfix.yaml` (localized bugfix), copyable into `.acdd/workflows/`.
 - **`--in-place` / `git.isolation: in_place`**: disables worktrees (`worktrees: manual`, `save: none`) and neutralizes `save.post: commit` to `none` while keeping `save.immutable: true`.

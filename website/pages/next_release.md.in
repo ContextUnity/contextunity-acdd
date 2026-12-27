@@ -1,11 +1,28 @@
 # Upcoming Releases: `v0.10` & Beyond
 
-`v0.9.4` shipped generated language vocabularies, polyglot value-flow and web linking, Rust self-indexing accuracy, cross-repo lint guards, clean linter architecture (`perf.no_io_in_loop` and `schema 22` `Reference.in_loop`), worktree delta overlays, and the `PF-009` cold-build throughput architecture — achieving a `100.00 / Grade A` Cleanliness Score across all 7 axes. The upcoming `v0.10` wave (staged on `dev` as `nightly`) adds the Live Gate Board and telemetry, offline Architecture Map and diff viewer, declarative `hooks.yaml` policy, zero-daemon approvals and timers, and the ACP multi-harness connector.
+`v0.9.5` shipped scale-safe ingestion and centralized query budgets (`PF-010`–`PF-012`), unified typed liveness and declarative value-position references (`LS-016`), raw import specifier identity and runtime-import phases (`LS-017`), structural interface and Protocol satisfaction (`LS-018`), context-owned framework convention facts and canonical callable roles (`LN-009`), shape-based callback error and assertion patterns (`LN-010`), declarative `on_exhausted` routing with bounded `quick_fix` delivery and a universal `reconcile` gate (`AC-016`), MCP tool schema compaction, and shared `contextunity-theme` website migration. The upcoming `v0.10` wave (staged on `dev` as `nightly`) adds the Live Gate Board and telemetry, offline Architecture Map and diff viewer, declarative `hooks.yaml` policy, zero-daemon approvals and timers, and the ACP multi-harness connector.
 
-- **Current stable**: `v0.9.4` (`main`)
+- **Current stable**: `v0.9.5` (`main`)
 - **Staging branch**: `dev` (published automatically as `nightly`)
 
 ---
+
+## Shipped in `v0.9.5`
+
+Installed by default with `install.sh`:
+
+### Scale-Safe Ingestion, Operational Limits & Worktree Linking (`PF-010`, `PF-011`, `PF-012`)
+- Primary-anchored relative `linked_workspaces[].path` inside linked Git worktrees with lock-free idle linked-repo ref cleanup.
+- Centralized `QueryBudgetClass` operational limits registry (`crates/acdd-core/src/contracts/limits.rs`) with inherited `WorkspaceScan` (`60s`) lint budgets.
+- `AdmissionOutcome::Skip(Oversized|Unreadable|Binary)` ingestion, content-shape `FileRole::Generated`, standalone worktree `--db` overlay bypass, graceful `acdd score` degradation, per-rule `partial_rules` budget slicing, and live-corpus verification.
+
+### Unified Liveness, Structural Protocols & Framework Conventions (`LS-016`, `LS-017`, `LS-018`, `LN-009`, `LN-010`)
+- Declarative `ValuePositionSyntax` tables and one cached `Liveness` graph (`INV-DATA-OWNER-FAIL-OPEN`), plus shared `runtime_import_edges` and raw `Reference.module` specifier identity.
+- Inverted-index structural matcher for Python `typing.Protocol` and TypeScript `interface`, context-owned `DependencyRegistry`, canonical `CallableRole` owner, 17 bundled framework packs, and shape-based `ErrorCallback` / assertion rules.
+
+### Declarative Exhaustion Routing, `reconcile` Gate & MCP Compaction (`AC-016`)
+- Added `on_exhausted` routing, `any_of` `need:` groups, `allow_protected_paths`, `code.diff_bounds`, `minor_defect -> quick_fix -> deliver`, universal `reconcile` gate in `code.yaml`, automatic conventional commit subjects, and compacted MCP JSON schemas.
+- Unified macOS/Linux path canonicalization behind `CanonicalPath` (`ARCH-PATH-IDENTITY-SINGLE-OWNER`), exempted structural `Protocol`/`interface` `PossibleCalls` in architecture boundary lint, hardened engine/runner/lint (scope invariant cap lifted, 0-test execution guard, parallel 4-lens `debloat`/`audit`), migrated the website to shared `contextunity-theme`, and added CI theme checkout in `.github/workflows/pages.yml`.
 
 ## Shipped in `v0.9.4`
 
