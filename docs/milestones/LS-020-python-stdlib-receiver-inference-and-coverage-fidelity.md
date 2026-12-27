@@ -72,7 +72,7 @@ Real-world `resolution_coverage` audits on `mempalace` (baseline re-measured on 
 | [ADR 0001](../adr/0001-crate-dag-and-layer-boundaries.md) | All resolver, value-flow, and manifest changes remain strictly inside `crates/acdd-index`. |
 | [ADR 0011](../adr/0011-language-linkers-and-framework-manifests.md) | Stdlib/WebIDL receiver catalogs and opt-in `package_fragments` live declaratively in framework manifests (`INV-FRAMEWORK-DATA-BOUNDARY`). |
 | [LS-012](archive/LS-012-generated-language-vocabularies-and-python-resolution.md) | Extends existing generated vocabularies and Python value-flow infrastructure rather than introducing parallel name tables. |
-| [LS-018](LS-018-structural-interface-and-protocol-satisfaction.md) | Runs before `LS-020` so `linker/python/` has linear, conflict-free edits. |
+| [LS-018](archive/LS-018-structural-interface-and-protocol-satisfaction.md) | Runs before `LS-020` so `linker/python/` has linear, conflict-free edits. |
 
 ## Tasks in this milestone
 

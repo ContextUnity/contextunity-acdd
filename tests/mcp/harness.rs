@@ -197,8 +197,9 @@ impl WorkspaceSnapshot {
 /// Shared read-only MCP harness backed by a process-wide [`WorkspaceSnapshot`] (`OnceLock`)
 /// materialized into a per-test RAII [`Workspace`].
 pub struct SharedReadonlyMcpHarness {
-    workspace: Workspace,
+    // Drop the child MCP client before removing the temporary workspace directory.
     client: Option<McpTestHarness>,
+    workspace: Workspace,
 }
 
 impl SharedReadonlyMcpHarness {

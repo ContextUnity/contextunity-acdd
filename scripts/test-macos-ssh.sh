@@ -443,6 +443,13 @@ count_tmp_leaks_in_dir() {
 base_tmp="${TMPDIR:-/tmp}"
 base_tmp="${base_tmp%/}"
 [ -n "$base_tmp" ] || base_tmp="/tmp"
+sccache_bin="$(command -v sccache 2>/dev/null || true)"
+[ -n "$sccache_bin" ] || { [ -x "$HOME/.local/bin/sccache" ] && sccache_bin="$HOME/.local/bin/sccache"; }
+if [ -n "$sccache_bin" ]; then
+    # A daemon started under an earlier (now deleted) per-run TMPDIR cannot create compile temp files.
+    "$sccache_bin" --stop-server >/dev/null 2>&1 || true
+    TMPDIR="$base_tmp" "$sccache_bin" --start-server >/dev/null 2>&1 || true
+fi
 run_tmp="$(mktemp -d "${base_tmp}/acdd-macos-tests.XXXXXX")"
 trap 'rm -rf "$run_tmp" 2>/dev/null || true' EXIT
 before_tmp="$(count_tmp_leaks_in_dir "$run_tmp")"
@@ -473,9 +480,11 @@ for tgt in "${targets[@]}"; do
         if [ "${#extra_args[@]}" -gt 0 ]; then
             test_cmd+=("${extra_args[@]}")
         fi
+    else
+        test_cmd+=(-- --test-threads="${ACDD_MACOS_TEST_THREADS:-4}")
     fi
     echo "+ ${test_cmd[*]}"
-    TMPDIR="$run_tmp" "${test_cmd[@]}"
+    RUST_BACKTRACE=1 TMPDIR="$run_tmp" "${test_cmd[@]}"
     rc=$?
     if [ "$rc" -ne 0 ]; then
         break
@@ -485,6 +494,9 @@ set -e
 
 after_tmp="$(count_tmp_leaks_in_dir "$run_tmp")"
 echo "macOS verification complete: exit=$rc tmp_leaks_before=$before_tmp tmp_leaks_after=$after_tmp"
+if [ "$after_tmp" -gt "$before_tmp" ]; then
+    ls -la "$run_tmp" || true
+fi
 if [ "$rc" -ne 0 ]; then
     exit "$rc"
 fi

@@ -61,8 +61,8 @@ Multi-agent audits run through `debloat` and `audit.yaml` repeatedly surface thr
 |---|---|
 | [PF-012](archive/PF-012-scale-safe-ingestion-graph-budgets-and-standalone-worktree-db.md) | Provides content-shape `FileRole::Generated`, `CONFIG_DATA` guards, and the live-corpus verification gate. |
 | [LS-016](archive/LS-016-value-position-references-and-unified-liveness.md) | Reuse cached `Liveness` graph and unified reference/read facts for unread-surface checks. |
-| [LS-018](LS-018-structural-interface-and-protocol-satisfaction.md) | Respect structural `Protocol`/`interface` satisfaction so contract parameters are not flagged as unread. |
-| [LN-009](LN-009-framework-convention-facts-for-lint-rules.md) | Reuse `CallableRole` and `FrameworkManifest` conventions (serializer/ORM/DTO carriers, `raw_html_sinks`). |
+| [LS-018](archive/LS-018-structural-interface-and-protocol-satisfaction.md) | Respect structural `Protocol`/`interface` satisfaction so contract parameters are not flagged as unread. |
+| [LN-009](archive/LN-009-framework-convention-facts-for-lint-rules.md) | Reuse `CallableRole` and `FrameworkManifest` conventions (serializer/ORM/DTO carriers, `raw_html_sinks`). |
 | [LS-023](LS-023-program-units-entry-roots-and-escaping-callables.md) | Reuse `ProgramUnitLinkage` to distinguish standalone executable HTML documents from template-rendered documents. |
 | [LN-012](LN-012-lint-precision-bench-style-visibility-and-polymorphic-guards.md) | Runs before `LN-011` to keep `acdd-lint/src/`, `db/traversal/`, and `duplicates.rs` sequential and integrate closed-world preconditions. |
 | [ADR 0016](../adr/0016-subsystem-boundaries-lint-contract-crate-and-compile-time-features.md) | Keep lint rule contracts in `crates/acdd-lint/src/` and evaluators in `crates/acdd-index/src/db/lint/`. |

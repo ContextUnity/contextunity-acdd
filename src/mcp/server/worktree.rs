@@ -59,8 +59,9 @@ impl Server {
             rebase_invocation_settings(settings, &target).code_db
         } else {
             let default_root_db = acdd_core::config::resolve_code_db_path(&root, None);
-            if self.db != default_root_db {
-                self.db
+            let self_db = canonicalize_macos_var(&self.db);
+            if self_db != default_root_db {
+                self_db
                     .strip_prefix(&root)
                     .map(|rel| target.join(rel))
                     .unwrap_or_else(|_| self.db.clone())

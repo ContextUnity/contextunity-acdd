@@ -112,6 +112,11 @@ count_tmp_leaks_in_dir() {
 base_tmp="${TMPDIR:-/tmp}"
 base_tmp="${base_tmp%/}"
 [ -n "$base_tmp" ] || base_tmp="/tmp"
+if command -v sccache >/dev/null 2>&1; then
+    # A daemon started under an earlier (now deleted) per-run TMPDIR cannot create compile temp files.
+    sccache --stop-server >/dev/null 2>&1 || true
+    TMPDIR="$base_tmp" sccache --start-server >/dev/null 2>&1 || true
+fi
 run_tmp="$(mktemp -d "${base_tmp}/acdd-run-tests.XXXXXX")"
 
 echo "Full repo verification caps: CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS}, ACDD_FULL_TEST_THREADS=${full_test_threads}"

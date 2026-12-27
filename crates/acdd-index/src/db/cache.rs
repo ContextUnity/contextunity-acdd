@@ -36,8 +36,7 @@ struct Receipt {
     output_root: String,
     identity: Identity,
 }
-fn file_identity(path: &Path) -> Result<FileIdentity> {
-    let m = fs::symlink_metadata(path)?;
+fn file_identity_from_meta(m: &fs::Metadata) -> Result<FileIdentity> {
     if !m.is_file() || m.file_type().is_symlink() {
         bail!("database/cache path must be a regular file");
     }
@@ -58,6 +57,9 @@ fn file_identity(path: &Path) -> Result<FileIdentity> {
     {
         bail!("generation identity cache requires Unix metadata")
     }
+}
+fn file_identity(path: &Path) -> Result<FileIdentity> {
+    file_identity_from_meta(&fs::symlink_metadata(path)?)
 }
 pub(crate) fn suffix(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
@@ -148,7 +150,7 @@ pub fn identity(path: &Path) -> Result<Identity> {
     let main = file_identity(path)?;
     let wal_path = suffix(path, "-wal");
     let wal = match fs::symlink_metadata(&wal_path) {
-        Ok(m) if m.len() > 0 => Some(file_identity(&wal_path)?),
+        Ok(m) if m.len() > 0 => Some(file_identity_from_meta(&m)?),
         Ok(_) => None,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(e.into()),

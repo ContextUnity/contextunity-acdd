@@ -26,16 +26,6 @@ impl QueryBudgetClass {
             Self::WorkspaceScan => Duration::from_secs(60),
         }
     }
-
-    /// Stable human-readable label for diagnostics and logs.
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::LiveEditPulse => "live_edit_pulse",
-            Self::Interactive => "interactive",
-            Self::AstSearch => "ast_search",
-            Self::WorkspaceScan => "workspace_scan",
-        }
-    }
 }
 
 /// Formats a budget duration concisely (`0ms`, `500ms`, `2s`, `1500ms`, `60s`).

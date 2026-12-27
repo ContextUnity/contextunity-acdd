@@ -102,6 +102,9 @@ pub(super) fn rebase_path(
         return to_root.join(relative);
     }
     if path.is_absolute() {
+        if let Ok(relative) = canonicalize_macos_var(path).strip_prefix(from_root) {
+            return to_root.join(relative);
+        }
         if let Some(canon_path) = acdd_core::fs::path_identity::canonicalize_with_missing_tail(path)
         {
             if let Ok(relative) = canon_path.strip_prefix(from_root) {

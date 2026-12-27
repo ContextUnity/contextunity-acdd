@@ -54,7 +54,7 @@ Audits on Omarchy and MemPalace revealed two structural leaks in `crates/acdd-in
 |---|---|
 | [ADR 0011](../adr/0011-language-linkers-and-framework-manifests.md) | Profiles and manifests supply `ProgramUnitLinkage` evidence; generic `db/` code stays 100% language-free. |
 | [LS-016](archive/LS-016-value-position-references-and-unified-liveness.md) | Inline callable value-position references extend `ValuePositionSyntax` and flow into unified `Liveness`. |
-| [LN-009](LN-009-framework-convention-facts-for-lint-rules.md) | Runs before `LS-023` so `db/traversal/liveness/` and `unused_public_api/` have one clean sequential owner. |
+| [LN-009](archive/LN-009-framework-convention-facts-for-lint-rules.md) | Runs before `LS-023` so `db/traversal/liveness/` and `unused_public_api/` have one clean sequential owner. |
 
 Note on persistence: `ProgramUnitLinkage` is persisted on module/region nodes via a typed `NodeDetailKey` (whitelisted in `NodeDetailKey::persisted()` at `crates/acdd-index/src/models/navigation.rs` and `NodeDetailFlags`) so `db/traversal/` and `db/lint/` read it directly with **zero** SQLite DDL schema bump and **zero** `LOCAL_FACTS_BINARY_MAGIC` bump (since `Node.details` JSON already serializes generically inside `local_facts`). HTML documents carry `Executable` at the document node while extracted `<script>` regions carry `Embedded` independently.
 

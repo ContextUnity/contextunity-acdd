@@ -1252,8 +1252,23 @@ fn code_symbols_cold_orientation_owners_reference_outlines_and_caller_ranked_reu
         json!(["OWN-API", "OWN-TOOLS"]),
     );
     // A tight claim budget truncates the lens; guidance keeps its declared order (outlines, then owners).
-    // Offset for temp-dir path length (e.g. macOS /var/folders vs Linux /tmp), which appears twice in JSON.
-    let tight = 1_500 + root.to_string_lossy().len().saturating_sub(52) * 2;
+    let envelope_bytes = |wt: PathBuf| {
+        GateContextAssembler::assemble(
+            &sample_claim_request(
+                wt,
+                Vec::new(),
+                Vec::new(),
+                hit_target,
+                COMPACT_CLAIM_MAX_BYTES,
+            ),
+            &provider,
+            None,
+        )
+        .unwrap()
+        .total_bytes
+    };
+    let tight = (1_419 + envelope_bytes(cold_wt.clone()))
+        .saturating_sub(envelope_bytes(PathBuf::from("/a")));
     for (gate_scope, target, owners, max_bytes) in [
         (vec![], hit_target, all.clone(), COMPACT_CLAIM_MAX_BYTES),
         (vec![], hit_target, json!([]), tight),

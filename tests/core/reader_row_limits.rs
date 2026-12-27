@@ -167,14 +167,14 @@ fn query_budget_class_inheritance_clamping_and_diagnostics_matrix() {
         assert!(!got.contains("2-second") && !got.contains("two second"));
     }
 
-    for (class, expected_ms, expected_label) in [
-        (QueryBudgetClass::LiveEditPulse, 500u128, "live_edit_pulse"),
-        (QueryBudgetClass::Interactive, 2_000, "interactive"),
-        (QueryBudgetClass::AstSearch, 5_000, "ast_search"),
-        (QueryBudgetClass::WorkspaceScan, 60_000, "workspace_scan"),
+    for (class, expected_ms, expected_fmt) in [
+        (QueryBudgetClass::LiveEditPulse, 500u128, "500ms"),
+        (QueryBudgetClass::Interactive, 2_000, "2s"),
+        (QueryBudgetClass::AstSearch, 5_000, "5s"),
+        (QueryBudgetClass::WorkspaceScan, 60_000, "60s"),
     ] {
         assert_eq!(class.duration().as_millis(), expected_ms);
-        assert_eq!(class.label(), expected_label);
+        assert_eq!(format_budget_duration(class.duration()), expected_fmt);
     }
 
     let conn_a = Connection::open_in_memory().unwrap();
