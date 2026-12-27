@@ -461,125 +461,6 @@ impl SemanticRule {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use crate::languages::manifests::semantic::{normal_relative_path, SemanticRule};
-
-    #[test]
-    fn typed_symbol_operation_is_decoded_and_validated() {
-        assert!(normal_relative_path("app/providers.py"));
-        assert!(!normal_relative_path("app/../providers.py"));
-
-        let rule: SemanticRule = serde_json::from_value(serde_json::json!({
-            "id": "fastapi-dependency",
-            "namespace": "fastapi",
-            "scope": "project",
-            "activation": [{"kind": "package", "name": "fastapi"}],
-            "operation": {
-                "kind": "call_to_symbol",
-                "language": "python",
-                "callee": {
-                    "kind": "imported",
-                    "module": "fastapi",
-                    "export": "Depends"
-                },
-                "argument": 0,
-                "target": {
-                    "kind": "imported_symbol",
-                    "language": "python"
-                },
-                "relation": "injects_dependency"
-            }
-        }))
-        .expect("typed symbol operations must deserialize");
-
-        SemanticRule::validate(&rule).unwrap();
-        let encoded = serde_json::to_value(&rule).unwrap();
-        assert_eq!(encoded["operation"]["kind"], "call_to_symbol");
-
-        let mut invalid = encoded;
-        invalid["operation"]["target"]["language"] = serde_json::json!("ruby");
-        let invalid: SemanticRule = serde_json::from_value(invalid).unwrap();
-        assert!(SemanticRule::validate(&invalid).is_err());
-
-        let wrong_target = serde_json::json!({
-            "id": "wrong-target",
-            "namespace": "fastapi",
-            "scope": "project",
-            "operation": {
-                "kind": "call_to_symbol",
-                "language": "python",
-                "callee": {"kind": "imported", "module": "fastapi", "export": "Depends"},
-                "argument": 0,
-                "target": {"kind": "project_path_suffix", "prefix": "templates/", "language": "html"},
-                "relation": "injects_dependency"
-            }
-        });
-        assert!(serde_json::from_value::<SemanticRule>(wrong_target).is_err());
-    }
-
-    #[test]
-    fn class_attribute_operations_round_trip_and_reject_wrong_targets() {
-        for operation in [
-            serde_json::json!({
-                "kind": "class_attribute_to_file",
-                "language": "python",
-                "attribute": "template_name",
-                "target": {"kind": "project_path_suffix", "prefix": "templates/", "language": "html"},
-                "relation": "renders_template"
-            }),
-            serde_json::json!({
-                "kind": "class_attribute_to_symbol",
-                "language": "python",
-                "attribute": "model",
-                "target": {"kind": "python_symbol", "language": "python"},
-                "relation": "uses_model"
-            }),
-        ] {
-            let value = serde_json::json!({
-                "id": "django-class-attribute",
-                "namespace": "django",
-                "scope": "project",
-                "activation": [{"kind": "package", "name": "django"}],
-                "operation": operation.clone()
-            });
-            let rule: SemanticRule = serde_json::from_value(value).unwrap();
-            SemanticRule::validate(&rule).unwrap();
-            let encoded = serde_json::to_value(&rule).unwrap();
-            assert_eq!(encoded["operation"], operation);
-        }
-
-        let wrong_target = serde_json::json!({
-            "id": "django-class-attribute",
-            "namespace": "django",
-            "scope": "project",
-            "operation": {
-                "kind": "class_attribute_to_symbol",
-                "language": "python",
-                "attribute": "model",
-                "target": {"kind": "project_path_suffix", "prefix": "templates/", "language": "html"},
-                "relation": "uses_model"
-            }
-        });
-        assert!(serde_json::from_value::<SemanticRule>(wrong_target).is_err());
-
-        let wrong_attribute = serde_json::json!({
-            "id": "django-class-attribute",
-            "namespace": "django",
-            "scope": "project",
-            "operation": {
-                "kind": "class_attribute_to_file",
-                "language": "python",
-                "attribute": "template",
-                "target": {"kind": "project_path_suffix", "prefix": "templates/", "language": "html"},
-                "relation": "renders_template"
-            }
-        });
-        let arbitrary_attribute: SemanticRule = serde_json::from_value(wrong_attribute).unwrap();
-        SemanticRule::validate(&arbitrary_attribute).unwrap();
-    }
-}
-
 pub(crate) use crate::semantic::types::{
     framework_facts::{
         AttachmentRelation, ComponentConfigurationFact, EndpointRequestFact, ExtractionRuleOrigin,
@@ -922,4 +803,123 @@ pub(crate) fn matching_component_configurations<'a>(
     configurations
         .into_iter()
         .filter(move |fact| fact.origin.pack == rule.pack && fact.origin.rule == rule.id.as_str())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::languages::manifests::semantic::{normal_relative_path, SemanticRule};
+
+    #[test]
+    fn typed_symbol_operation_is_decoded_and_validated() {
+        assert!(normal_relative_path("app/providers.py"));
+        assert!(!normal_relative_path("app/../providers.py"));
+
+        let rule: SemanticRule = serde_json::from_value(serde_json::json!({
+            "id": "fastapi-dependency",
+            "namespace": "fastapi",
+            "scope": "project",
+            "activation": [{"kind": "package", "name": "fastapi"}],
+            "operation": {
+                "kind": "call_to_symbol",
+                "language": "python",
+                "callee": {
+                    "kind": "imported",
+                    "module": "fastapi",
+                    "export": "Depends"
+                },
+                "argument": 0,
+                "target": {
+                    "kind": "imported_symbol",
+                    "language": "python"
+                },
+                "relation": "injects_dependency"
+            }
+        }))
+        .expect("typed symbol operations must deserialize");
+
+        SemanticRule::validate(&rule).unwrap();
+        let encoded = serde_json::to_value(&rule).unwrap();
+        assert_eq!(encoded["operation"]["kind"], "call_to_symbol");
+
+        let mut invalid = encoded;
+        invalid["operation"]["target"]["language"] = serde_json::json!("ruby");
+        let invalid: SemanticRule = serde_json::from_value(invalid).unwrap();
+        assert!(SemanticRule::validate(&invalid).is_err());
+
+        let wrong_target = serde_json::json!({
+            "id": "wrong-target",
+            "namespace": "fastapi",
+            "scope": "project",
+            "operation": {
+                "kind": "call_to_symbol",
+                "language": "python",
+                "callee": {"kind": "imported", "module": "fastapi", "export": "Depends"},
+                "argument": 0,
+                "target": {"kind": "project_path_suffix", "prefix": "templates/", "language": "html"},
+                "relation": "injects_dependency"
+            }
+        });
+        assert!(serde_json::from_value::<SemanticRule>(wrong_target).is_err());
+    }
+
+    #[test]
+    fn class_attribute_operations_round_trip_and_reject_wrong_targets() {
+        for operation in [
+            serde_json::json!({
+                "kind": "class_attribute_to_file",
+                "language": "python",
+                "attribute": "template_name",
+                "target": {"kind": "project_path_suffix", "prefix": "templates/", "language": "html"},
+                "relation": "renders_template"
+            }),
+            serde_json::json!({
+                "kind": "class_attribute_to_symbol",
+                "language": "python",
+                "attribute": "model",
+                "target": {"kind": "python_symbol", "language": "python"},
+                "relation": "uses_model"
+            }),
+        ] {
+            let value = serde_json::json!({
+                "id": "django-class-attribute",
+                "namespace": "django",
+                "scope": "project",
+                "activation": [{"kind": "package", "name": "django"}],
+                "operation": operation.clone()
+            });
+            let rule: SemanticRule = serde_json::from_value(value).unwrap();
+            SemanticRule::validate(&rule).unwrap();
+            let encoded = serde_json::to_value(&rule).unwrap();
+            assert_eq!(encoded["operation"], operation);
+        }
+
+        let wrong_target = serde_json::json!({
+            "id": "django-class-attribute",
+            "namespace": "django",
+            "scope": "project",
+            "operation": {
+                "kind": "class_attribute_to_symbol",
+                "language": "python",
+                "attribute": "model",
+                "target": {"kind": "project_path_suffix", "prefix": "templates/", "language": "html"},
+                "relation": "uses_model"
+            }
+        });
+        assert!(serde_json::from_value::<SemanticRule>(wrong_target).is_err());
+
+        let wrong_attribute = serde_json::json!({
+            "id": "django-class-attribute",
+            "namespace": "django",
+            "scope": "project",
+            "operation": {
+                "kind": "class_attribute_to_file",
+                "language": "python",
+                "attribute": "template",
+                "target": {"kind": "project_path_suffix", "prefix": "templates/", "language": "html"},
+                "relation": "renders_template"
+            }
+        });
+        let arbitrary_attribute: SemanticRule = serde_json::from_value(wrong_attribute).unwrap();
+        SemanticRule::validate(&arbitrary_attribute).unwrap();
+    }
 }

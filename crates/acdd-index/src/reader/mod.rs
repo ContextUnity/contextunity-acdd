@@ -341,7 +341,7 @@ fn read_batch(
         let retry_budget = (len > cap)
             .then(|| item_budget.checked_sub(len - cap + 64))
             .flatten();
-        if let Some((sec2, ent2)) = retry_budget.map(&read_entry).transpose()?.flatten() {
+        if let Some((sec2, ent2)) = retry_budget.map(read_entry).transpose()?.flatten() {
             let len2 = measure(&sec2, &ent2);
             if len2 <= cap {
                 (section, entry, len) = (sec2, ent2, len2);
