@@ -28,6 +28,7 @@ fn direct_invariants_for_groups(
     conn: &Connection,
     groups_cte: &str,
     param: &dyn ToSql,
+    limit: Option<usize>,
 ) -> Result<BTreeMap<String, Vec<DirectInvariantRow>>> {
     let governs = EdgeKind::Governs.as_str();
     let mut stmt = conn.prepare(&format!(
@@ -40,7 +41,7 @@ fn direct_invariants_for_groups(
          ORDER BY g.group_key, n.name, ip.path, n.line",
         rule = NodeDetailKey::RULE,
     ))?;
-    capped_groups(&mut stmt, [param], DIRECT_INVARIANT_LIMIT, |r| {
+    capped_groups(&mut stmt, [param], limit.unwrap_or(usize::MAX), |r| {
         Ok((
             r.get::<_, String>(0)?,
             DirectInvariantRow {
@@ -58,6 +59,7 @@ fn governing_invariants_for_cte(
     scope_nodes_cte: &str,
     param: &dyn ToSql,
     exclude_direct_from_transitive: bool,
+    direct_limit: Option<usize>,
 ) -> Result<Value> {
     const TRANSITIVE_LIMIT: usize = 5;
     let governs = EdgeKind::Governs.as_str();
@@ -85,6 +87,7 @@ fn governing_invariants_for_cte(
             "{scope_nodes_cte}, groups(group_key, hash) AS (SELECT '', hash FROM scope_nodes)"
         ),
         param,
+        direct_limit,
     )?
     .remove("")
     .unwrap_or_default();
@@ -126,7 +129,21 @@ fn governing_invariants_for_cte(
         .collect::<Vec<_>>();
     let omitted_sources = transitive_rows
         .iter()
-        .map(|item| json!({"id": item["id"], "source": {"path": item["path"], "line": item["line"]}}))
+        .map(|item| {
+            let mut entry = json!({
+                "id": item["id"],
+                "source": {"path": item["path"], "line": item["line"]},
+            });
+            if let Some(rule) = item
+                .get("rule")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                entry["rule"] = json!(rule);
+            }
+            entry
+        })
         .collect::<Vec<_>>();
     Ok(json!({
         "direct": direct,
@@ -145,10 +162,11 @@ pub fn governing_invariants(conn: &Connection, node_id: &str) -> Result<Value> {
         "WITH scope_nodes(hash) AS (SELECT ?1)",
         &node_hash,
         false,
+        Some(DIRECT_INVARIANT_LIMIT),
     )
 }
 
-/// Returns bounded governing rules for every indexed symbol in a task scope.
+/// Returns all direct and bounded transitive governing rules for every indexed symbol in a task scope.
 pub fn governing_invariants_for_scope(conn: &Connection, scope: &[String]) -> Result<Value> {
     if scope.is_empty() {
         return Ok(json!({
@@ -161,7 +179,7 @@ pub fn governing_invariants_for_scope(conn: &Connection, scope: &[String]) -> Re
     }
     let scope_json = serde_json::to_string(scope)?;
     let scope_nodes = "WITH scope_nodes(hash) AS (SELECT DISTINCT n.node_hash FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE EXISTS(SELECT 1 FROM json_each(?1) s WHERE p.path=trim(s.value,'/') OR substr(p.path,1,length(trim(s.value,'/'))+1)=trim(s.value,'/')||'/'))";
-    governing_invariants_for_cte(conn, scope_nodes, &scope_json, true)
+    governing_invariants_for_cte(conn, scope_nodes, &scope_json, true, None)
 }
 
 /// Compact invariant summary attached to file governance lookups.
@@ -281,6 +299,7 @@ pub fn preload_governance(
                     JOIN nodes t ON t.path_id = pd.path_id \
                  )",
                 json_arg,
+                Some(DIRECT_INVARIANT_LIMIT),
             )?;
             let mut tests_by_path =
                 crate::db::symbols::batch_verified_covering_tests_for_paths(conn, &norm_paths, 5)?;
@@ -554,4 +573,81 @@ pub(crate) fn zones_and_rules_for_scope(
         rules.extend(fr);
     }
     Ok((zones.into_iter().collect(), rules.into_iter().collect()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{governing_invariants, governing_invariants_for_scope};
+    use crate::models::details::NodeDetailKey;
+    use crate::models::stable_hash64;
+    use crate::models::tags::EdgeKind;
+    use rusqlite::Connection;
+    use serde_json::json;
+
+    #[test]
+    fn scope_returns_all_direct_invariants_while_symbol_caps_at_five_and_transitive_keeps_rule() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE path_dictionary (path_id INTEGER PRIMARY KEY, path TEXT UNIQUE NOT NULL);
+             CREATE TABLE nodes (node_hash INTEGER PRIMARY KEY, name TEXT, path_id INTEGER, line INTEGER, details TEXT);
+             CREATE TABLE edges (src_hash INTEGER, dst_hash INTEGER, kind TEXT);",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO path_dictionary (path_id, path) VALUES (1, 'src/lib.rs'), (2, 'docs/invariants.md'), (3, 'src/callee.rs')",
+            [],
+        )
+        .unwrap();
+        let sym_id = "src.lib.target";
+        let sym_hash = stable_hash64(sym_id);
+        let callee_hash = stable_hash64("src.callee.helper");
+        conn.execute(
+            "INSERT INTO nodes (node_hash, name, path_id, line, details) VALUES (?1, 'target', 1, 1, '{}'), (?2, 'helper', 3, 1, '{}')",
+            [sym_hash, callee_hash],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO edges (src_hash, dst_hash, kind) VALUES (?1, ?2, ?3)",
+            rusqlite::params![sym_hash, callee_hash, EdgeKind::Calls.as_str()],
+        )
+        .unwrap();
+        for i in 0..7 {
+            let name = format!("INV-D{i:02}");
+            let h = stable_hash64(&name);
+            let details = json!({ NodeDetailKey::RULE: format!("Direct rule {i}") }).to_string();
+            conn.execute(
+                "INSERT INTO nodes (node_hash, name, path_id, line, details) VALUES (?1, ?2, 2, ?3, ?4)",
+                rusqlite::params![h, name, i + 1, details],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO edges (src_hash, dst_hash, kind) VALUES (?1, ?2, ?3)",
+                rusqlite::params![h, sym_hash, EdgeKind::Governs.as_str()],
+            )
+            .unwrap();
+        }
+        let t_hash = stable_hash64("INV-T00");
+        let t_details = json!({ NodeDetailKey::RULE: "Transitive rule 0" }).to_string();
+        conn.execute(
+            "INSERT INTO nodes (node_hash, name, path_id, line, details) VALUES (?1, 'INV-T00', 2, 20, ?2)",
+            rusqlite::params![t_hash, t_details],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO edges (src_hash, dst_hash, kind) VALUES (?1, ?2, ?3)",
+            rusqlite::params![t_hash, callee_hash, EdgeKind::Governs.as_str()],
+        )
+        .unwrap();
+
+        let scoped = governing_invariants_for_scope(&conn, &["src/lib.rs".to_owned()]).unwrap();
+        assert_eq!(scoped["direct"].as_array().unwrap().len(), 7);
+        assert_eq!(scoped["omitted_direct"], 0);
+        let omitted_sources = scoped["omitted_sources"].as_array().unwrap();
+        assert_eq!(omitted_sources.len(), 1);
+        assert_eq!(omitted_sources[0]["rule"], "Transitive rule 0");
+
+        let per_symbol = governing_invariants(&conn, sym_id).unwrap();
+        assert_eq!(per_symbol["direct"].as_array().unwrap().len(), 5);
+        assert_eq!(per_symbol["omitted_direct"], 2);
+    }
 }

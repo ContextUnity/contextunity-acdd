@@ -1049,9 +1049,20 @@ fn mcp_verify_diff_xray_cochange_and_reuse_hint_parity() {
         String::from_utf8_lossy(&cli_verify_md_out.stderr)
     );
     let cli_verify_md = String::from_utf8_lossy(&cli_verify_md_out.stdout);
+    let strip_log_relpath = |md: &str| -> String {
+        md.trim_end()
+            .lines()
+            .filter(|line| !line.starts_with("- **log_relpath**:"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert_ne!(
+        cli_verify_json["log_relpath"], xray_verify_json["log_relpath"],
+        "repeated verify attempts in the same claim revision must use unique log_relpath"
+    );
     assert_eq!(
-        xray_verify_md.trim_end(),
-        cli_verify_md.trim_end(),
+        strip_log_relpath(&xray_verify_md),
+        strip_log_relpath(&cli_verify_md),
         "MCP and CLI markdown rendering of passing VerifyResp Diff X-Ray must be identical"
     );
 }

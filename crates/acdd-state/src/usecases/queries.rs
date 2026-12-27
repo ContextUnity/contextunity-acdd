@@ -9,15 +9,14 @@ use crate::machine::schedule::compute_schedule_with_specs;
 use crate::observability::PrometheusText;
 use crate::store::traits::StateReader;
 use crate::types::{
-    ArtifactKind, GateNodeRecord, IsolationMode, ListRunsReq, NodeKind, NodeStatus,
-    RunGraphSnapshot, RunStatus, SubtaskRecord, ValidatedObservations, WorktreeLifecycle,
+    GateNodeRecord, IsolationMode, ListRunsReq, NodeKind, NodeStatus, RunGraphSnapshot, RunStatus,
+    ValidatedObservations, WorktreeLifecycle,
 };
 use crate::usecases::config::StateEngineConfig;
 use crate::usecases::deps::collect_external_satisfied_deps;
 use crate::usecases::dto::{
-    ArtifactSelector, ContextReq, GateArtifactEntry, ListReq, ListResp, NextReq, NextResp,
-    ObservabilityReq, ObservabilityResp, ShowReq, ShowResp, StateQuery, StateQueryOutput,
-    StatusReq, StatusResp,
+    ContextReq, ListReq, ListResp, NextReq, NextResp, ObservabilityReq, ObservabilityResp,
+    StateQuery, StateQueryOutput, StatusReq, StatusResp,
 };
 use crate::usecases::lifecycle::{
     auto_select_context_cursor, build_path_policy, compute_unintegrated_tasks,
@@ -37,6 +36,7 @@ use acdd_spec::SpecStatus;
 use std::path::Path;
 
 mod readonly;
+mod show;
 
 pub use readonly::{
     active_worker_claims_readonly, build_path_policy_readonly, list_active_runs_readonly,
@@ -79,8 +79,25 @@ pub fn execute_query(
             config, reader, req,
         )?))),
         StateQuery::List(req) => Ok(StateQueryOutput::List(handle_list(reader, req)?)),
-        StateQuery::Show(req) => Ok(StateQueryOutput::Show(Box::new(handle_show(
-            config, reader, provider, req,
+        StateQuery::Show(req) => Ok(StateQueryOutput::Show(Box::new(show::handle_show(
+            config,
+            reader,
+            req,
+            |graph, node| {
+                let worker_id = node
+                    .worker_id
+                    .clone()
+                    .unwrap_or_else(|| WorkerId::new("preview").expect("valid WorkerId"));
+                assemble_node_context(
+                    config,
+                    reader,
+                    provider,
+                    graph,
+                    node,
+                    (node.claim_revision.max(1), worker_id),
+                    acdd_core::response::Detail::Compact,
+                )
+            },
         )?))),
         StateQuery::Next(req) => Ok(StateQueryOutput::Next(handle_next(config, reader, req)?)),
         StateQuery::BlackboardRead(req) => {
@@ -215,144 +232,6 @@ pub(crate) fn resolve_gate_proof(
             )
         })?;
     Ok(gate_def.proof.clone())
-}
-
-fn collect_show_artifacts(
-    graph: &RunGraphSnapshot,
-    node_id: Option<&str>,
-    selector: Option<ArtifactSelector>,
-) -> Vec<GateArtifactEntry> {
-    let mut rows: Vec<_> = graph
-        .artifacts
-        .iter()
-        .enumerate()
-        .filter(|(_, art)| {
-            matches!(
-                art.kind,
-                ArtifactKind::Proof | ArtifactKind::Findings | ArtifactKind::Receipt
-            ) && node_id.is_none_or(|nid| art.node_id.as_str() == nid)
-        })
-        .collect();
-    rows.sort_by(|(idx_a, a), (idx_b, b)| {
-        a.claim_revision
-            .cmp(&b.claim_revision)
-            .then_with(|| a.created_at.cmp(&b.created_at))
-            .then_with(|| idx_a.cmp(idx_b))
-    });
-    rows.into_iter()
-        .map(|(_, art)| {
-            let include_payload = selector.is_some_and(|sel| sel.matches_kind(art.kind));
-            let payload = include_payload.then(|| {
-                serde_json::from_str::<serde_json::Value>(&art.payload_json)
-                    .unwrap_or_else(|_| serde_json::Value::String(art.payload_json.clone()))
-            });
-            GateArtifactEntry {
-                node_id: art.node_id.clone(),
-                kind: art.kind,
-                claim_revision: art.claim_revision,
-                created_at: art.created_at.clone(),
-                snapshot_commit: art.snapshot_commit.clone(),
-                payload_bytes: art.payload_json.len(),
-                payload,
-            }
-        })
-        .collect()
-}
-
-fn handle_show(
-    config: &StateEngineConfig,
-    reader: &dyn StateReader,
-    provider: &CompositeDomainProvider,
-    req: ShowReq,
-) -> Result<ShowResp, AcddError> {
-    let run = resolve_run_optional(config, reader, req.run.as_deref(), None, false)?.ok_or_else(
-        || {
-            AcddError::new(
-                ErrorCode::RunSelectorAmbiguous,
-                "no run found matching show request",
-            )
-        },
-    )?;
-
-    let mut graph = reader.load_run_graph(&run.run_id)?.ok_or_else(|| {
-        AcddError::new(
-            ErrorCode::RunSelectorAmbiguous,
-            format!("run '{}' no longer exists in active storage", run.run_id),
-        )
-    })?;
-
-    let Some(ref raw_node) = req.node else {
-        let gate_artifacts = collect_show_artifacts(&graph, None, req.artifact);
-        if !req.include_profile && req.artifact.is_some() {
-            graph.run.drop_profile_json();
-        }
-        return Ok(ShowResp {
-            run: graph.run,
-            node: None,
-            subtasks: graph.subtasks,
-            gate_artifacts,
-            context_preview: None,
-            review_cycles: None,
-        });
-    };
-
-    let cursor = parse_cursor_for_snapshot(&graph, raw_node)?;
-    let node_id = cursor.to_node_id()?;
-    let node = graph
-        .nodes
-        .iter()
-        .find(|n| n.node_id.as_str() == node_id)
-        .cloned()
-        .ok_or_else(|| {
-            AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
-                format!("node '{raw_node}' does not exist in run '{}'", run.run_id),
-            )
-        })?;
-
-    let subtask_owner_id = if node.task_ref.is_some() {
-        crate::machine::graph::find_shard_root(&graph, &node)
-            .map(|sr| sr.node_id.as_str().to_owned())
-            .unwrap_or_default()
-    } else {
-        String::new()
-    };
-    let subtasks: Vec<SubtaskRecord> = if subtask_owner_id.is_empty() {
-        Vec::new()
-    } else {
-        graph
-            .subtasks
-            .iter()
-            .filter(|s| s.node_id.as_str() == subtask_owner_id.as_str())
-            .cloned()
-            .collect()
-    };
-
-    let gate_artifacts = collect_show_artifacts(&graph, Some(node.node_id.as_str()), req.artifact);
-    let context_preview = if node.kind == NodeKind::Gate {
-        build_show_context_preview(config, reader, provider, &graph, &node)?
-    } else {
-        None
-    };
-    let review_cycles = if node.task_ref.is_some() {
-        let limit = parse_profile_from_run(&graph.run)?.limits.max_review_cycles;
-        crate::machine::task_review_cycles(&graph, &node, limit)
-    } else {
-        None
-    };
-
-    if !req.include_profile {
-        graph.run.drop_profile_json();
-    }
-
-    Ok(ShowResp {
-        run: graph.run,
-        node: Some(node),
-        subtasks,
-        gate_artifacts,
-        context_preview,
-        review_cycles,
-    })
 }
 
 fn build_node_context_request(
@@ -492,37 +371,6 @@ fn assemble_node_context(
         .get(node.node_id.as_str())
         .or(swarm_state.run_inputs.as_ref());
     GateContextAssembler::assemble(&ctx_req, provider, inputs).map(Some)
-}
-
-fn build_show_context_preview(
-    config: &StateEngineConfig,
-    reader: &dyn StateReader,
-    provider: &CompositeDomainProvider,
-    graph: &RunGraphSnapshot,
-    node: &GateNodeRecord,
-) -> Result<Option<serde_json::Value>, AcddError> {
-    let worker_id = node
-        .worker_id
-        .clone()
-        .unwrap_or_else(|| WorkerId::new("preview").expect("valid WorkerId"));
-    assemble_node_context(
-        config,
-        reader,
-        provider,
-        graph,
-        node,
-        (node.claim_revision.max(1), worker_id),
-        acdd_core::response::Detail::Compact,
-    )?
-    .map(|resp| {
-        serde_json::to_value(resp).map_err(|err| {
-            AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
-                format!("failed to serialize context preview: {err}"),
-            )
-        })
-    })
-    .transpose()
 }
 
 fn handle_next(

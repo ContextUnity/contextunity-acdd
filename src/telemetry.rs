@@ -18,6 +18,30 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Instant;
 
+const MAX_SPAN_ERROR_BYTES: usize = 240;
+
+fn compact_error_summary(raw: &str) -> String {
+    let mut out = String::new();
+    for word in raw.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+        if out.len() > MAX_SPAN_ERROR_BYTES {
+            break;
+        }
+    }
+    if out.len() > MAX_SPAN_ERROR_BYTES {
+        let cut = acdd_core::format::json::utf8_floor_boundary(
+            &out,
+            MAX_SPAN_ERROR_BYTES.saturating_sub(3),
+        );
+        out.truncate(cut);
+        out.push_str("...");
+    }
+    out
+}
+
 /// Default maximum total size (in MiB) across retained `.acdd/run/*` trace directories.
 const DEFAULT_MAX_RETAINED_TRACE_MIB: u64 = 128;
 const DEBUG_LOG_PREFIX: &str = "command-log-debug--";
@@ -93,6 +117,18 @@ impl SpanGuard {
     /// Attach a structured attribute to this span.
     pub fn set_attribute(&mut self, key: &str, value: Value) {
         self.attributes.insert(key.to_owned(), value);
+    }
+
+    /// Record structured error metadata (`error_code` when known and a compact `error` summary).
+    pub fn set_error(&mut self, error_code: Option<&str>, summary: &str) {
+        self.set_status("error");
+        if let Some(code) = error_code.map(str::trim).filter(|c| !c.is_empty()) {
+            self.set_attribute("error_code", Value::String(code.to_owned()));
+        }
+        let compact = compact_error_summary(summary);
+        if !compact.is_empty() {
+            self.set_attribute("error", Value::String(compact));
+        }
     }
 
     /// Attach a pending MCP debug log entry to be awaited at [`SpanGuard::finish_async`].
@@ -743,5 +779,36 @@ mod tests {
             decide_active_log_action(0, 1001, 1000),
             ActiveLogAction::SkipOversized
         );
+    }
+
+    #[test]
+    fn span_guard_set_error_records_code_and_compact_summary() {
+        use super::{SpanGuard, MAX_SPAN_ERROR_BYTES};
+        use serde_json::{json, Value};
+        use std::path::Path;
+
+        let mut guard = SpanGuard::from_worktree_context(Path::new("."), None, "op", 1);
+        let long_msg = format!("  line1\n\tline2   {}  ", "é".repeat(200));
+        guard.set_error(Some("STALE_CLAIM_REVISION"), &long_msg);
+        assert_eq!(guard.status, "error");
+        assert_eq!(
+            guard.attributes.get("error_code"),
+            Some(&json!("STALE_CLAIM_REVISION"))
+        );
+        let summary = guard
+            .attributes
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap();
+        assert!(summary.starts_with("line1 line2 "));
+        assert!(!summary.contains('\n'));
+        assert!(summary.len() <= MAX_SPAN_ERROR_BYTES);
+        assert!(summary.ends_with("..."));
+
+        let mut no_code = SpanGuard::from_worktree_context(Path::new("."), None, "op2", 1);
+        no_code.set_error(None, "boom");
+        assert_eq!(no_code.status, "error");
+        assert!(!no_code.attributes.contains_key("error_code"));
+        assert_eq!(no_code.attributes.get("error"), Some(&json!("boom")));
     }
 }

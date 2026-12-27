@@ -263,9 +263,13 @@ fn governance_summary_overview_zones_and_batched_enclosing_symbols() {
     assert_eq!(preloaded_pairs.len(), 5);
     assert!(
         !preloaded_pairs.iter().any(|(id, _)| id == "INV-ZEBRA"),
-        "5-row cap must displace later INV-ZEBRA"
+        "pre-edit shield 5-row cap must stay compact and displace later INV-ZEBRA"
     );
-    assert_eq!(preloaded_pairs, canonical_direct);
+    assert!(
+        canonical_direct.len() > 5 && canonical_direct.iter().any(|(id, _)| id == "INV-ZEBRA"),
+        "scope-wide governing_invariants_for_scope must include all direct invariants including INV-ZEBRA: {canonical_direct:?}"
+    );
+    assert_eq!(preloaded_pairs, canonical_direct[..5]);
     assert!(
         gov.covering_tests
             .iter()

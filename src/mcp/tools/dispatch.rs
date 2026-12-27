@@ -88,54 +88,7 @@ fn rejected_plugin_fields(
     (!rejected.is_empty()).then_some((rejected, allowed))
 }
 
-fn levenshtein_distance(a: &str, b: &str) -> usize {
-    let a_bytes = a.as_bytes();
-    let b_bytes = b.as_bytes();
-    let mut dp = vec![vec![0; b_bytes.len() + 1]; a_bytes.len() + 1];
-    for (i, row) in dp.iter_mut().enumerate() {
-        row[0] = i;
-    }
-    for (j, val) in dp[0].iter_mut().enumerate() {
-        *val = j;
-    }
-    for (i, &ca) in a_bytes.iter().enumerate() {
-        for (j, &cb) in b_bytes.iter().enumerate() {
-            if ca == cb {
-                dp[i + 1][j + 1] = dp[i][j];
-            } else {
-                dp[i + 1][j + 1] = 1 + dp[i][j].min(dp[i + 1][j]).min(dp[i][j + 1]);
-            }
-        }
-    }
-    dp[a_bytes.len()][b_bytes.len()]
-}
-
-fn find_suggestions<'a>(rejected: &[String], allowed: &[&'a str]) -> Vec<(String, &'a str)> {
-    let mut suggestions = Vec::new();
-    for rej in rejected {
-        let rej_lower = rej.to_lowercase();
-        let mut best: Option<(&'a str, usize)> = None;
-        for &cand in allowed {
-            let cand_lower = cand.to_lowercase();
-            if cand_lower.contains(&rej_lower) || rej_lower.contains(&cand_lower) {
-                let dist = cand_lower.len().abs_diff(rej_lower.len());
-                if best.as_ref().is_none_or(|(_, d)| dist < *d) {
-                    best = Some((cand, dist));
-                }
-            } else {
-                let dist = levenshtein_distance(&rej_lower, &cand_lower);
-                let threshold = (cand.len() / 2).max(2);
-                if dist <= threshold && best.as_ref().is_none_or(|(_, d)| dist < *d) {
-                    best = Some((cand, dist));
-                }
-            }
-        }
-        if let Some((cand, _)) = best {
-            suggestions.push((rej.clone(), cand));
-        }
-    }
-    suggestions
-}
+use super::suggestions::find_suggestions;
 
 const ARGUMENT_REDIRECTS: &[(ToolId, &str, &str)] = &[
     (
@@ -946,12 +899,18 @@ pub(super) async fn call_tool(
         }
     };
 
-    let is_err = match &final_response {
-        Ok(rmcp::model::CallToolResponse::Complete(res)) => res.is_error == Some(true),
-        Ok(_) => false,
-        Err(_) => true,
-    };
-    span_guard.set_status(if is_err { "error" } else { "ok" });
+    match &final_response {
+        Ok(rmcp::model::CallToolResponse::Complete(res)) if res.is_error == Some(true) => {
+            let (error_code, summary) = response::extract_span_error(res);
+            span_guard.set_error(error_code.as_deref(), &summary);
+        }
+        Err(err) => {
+            span_guard.set_error(None, &err.message);
+        }
+        Ok(_) => {
+            span_guard.set_status("ok");
+        }
+    }
 
     if let Some((tool_name, tool_args)) = debug_request {
         let output_val = extract_debug_response_value(&final_response);

@@ -229,6 +229,10 @@ pub const DIAG_ITEM_DEPENDENCY_UNKNOWN: &str = "ITEM_DEPENDENCY_UNKNOWN";
 pub const DIAG_PLUGIN_DOMAIN_DISABLED: &str = "PLUGIN_DOMAIN_DISABLED";
 /// `AcddError::diag_code` / scan diagnostic for spec discovery refused by path confinement or symlink policy.
 pub const DIAG_SPEC_CONFINEMENT: &str = "SPEC_CONFINEMENT";
+/// `AcddError::diag_code` for a linked-worktree overlay whose base anchor no longer matches the primary index.
+pub const DIAG_OVERLAY_STALE_ANCHOR: &str = "OVERLAY_STALE_ANCHOR";
+/// `AcddError::diag_code` for an unreadable or unopenable code-map index database.
+pub const DIAG_INDEX_UNAVAILABLE: &str = "INDEX_UNAVAILABLE";
 
 /// Structured diagnostic error carrying a canonical `ErrorCode`, human message, and optional remediation hint.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

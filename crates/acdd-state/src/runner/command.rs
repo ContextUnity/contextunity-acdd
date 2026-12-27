@@ -1,9 +1,10 @@
 //! Bounded gate command execution, process-group isolation, and env sanitization.
 
 use super::process::{
-    node_slug, open_run_log_file, run_isolated_process, shell_command, utf8_tail, BoundedLogWriter,
+    open_unique_run_log_file, run_isolated_process, shell_command, utf8_tail, BoundedLogWriter,
     StreamKind,
 };
+use crate::workflow::schema::TestFilterConfig;
 use crate::workflow::{
     render_command_with_scope_target, render_command_with_test_filter, resolve_command_for_scope,
     CommandDef, ResolvedCommandInvocation, ResourceLimits,
@@ -146,6 +147,131 @@ fn render_invocation_command(
         .collect()
 }
 
+/// Reject file-path-like `--test` filters (`.rs::` or `tests/` prefix) with a module-path hint.
+pub(crate) fn validate_test_target_filter(test_target: Option<&str>) -> Result<(), AcddError> {
+    let Some(raw) = test_target else {
+        return Ok(());
+    };
+    let trimmed = raw.trim();
+    if trimmed.contains(".rs::")
+        || trimmed.starts_with("tests/")
+        || trimmed.starts_with("./tests/")
+        || trimmed.starts_with("tests\\")
+        || trimmed.starts_with(".\\tests\\")
+    {
+        return Err(AcddError::new(
+            ErrorCode::CommandTestFilterUnsupported,
+            format!(
+                "invalid --test filter '{trimmed}': looks like a file path, not a test/module filter"
+            ),
+        )
+        .with_hint(
+            "pass a Rust module/test filter (e.g. 'module_path::test_fn'), not a file path like 'tests/foo.rs::bar'",
+        ));
+    }
+    Ok(())
+}
+
+/// Parses executed test count (`passed + failed`, excluding `ignored`) from Cargo/libtest
+/// `test result:` summary lines. Does not count `running N tests`, which includes `#[ignore]`.
+fn parse_tests_executed_from_line(line: &str) -> Option<usize> {
+    let rest = line.trim().strip_prefix("test result:")?;
+    let mut total = 0usize;
+    let mut saw_field = false;
+    for part in rest.split(';') {
+        let words: Vec<&str> = part.split_whitespace().collect();
+        if words.len() >= 2 {
+            let label = words[words.len() - 1];
+            if matches!(label, "passed" | "failed") {
+                if let Ok(n) = words[words.len() - 2].parse::<usize>() {
+                    total = total.saturating_add(n);
+                    saw_field = true;
+                }
+            }
+        }
+    }
+    saw_field.then_some(total)
+}
+
+struct PrimaryTestFilterTracker<'a> {
+    target: Option<&'a str>,
+    saw_primary_test_cmd: bool,
+    checked_before_post_always: bool,
+    /// Total executed tests observed across summary lines (`None` if no summary line seen yet).
+    observed_tests: Option<usize>,
+}
+
+impl<'a> PrimaryTestFilterTracker<'a> {
+    fn new(target: Option<&'a str>) -> Self {
+        Self {
+            target,
+            saw_primary_test_cmd: false,
+            checked_before_post_always: false,
+            observed_tests: None,
+        }
+    }
+
+    fn is_primary_test_invocation(inv: &ResolvedCommandInvocation) -> bool {
+        !inv.post_always
+            && inv.test_filter.is_some()
+            && !matches!(inv.test_filter, Some(TestFilterConfig::Enabled(false)))
+    }
+
+    fn begin_invocation(&mut self, inv: &ResolvedCommandInvocation) -> bool {
+        let track = self.target.is_some() && Self::is_primary_test_invocation(inv);
+        self.saw_primary_test_cmd |= track;
+        track
+    }
+
+    fn observe_line(&mut self, line: &str) {
+        if let Some(count) = parse_tests_executed_from_line(line) {
+            self.observed_tests = Some(self.observed_tests.unwrap_or(0).saturating_add(count));
+        }
+    }
+
+    fn zero_test_error(&self) -> Option<String> {
+        let target = self.target?;
+        (self.saw_primary_test_cmd && self.observed_tests == Some(0)).then(|| {
+            format!(
+                "error: explicit --test filter '{target}' matched 0 tests across primary test invocations"
+            )
+        })
+    }
+
+    fn fail_if_zero_before_post_always(
+        &mut self,
+        is_post_always: bool,
+        log_writer: &mut BoundedLogWriter,
+        stderr_retained: &mut String,
+    ) -> Result<bool, AcddError> {
+        if !is_post_always || self.checked_before_post_always {
+            return Ok(false);
+        }
+        self.checked_before_post_always = true;
+        if let Some(msg) = self.zero_test_error() {
+            record_zero_test_failure(log_writer, stderr_retained, &msg)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn finalize_if_zero(
+        &self,
+        timed_out: bool,
+        last_exit_code: &mut Option<i32>,
+        log_writer: &mut BoundedLogWriter,
+        stderr_retained: &mut String,
+    ) -> Result<(), AcddError> {
+        if !self.checked_before_post_always && !timed_out && *last_exit_code == Some(0) {
+            if let Some(msg) = self.zero_test_error() {
+                record_zero_test_failure(log_writer, stderr_retained, &msg)?;
+                *last_exit_code = Some(1);
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Render every invocation and deduplicate identical full command strings across invocations
 /// (first occurrence wins) without splitting `&&` chains, preserving working-directory state and
 /// per-command timeout budgets. Returns `(invocation_index, command)` pairs in execution order.
@@ -155,6 +281,7 @@ pub(crate) fn render_deduped_segments(
     profile_scope_args: &BTreeMap<String, String>,
     test_target: Option<&str>,
 ) -> Result<Vec<(usize, String)>, AcddError> {
+    validate_test_target_filter(test_target)?;
     let mut seen = std::collections::BTreeSet::new();
     let mut out = Vec::new();
     for (idx, inv) in invocations.iter().enumerate() {
@@ -191,32 +318,40 @@ pub fn execute_gate_commands(req: &CommandExecReq) -> Result<CommandExecOutcome,
         ));
     }
 
-    let filename = format!(
-        "{}-rev{}.log",
-        node_slug(&req.node_cursor),
-        req.claim_revision
-    );
-    let (_log_path, log_relpath, file) =
-        open_run_log_file(&req.primary_worktree, &req.run_id, &filename)?;
-    let mut log_writer = BoundedLogWriter::new(file, req.limits.max_log_bytes);
-
     let segments = render_deduped_segments(
         &invocations,
         &req.scope,
         &req.profile_scope_args,
         req.test_target.as_deref(),
     )?;
+    let (_log_path, log_relpath, file) = open_unique_run_log_file(
+        &req.primary_worktree,
+        &req.run_id,
+        &req.node_cursor,
+        req.claim_revision,
+    )?;
+    let mut log_writer = BoundedLogWriter::new(file, req.limits.max_log_bytes);
     let mut rendered_commands = Vec::with_capacity(segments.len());
     let mut last_exit_code = None;
     let mut timed_out = false;
     let max_capture_bytes = req.limits.max_capture_bytes;
     let mut captured_bytes = 0usize;
     let mut stderr_retained = String::new();
+    let mut filter_tracker = PrimaryTestFilterTracker::new(req.test_target.as_deref());
 
     for (idx, rendered_cmd) in segments {
+        let inv = &invocations[idx];
+        if filter_tracker.fail_if_zero_before_post_always(
+            inv.post_always,
+            &mut log_writer,
+            &mut stderr_retained,
+        )? {
+            last_exit_code = Some(1);
+            break;
+        }
+        let track_primary = filter_tracker.begin_invocation(inv);
         let timeout = Duration::from_secs(
-            invocations[idx]
-                .timeout_seconds
+            inv.timeout_seconds
                 .unwrap_or(req.limits.max_command_timeout_seconds)
                 .min(req.limits.max_command_timeout_seconds)
                 .max(1),
@@ -233,6 +368,9 @@ pub fn execute_gate_commands(req: &CommandExecReq) -> Result<CommandExecOutcome,
             timeout,
             req.limits.max_line_bytes,
             &mut |stream, line| {
+                if track_primary {
+                    filter_tracker.observe_line(line);
+                }
                 log_writer.write_line(line).map_err(|err| {
                     AcddError::new(
                         ErrorCode::GateVerificationFailed,
@@ -257,6 +395,13 @@ pub fn execute_gate_commands(req: &CommandExecReq) -> Result<CommandExecOutcome,
         }
     }
 
+    filter_tracker.finalize_if_zero(
+        timed_out,
+        &mut last_exit_code,
+        &mut log_writer,
+        &mut stderr_retained,
+    )?;
+
     let stderr_tail = utf8_tail(&stderr_retained, req.limits.diagnostic_inline_bytes).to_owned();
 
     Ok(CommandExecOutcome {
@@ -267,6 +412,24 @@ pub fn execute_gate_commands(req: &CommandExecReq) -> Result<CommandExecOutcome,
         stderr_tail,
         log_relpath,
     })
+}
+
+fn record_zero_test_failure(
+    log_writer: &mut BoundedLogWriter,
+    stderr_retained: &mut String,
+    msg: &str,
+) -> Result<(), AcddError> {
+    log_writer.write_line(msg).map_err(|err| {
+        AcddError::new(
+            ErrorCode::GateVerificationFailed,
+            format!("failed writing command log: {err}"),
+        )
+    })?;
+    if !stderr_retained.is_empty() {
+        stderr_retained.push('\n');
+    }
+    stderr_retained.push_str(msg);
+    Ok(())
 }
 
 fn observe_bounded_output(
@@ -379,5 +542,60 @@ mod tests {
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(!stdout.contains("LEAK:"), "unexpected env leak: {stdout}");
         assert!(stdout.contains("KEEP:yes"));
+    }
+
+    #[test]
+    fn validate_test_target_filter_matrix() {
+        use super::validate_test_target_filter;
+        use acdd_core::errors::ErrorCode;
+
+        let cases = [
+            (None, true),
+            (Some("module_path::test_fn"), true),
+            (Some("core_test"), true),
+            (Some("tests/core.rs::test_fn"), false),
+            (Some("./tests/core.rs::test_fn"), false),
+            (Some("tests/core"), false),
+            (Some("src/foo.rs::bar"), false),
+        ];
+        for (target, ok) in cases {
+            let res = validate_test_target_filter(target);
+            assert_eq!(res.is_ok(), ok, "target={target:?}");
+            if !ok {
+                let err = res.unwrap_err();
+                assert_eq!(err.code, ErrorCode::CommandTestFilterUnsupported);
+                assert!(err.hint.is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn parse_tests_executed_from_line_matrix() {
+        use super::parse_tests_executed_from_line;
+
+        let cases = [
+            ("running 0 tests", None),
+            ("running 3 tests", None),
+            (
+                "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out",
+                Some(0),
+            ),
+            (
+                "test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out",
+                Some(0),
+            ),
+            (
+                "test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out",
+                Some(2),
+            ),
+            (
+                "test result: FAILED. 1 passed; 1 failed; 2 ignored; 0 measured; 0 filtered out",
+                Some(2),
+            ),
+            ("Compiling acdd v0.1.0", None),
+        ];
+        for (line, expected) in cases {
+            assert_eq!(parse_tests_executed_from_line(line), expected, "{line}");
+        }
     }
 }

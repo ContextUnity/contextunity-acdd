@@ -39,7 +39,11 @@ impl McpStateScope<'_> {
     ) -> acdd_state::usecases::ClaimEnvelopeBudget {
         let format = self.output_format;
         acdd_state::usecases::ClaimEnvelopeBudget {
-            max_bytes: response::effective_budget(self.outer_response_policy),
+            max_bytes: self
+                .outer_response_policy
+                .max_output_bytes
+                .clamp(1024, acdd_core::response::MAX_OUTPUT_BYTES)
+                - response::ENVELOPE_RESERVE,
             measure: std::sync::Arc::new(move |claim: &acdd_state::context::ClaimResp| {
                 let text = match format {
                     OutputFormat::Markdown => {

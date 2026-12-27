@@ -105,9 +105,6 @@ pub(in crate::db::lint) fn collect_production_path_violations(
 ) -> Result<()> {
     index.ensure_nodes(conn)?;
     let want_unreached = enabled.contains(&BuiltinRuleId::SyntaxTestWithoutProductionPath);
-    if want_unreached {
-        index.ensure_edges(conn)?;
-    }
     let liveness = index.liveness(conn)?;
     let Some(nodes) = &index.nodes else {
         return Ok(());
@@ -572,43 +569,23 @@ fn special_case(
     Ok(())
 }
 
-/// Collects reverse confirmed edges and marks nodes with uncertain outgoing call edges,
-/// matching `Liveness` / `ReachGraph::reach` edge semantics.
+/// Collects reverse confirmed edges from the unified `Liveness` graph and marks nodes with
+/// uncertain outgoing call edges, matching `Liveness` / `ReachGraph::reach` edge semantics.
 fn build_reverse_edges(
     graph: &ReachGraph<'_>,
     mark: &mut impl FnMut(i64),
 ) -> HashMap<i64, Vec<i64>> {
-    use crate::models::tags::{EdgeConfidence, EdgeKind};
     let mut rev: HashMap<i64, Vec<i64>> = HashMap::new();
-    let Some(edges) = &graph.index.edges else {
-        return rev;
-    };
-    for e in edges {
-        if e.occurrence_count <= 0
-            || e.src_hash == e.dst_hash
-            || !graph.nodes.contains_key(&e.src_hash)
-            || !graph.nodes.contains_key(&e.dst_hash)
-        {
-            continue;
-        }
-        match e.kind {
-            EdgeKind::PossibleCalls
-                if matches!(
-                    e.confidence,
-                    EdgeConfidence::Exact | EdgeConfidence::Inferred | EdgeConfidence::Possible
-                ) =>
-            {
-                mark(e.src_hash);
+    for (dst, srcs) in graph
+        .liveness
+        .reverse_edges(LivenessEdgeKind::mask_calls_or_refs(), &mut *mark)
+    {
+        for src in srcs {
+            if !graph.nodes.contains_key(&dst) {
+                mark(src);
+            } else if graph.nodes.contains_key(&src) {
+                rev.entry(dst).or_default().push(src);
             }
-            EdgeKind::Calls | EdgeKind::References
-                if matches!(
-                    e.confidence,
-                    EdgeConfidence::Exact | EdgeConfidence::Inferred
-                ) =>
-            {
-                rev.entry(e.dst_hash).or_default().push(e.src_hash);
-            }
-            _ => {}
         }
     }
     rev

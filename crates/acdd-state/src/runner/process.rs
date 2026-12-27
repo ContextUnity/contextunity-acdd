@@ -55,11 +55,31 @@ pub(super) fn node_slug(cursor: &NodeCursor) -> String {
         .collect()
 }
 
-pub(super) fn open_run_log_file(
+/// Returns a unique log relpath (`logs/<slug>-rev<rev>-attempt<n>.log`) for the next attempt
+/// in `.acdd/run/<run_id>/logs/` so retries within a claim revision never overwrite earlier logs.
+pub(crate) fn next_attempt_log_relpath(
     primary_worktree: &Path,
     run_id: &RunId,
-    filename: &str,
-) -> Result<(PathBuf, String, File), AcddError> {
+    node_cursor: &NodeCursor,
+    claim_revision: u32,
+) -> String {
+    let logs_dir = primary_worktree
+        .join(".acdd")
+        .join("run")
+        .join(run_id.as_str())
+        .join("logs");
+    let slug = node_slug(node_cursor);
+    let mut attempt = 1u32;
+    loop {
+        let filename = format!("{slug}-rev{claim_revision}-attempt{attempt}.log");
+        if !logs_dir.join(&filename).exists() {
+            return format!("logs/{filename}");
+        }
+        attempt = attempt.saturating_add(1);
+    }
+}
+
+fn prepare_run_log_dir(primary_worktree: &Path, run_id: &RunId) -> Result<PathBuf, AcddError> {
     let run_rel = Path::new(".acdd").join("run").join(run_id.as_str());
     let logs_rel = run_rel.join("logs");
     ensure_confined_dir_all(primary_worktree, &logs_rel).map_err(|err| {
@@ -71,8 +91,46 @@ pub(super) fn open_run_log_file(
             ),
         )
     })?;
+    Ok(primary_worktree.join(&run_rel))
+}
 
-    let run_dir = primary_worktree.join(&run_rel);
+pub(super) fn open_unique_run_log_file(
+    primary_worktree: &Path,
+    run_id: &RunId,
+    node_cursor: &NodeCursor,
+    claim_revision: u32,
+) -> Result<(PathBuf, String, File), AcddError> {
+    let run_dir = prepare_run_log_dir(primary_worktree, run_id)?;
+    let slug = node_slug(node_cursor);
+    let mut attempt = 1u32;
+    loop {
+        let log_relpath = format!("logs/{slug}-rev{claim_revision}-attempt{attempt}.log");
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        match open_confined(&run_dir, Path::new(&log_relpath), &mut opts) {
+            Ok(file) => return Ok((run_dir.join(&log_relpath), log_relpath, file)),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists && attempt < u32::MAX => {
+                attempt += 1;
+            }
+            Err(err) => {
+                return Err(AcddError::new(
+                    ErrorCode::GateVerificationFailed,
+                    format!(
+                        "failed to open confined log file '{}': {err}",
+                        run_dir.join(&log_relpath).display()
+                    ),
+                ));
+            }
+        }
+    }
+}
+
+pub(super) fn open_run_log_file(
+    primary_worktree: &Path,
+    run_id: &RunId,
+    filename: &str,
+) -> Result<(PathBuf, String, File), AcddError> {
+    let run_dir = prepare_run_log_dir(primary_worktree, run_id)?;
     let log_relpath = format!("logs/{filename}");
     let mut opts = OpenOptions::new();
     opts.write(true).create(true).truncate(true);

@@ -161,6 +161,38 @@ pub(crate) fn rejected_arguments(
     )])
 }
 
+fn parse_error_envelope(text: &str) -> Option<(Option<String>, String)> {
+    let Value::Object(root) = serde_json::from_str::<Value>(text).ok()? else {
+        return None;
+    };
+    let err_obj = root.get("error").and_then(Value::as_object)?;
+    let code = err_obj
+        .get("code")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let message = err_obj
+        .get("message")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .unwrap_or_else(|| text.to_owned());
+    Some((code, message))
+}
+
+/// Extract `(error_code, error_message)` from the JSON error envelope emitted by
+/// [`result_for`] / [`rejected_arguments`] (`{"error": {"code": ..., "message": ...}}`),
+/// falling back to plain text when the content block is not a JSON error envelope.
+pub(crate) fn extract_span_error(res: &CallToolResult) -> (Option<String>, String) {
+    let Some(text) = res.content.iter().find_map(|block| {
+        block
+            .as_text()
+            .map(|t| t.text.trim())
+            .filter(|s| !s.is_empty())
+    }) else {
+        return (None, "MCP tool returned error".to_owned());
+    };
+    parse_error_envelope(text).unwrap_or_else(|| (None, text.to_owned()))
+}
+
 pub(crate) fn invalid_format(value: &Value, policy: &ResponsePolicy) -> CallToolResult {
     let budget = policy.max_output_bytes.clamp(1024, MAX_OUTPUT_BYTES) - ENVELOPE_RESERVE;
     let mut preview_chars = 128;
@@ -240,13 +272,13 @@ pub(crate) fn state_result(
     }
 }
 
-pub(crate) fn effective_budget(policy: &ResponsePolicy) -> usize {
+fn effective_budget(policy: &ResponsePolicy) -> usize {
     policy.max_output_bytes.clamp(1024, MAX_OUTPUT_BYTES) - ENVELOPE_RESERVE
 }
 
 /// Clamps an arbitrary MCP `CallToolResult` to the configured `policy.max_output_bytes` ceiling.
 pub(crate) fn enforce(result: CallToolResult, policy: &ResponsePolicy) -> CallToolResult {
-    let budget = policy.max_output_bytes.clamp(1024, MAX_OUTPUT_BYTES) - ENVELOPE_RESERVE;
+    let budget = effective_budget(policy);
     if estimate_json_bytes(&result) <= budget {
         return result;
     }
@@ -682,6 +714,36 @@ mod tests {
             text.contains("first-retained")
                 && text.contains("tail-trim-continuation-token")
                 && !text.contains("last-omitted")
+        );
+    }
+
+    #[test]
+    fn extract_span_error_reads_real_response_envelope_and_plain_text() {
+        let policy = ResponsePolicy::default();
+        let err = acdd_core::errors::AcddError::new(
+            acdd_core::errors::ErrorCode::BackendConflict,
+            "failed to compose worktree overlay: OVERLAY_STALE_ANCHOR",
+        );
+        let result = result_for(
+            Err(err.into()),
+            &policy,
+            OutputFormat::Json,
+            OperationKind::Task,
+            "acdd_state",
+            None,
+        );
+        let (code, message) = extract_span_error(&result);
+        assert_eq!(code.as_deref(), Some("BACKEND_CONFLICT"));
+        assert_eq!(
+            message,
+            "failed to compose worktree overlay: OVERLAY_STALE_ANCHOR"
+        );
+        assert!(!message.starts_with('{'));
+
+        let plain = CallToolResult::error(vec![ContentBlock::text("plain failure")]);
+        assert_eq!(
+            extract_span_error(&plain),
+            (None, "plain failure".to_owned())
         );
     }
 }

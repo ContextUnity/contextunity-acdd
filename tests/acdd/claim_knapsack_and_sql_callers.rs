@@ -1252,10 +1252,11 @@ fn code_symbols_cold_orientation_owners_reference_outlines_and_caller_ranked_reu
         json!(["OWN-API", "OWN-TOOLS"]),
     );
     // A tight claim budget truncates the lens; guidance keeps its declared order (outlines, then owners).
-    const TIGHT: usize = 1_500;
+    // Offset for temp-dir path length (e.g. macOS /var/folders vs Linux /tmp), which appears twice in JSON.
+    let tight = 1_500 + root.to_string_lossy().len().saturating_sub(52) * 2;
     for (gate_scope, target, owners, max_bytes) in [
         (vec![], hit_target, all.clone(), COMPACT_CLAIM_MAX_BYTES),
-        (vec![], hit_target, json!([]), TIGHT),
+        (vec![], hit_target, json!([]), tight),
         (
             vec!["src/nonexistent.rs"],
             hit_target,
@@ -1333,7 +1334,7 @@ fn code_symbols_cold_orientation_owners_reference_outlines_and_caller_ranked_reu
             resolved("src/api.rs::hot_api"),
         ];
         // Truncation keeps a declared-order prefix of the outlines ahead of every (smaller) owner card.
-        let (outlines, full) = (section("reference_outlines"), max_bytes != TIGHT);
+        let (outlines, full) = (section("reference_outlines"), max_bytes != tight);
         let kept = if full { expected.len() } else { 4 };
         assert_eq!(outlines[..], expected[..kept], "{label}: {lens}");
         let cards = lens["canonical_owners"]

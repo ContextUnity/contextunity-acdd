@@ -707,7 +707,8 @@ pub(crate) fn handle_verify_with_failure_return(
         &scope.admitted_scope,
         req.test_target.as_deref(),
     )?;
-    let log_relpath = default_log_relpath(&node_id, node.claim_revision);
+    let log_relpath =
+        crate::runner::next_attempt_log_relpath(&env.primary, run_id, &cursor, node.claim_revision);
     let recovery_only = scope.has_violations;
     if recovery_only && !env.has_running_mutating_call(run_id, node, gate_def.call.as_ref())? {
         drop(pre_lock);
@@ -977,12 +978,4 @@ pub(crate) fn find_machine_gate<'a>(
     node: &GateNodeRecord,
 ) -> Result<&'a crate::machine::MachineGateDef, AcddError> {
     crate::machine::graph::resolve_gate_def_in_snapshot(snapshot, profile, node)
-}
-
-fn default_log_relpath(node_id: &str, claim_rev: u32) -> String {
-    let slug: String = node_id
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect();
-    format!("logs/{slug}-rev{claim_rev}.log")
 }

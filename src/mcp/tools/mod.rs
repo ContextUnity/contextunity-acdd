@@ -3,6 +3,7 @@ mod dispatch;
 /// Typed MCP tool request schemas.
 pub mod inputs;
 mod state_tools;
+mod suggestions;
 
 use inputs::state::{BlackboardInput, ClaimInput, StateInput, SubmitInput, VerifyInput};
 use inputs::{

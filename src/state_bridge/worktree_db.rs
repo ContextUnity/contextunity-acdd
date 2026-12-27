@@ -65,10 +65,13 @@ pub(super) fn open_code_db_readonly_result(
             return CodeMapReader::open_with_overlay(&base_db, &overlay_path)
                 .map(Some)
                 .map_err(|err| {
-                    AcddError::new(
-                        ErrorCode::BackendConflict,
-                        format!("failed to compose worktree overlay: {err}"),
-                    )
+                    let msg = format!("failed to compose worktree overlay: {err}");
+                    let diag = if msg.contains(acdd_core::errors::DIAG_OVERLAY_STALE_ANCHOR) {
+                        acdd_core::errors::DIAG_OVERLAY_STALE_ANCHOR
+                    } else {
+                        acdd_core::errors::DIAG_INDEX_UNAVAILABLE
+                    };
+                    AcddError::new(ErrorCode::BackendConflict, msg).with_diag_code(diag)
                 });
         }
         if acdd_index::db::facade::overlay::boundary_entry(worktree, None)
@@ -77,6 +80,7 @@ pub(super) fn open_code_db_readonly_result(
                     ErrorCode::BackendConflict,
                     format!("failed to resolve primary worktree: {err}"),
                 )
+                .with_diag_code(acdd_core::errors::DIAG_INDEX_UNAVAILABLE)
             })?
             .is_some()
         {
@@ -91,6 +95,7 @@ pub(super) fn open_code_db_readonly_result(
                                 primary_candidate.display()
                             ),
                         )
+                        .with_diag_code(acdd_core::errors::DIAG_INDEX_UNAVAILABLE)
                     });
             }
             return Ok(None);
@@ -119,7 +124,8 @@ pub(super) fn open_code_db_readonly_result(
                 "failed to open code-map database candidate(s): {}",
                 errors.join("; ")
             ),
-        ));
+        )
+        .with_diag_code(acdd_core::errors::DIAG_INDEX_UNAVAILABLE));
     }
     Ok(None)
 }

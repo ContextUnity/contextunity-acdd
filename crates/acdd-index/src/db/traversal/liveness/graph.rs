@@ -327,6 +327,28 @@ fn collect_candidates_and_initial_roots(
 }
 
 impl Liveness {
+    /// Builds reverse `Proven` edges for `kind_mask` and invokes `on_possible` for every source
+    /// node with a `Possible` outgoing edge matching `kind_mask` (mirroring `reach_from_seed`).
+    pub(crate) fn reverse_edges(
+        &self,
+        kind_mask: u8,
+        mut on_possible: impl FnMut(i64),
+    ) -> HashMap<i64, Vec<i64>> {
+        let mut rev: HashMap<i64, Vec<i64>> = HashMap::new();
+        for (&src, edges) in &self.edges {
+            for e in edges {
+                if (e.kind.bit() & kind_mask) == 0 || e.dst == src {
+                    continue;
+                }
+                match e.strength {
+                    EdgeStrength::Possible => on_possible(src),
+                    EdgeStrength::Proven => rev.entry(e.dst).or_default().push(src),
+                }
+            }
+        }
+        rev
+    }
+
     /// Loads the unified liveness graph from SQLite using the caller's resolved dependency registry.
     pub(crate) fn load(
         conn: &Connection,

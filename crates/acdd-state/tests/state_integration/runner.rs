@@ -629,3 +629,58 @@ fn command_and_spawner_timeout_kills_process_group_without_sleep() {
         "timed-out process-group cleanup hung on lingering descendant"
     );
 }
+
+#[test]
+fn execute_gate_commands_fails_closed_on_zero_tests_and_keeps_distinct_attempt_logs() {
+    use std::str::FromStr;
+
+    let dir = TempDir::new().unwrap();
+    let marker = dir.path().join("post-always-ran");
+    let pattern_def = CommandDef::Pattern(vec![
+        PatternCommandEntry {
+            pattern: "src/**".to_owned(),
+            command: "echo {test_filter} >/dev/null && printf 'running 0 tests\\ntest result: ok. 0 passed; 0 failed; 0 ignored;\\n'".to_owned(),
+            description: None,
+            timeout_seconds: None,
+            test_filter: Some(TestFilterConfig::Template("{test}".to_owned())),
+            scope_args_by_pattern: BTreeMap::new(),
+            post_always: false,
+        },
+        PatternCommandEntry {
+            pattern: "src/**".to_owned(),
+            command: format!("touch '{}'", marker.display()),
+            description: None,
+            timeout_seconds: None,
+            test_filter: None,
+            scope_args_by_pattern: BTreeMap::new(),
+            post_always: true,
+        },
+    ]);
+    let req = CommandExecReq {
+        run_id: RunId::new("run-zero-test").unwrap(),
+        node_cursor: NodeCursor::from_str("goal.build").unwrap(),
+        claim_revision: 1,
+        worktree: dir.path().to_path_buf(),
+        primary_worktree: dir.path().to_path_buf(),
+        command_id: acdd_core::contracts::ids::CommandId::new("build_check").unwrap(),
+        command: pattern_def,
+        scope: vec!["src/lib.rs".to_owned()],
+        profile_scope_args: BTreeMap::new(),
+        test_target: Some("nonexistent_test".to_owned()),
+        limits: ResourceLimits::default(),
+    };
+    let first = execute_gate_commands(&req).unwrap();
+    assert_eq!(first.exit_code, Some(1));
+    assert!(first.stderr_tail.contains("matched 0 tests"));
+    assert!(
+        !marker.exists(),
+        "post_always must not run after 0-test filter failure"
+    );
+    let second = execute_gate_commands(&req).unwrap();
+    assert_ne!(first.log_relpath, second.log_relpath);
+    assert!(first.log_relpath.ends_with("-rev1-attempt1.log"));
+    assert!(second.log_relpath.ends_with("-rev1-attempt2.log"));
+    let log_dir = dir.path().join(".acdd/run/run-zero-test");
+    assert!(log_dir.join(&first.log_relpath).is_file());
+    assert!(log_dir.join(&second.log_relpath).is_file());
+}
