@@ -100,7 +100,8 @@ to code symbols in the SQLite code map. Follow these structural standards:
      (`arch_rules`). Reference `.acdd/lint/*.yaml` `zones` (loaded via `lint_dirs:`) or path globs.
    - Keep illustrative `INV-*` examples inside fenced code blocks. `docs/mod.rs`
      `declared_invariants` skips these blocks.
-   - Verify with `acdd lint` (`code_map_lint`) and `acdd docs check`.
+   - Keep each `INV-*` bullet self-contained so the rule and its forbidden pattern read cleanly without chasing other sections.
+   - Verify with `acdd lint` (`code_map_lint`), `acdd lint eval` (when editing rules), and `acdd docs check` (including after archiving milestones).
    - See [documentation queries](reference/mcp-tools.md#documentation-queries)
      for the distinction between invariant discovery and verified governance.
 
@@ -111,7 +112,7 @@ to code symbols in the SQLite code map. Follow these structural standards:
    - Check configured roots before you treat an existing but unadmitted file as a broken filesystem link.
    - In historical audits, write file paths as inline code relative to
      the repository root, for example `docs/reference/tasks.md`. Do not use links.
-   - After you archive a document, verify its links and links to its former path.
+   - After you archive a document, verify its links and links to its former path with `acdd docs check`.
 
 ## Milestone and plan authoring
 

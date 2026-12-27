@@ -1213,65 +1213,6 @@ rules:
           code: |
             pub fn config(raw: &str) -> Option<&str> { raw.strip_prefix("value:") }
 
-  - id: PERF-AST-RUST-NO-ANCESTOR-REWALK
-    invariant: INV-PERF-FLAT-TREE-CURSOR-WALK
-    severity: error
-    kind: ast_pattern
-    from:
-      paths:
-        - "crates/acdd-index/src/languages/programming/rust/mod.rs"
-        - "crates/acdd-index/src/languages/programming/rust/value_flow/collector.rs"
-        - "crates/acdd-index/src/languages/programming/rust/value_flow/macros.rs"
-      languages: ["rust"]
-    ast_pattern:
-      any_of:
-        - pattern: "$IDS.push($NODE.id())"
-          inside: "while let Some($NODE) = $CURSOR { $$$ }"
-        - pattern: "while let Some($PARENT) = $NODE.parent() { $$$ }"
-          has: "$FACTS.get(&$PARENT.id())"
-    message: "Do not re-walk tree-sitter ancestors per node to find enclosing scopes; each parent() call restarts from the root"
-    fix: "Read the visitor ancestors stack, or key scope facts by byte range and test them with macros::encloses."
-    examples:
-      fail:
-        - name: ancestor_ids
-          path: "crates/acdd-index/src/languages/programming/rust/value_flow/collector.rs"
-          code: |
-            fn bad(node: Node<'_>, ids: &mut Vec<usize>) {
-                let mut anc = node.parent();
-                while let Some(curr) = anc {
-                    ids.push(curr.id());
-                    anc = curr.parent();
-                }
-            }
-        - name: scope_lookup
-          path: "crates/acdd-index/src/languages/programming/rust/value_flow/macros.rs"
-          code: |
-            fn bad(mut curr: Node<'_>, blocks: &Map) {
-                while let Some(parent) = curr.parent() {
-                    let _ = blocks.get(&parent.id());
-                    curr = parent;
-                }
-            }
-      pass:
-        - path: "crates/acdd-index/src/languages/programming/rust/value_flow/macros.rs"
-          code: |
-            fn good(mut node: Node<'_>) -> Node<'_> {
-                while let Some(parent) = node.parent() {
-                    node = parent;
-                }
-                node
-            }
-      skip:
-        - path: "crates/acdd-index/src/languages/programming/rust/items.rs"
-          code: |
-            fn elsewhere(node: Node<'_>, ids: &mut Vec<usize>) {
-                let mut anc = node.parent();
-                while let Some(curr) = anc {
-                    ids.push(curr.id());
-                    anc = curr.parent();
-                }
-            }
-
   - id: PERF-TABLE-SINGLE-WRITER-SHARED-KEYS
     severity: error
     kind: table_single_writer
@@ -1550,3 +1491,180 @@ rules:
         - path: "crates/acdd-index/src/linker/sample.rs"
           code: |
             pub fn phase(b: u64) { acdd_core::platform::sys::trim_allocator_over_budget(b); }
+
+  - id: ARCH-FILE-ROLE-CLASSIFY-PATH-CONFINED
+    invariant: INV-FILE-ROLE-SINGLE-OWNER
+    severity: error
+    kind: ast_pattern
+    from:
+      paths:
+        - "crates/acdd-index/src/languages/**"
+        - "crates/acdd-index/src/linker/**"
+        - "crates/acdd-index/src/pipeline/**"
+        - "crates/acdd-index/src/db/analyze/**"
+        - "crates/acdd-index/src/db/traversal/**"
+        - "crates/acdd-index/src/db/writer/**"
+      languages: ["rust"]
+    ast_pattern:
+      any_of:
+        - "classify_path($P)"
+        - "acdd_core::file_roles::classify_path($P)"
+        - "crate::file_roles::classify_path($P)"
+    message: "classify_path is confined to live-path owners without a files row; indexed consumers must read persisted files.file_role (INV-FILE-ROLE-SINGLE-OWNER)"
+    fix: "Read files.file_role / FileRoles::load / LintIndexData::file_role instead of calling classify_path on indexed paths."
+    examples:
+      fail:
+        - name: short_call
+          path: "crates/acdd-index/src/linker/sample.rs"
+          code: |
+            pub fn bad(rel: &str) -> bool { classify_path(rel).is_test() }
+        - name: qualified_call
+          path: "crates/acdd-index/src/pipeline/sample.rs"
+          code: |
+            pub fn bad(rel: &str) -> bool { acdd_core::file_roles::classify_path(rel).is_doc() }
+      pass:
+        - path: "crates/acdd-index/src/linker/sample.rs"
+          code: |
+            pub fn good(role: FileRole) -> bool { role.is_test() }
+      skip:
+        - path: "crates/acdd-index/src/ast/mod.rs"
+          code: |
+            pub fn live(rel: &str) -> bool { classify_path(rel).is_test() }
+
+  - id: PERF-AST-NO-ANCESTOR-FACT-LOOKUP
+    invariant: INV-PERF-FLAT-TREE-CURSOR-WALK
+    severity: error
+    kind: ast_pattern
+    from:
+      paths:
+        - "crates/acdd-index/src/ast/**"
+        - "crates/acdd-index/src/languages/**"
+      exclude_paths:
+        # Pre-existing dom_scope_chain helper (out of scope for non-Rust hotfix).
+        - "crates/acdd-index/src/languages/programming/typescript/scope_facts.rs"
+      languages: ["rust"]
+    ast_pattern:
+      any_of:
+        - pattern: "$IDS.push($NODE.id())"
+          inside: "while let Some($NODE) = $CURSOR { $$$ }"
+        - pattern: "while let Some($PARENT) = $NODE.parent() { $$$ }"
+          has: "$FACTS.get(&$PARENT.id())"
+    message: "Do not walk tree-sitter ancestors inside ast/ or languages/ to collect ids or look up scope facts; each parent() call restarts from the root"
+    fix: "Track enclosing scopes on the visitor ancestor stack or key scope facts by byte range instead of calling parent() with map.get(&parent.id())."
+    examples:
+      fail:
+        - name: ancestor_ids
+          path: "crates/acdd-index/src/languages/programming/python/sample.rs"
+          code: |
+            fn bad(node: Node<'_>, ids: &mut Vec<usize>) {
+                let mut anc = node.parent();
+                while let Some(curr) = anc {
+                    ids.push(curr.id());
+                    anc = curr.parent();
+                }
+            }
+        - name: scope_lookup
+          path: "crates/acdd-index/src/languages/programming/python/sample.rs"
+          code: |
+            fn bad(mut curr: Node<'_>, blocks: &Map) {
+                while let Some(parent) = curr.parent() {
+                    let _ = blocks.get(&parent.id());
+                    curr = parent;
+                }
+            }
+      pass:
+        - path: "crates/acdd-index/src/languages/programming/python/sample.rs"
+          code: |
+            fn good(mut curr: Node<'_>) -> Node<'_> {
+                while let Some(parent) = curr.parent() {
+                    curr = parent;
+                }
+                curr
+            }
+      skip:
+        - path: "src/cli/sample.rs"
+          code: |
+            fn outside(mut curr: Node<'_>, blocks: &Map) {
+                while let Some(parent) = curr.parent() {
+                    let _ = blocks.get(&parent.id());
+                    curr = parent;
+                }
+            }
+
+  - id: PERF-AST-NO-MANUAL-CURSOR-DESCENT
+    invariant: INV-PERF-SINGLE-PASS-AST-EXTRACTION
+    severity: error
+    kind: ast_pattern
+    from:
+      paths: ["crates/acdd-index/src/**"]
+      exclude_paths:
+        - "crates/acdd-index/src/ast/walk.rs"
+        - "crates/acdd-index/src/ast/visitor/integrity_facts.rs"
+        - "crates/acdd-index/src/ast/fingerprints.rs"
+        - "crates/acdd-index/src/languages/support/value_flow_core.rs"
+      languages: ["rust"]
+    ast_pattern:
+      any_of:
+        - "$CURSOR.goto_first_child()"
+        - "$CURSOR.goto_next_sibling()"
+    message: "Manual TreeCursor descent is confined to ast/walk.rs and existing bounded helpers; reuse walk_in_order_with_ancestors instead"
+    fix: "Call acdd_index::ast::walk::walk_in_order_with_ancestors instead of driving goto_first_child/goto_next_sibling directly."
+    examples:
+      fail:
+        - name: first_child
+          path: "crates/acdd-index/src/languages/programming/rust/sample.rs"
+          code: |
+            pub fn bad(cursor: &mut TreeCursor<'_>) -> bool { cursor.goto_first_child() }
+        - name: next_sibling
+          path: "crates/acdd-index/src/languages/programming/rust/sample.rs"
+          code: |
+            pub fn bad(cursor: &mut TreeCursor<'_>) -> bool { cursor.goto_next_sibling() }
+      pass:
+        - path: "crates/acdd-index/src/languages/programming/rust/sample.rs"
+          code: |
+            pub fn good(cursor: &mut TreeCursor<'_>) { cursor.reset(cursor.node()); }
+      skip:
+        - path: "crates/acdd-index/src/ast/walk.rs"
+          code: |
+            pub fn owner(cursor: &mut TreeCursor<'_>) -> bool { cursor.goto_first_child() }
+
+  - id: PERF-RAYON-CONFINED
+    invariant: INV-PERF-NO-NESTED-PAR-ITER
+    severity: error
+    kind: single_owner
+    to:
+      external_symbols: ["rayon"]
+    owner_paths:
+      - "crates/acdd-index/src/scanner/**"
+      - "crates/acdd-index/src/pipeline/**"
+      - "crates/acdd-index/src/linker/**"
+      - "crates/acdd-index/src/interner.rs"
+      - "crates/acdd-index/src/db/writer/**"
+      - "crates/acdd-index/src/db/commitments/**"
+      - "crates/acdd-index/src/db/lint/**"
+      - "crates/acdd-index/src/db/traversal/framework_conventions.rs"
+      - "crates/acdd-index/src/models/compact_graph.rs"
+      - "crates/acdd-index/src/typed_facts/bundle.rs"
+    message: "rayon usage is confined to top-level parallel owners in crates/acdd-index/src (never inside ast/ or languages/ extraction workers)"
+    fix: "Keep parallelism in top-level acdd-index owners; run sequential iteration in ast/, languages/, core, spec, lint, state, and host layers."
+    examples:
+      fail:
+        - name: host_cli
+          path: "src/cli/sample.rs"
+          code: |
+            use rayon::prelude::*;
+            pub fn bad(items: &[u8]) -> usize { items.par_iter().count() }
+        - name: extraction_worker
+          path: "crates/acdd-index/src/languages/programming/rust/sample.rs"
+          code: |
+            use rayon::prelude::*;
+            pub fn bad(items: &[u8]) -> usize { items.par_iter().count() }
+      pass:
+        - path: "src/cli/sample.rs"
+          code: |
+            pub fn good(items: &[u8]) -> usize { items.iter().count() }
+      skip:
+        - path: "crates/acdd-index/src/scanner/sample.rs"
+          code: |
+            use rayon::prelude::*;
+            pub fn owner(items: &[u8]) -> usize { items.par_iter().count() }

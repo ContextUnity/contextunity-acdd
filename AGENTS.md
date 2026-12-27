@@ -47,7 +47,7 @@ Permitted targeted exceptions:
   - From another directory, pass relative `-C .worktrees/<name>`.
   - For a batched command, you can instead set `export ACDD_WORKSPACE_ROOT=.worktrees/<name> ACDD_RUN=<run>` once at the top.
   - Do **not** leave `ACDD_RUN` exported when you invoke `acdd verify run_tests`. Child `cargo test` processes then fail with `RUN_SELECTOR_AMBIGUOUS`. Pass `--run` explicitly or unset `ACDD_RUN`.
-- **Budget overrides**: Always pass `--node-id` (for example, `task:<task_ref>`) when you post `approved_max_net_loc` decisions on `acdd_blackboard`. Without it, `submit` silently ignores the override.
+- **Budget overrides**: Always pass `--node` (for example, `task:<task_ref>`) when you post `approved_max_net_loc` decisions on `acdd_blackboard`. Without it, `submit` silently ignores the override.
 - **Lint counts**: Use `acdd lint --severity error` for rapid edit iteration. Use `--rule <id>` with full `--generation` pagination to report workspace totals.
 - **Batch read-only CLI queries**: Combine independent `acdd query ...` / `acdd read ...` / `acdd docs get ...` lookups into one shell command. Do not issue 10–30 sequential calls.
 - **Worktree commands (`acdd exec`)**: Run `git`/`cargo` inside an active worktree via `acdd exec [--run <id|name>] [--worker <worker_id>] -- <program> [args...]`. OMIT `-C` on `acdd exec`.
@@ -94,6 +94,8 @@ Permitted targeted exceptions:
   - Split callables above cognitive complexity `20`.
   - Split along domain seams, never by line count.
 - Escalate via `acdd_blackboard` (`topic: decisions` / `--action escalate`) before you add any new subsystem or exceed `~80-100` net production LOC for a defect fix.
+- **No scope-avoidance shadow logic**: Never re-derive upstream facts via secondary AST walkers, text scans, or `db/` SQL passes to stay inside a narrow task `scope:`. Extend scope to the canonical upstream producer (`ScopeTraversal`/`ScopeAnalysis`/linker facts) or escalate to `rearchitect`.
+- **No `approved_max_net_loc` rubber-stamping**: Before approving any `approved_max_net_loc` override above a task budget (or `> 400` prod LOC), verify on `acdd_blackboard` that the growth does not come from a parallel walker/pass duplicating an existing owner (`SinglePassExtractor`, `ScopeAnalysis`, `CallableRoles`, `Liveness`).
 
 ### Mandatory clone & dead-tail hygiene
 
@@ -117,11 +119,11 @@ Do not use temporary exclusion lists.
 - Follow the active `WorkflowDef` (`.acdd/workflows/default.yaml`) and `ClaimResp` (`contract` and `guidance`) for gate sequence, proof policy, roles, models, and contours.
 - `acdd_state` is active-run-only. Use CLI `acdd roadmap` / `acdd draft` for spec planning and drafting.
 - Repository roles in `.acdd/workflows/default.yaml` (`code`) use `mode: subagent` without shell `runner:` commands. Coordinators MUST NOT call `acdd run` (`WORKFLOW_RUNNER_REQUIRED`).
-- Orchestrate gates explicitly via `claim`/`verify`/`submit`. Complete `blueprint_synthesis.synthesize` -> `blueprint_synthesis.review` before you claim tasks.
+- Orchestrate gates explicitly via `claim`/`verify`/`submit`. Complete `blueprint_synthesis.synthesize` -> `blueprint_synthesis.review` before you claim tasks. Task reviews run sequentially: `build` -> `impl_review` -> `arch_review` -> `deliver`.
 - Task builds and reviews run scoped seam tests and strict Clippy. They do not force the full suite. Follow [TESTS.md](TESTS.md) for verification commands and counts.
 - The workflow registers `rust-check-and-test` as strict Clippy, scoped tests (`{scope_target}` + `{test_filter}`), and `cargo test --test commitment_integrity`.
 - For automated gates (`build`), run these commands against the same claimed worktree, without manual evidence assembly:
-  1. `acdd verify <node_cursor> --test <test_path::test_fn>` (or MCP `acdd_verify`).
+  1. `acdd verify <node_cursor> --test <module_path::test_fn>` (or MCP `acdd_verify`).
   2. `acdd submit <node_cursor> --action pass` (or `acdd_submit`).
 - Delivery infers proof from the accepted candidate tree.
 - Review and schema-defined gates provide their declared typed evidence payload (`custom_evidence`).
@@ -131,7 +133,7 @@ Do not use temporary exclusion lists.
 
 - Use it for localized bugfixes that do not need a milestone spec, `blueprint_synthesis`, or `integration_review`.
 - Start an ephemeral run via `acdd start --goal "<summary>" --workflow hotfix [--scope <path> ...]`. Add `--worktree` when you need isolated branch execution.
-- Run `goal.build` -> `goal.review` -> `goal.deliver` -> `run_tests` -> `handoff`. A `run_tests` or `handoff` failure routes to `polish`.
+- Run `goal.build` -> `goal.impl_review` -> `goal.arch_review` -> `goal.deliver` -> `run_tests` -> `handoff`. A `run_tests` or `handoff` failure routes to `polish`.
 
 **Release workflow (`.acdd/workflows/release.yaml`)**:
 

@@ -264,11 +264,13 @@ The rules live in [`.acdd/lint/rules.yaml`](../../.acdd/lint/rules.yaml) with fa
 | `PERF-NO-DUPLICATE-THEN-WITH` | A comparator chain never repeats a `.then_with` step. |
 | `PERF-NO-SERDE-JSON-HOT-PATH` | No `serde_json` codec calls in the linker or programming-language extractors. |
 | `PERF-NO-ENCODED-RECEIVER-SENTINEL` | No `"value:{json}"` call-receiver sentinel. |
-| `PERF-AST-RUST-NO-ANCESTOR-REWALK` | No per-node ancestor collection or fact lookup walks in the remediated Rust extractor files; complements `PERF-AST-NO-CTX-NODE-PARENT`. |
 | `PERF-TABLE-SINGLE-WRITER-{SHARED-KEYS,EDGES,COVERAGE,DEPENDENCIES}` | Each table keeps its fixed writer modules. |
 | `PERF-JOURNAL-MODE-SINGLE-OWNER` | `journal_mode=DELETE` stays in the pipeline and delta sessions. |
 | `PERF-RAW-TRIM-CONFINED` | Raw `trim_allocator()` only in `sys.rs` and `db/writer/mod.rs`. |
 | `PERF-NO-RSS-PROBE-IN-RESOLUTION` | Per-file resolution does not read `/proc/self/status` unsampled. |
+| `PERF-AST-NO-ANCESTOR-FACT-LOOKUP` | No `parent()` ancestor walks in `ast/` or `languages/` that look up scope facts by node ID. |
+| `PERF-AST-NO-MANUAL-CURSOR-DESCENT` | Manual `TreeCursor` descent stays confined to `ast/walk.rs` and existing bounded helpers. |
+| `PERF-RAYON-CONFINED` | `rayon` usage stays confined to top-level parallel owners in `crates/acdd-index/src` (never inside `ast/` or `languages/`). |
 
 Contract tests cover what rules cannot read from source: `WITHOUT ROWID` keys, absent inline `UNIQUE`, absent `idx_coverage_external`, and no `dependencies` rows without a target (`tests/core/compact_schema.rs`), plus the single FTS5 segment (`tests/commitment_integrity/parallel_sealing.rs`). The table rules resolve a table by its unique SQL name, so a second indexed `CREATE TABLE` with the same name disables them; keep fixture table names distinct.
 
@@ -323,7 +325,7 @@ Autonomous agents, builders, and language models modifying ACDD indexing or stor
 >
 > In `crates/acdd-index/src/ast/visitor/model.rs` (`SinglePassExtractor`) and `crates/acdd-index/src/languages/routes/bindings.rs` (`RouteContextBuilder`, `RouteContext`), lexical route bindings, string/list/dict tables, and local write targets must be accumulated incrementally during the primary `visitor::walk` pass and finalized on exit via `RouteContextBuilder::finish`. Agents must never introduce standalone full-file AST pre-passes or recursive subtree walks per file or per node.
 
-- INV-PERF-SINGLE-PASS-AST-EXTRACTION: Accumulate lexical route bindings and local write targets incrementally inside `SinglePassExtractor` via `RouteContextBuilder` rather than running separate full-tree AST pre-passes. [`walk_in_order`](../../crates/acdd-index/src/ast/walk.rs) [`SinglePassExtractor`](../../crates/acdd-index/src/ast/visitor/model.rs) [`RouteContextBuilder`](../../crates/acdd-index/src/languages/routes/bindings.rs) [`RouteContext`](../../crates/acdd-index/src/languages/routes/bindings.rs).
+- INV-PERF-SINGLE-PASS-AST-EXTRACTION: Accumulate lexical route bindings and local write targets incrementally inside `SinglePassExtractor` via `RouteContextBuilder` during `walk_in_order_with_ancestors`; never run standalone full-tree AST pre-passes or secondary `TreeCursor` subtree walks outside `ast/walk.rs` and existing bounded helpers (`PERF-AST-NO-MANUAL-CURSOR-DESCENT`). [`walk_in_order_with_ancestors`](../../crates/acdd-index/src/ast/walk.rs) [`SinglePassExtractor`](../../crates/acdd-index/src/ast/visitor/model.rs) [`RouteContextBuilder`](../../crates/acdd-index/src/languages/routes/bindings.rs) [`RouteContext`](../../crates/acdd-index/src/languages/routes/bindings.rs).
 
 > [!IMPORTANT]
 > Invariant: Native Typed Sidecar Facts Without Intermediate JSON

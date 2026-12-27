@@ -21,7 +21,8 @@ Read [root instructions](../../AGENTS.md), [source router](../../src/AGENTS.md),
 - Ingest stamps `FileEntry.role` from the configured `FileRoleClassifier` and persists `files.file_role`.
 - `nodes.is_test` is syntax evidence OR the file role. Extraction never decides it from the path.
 - Indexed consumers read `files.file_role`/`nodes.is_test` (`LintIndexData::file_role`, `FileRoles::load`).
-- Use `classify_path` only for live paths without a `files` row (`ast::extract_typed`, live-edit pulse, filesystem walks).
+- Use `classify_path` only for live paths without a `files` row (`ast::extract_typed`, live-edit pulse, filesystem walks); enforced by `ARCH-FILE-ROLE-CLASSIFY-PATH-CONFINED`.
+- Confine `rayon` to top-level parallel owners in `crates/acdd-index/src` (`PERF-RAYON-CONFINED`, never inside `ast/` or `languages/`), manual `TreeCursor` descent to `ast/walk.rs` and existing bounded helpers (`PERF-AST-NO-MANUAL-CURSOR-DESCENT`), and avoid `parent()` fact lookups in `ast/` and `languages/` (`PERF-AST-NO-ANCESTOR-FACT-LOOKUP`).
 
 ### Language-free shared code (`INV-SHARED-CODE-LANGUAGE-FREE`)
 
@@ -97,7 +98,9 @@ These rules apply to `languages/programming/rust/macros/{mod,derives,templates}.
   - `SQLITE_OPEN_NOFOLLOW` + `confined_database_open_path`.
   - `PayloadStore`/`TempTableGuard` and `acdd_core::format::sha256_serde_json`.
   - Non-fallback fast-path seam proofs and `--release` hot-path timing checks.
-- Before submission, run `code_map_query(operation="duplicates", path="crates/acdd-index")` and `code_map_query(operation="dead_tails", path="crates/acdd-index")`.
+- Before submission, run `code_map_query(operation="duplicates", path="crates/acdd-index")`, `code_map_query(operation="dead_tails", path="crates/acdd-index")`, and `acdd lint` (plus `acdd lint eval` when editing `.acdd/lint/rules.yaml`).
+- Run `rustfmt --edition 2021` on changed `.rs` and `include!` files, verify `--no-default-features` and `--all-features` when touching feature-gated code, and verify `--release` cold-build timing, row counts, and Merkle parity on hot-path edits.
+- Keep extraction single-pass without speculative secondary tree walks (`INV-PERF-SINGLE-PASS-AST-EXTRACTION`).
 - Escalate new subsystems or `~80-100`+ net LOC defect fixes via `acdd_blackboard`.
 
 ## Verification

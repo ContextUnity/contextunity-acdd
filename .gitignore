@@ -19,6 +19,7 @@ __pycache__/
 !/.acdd/lint/**
 .acdd/*.sqlite*
 .acdd/*.lock
+**/.acdd/*.lock
 .acdd/*.log
 .acdd/*.json
 .acdd/*.jsonl

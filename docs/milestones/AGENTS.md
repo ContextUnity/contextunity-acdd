@@ -90,6 +90,8 @@ subtasks:
 - **`scope:` (Physical Write Perimeter)**:
   - Declare every workspace-relative path or glob the worker may write (`is_agent_writable`).
   - **Disjoint Scopes**: Concurrent tasks in the same wave MUST have disjoint `scope:` declarations. This rule avoids Git integration conflicts and `TASK_SCOPE_CONFLICT`.
+  - **No scope-avoidance shadow logic**: Never re-derive upstream facts via secondary AST walkers, text scans, or `db/` SQL passes to stay inside a narrow task `scope:`. Extend scope to the canonical upstream producer (`ScopeTraversal`/`ScopeAnalysis`/linker facts) or escalate to `rearchitect`.
+  - **No `approved_max_net_loc` rubber-stamping**: Before approving any `approved_max_net_loc` override above a task budget (or `> 400` prod LOC), verify on `acdd_blackboard` that growth does not come from a parallel walker/pass duplicating an existing owner (`SinglePassExtractor`, `ScopeAnalysis`, `CallableRoles`, `Liveness`).
   - **Co-Evolution of Documentation**: Include affected `docs/` files directly in `scope:` when you modify public interfaces, CLI/MCP surfaces, or runtime contracts.
   - **Runtime extension**: Workers may expand admitted scope via `acdd extend-scope <node> --path <glob> --reason "..."` (or `acdd_state(action: "extend_scope")`).
     - The command increments `contract_revision` in `.acdd/state.sqlite`.
@@ -144,7 +146,7 @@ subtasks:
 1. **Zero-Collision Test Registration**: Register new seam modules in canonical domain test binaries (`tests/acdd.rs`, `tests/core.rs`, `tests/mcp.rs`, `tests/query_context.rs`, `tests/linker.rs`, `tests/languages.rs`, `tests/commitment_integrity.rs`) in Task 0. Downstream wave tasks edit only their own seam modules.
 2. **Disjoint File Scopes**: Concurrent tasks in the same wave must have disjoint `scope:` declarations.
 3. **Closed DAG & Valid Tags**: All `depends_on` references, `tags`, and `profile` references must pass `acdd validate <manifest>` before `acdd start <manifest>`.
-4. **Build Seam Proof (`proof: command`)**: Author compiling, passing scoped tests directly in `build` (`exit_code == 0`, respecting `max_net_loc` budgets).
+4. **Build Seam Proof (`proof: command`)**: Author compiling, passing scoped tests directly in `build` (`exit_code == 0`, accounting for inline `#[cfg(test)]` and embedded examples in `max_net_loc` budgets).
    - Embedded `code` and opt-in workflows additionally verify `code.seam` AST reachability. The limit is `<= 8` hops from the `--test` target to production symbols in `admitted_scope`.
    - This repository's `.acdd/workflows/default.yaml` enforces `lint.lint` + `rust-check-and-test`.
 5. **Replace, Don't Stack**: When an AC introduces a new enum, type, or facade, explicitly name the retired symbol/wrapper to delete and the live production call sites to migrate. Never specify production enum variants or predicates with zero production callers.
@@ -160,7 +162,7 @@ Under [ADR 0003](../adr/0003-unified-profile-graph-and-state-machine.md), all ga
 
 ```text
 blueprint_synthesis.synthesize -> blueprint_synthesis.review
-  -> tasks: build -> review -> deliver
+  -> tasks: build -> impl_review -> arch_review -> deliver
   -> run_tests (or `verify` in base `code`) -> (fail -> polish -> run_tests) -> integration_review -> handoff
 ```
 
