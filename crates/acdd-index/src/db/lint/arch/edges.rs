@@ -13,7 +13,8 @@ use crate::db::lint::catalog::rules::{
 use crate::db::lint::types::{
     ExternalOccurrence, IndexedEdge, IndexedNode, LintIndexData, LintViolation,
 };
-use crate::models::tags::{EdgeKind, NodeKind};
+use crate::models::details::NodeDetailKey;
+use crate::models::tags::{EdgeConfidence, EdgeKind, NodeKind};
 use crate::semantic::types::primitives::TypeExpr;
 use acdd_lint::{ArchRuleSpec, ArchitectureConfig};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -59,50 +60,75 @@ pub(super) struct InterfaceDispatchIndex<'a> {
     enclosing_impl: HashMap<i64, &'a IndexedNode>,
     impls_by_path: HashMap<&'a str, Vec<&'a IndexedNode>>,
     trait_by_name: HashMap<&'a str, Vec<&'a IndexedNode>>,
+    /// Companion `Calls` target nodes keyed by `(src_hash, line)` for structural dispatch.
+    calls_by_site: HashMap<(i64, usize), Vec<&'a IndexedNode>>,
+    /// Enclosing class/contract container mapped by `Contains` edge target hash.
+    enclosing_container: HashMap<i64, &'a IndexedNode>,
 }
 
 impl<'a> InterfaceDispatchIndex<'a> {
     pub(super) fn build(index: &'a LintIndexData) -> Self {
         let nodes = index.nodes.as_ref().expect("nodes loaded");
         let edges = index.edges.as_deref().expect("edges loaded");
-        let mut method_ifaces: HashMap<i64, Vec<&'a IndexedNode>> = HashMap::new();
-        let mut enclosing_impl: HashMap<i64, &'a IndexedNode> = HashMap::new();
+        let mut this = Self {
+            method_ifaces: HashMap::new(),
+            enclosing_impl: HashMap::new(),
+            impls_by_path: HashMap::new(),
+            trait_by_name: HashMap::new(),
+            calls_by_site: HashMap::new(),
+            enclosing_container: HashMap::new(),
+        };
         for edge in edges {
-            if matches!(
-                edge.kind,
-                EdgeKind::Implements | EdgeKind::Overrides | EdgeKind::Inherits
-            ) {
-                if let Some(dst) = nodes.get(&edge.dst_hash) {
-                    method_ifaces.entry(edge.src_hash).or_default().push(dst);
-                }
-            } else if edge.kind == EdgeKind::Contains {
-                if let Some(src) = nodes.get(&edge.src_hash) {
-                    if src.kind == NodeKind::Impl.as_str() {
-                        enclosing_impl.insert(edge.dst_hash, src);
-                    }
-                }
-            }
+            this.record_edge(nodes, edge);
         }
-        let mut trait_by_name: HashMap<&'a str, Vec<&'a IndexedNode>> = HashMap::new();
-        let mut impls_by_path: HashMap<&'a str, Vec<&'a IndexedNode>> = HashMap::new();
         for node in nodes.values() {
             if crate::db::traversal::callable_roles::is_contract_container_kind(&node.kind) {
-                trait_by_name
+                this.trait_by_name
                     .entry(node.name.as_str())
                     .or_default()
                     .push(node);
             } else if node.kind == NodeKind::Impl.as_str() {
-                impls_by_path
+                this.impls_by_path
                     .entry(node.path.as_str())
                     .or_default()
                     .push(node);
             }
         }
-        Self {
-            method_ifaces,
-            enclosing_impl,
-            impls_by_path,
-            trait_by_name,
+        this
+    }
+
+    fn record_edge(&mut self, nodes: &'a HashMap<i64, IndexedNode>, edge: &IndexedEdge) {
+        match edge.kind {
+            EdgeKind::Implements | EdgeKind::Overrides | EdgeKind::Inherits => {
+                if let Some(dst) = nodes.get(&edge.dst_hash) {
+                    self.method_ifaces
+                        .entry(edge.src_hash)
+                        .or_default()
+                        .push(dst);
+                }
+            }
+            EdgeKind::Contains => {
+                let Some(src) = nodes.get(&edge.src_hash) else {
+                    return;
+                };
+                if src.kind == NodeKind::Impl.as_str() {
+                    self.enclosing_impl.insert(edge.dst_hash, src);
+                } else if crate::db::traversal::callable_roles::is_contract_container_kind(
+                    &src.kind,
+                ) || src.kind == NodeKind::Class.as_str()
+                {
+                    self.enclosing_container.insert(edge.dst_hash, src);
+                }
+            }
+            EdgeKind::Calls if edge.is_confident() => {
+                if let Some(dst) = nodes.get(&edge.dst_hash) {
+                    self.calls_by_site
+                        .entry((edge.src_hash, edge.line))
+                        .or_default()
+                        .push(dst);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -140,6 +166,29 @@ impl<'a> InterfaceDispatchIndex<'a> {
             .and_then(|name| self.trait_by_name.get(name.as_str()))
             .cloned()
             .unwrap_or_default()
+    }
+
+    fn site_contract_declarations(
+        &self,
+        edge: &IndexedEdge,
+        dst: &'a IndexedNode,
+    ) -> Vec<&'a IndexedNode> {
+        let Some(calls) = self.calls_by_site.get(&(edge.src_hash, edge.line)) else {
+            return Vec::new();
+        };
+        calls
+            .iter()
+            .copied()
+            .filter(|decl| decl.hash != dst.hash && decl.name == dst.name)
+            .filter_map(|decl| {
+                let container = self.enclosing_container.get(&decl.hash).copied()?;
+                let is_contract = crate::db::traversal::callable_roles::is_contract_container_kind(
+                    &container.kind,
+                ) || (container.kind == NodeKind::Class.as_str()
+                    && decl.details_keys.contains(&NodeDetailKey::IsStub));
+                is_contract.then_some(container)
+            })
+            .collect()
     }
 }
 
@@ -438,7 +487,14 @@ where
         return false;
     }
     let ifaces = dispatch_idx.dispatched_interfaces(dst);
-    !ifaces.is_empty() && ifaces.iter().all(|iface| iface_allowed(iface))
+    if !ifaces.is_empty() && ifaces.iter().all(|iface| iface_allowed(iface)) {
+        return true;
+    }
+    if edge.confidence != EdgeConfidence::Possible {
+        return false;
+    }
+    let companions = dispatch_idx.site_contract_declarations(edge, dst);
+    !companions.is_empty() && companions.iter().all(|iface| iface_allowed(iface))
 }
 
 fn interface_allowed_for_dependency(
@@ -806,5 +862,275 @@ mod tests {
         assert_eq!(violations.len(), 1);
         assert!(violations[0].message.contains("src/owner.rs"));
         assert!(violations[0].message.contains("src/rogue.rs"));
+    }
+
+    #[test]
+    fn structural_interface_dispatch_matrix() {
+        struct Case {
+            name: &'static str,
+            lang: &'static str,
+            iface_kind: &'static str,
+            iface_path: &'static str,
+            decl_is_stub: bool,
+            edge_confidence: EdgeConfidence,
+            /// Companion `Calls` target node hashes at `(caller, line=10)`.
+            companion_calls: &'static [(i64, usize)],
+            /// Whether `PossibleCalls` to `services/impl` should be flagged by `forbid_dependency`.
+            expect_forbid_hit: bool,
+            /// Whether `PossibleCalls` to `services/impl` should be flagged by `allow_only_dependencies`.
+            expect_allow_only_hit: bool,
+        }
+        let cases = [
+            Case {
+                name: "python_protocol_in_core_structural_impl_in_services",
+                lang: "python",
+                iface_kind: "class",
+                iface_path: "core/proto.py",
+                decl_is_stub: true,
+                edge_confidence: EdgeConfidence::Possible,
+                companion_calls: &[(20, 10)],
+                expect_forbid_hit: false,
+                expect_allow_only_hit: false,
+            },
+            Case {
+                name: "python_protocol_in_forbidden_services_still_flagged",
+                lang: "python",
+                iface_kind: "class",
+                iface_path: "services/proto.py",
+                decl_is_stub: true,
+                edge_confidence: EdgeConfidence::Possible,
+                companion_calls: &[(20, 10)],
+                expect_forbid_hit: true,
+                expect_allow_only_hit: true,
+            },
+            Case {
+                name: "ts_interface_in_core_structural_impl_in_services",
+                lang: "typescript",
+                iface_kind: "interface",
+                iface_path: "core/proto.ts",
+                decl_is_stub: false,
+                edge_confidence: EdgeConfidence::Possible,
+                companion_calls: &[(20, 10)],
+                expect_forbid_hit: false,
+                expect_allow_only_hit: false,
+            },
+            Case {
+                name: "value_position_callback_without_companion_call_flagged",
+                lang: "python",
+                iface_kind: "class",
+                iface_path: "core/proto.py",
+                decl_is_stub: true,
+                edge_confidence: EdgeConfidence::Possible,
+                companion_calls: &[],
+                expect_forbid_hit: true,
+                expect_allow_only_hit: true,
+            },
+            Case {
+                name: "same_line_allowed_and_forbidden_protocol_fails_closed",
+                lang: "python",
+                iface_kind: "class",
+                iface_path: "core/proto.py",
+                decl_is_stub: true,
+                edge_confidence: EdgeConfidence::Possible,
+                companion_calls: &[(20, 10), (40, 10)],
+                expect_forbid_hit: true,
+                expect_allow_only_hit: true,
+            },
+            Case {
+                name: "reg_set_callback_concrete_class_inferred_flagged",
+                lang: "python",
+                iface_kind: "class",
+                iface_path: "core/registry.py",
+                decl_is_stub: false,
+                edge_confidence: EdgeConfidence::Inferred,
+                companion_calls: &[(20, 10)],
+                expect_forbid_hit: true,
+                expect_allow_only_hit: true,
+            },
+            Case {
+                name: "reg_set_union_call_concrete_class_possible_flagged",
+                lang: "python",
+                iface_kind: "class",
+                iface_path: "core/registry.py",
+                decl_is_stub: false,
+                edge_confidence: EdgeConfidence::Possible,
+                companion_calls: &[(20, 10)],
+                expect_forbid_hit: true,
+                expect_allow_only_hit: true,
+            },
+            Case {
+                name: "sink_set_protocol_callback_inferred_flagged",
+                lang: "python",
+                iface_kind: "class",
+                iface_path: "core/sink.py",
+                decl_is_stub: true,
+                edge_confidence: EdgeConfidence::Inferred,
+                companion_calls: &[(20, 10)],
+                expect_forbid_hit: true,
+                expect_allow_only_hit: true,
+            },
+        ];
+        let arch: ArchitectureConfig = serde_yaml::from_str(
+            r#"
+zones:
+  core: ["core/**"]
+  services: ["services/**"]
+rules:
+  - id: FORBID-SVC
+    kind: forbid_dependency
+    from: { zones: [core] }
+    to: { zones: [services] }
+  - id: ALLOW-CORE
+    kind: allow_only_dependencies
+    from: { zones: [core] }
+    to: { zones: [core] }
+"#,
+        )
+        .unwrap();
+        let make_node = |hash, path: &str, kind: &str, name: &str, lang: &str| IndexedNode {
+            hash,
+            id: name.into(),
+            kind: kind.into(),
+            name: name.into(),
+            qualname: format!("{path}.{name}"),
+            path: path.into(),
+            line: 1,
+            end_line: 10,
+            is_test: false,
+            explicit_is_public: Some(true),
+            language: lang.into(),
+            generated: false,
+            decorators: vec![],
+            pass_through_exempt: false,
+            receiver_type: None,
+            impl_trait: None,
+            test_role: None,
+            entrypoint: None,
+            details_keys: vec![],
+            field_type: None,
+            params: vec![],
+            param_types: vec![],
+            return_type: None,
+        };
+        let make_edge = |src_hash, dst_hash, kind, path: &str, line, confidence| IndexedEdge {
+            src_hash,
+            dst_hash,
+            kind,
+            path: path.into(),
+            line,
+            confidence,
+            occurrence_count: 1,
+        };
+        for case in cases {
+            let conn = Connection::open_in_memory().unwrap();
+            crate::db::schema::initialize_code_map_schema(&conn).unwrap();
+            let scope = LintScope::from_request(&conn, None, None).unwrap();
+            let mut index = LintIndexData::load_base(&conn, scope).unwrap();
+            let mut decl_node = make_node(20, case.iface_path, "method", "set", case.lang);
+            if case.decl_is_stub {
+                decl_node.details_keys.push(NodeDetailKey::IsStub);
+            }
+            let mut bad_decl_node = make_node(40, "services/bad.py", "method", "set", case.lang);
+            bad_decl_node.details_keys.push(NodeDetailKey::IsStub);
+            index.nodes = Some(HashMap::from([
+                (
+                    1,
+                    make_node(1, "core/caller.py", "function", "run", case.lang),
+                ),
+                (
+                    10,
+                    make_node(
+                        10,
+                        case.iface_path,
+                        case.iface_kind,
+                        "CacheProto",
+                        case.lang,
+                    ),
+                ),
+                (20, decl_node),
+                (
+                    30,
+                    make_node(30, "services/impl.py", "class", "InMemoryCache", case.lang),
+                ),
+                (
+                    31,
+                    make_node(31, "services/impl.py", "method", "set", case.lang),
+                ),
+                (
+                    39,
+                    make_node(39, "services/bad.py", "class", "ForbiddenProto", case.lang),
+                ),
+                (40, bad_decl_node),
+            ]));
+            let mut edges = vec![
+                make_edge(
+                    10,
+                    20,
+                    EdgeKind::Contains,
+                    case.iface_path,
+                    1,
+                    EdgeConfidence::Exact,
+                ),
+                make_edge(
+                    30,
+                    31,
+                    EdgeKind::Contains,
+                    "services/impl.py",
+                    1,
+                    EdgeConfidence::Exact,
+                ),
+                make_edge(
+                    39,
+                    40,
+                    EdgeKind::Contains,
+                    "services/bad.py",
+                    1,
+                    EdgeConfidence::Exact,
+                ),
+                make_edge(
+                    1,
+                    31,
+                    EdgeKind::PossibleCalls,
+                    "core/caller.py",
+                    10,
+                    case.edge_confidence,
+                ),
+            ];
+            for &(dst, line) in case.companion_calls {
+                edges.push(make_edge(
+                    1,
+                    dst,
+                    EdgeKind::Calls,
+                    "core/caller.py",
+                    line,
+                    EdgeConfidence::Inferred,
+                ));
+            }
+            index.edges = Some(edges);
+            let graph = ArchGraph::build(&index, None, None);
+            for (rule_idx, allow_only, expected) in [
+                (0, false, case.expect_forbid_hit),
+                (1, true, case.expect_allow_only_hit),
+            ] {
+                let loaded = LoadedRule {
+                    rule_id: acdd_core::contracts::ids::RuleId::new(
+                        arch.rules[rule_idx].id.as_str(),
+                    )
+                    .unwrap(),
+                    spec: arch.rules[rule_idx].clone(),
+                    source: None,
+                };
+                let mut violations = Vec::new();
+                eval_dependency_rule(&index, &arch, &graph, &loaded, allow_only, &mut violations);
+                let hit_svc = violations
+                    .iter()
+                    .any(|v| v.target.as_deref() == Some("services/impl.py"));
+                assert_eq!(
+                    hit_svc, expected,
+                    "case={} allow_only={} violations={violations:?}",
+                    case.name, allow_only
+                );
+            }
+        }
     }
 }
