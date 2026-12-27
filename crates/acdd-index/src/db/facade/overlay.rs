@@ -111,7 +111,7 @@ pub(crate) struct OverlayWriteInputs<'a> {
 }
 
 fn overlay_dir_confined(primary_root: &Path) -> Result<PathBuf> {
-    let primary_canon = canonicalize_macos_var(&canonical_root(primary_root)?);
+    let primary_canon = canonical_root(primary_root)?;
     checked_child(&primary_canon, Path::new(OVERLAY_REL_DIR))
         .with_context(|| format!("confine overlays dir under '{}'", primary_canon.display()))
 }
@@ -137,11 +137,11 @@ pub fn boundary_entry(root: &Path, db: Option<&Path>) -> Result<Option<PathBuf>>
 }
 
 fn linked_worktree_primary(root: &Path) -> Result<Option<PathBuf>> {
-    let canon = canonicalize_macos_var(&canonical_root(root)?);
+    let canon = canonical_root(root)?;
     let Some(primary) = primary_worktree_root(&canon) else {
         return Ok(None);
     };
-    let primary_canon = canonicalize_macos_var(&canonical_root(&primary)?);
+    let primary_canon = canonical_root(&primary)?;
     if primary_canon == canon {
         Ok(None)
     } else {
@@ -176,8 +176,8 @@ fn overlay_filename(canon_worktree: &Path) -> String {
 /// Returns the strictly confined overlay SQLite path `<primary>/.acdd/overlays/<slug>-<hash>.sqlite`,
 /// validating `.acdd`, `overlays`, and filename components from canonical `primary_root`.
 pub fn overlay_path_for_worktree(primary_root: &Path, worktree_root: &Path) -> Result<PathBuf> {
-    let primary_canon = canonicalize_macos_var(&canonical_root(primary_root)?);
-    let wt_canon = canonicalize_macos_var(&canonical_root(worktree_root)?);
+    let primary_canon = canonical_root(primary_root)?;
+    let wt_canon = canonical_root(worktree_root)?;
     let rel = Path::new(OVERLAY_REL_DIR).join(overlay_filename(&wt_canon));
     checked_child(&primary_canon, &rel)
         .with_context(|| format!("confine overlay path '{}'", rel.display()))

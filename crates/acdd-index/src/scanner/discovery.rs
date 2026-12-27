@@ -308,7 +308,8 @@ fn member_escapes_workspace(base: &Path, component_root: &str, member: &str) -> 
         .join(component_root)
         .join(literal)
         .ancestors()
-        .find_map(|prefix| fs::canonicalize(prefix).ok());
-    fs::canonicalize(base)
+        // allow-discard: walk upward until an existing ancestor can be canonicalized
+        .find_map(|prefix| acdd_core::fs::canonicalize_path(prefix).ok());
+    acdd_core::fs::canonicalize_path(base)
         .is_ok_and(|base| resolved.is_some_and(|resolved| !resolved.starts_with(base)))
 }

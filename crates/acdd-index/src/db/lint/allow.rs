@@ -28,7 +28,8 @@ pub fn resolve_confined_allow_rel(
                 raw.display()
             );
             if raw.is_absolute() {
-                let canon = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+                let canon = acdd_core::fs::canonicalize_path(root) // allow-discard: fall back to uncanonicalized root when missing
+                    .unwrap_or_else(|_| root.to_path_buf());
                 raw.strip_prefix(root)
                     .or_else(|_| raw.strip_prefix(&canon))
                     .map(Path::to_path_buf)

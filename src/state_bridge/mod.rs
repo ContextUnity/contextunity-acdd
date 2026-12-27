@@ -71,20 +71,19 @@ pub struct ExecTarget {
 }
 
 fn canonical_existing_dir(path: &Path) -> Result<std::path::PathBuf, AcddError> {
-    let canon = path.canonicalize().map_err(|err| {
+    let canon = acdd_core::fs::CanonicalPath::new(path).map_err(|err| {
         AcddError::new(
             ErrorCode::ExternalGitDrift,
             format!("checkout path '{}' is unavailable: {err}", path.display()),
         )
     })?;
-    let canon = acdd_core::fs::path_identity::canonicalize_macos_var(&canon);
     if !canon.is_dir() {
         return Err(AcddError::new(
             ErrorCode::ExternalGitDrift,
             format!("checkout path '{}' is not a directory", canon.display()),
         ));
     }
-    Ok(canon)
+    Ok(canon.into_path_buf())
 }
 
 fn load_exec_adapter(root: &Path, explicit_config: Option<&Path>) -> Result<Adapter, AcddError> {

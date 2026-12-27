@@ -63,7 +63,7 @@ fn prepare_stage_dir(
         }
     }
     fs::create_dir_all(parent)?;
-    let parent = parent.canonicalize()?;
+    let parent = acdd_core::fs::canonicalize_path(parent)?;
     if fs::symlink_metadata(&output).is_ok_and(|m| m.file_type().is_symlink()) {
         bail!("output must not be a symlink");
     }

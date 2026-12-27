@@ -1,7 +1,7 @@
 //! Explicit worktree and linked-workspace target root/database resolution.
 
 use super::types::{rebase_invocation_settings, Server};
-use acdd_core::fs::path_identity::canonicalize_macos_var;
+use acdd_core::fs::path_identity::{canonicalize_macos_var, canonicalize_path};
 use acdd_index::scanner;
 use anyhow::Result;
 use std::{
@@ -16,7 +16,7 @@ impl Server {
         requested_worktree: Option<&str>,
         root_adapter: Option<&scanner::Adapter>,
     ) -> Result<(PathBuf, PathBuf)> {
-        let root = canonicalize_macos_var(&self.root.canonicalize()?);
+        let root = canonicalize_path(&self.root)?;
         let target = match requested_worktree {
             None => root.clone(),
             Some(requested) => {
@@ -41,10 +41,10 @@ impl Server {
                                 .linked_workspaces
                                 .iter()
                                 .filter_map(|lw| {
-                                    lw.path
-                                        .canonicalize()
+                                    // allow-discard: skip linked workspace whose path cannot be canonicalized
+                                    canonicalize_path(&lw.path)
                                         .ok()
-                                        .map(|p| (lw.name.clone(), canonicalize_macos_var(&p)))
+                                        .map(|p| (lw.name.clone(), p))
                                 })
                                 .collect()
                         })
@@ -193,8 +193,8 @@ fn resolve_explicit_worktree_with_linked(
     linked_workspaces: &[(String, PathBuf)],
     requested: &str,
 ) -> Result<PathBuf> {
-    let root = canonicalize_macos_var(&root.canonicalize()?);
-    let repository = canonicalize_macos_var(&repository.canonicalize()?);
+    let root = canonicalize_path(root)?;
+    let repository = canonicalize_path(repository)?;
     if requested == "." {
         return Ok(root);
     }
@@ -279,7 +279,7 @@ fn resolve_explicit_path_worktree(
     };
     match std::fs::metadata(&path) {
         Ok(metadata) if metadata.is_dir() => {
-            let canon = canonicalize_macos_var(&path.canonicalize()?);
+            let canon = canonicalize_path(&path)?;
             if !is_owned_worktree_path(&canon, root, repo_common_dir, linked_workspaces) {
                 anyhow::bail!(
                     "WORKTREE_NOT_FOUND: explicit worktree path '{}' is outside this repository's git_common_dir and linked_workspaces",
@@ -306,7 +306,7 @@ fn insert_worktree_candidate(
     match std::fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_symlink() => {}
         Ok(metadata) if metadata.is_dir() => {
-            candidates.insert(canonicalize_macos_var(&path.canonicalize()?));
+            candidates.insert(canonicalize_path(path)?);
         }
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -377,11 +377,8 @@ mod tests {
     #[test]
     fn resolve_target_root_and_db_with_adapter_canonicalizes_root_and_preserves_db() {
         let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let expected_root = canonicalize_macos_var(
-            &manifest_dir
-                .canonicalize()
-                .expect("manifest dir should canonicalize"),
-        );
+        let expected_root =
+            canonicalize_path(&manifest_dir).expect("manifest dir should canonicalize");
         let db = expected_root.join(".acdd").join("code-map.sqlite");
         let server = Server::new(manifest_dir, db.clone());
 

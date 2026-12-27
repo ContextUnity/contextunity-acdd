@@ -176,6 +176,40 @@ rules:
           code: |
             pub fn allowed(s: &str) -> &str { s.trim_start_matches("./") }
 
+  - id: ARCH-PATH-IDENTITY-SINGLE-OWNER
+    invariant: INV-XPLAT-CANONICAL-ROOT
+    severity: error
+    kind: ast_pattern
+    from:
+      paths: ["src/**", "crates/**/src/**"]
+      exclude_paths:
+        - "crates/acdd-core/src/fs/path_identity.rs"
+      languages: ["rust"]
+    ast_pattern:
+      any_of:
+        - "$X.canonicalize()"
+        - "fs::canonicalize"
+        - "std::fs::canonicalize"
+        - "Path::canonicalize"
+    message: "Canonicalize filesystem paths through acdd_core::fs::path_identity (CanonicalPath, canonicalize_path, canonicalize_macos_var, resolve_path_with_existing_prefix) instead of calling canonicalize directly"
+    fix: "Replace direct .canonicalize() / fs::canonicalize / Path::canonicalize calls with acdd_core::fs::path_identity::canonicalize_path or CanonicalPath::new."
+    examples:
+      fail:
+        - path: "src/cli/sample.rs"
+          code: |
+            pub fn bad(p: &std::path::Path) -> std::io::Result<std::path::PathBuf> { p.canonicalize() }
+        - path: "src/cli/sample_fs.rs"
+          code: |
+            pub fn bad_fs(p: &std::path::Path) -> std::io::Result<std::path::PathBuf> { std::fs::canonicalize(p) }
+      pass:
+        - path: "src/cli/sample.rs"
+          code: |
+            pub fn good(p: &std::path::Path) -> std::io::Result<std::path::PathBuf> { acdd_core::fs::path_identity::canonicalize_path(p) }
+      skip:
+        - path: "crates/acdd-core/src/fs/path_identity.rs"
+          code: |
+            pub fn allowed(p: &std::path::Path) -> std::io::Result<std::path::PathBuf> { std::fs::canonicalize(p) }
+
   - id: ARCH-INDEX-SPEC-ENTRY
     invariant: INV-SPEC-CRATE-BOUNDARY
     severity: error

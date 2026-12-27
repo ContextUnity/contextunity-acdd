@@ -56,8 +56,8 @@ pub fn checked_child(root: &Path, relative: &Path) -> std::io::Result<PathBuf> {
         }
     }
     if target.exists() {
-        let canonical_root = root.canonicalize()?;
-        if !target.canonicalize()?.starts_with(&canonical_root) {
+        let canonical_root = super::path_identity::canonicalize_path(root)?;
+        if !super::path_identity::canonicalize_path(&target)?.starts_with(&canonical_root) {
             return Err(path_error("path escapes workspace root"));
         }
     }

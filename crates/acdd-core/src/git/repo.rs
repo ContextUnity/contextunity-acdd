@@ -37,7 +37,8 @@ pub(super) fn git_rev_parse_path_exact(worktree: &Path, flag: &str) -> Result<Pa
     }
     let bytes = strip_line_ending(&output.stdout);
     let path = bytes_to_path_exact(bytes)?;
-    Ok(path.canonicalize().unwrap_or(path))
+    // allow-discard: preserve git rev-parse output if path cannot be canonicalized
+    Ok(crate::fs::canonicalize_path(&path).unwrap_or(path))
 }
 
 /// Validates a Git revision string against option injection and control characters.
@@ -51,8 +52,7 @@ pub(super) fn validate_git_rev(rev: &str) -> Result<&str> {
 
 /// Verifies that `worktree` is a Git repository or linked worktree root (rejecting nested ancestor-only directories).
 pub fn ensure_git_repo(worktree: &Path) -> Result<()> {
-    let canon_root = worktree
-        .canonicalize()
+    let canon_root = crate::fs::canonicalize_path(worktree)
         .context("GIT_REPO_REQUIRED: workspace root does not exist")?;
     let toplevel = git_rev_parse_path_exact(worktree, "--show-toplevel").map_err(|_| {
         anyhow::anyhow!("GIT_REPO_REQUIRED: Git analysis requires a Git repository")

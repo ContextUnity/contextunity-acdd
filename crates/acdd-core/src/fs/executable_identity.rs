@@ -43,7 +43,7 @@ fn canonicalize_parent_preserving_leaf(path: &Path) -> PathBuf {
         return norm;
     };
     match norm.parent().filter(|p| !p.as_os_str().is_empty()) {
-        Some(parent) => match fs::canonicalize(parent) {
+        Some(parent) => match super::path_identity::canonicalize_path(parent) {
             Ok(canon_parent) => canon_parent.join(file_name),
             Err(_) => norm,
         },
@@ -251,7 +251,8 @@ fn resolve_bound_installed_path(
     };
 
     if candidate == exe_live
-        || fs::canonicalize(&candidate)
+        // allow-discard: fall through to inode comparison if candidate cannot be canonicalized
+        || super::path_identity::canonicalize_path(&candidate)
             .ok()
             .map(|p| canonicalize_parent_preserving_leaf(&p))
             .as_ref()

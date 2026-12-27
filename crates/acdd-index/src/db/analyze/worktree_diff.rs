@@ -460,7 +460,7 @@ pub(super) fn analyze_worktree_diff(
             vec![],
         ));
     };
-    let primary_canon = canonicalize_macos_var(&canonical_root(&primary_raw)?);
+    let primary_canon = canonical_root(&primary_raw)?;
     let primary_db_path = resolve_code_db_path(&primary_canon, None);
     let owned_primary_conn = primary_db_path
         .is_file()

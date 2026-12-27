@@ -279,10 +279,12 @@ fn path_cycle_identity(workspace_root: Option<&Path>, rel_path: &str) -> Result<
             format!("profile path '{norm_rel}' failed confinement check: {err}"),
         )
     })?;
-    let resolved = match checked.canonicalize() {
+    let resolved = match acdd_core::fs::canonicalize_path(&checked) {
         Ok(canon) => canon,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            let canon_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+            let canon_root =
+                // allow-discard: fall back to raw root when profile path is missing
+                acdd_core::fs::canonicalize_path(root).unwrap_or_else(|_| root.to_path_buf());
             canon_root.join(norm_rel)
         }
         Err(err) => {

@@ -36,7 +36,7 @@ fn confined_sqlite_open_path(path: &Path, allow_missing: bool) -> Result<PathBuf
         .file_name()
         .context("database path needs a file name")?;
     let resolved_parent = if parent.exists() {
-        parent.canonicalize()?
+        super::path_identity::canonicalize_path(parent)?
     } else {
         resolve_path_with_existing_prefix(parent)
     };

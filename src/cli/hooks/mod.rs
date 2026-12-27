@@ -110,8 +110,10 @@ fn resolve_target(
         {
             Ok(rel) => rel,
             Err(_) => {
-                owned = path.canonicalize().ok().or_else(|| {
-                    let parent = path.parent()?.canonicalize().ok()?;
+                // allow-discard: best-effort hook target resolution falls back to parent canonicalization
+                owned = acdd_core::fs::canonicalize_path(path).ok().or_else(|| {
+                    // allow-discard: non-resolvable parent yields None for hook skip
+                    let parent = acdd_core::fs::canonicalize_path(path.parent()?).ok()?;
                     Some(parent.join(path.file_name()?))
                 })?;
                 owned.strip_prefix(canonical).ok()?
@@ -140,7 +142,8 @@ fn evaluate(
 ) -> Option<HookDecision> {
     let hooks = &env.adapter.hooks;
     let kind = matchers::classify(&call.tool, &hooks.matchers)?;
-    let canonical = env.target_root.canonicalize().ok()?;
+    // allow-discard: hook evaluation returns None if target root cannot be canonicalized
+    let canonical = acdd_core::fs::canonicalize_path(env.target_root).ok()?;
     let cache = std::cell::RefCell::new(IgnoreCache::default());
     let ignored = |rel: &str| {
         is_rel_path_ignored(&canonical, rel, Some(env.adapter), &mut cache.borrow_mut())
@@ -246,7 +249,7 @@ pub(super) fn live_edit_input(root: &Path, adapter: &Adapter) -> (Vec<String>, O
         .filter(|call| {
             matchers::classify(&call.tool, &adapter.hooks.matchers) == Some(Kind::Write)
         });
-    let (Some(call), Ok(canonical)) = (call, root.canonicalize()) else {
+    let (Some(call), Ok(canonical)) = (call, acdd_core::fs::canonicalize_path(root)) else {
         return (Vec::new(), None);
     };
     let paths = call

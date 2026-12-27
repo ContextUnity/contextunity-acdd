@@ -300,7 +300,7 @@ fn load_workspace_rows(
     dependency_manifests: &[PathBuf],
     max_bytes: u64,
 ) -> Result<Vec<(String, LinkedLocalFactsRow)>> {
-    let canonical_root = linked.path.canonicalize()?;
+    let canonical_root = acdd_core::fs::canonicalize_path(&linked.path)?;
     let conn = open_linked_readonly(&canonical_root)?;
     let linked_adapter = crate::scanner::load_adapter_with_lint(&canonical_root, None)?;
     let linked_deps =

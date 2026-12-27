@@ -26,7 +26,7 @@ pub(super) fn is_matching_standalone_worktree_db(worktree_root: &Path, db_path: 
 }
 
 fn standalone_db_matches(worktree_root: &Path, db_path: &Path) -> Result<bool> {
-    let wt_canon = canonicalize_macos_var(&canonical_root(worktree_root)?);
+    let wt_canon = canonical_root(worktree_root)?;
     let confined = confined_database_open_path(db_path)?;
     validate_database_header(&confined)?;
     let conn = open_raw_confined_readonly(&confined)?;

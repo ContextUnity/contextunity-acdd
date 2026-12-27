@@ -15,8 +15,7 @@ pub fn load_architecture(
     lint_dirs: &[String],
 ) -> Result<ArchitectureConfig, AcddError> {
     let default_dirs = [DEFAULT_LINT_DIR.to_owned()];
-    let root = root
-        .canonicalize()
+    let root = acdd_core::fs::canonicalize_path(root)
         .map_err(|err| AcddError::new(ErrorCode::WorkflowSchemaInvalid, err.to_string()))?;
     let files = collect_confined_yaml_files(
         &root,

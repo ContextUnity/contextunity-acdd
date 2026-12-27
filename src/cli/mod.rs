@@ -140,8 +140,10 @@ fn command_discovery(command: &Command) -> Option<format::DiscoveryKind> {
 }
 
 fn command_root(global: Option<&Path>, positional: Option<&Path>) -> Result<PathBuf> {
-    let global = global.map(Path::canonicalize).transpose()?;
-    let positional = positional.map(Path::canonicalize).transpose()?;
+    let global = global.map(acdd_core::fs::canonicalize_path).transpose()?;
+    let positional = positional
+        .map(acdd_core::fs::canonicalize_path)
+        .transpose()?;
     if let (Some(global), Some(positional)) = (&global, &positional) {
         if global != positional {
             bail!(
@@ -153,7 +155,7 @@ fn command_root(global: Option<&Path>, positional: Option<&Path>) -> Result<Path
     }
     Ok(positional
         .or(global)
-        .unwrap_or(std::env::current_dir()?.canonicalize()?))
+        .unwrap_or(acdd_core::fs::canonicalize_path(&std::env::current_dir()?)?))
 }
 
 fn cli_command_line() -> String {

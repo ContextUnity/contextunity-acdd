@@ -261,7 +261,7 @@ pub(crate) fn evaluate(
     conn: Option<&Connection>,
     request: &EditPulseRequest<'_>,
 ) -> Result<EditPulseReport> {
-    let canonical_root = request.workspace_root.canonicalize()?;
+    let canonical_root = acdd_core::fs::canonicalize_path(request.workspace_root)?;
     let mut report = EditPulseReport::default();
     let roles = request
         .adapter

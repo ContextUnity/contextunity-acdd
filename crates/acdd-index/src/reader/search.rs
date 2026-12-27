@@ -42,7 +42,7 @@ pub fn strip_root_path(path: &str, root: &Path) -> Option<String> {
     }
     if let (Some(can_p), Ok(can_root)) = (
         acdd_core::fs::path_identity::canonicalize_with_missing_tail(p),
-        root.canonicalize(),
+        acdd_core::fs::canonicalize_path(root),
     ) {
         if let Ok(rel) = can_p.strip_prefix(&can_root) {
             return Some(rel.to_string_lossy().into_owned());
@@ -269,8 +269,8 @@ fn resolve_search_scope<'a>(
         );
         (walk_dir, None)
     };
-    let canonical_base = base_root.canonicalize()?;
-    let canonical_walk = walk_dir.canonicalize()?;
+    let canonical_base = acdd_core::fs::canonicalize_path(base_root)?;
+    let canonical_walk = acdd_core::fs::canonicalize_path(&walk_dir)?;
     let nested_owners: Vec<NestedOwner<'a>> = adapter
         .linked_workspaces
         .iter()

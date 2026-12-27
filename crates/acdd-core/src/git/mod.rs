@@ -94,7 +94,12 @@ fn verify_owned_worktree_registration(
         let Some(registered_root) = resolved.parent() else {
             return false;
         };
-        if registered_root.canonicalize().ok().as_deref() != Some(canon_p) {
+        // allow-discard: unresolvable registered root fails ownership verification
+        if crate::fs::canonicalize_path(registered_root)
+            .ok()
+            .as_deref()
+            != Some(canon_p)
+        {
             return false;
         }
     }
@@ -149,7 +154,7 @@ pub fn list_owned_worktrees_info(root: &Path) -> Result<Vec<OwnedWorktreeInfo>> 
         if std::fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_symlink()) || !p.is_dir() {
             continue;
         }
-        let Ok(canon_p) = p.canonicalize() else {
+        let Ok(canon_p) = crate::fs::canonicalize_path(&p) else {
             continue;
         };
         if !verify_owned_worktree_registration(
@@ -222,10 +227,8 @@ fn linked_common_dir(root: &Path) -> Option<PathBuf> {
     let Ok(common) = std::fs::read_to_string(gitdir.join("commondir")) else {
         return gitdir.is_dir().then(|| root.join(".git"));
     };
-    gitdir
-        .join(common.trim_end_matches(['\r', '\n']))
-        .canonicalize()
-        .ok()
+    // allow-discard: missing or malformed commondir returns None
+    crate::fs::canonicalize_path(&gitdir.join(common.trim_end_matches(['\r', '\n']))).ok()
 }
 
 /// Returns `true` when `root` is a primary Git checkout (real `.git` directory or a
@@ -240,7 +243,8 @@ fn is_primary_checkout(root: &Path) -> bool {
 /// Resolves the primary worktree root for a repository or linked worktree.
 pub fn primary_worktree_root(root: &Path) -> Option<PathBuf> {
     if is_real_git_dir(root) {
-        return root.canonicalize().ok();
+        // allow-discard: unresolvable git root returns None
+        return crate::fs::canonicalize_path(root).ok();
     }
     if !root.join(".git").exists() {
         return None;
@@ -250,9 +254,8 @@ pub fn primary_worktree_root(root: &Path) -> Option<PathBuf> {
         if common_dir.file_name() == Some(std::ffi::OsStr::new(".git")) {
             if let Some(parent) = common_dir.parent().filter(|p| p.is_dir()) {
                 return Some(
-                    parent
-                        .canonicalize()
-                        .unwrap_or_else(|_| parent.to_path_buf()),
+                    // allow-discard: fall back to raw parent dir if canonicalization fails
+                    crate::fs::canonicalize_path(parent).unwrap_or_else(|_| parent.to_path_buf()),
                 );
             }
         }

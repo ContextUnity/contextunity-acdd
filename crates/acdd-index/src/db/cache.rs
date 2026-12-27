@@ -195,7 +195,7 @@ pub fn matches_with_reason(
             r.algorithm
         );
     }
-    let canonical_root = root.canonicalize()?;
+    let canonical_root = acdd_core::fs::canonicalize_path(root)?;
     if r.root != canonical_root {
         bail!(
             "receipt root mismatch: expected {}, got {}",
@@ -203,7 +203,7 @@ pub fn matches_with_reason(
             r.root.display()
         );
     }
-    let canonical_db = path.canonicalize()?;
+    let canonical_db = acdd_core::fs::canonicalize_path(path)?;
     if r.database != canonical_db {
         bail!(
             "receipt database mismatch: expected {}, got {}",
@@ -260,8 +260,8 @@ impl Identity {
             version: 1,
             schema: "2".into(),
             algorithm: crate::db::commitments::ALGORITHM.into(),
-            root: root.canonicalize()?,
-            database: path.canonicalize()?,
+            root: acdd_core::fs::canonicalize_path(root)?,
+            database: acdd_core::fs::canonicalize_path(path)?,
             output_root: seal.into(),
             identity: self.clone(),
         };

@@ -10,9 +10,9 @@ static NONCE: AtomicU64 = AtomicU64::new(0);
 
 /// Returns the canonical workspace temporary root directory (`std::env::temp_dir()`).
 fn temp_dir_root() -> PathBuf {
-    std::env::temp_dir()
-        .canonicalize()
-        .unwrap_or_else(|_| std::env::temp_dir())
+    let raw = std::env::temp_dir();
+    // allow-discard: fall back to raw temp_dir if canonicalization fails
+    super::path_identity::canonicalize_path(&raw).unwrap_or(raw)
 }
 
 /// RAII temporary directory created under `std::env::temp_dir()` with mode `0o700` on Unix.

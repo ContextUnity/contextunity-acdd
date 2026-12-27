@@ -132,9 +132,8 @@ fn db_waiter_registry() -> &'static Mutex<HashMap<PathBuf, Arc<InProcessNotifier
 }
 
 fn canonical_db_key(db_path: &Path) -> PathBuf {
-    db_path
-        .canonicalize()
-        .unwrap_or_else(|_| db_path.to_path_buf())
+    // allow-discard: fall back to raw db path if not yet on disk
+    acdd_core::fs::canonicalize_path(db_path).unwrap_or_else(|_| db_path.to_path_buf())
 }
 
 fn db_notifier(key: &Path) -> Arc<InProcessNotifier> {

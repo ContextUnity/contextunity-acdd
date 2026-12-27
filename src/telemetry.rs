@@ -248,7 +248,8 @@ fn flush_payload_sync(payload: SpanFlushPayload) {
         .map(|l| l.primary_worktree.clone())
         .or_else(|| primary_worktree_root(&payload.root))
         .unwrap_or_else(|| payload.root.clone());
-    let primary = primary.canonicalize().unwrap_or(primary);
+    // allow-discard: best-effort trace flush falls back to raw primary path
+    let primary = acdd_core::fs::canonicalize_path(&primary).unwrap_or(primary);
     let lock_path = layout
         .as_ref()
         .map(|l| l.traces_lock_path.clone())
@@ -510,7 +511,8 @@ fn prepare_debug_log(
     entry: &DebugLogEntry<'_>,
 ) -> Option<PendingDebugLog> {
     let resolved = primary_worktree_root(root).unwrap_or_else(|| root.to_path_buf());
-    let target_root = resolved.canonicalize().unwrap_or(resolved);
+    // allow-discard: best-effort debug log falls back to raw target root
+    let target_root = acdd_core::fs::canonicalize_path(&resolved).unwrap_or(resolved);
     let destination = target_root
         .join(".acdd")
         .join(format!("command-log-debug--{date}.jsonl"));
@@ -583,7 +585,8 @@ fn cached_retain_traces(root: &Path) -> usize {
 
 fn write_entry_sync(root: &Path, date: &str, line: &str) {
     let resolved = primary_worktree_root(root).unwrap_or_else(|| root.to_path_buf());
-    let target_root = resolved.canonicalize().unwrap_or(resolved);
+    // allow-discard: best-effort debug log falls back to raw target root
+    let target_root = acdd_core::fs::canonicalize_path(&resolved).unwrap_or(resolved);
     let rel_dir = Path::new(".acdd");
     let file_name = format!("{DEBUG_LOG_PREFIX}{date}{DEBUG_LOG_SUFFIX}");
     let rel_file = rel_dir.join(&file_name);

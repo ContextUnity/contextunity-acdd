@@ -409,7 +409,7 @@ pub fn inventory_snapshot(conn: &Connection) -> Result<Vec<crate::models::FileEn
 /// Returns the persisted workspace root when it differs from `root`.
 fn foreign_workspace_root(conn: &Connection, root: &Path) -> Result<Option<String>> {
     let stored = read_metadata(conn, MetadataKey::WorkspaceRoot)?;
-    Ok((Path::new(&stored) != root.canonicalize()?).then_some(stored))
+    Ok((Path::new(&stored) != acdd_core::fs::canonicalize_path(root)?).then_some(stored))
 }
 
 /// Fails closed with `DB_WORKSPACE_ROOT_MISMATCH` when an existing explicit database belongs to another workspace.

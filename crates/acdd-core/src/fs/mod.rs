@@ -10,4 +10,5 @@ pub mod workspace_paths;
 #[cfg(any(test, feature = "test-support"))]
 pub use executable_identity::test_support;
 pub use executable_identity::{ExecutableDrift, ExecutableIdentity};
+pub use path_identity::{canonicalize_path, CanonicalPath};
 pub use path_primitives::normalize_path;

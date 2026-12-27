@@ -261,8 +261,7 @@ fn parse_adapter_config_file(
             "adapter must not be a symlink",
         ));
     }
-    let canonical = path
-        .canonicalize()
+    let canonical = crate::fs::canonicalize_path(path)
         .map_err(|e| AcddError::new(ErrorCode::WorkflowSchemaInvalid, e.to_string()))?;
     if !canonical.starts_with(canonical_root) {
         return Err(AcddError::new(
@@ -329,7 +328,8 @@ fn load_adapter_inner(
     checkout_only: bool,
     mode: AdapterLoadMode,
 ) -> std::result::Result<StrictAdapterReport, AcddError> {
-    let canonical_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    // allow-discard: fall back to uncanonicalized root when path does not yet exist
+    let canonical_root = crate::fs::canonicalize_path(root).unwrap_or_else(|_| root.to_path_buf());
     let default_path = canonical_root.join(ACDD_CONFIG_FILE);
     let default_path = default_path.exists().then_some(default_path);
     let selected = adapter_path.or(default_path.as_deref());
@@ -539,7 +539,8 @@ fn resolve_adapter_roots(
 
 /// Formats the adapter configuration for serialization into SQLite database metadata.
 pub fn policy(root: &Path, adapter: &Adapter) -> Value {
-    let canonical_root = root.canonicalize().ok();
+    // allow-discard: optional canonical root for prefix stripping when available
+    let canonical_root = crate::fs::canonicalize_path(root).ok();
     let strip = |path: &Path| {
         path.strip_prefix(root)
             .ok()
@@ -586,7 +587,8 @@ pub fn persisted_adapter_path(root: &Path, value: &Value) -> Result<Option<PathB
             let raw = path.as_str().context("invalid persisted adapter path")?;
             anyhow::ensure!(!raw.is_empty(), "invalid persisted adapter path");
             let candidate = Path::new(raw);
-            let base = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+            // allow-discard: fall back to uncanonicalized root when path does not yet exist
+            let base = crate::fs::canonicalize_path(root).unwrap_or_else(|_| root.to_path_buf());
             if candidate.is_absolute() {
                 if let Ok(rel) = candidate
                     .strip_prefix(&base)

@@ -43,7 +43,7 @@ impl ResolvedPaths {
                     Some(raw.into_owned())
                 } else {
                     let confined = confined_file(root, Path::new(target_str))?;
-                    let canonical_root = root.canonicalize()?;
+                    let canonical_root = acdd_core::fs::canonicalize_path(root)?;
                     let relative = confined
                         .strip_prefix(&canonical_root)
                         .context("CLI_PATH_INVALID: workflow escapes root")?
@@ -80,11 +80,10 @@ pub(super) fn confined_file(root: &Path, path: &Path) -> Result<PathBuf> {
     } else {
         root.join(path)
     };
-    let selected = selected
-        .canonicalize()
+    let selected = acdd_core::fs::canonicalize_path(&selected)
         .with_context(|| format!("CLI_PATH_MISSING: {}", selected.display()))?;
     ensure!(
-        selected.starts_with(root.canonicalize()?) && selected.is_file(),
+        selected.starts_with(acdd_core::fs::canonicalize_path(root)?) && selected.is_file(),
         "CLI_PATH_INVALID: expected a file confined to the selected root"
     );
     Ok(selected)

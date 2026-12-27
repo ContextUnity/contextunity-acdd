@@ -16,7 +16,8 @@ static READERS: OnceLock<Mutex<ReaderRegistry>> = OnceLock::new();
 /// Resolve the registry key without following the database leaf.
 pub fn registry_path(path: &Path) -> PathBuf {
     path.parent()
-        .and_then(|parent| parent.canonicalize().ok())
+        // allow-discard: fall back to raw path when parent cannot be canonicalized
+        .and_then(|parent| acdd_core::fs::canonicalize_path(parent).ok())
         .and_then(|parent| path.file_name().map(|name| parent.join(name)))
         .unwrap_or_else(|| path.to_path_buf())
 }

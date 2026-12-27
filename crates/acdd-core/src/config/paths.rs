@@ -98,7 +98,10 @@ fn resolve_absolute_file_path(
         if let Ok(rel) = p.strip_prefix(base) {
             return checked_child(base, rel);
         }
-        if let (Ok(can_p), Ok(can_base)) = (p.canonicalize(), base.canonicalize()) {
+        if let (Ok(can_p), Ok(can_base)) = (
+            crate::fs::canonicalize_path(p),
+            crate::fs::canonicalize_path(base),
+        ) {
             if let Ok(rel) = can_p.strip_prefix(&can_base) {
                 return checked_child(&can_base, rel);
             }

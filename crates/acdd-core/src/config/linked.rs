@@ -35,7 +35,7 @@ pub(super) fn validate_linked_workspace_target(
     };
     verify_linked_workspace_dir(&abs_target, raw_path.is_absolute(), lw_name, raw_path_str)?;
 
-    let canonical_ws = abs_target.canonicalize().map_err(|err| {
+    let canonical_ws = crate::fs::canonicalize_path(&abs_target).map_err(|err| {
         AcddError::new(
             ErrorCode::WorkflowSchemaInvalid,
             format!(
@@ -187,7 +187,8 @@ pub(super) fn collect_confined_canonical_roots(
         }
         let cand = canonical_ws.join(Path::new(&item));
         if cand.exists() {
-            if let Ok(c) = cand.canonicalize() {
+            // allow-discard: skip linked root candidate that cannot be canonicalized
+            if let Ok(c) = crate::fs::canonicalize_path(&cand) {
                 if c.starts_with(canonical_ws) {
                     ws_roots.push(c);
                 }
