@@ -1,7 +1,8 @@
 //! Post-save Git persistence (`save.post`) and container blackboard cleanup.
 
 use super::commit_message::{
-    extract_spec_title, format_gate_commit_message, read_spec_title, CommitMessageCtx,
+    clean_spec_title, extract_spec_title, format_gate_commit_message, read_spec_title,
+    CommitMessageCtx,
 };
 use super::freshness::SubmitPreflight;
 use crate::context::slices::extract_predecessor_gate_proofs;
@@ -14,6 +15,7 @@ use crate::git_ops::ref_cleanup::{
     cleanup_locked_refs, lock_cleanup_repos, try_lock_secondary_repo,
 };
 use crate::git_ops::repack::{repack_run_worktree, RepackWorktreeReq};
+use crate::git_ops::snapshot::{current_scope_tree, diff_scope_changed_paths};
 use crate::git_ops::task_snapshot::{save_task_snapshot, snapshot_prefix};
 use crate::git_ops::worktree::RepoWorktreeLayout;
 use crate::machine::inputs::MachineProofKind;
@@ -21,7 +23,7 @@ use crate::machine::plan_container_blackboard_cleanup;
 use crate::store::traits::StateBackend;
 use crate::types::{
     BlackboardListReq, BlackboardRecord, BlackboardStatus, BlackboardStatusPatch, BlackboardTopic,
-    GateNodeRecord, RunGraphSnapshot, SaveAction, TransitionPlan,
+    GateNodeRecord, IsolationMode, RunGraphSnapshot, SaveAction, TransitionPlan,
 };
 use crate::usecases::archive_notes::{build_archive_render_input, build_provisional_receipt};
 use crate::usecases::config::StateEngineConfig;
@@ -182,6 +184,33 @@ fn persist_archive_or_scoped_commit(
         Some(head) => head,
         None => current_head_commit(target_worktree)?,
     };
+    let head_unchanged_from_baseline = node
+        .baseline_commit
+        .as_ref()
+        .is_some_and(|baseline| baseline == &base_head);
+    if matches!(machine_gate.save, SavePolicy::Handoff(_))
+        && head_unchanged_from_baseline
+        && current_head_commit(target_worktree)? == base_head
+        && current_scope_tree(target_worktree, None, policy)? == *expected_scoped_tree
+    {
+        let changed = diff_scope_changed_paths(
+            target_worktree,
+            IsolationMode::Worktree,
+            Some(&base_head),
+            None,
+            policy,
+        )?;
+        let has_scoped_changes = if admitted_scope.is_empty() {
+            !changed.is_empty()
+        } else {
+            changed
+                .iter()
+                .any(|p| policy.is_scope_admitted(p, admitted_scope))
+        };
+        if !has_scoped_changes {
+            return Ok((Some(base_head), None));
+        }
+    }
     let commit_scope = if admitted_scope.is_empty() {
         vec!["**".to_owned()]
     } else {
@@ -200,9 +229,7 @@ fn persist_archive_or_scoped_commit(
                 let spec_doc = crate::context::slices::read_spec_readonly(config, &snapshot.run);
                 let spec_title = spec_doc
                     .as_ref()
-                    .map(|doc| doc.title.trim())
-                    .filter(|s| !s.is_empty() && !s.starts_with("GOAL-goal-"))
-                    .map(str::to_owned)
+                    .and_then(|doc| clean_spec_title(&doc.title, snapshot.run.run_name.as_str()))
                     .or_else(|| {
                         read_spec_title(
                             primary,

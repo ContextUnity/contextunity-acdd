@@ -131,7 +131,9 @@ pub fn repack_run_worktree(req: &RepackWorktreeReq) -> Result<RepackWorktreeResp
         HandoffRepackMode::Squash | HandoffRepackMode::Last => {
             repack_squash_or_last(req, &commits, &tree_before, &identity_env)?
         }
-        HandoffRepackMode::ByTask => repack_by_task(req, &commits, &tree_before, &identity_env)?,
+        HandoffRepackMode::ByTask => {
+            repack_by_task(req, &commits, &head_before, &tree_before, &identity_env)?
+        }
     };
 
     let final_tree = git_tree_oid(&req.worktree, "HEAD^{tree}")?;
@@ -289,6 +291,7 @@ fn repack_squash_or_last(
 fn repack_by_task(
     req: &RepackWorktreeReq,
     commits: &[CommitOid],
+    head_before: &CommitOid,
     tree_before: &TreeOid,
     identity_env: &[(&str, &str)],
 ) -> Result<(CommitOid, usize), AcddError> {
@@ -302,8 +305,28 @@ fn repack_by_task(
         .iter()
         .map(|(_, m)| extract_task_key_from_message(m))
         .collect();
+    let group_starts = by_task_group_starts(&keys);
+    let has_merge = run_git_stdout(
+        &req.worktree,
+        &[
+            "rev-list",
+            "--merges",
+            "--count",
+            &format!("{}..HEAD", req.base_commit),
+        ],
+        None,
+        ErrorCode::ExternalGitDrift,
+    )?
+    .trim()
+    .parse::<usize>()
+    .unwrap_or(1)
+        > 0;
+    // Index 0 always opens the first group (`by_task_group_starts` returns `false` at 0 for tagged commits).
+    if !has_merge && group_starts.iter().skip(1).all(|&s| s) {
+        return Ok((head_before.clone(), commits.len()));
+    }
     let mut groups: Vec<(TreeOid, Vec<String>)> = Vec::new();
-    for ((tree, msg), starts) in entries.into_iter().zip(by_task_group_starts(&keys)) {
+    for ((tree, msg), starts) in entries.into_iter().zip(group_starts) {
         match groups.last_mut() {
             Some((last_tree, msgs)) if !starts => {
                 *last_tree = tree;

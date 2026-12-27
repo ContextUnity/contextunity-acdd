@@ -25,6 +25,21 @@ fn clean_non_goal(raw: Option<&str>) -> Option<&str> {
         .filter(|s| !s.is_empty() && !is_ephemeral_goal_id(s))
 }
 
+pub(super) fn clean_spec_title(raw: &str, run_name: &str) -> Option<String> {
+    let candidate = raw.trim();
+    let stripped = if !run_name.is_empty() {
+        candidate
+            .strip_prefix(run_name)
+            .and_then(|rest| rest.strip_prefix(':'))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(candidate)
+    } else {
+        candidate
+    };
+    clean_non_goal(Some(stripped)).map(str::to_owned)
+}
+
 pub(super) fn extract_spec_title(raw: &str, run_name: &str) -> Option<String> {
     let candidate = raw.lines().find_map(|line| {
         let trimmed = line.trim();
@@ -37,17 +52,7 @@ pub(super) fn extract_spec_title(raw: &str, run_name: &str) -> Option<String> {
             .map(str::trim)
             .filter(|v| !v.is_empty())
     })?;
-    let stripped = if !run_name.is_empty() {
-        candidate
-            .strip_prefix(run_name)
-            .and_then(|rest| rest.strip_prefix(':'))
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(candidate)
-    } else {
-        candidate
-    };
-    clean_non_goal(Some(stripped)).map(str::to_owned)
+    clean_spec_title(candidate, run_name)
 }
 
 pub(super) fn read_spec_title(
@@ -198,6 +203,18 @@ mod tests {
             snapshot.run.run_name.as_str(),
         );
         assert_eq!(title.as_deref(), Some("Release v0.9.4"));
+        assert_eq!(
+            clean_spec_title(
+                "goal-20261223174729-1: Release v0.9.5",
+                snapshot.run.run_name.as_str()
+            )
+            .as_deref(),
+            Some("Release v0.9.5")
+        );
+        assert_eq!(
+            clean_spec_title("GOAL-goal-20261223174729-1", snapshot.run.run_name.as_str()),
+            None
+        );
         let from_title = format_gate_commit_message(&CommitMessageCtx {
             cursor: &cursor,
             snapshot: &snapshot,

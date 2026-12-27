@@ -30,6 +30,9 @@ jobs:
     name: preflight
     timeout-minutes: 5
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: write
     outputs:
       run_tests: ${{ steps.plan.outputs.run_tests }}
       run_release: ${{ steps.plan.outputs.run_release }}
@@ -61,7 +64,7 @@ jobs:
           runs_json=$(gh api "repos/$GH_REPO/actions/runs?head_sha=$GITHUB_SHA&per_page=30" 2>/dev/null || echo '{"workflow_runs":[]}')
 
           # When multiple refs (main, dev, v*) are pushed for the same commit,
-          # let the highest-priority ref own the run instead of cancelling mid-flight:
+          # let the highest-priority ref own the run:
           # tags/v* > heads/dev (nightly) > heads/main.
           if [[ "$REF" == refs/heads/* ]]; then
             has_tag_run=$(echo "$runs_json" | jq -r --argjson self "$RUN_ID" '
@@ -69,6 +72,23 @@ jobs:
             ')
             if [ "$has_tag_run" -gt 0 ]; then
               echo "Skipping $REF: tag release CI run already active/completed for $GITHUB_SHA"
+              emit false false
+            fi
+            # Also check tag refs directly in case the branch run started before the tag run was queued.
+            tag_refs=$(gh api "repos/$GH_REPO/git/matching-refs/tags/v" 2>/dev/null || echo '[]')
+            has_tag_ref=$(echo "$tag_refs" | jq -r --arg sha "$GITHUB_SHA" '[.[] | select(.object.type == "commit" and .object.sha == $sha)] | length')
+            if [ "$has_tag_ref" -eq 0 ]; then
+              annotated=$(echo "$tag_refs" | jq -r '.[] | select(.object.type == "tag") | "\(.ref) \(.object.sha)"' | sort -V -r | head -n 5 | awk '{print $2}')
+              for tag_obj_sha in $annotated; do
+                peeled=$(gh api "repos/$GH_REPO/git/tags/$tag_obj_sha" --jq '.object.sha' 2>/dev/null || true)
+                if [ "$peeled" = "$GITHUB_SHA" ]; then
+                  has_tag_ref=1
+                  break
+                fi
+              done
+            fi
+            if [ "$has_tag_ref" -gt 0 ]; then
+              echo "Skipping $REF: v* tag already points to $GITHUB_SHA"
               emit false false
             fi
           fi
@@ -82,6 +102,23 @@ jobs:
               echo "Skipping main: dev CI run already active/completed for $GITHUB_SHA"
               emit false false
             fi
+          fi
+
+          # Cancel superseded in-progress/queued branch runs so higher-priority refs avoid parallel duplicates.
+          cancel_filter=""
+          if [[ "$REF" == refs/tags/v* ]]; then
+            cancel_filter='(.head_branch == "dev" or .head_branch == "main")'
+          elif [ "$REF" = "refs/heads/dev" ]; then
+            cancel_filter='(.head_branch == "main")'
+          fi
+          if [ -n "$cancel_filter" ]; then
+            dup_ids=$(echo "$runs_json" | jq -r --argjson self "$RUN_ID" "
+              .workflow_runs[] | select(.id != \$self and .name == \"CI\" and .event == \"push\" and (.status == \"queued\" or .status == \"in_progress\" or .status == \"waiting\") and $cancel_filter) | .id
+            ")
+            for dup_id in $dup_ids; do
+              echo "Cancelling superseded branch CI run $dup_id for $GITHUB_SHA in favor of $REF"
+              gh run cancel "$dup_id" || true
+            done
           fi
 
           # If a previous CI run for this exact commit already passed both test jobs,

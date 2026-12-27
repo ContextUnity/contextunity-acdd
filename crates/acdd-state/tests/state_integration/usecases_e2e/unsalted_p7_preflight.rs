@@ -590,3 +590,163 @@ fn seam_git_e2e_prune_without_archive_keeps_linked_worktree_spec() {
         .any(|e| e.kind == "spec_file"));
     assert!(cs_root.join("docs/milestones/AC-NP.md").exists() && np_linked_spec.exists());
 }
+
+#[test]
+fn seam_git_e2e_ephemeral_handoff_skips_empty_commit_and_commits_changes() {
+    for (case, edit_file, expect_new_commit) in [("clean", false, false), ("dirty", true, true)] {
+        let CommitRepo {
+            _tmp, root, eng, ..
+        } = commit_repo();
+        let profile = write_profile(
+            &root,
+            "ephemeral_handoff.yaml",
+            "version: 2\ninherit: none\ngit: { isolation: worktree, worktrees: manual }\ngates:\n  - id: handoff\n    proof: none\n    save:\n      handoff: { commit_scope: true, archive: true, prune: true }\n",
+        );
+        git_ok(&root, &["checkout", "-b", "run/ephemeral-handoff"]);
+        let started = start_run(
+            &eng,
+            StartReq {
+                goal: Some("Release v0.9.5".to_owned()),
+                workflow: Some(profile),
+                in_place: false,
+                ..StartReq::default()
+            },
+        )
+        .expect(case);
+        let claimed = claim(&eng, started.run.run_id.as_str(), "handoff", "w-eh");
+        let head_before = git_ok(&root, &["rev-parse", "HEAD"]);
+        if edit_file {
+            fs::write(root.join("release-notes.txt"), "v0.9.5\n").unwrap();
+        }
+        let resp = submit_req(
+            &eng,
+            pass_req(
+                started.run.run_id.as_str(),
+                "handoff",
+                "w-eh",
+                Some(claimed.claim_revision),
+                false,
+            ),
+        )
+        .expect(case);
+        let head_after = git_ok(&root, &["rev-parse", "HEAD"]);
+        if expect_new_commit {
+            assert_ne!(head_after, head_before, "{case}: expected handoff commit");
+            assert_eq!(
+                resp.committed_oid.as_ref().map(|c| c.as_str()),
+                Some(head_after.as_str())
+            );
+            let subject = git_ok(&root, &["log", "-1", "--format=%s"]);
+            assert_eq!(subject, "chore(handoff): Release v0.9.5", "{case}");
+        } else {
+            assert_eq!(head_after, head_before, "{case}: expected no empty commit");
+            assert_eq!(
+                resp.committed_oid.as_ref().map(|c| c.as_str()),
+                Some(head_before.as_str())
+            );
+        }
+    }
+
+    // Repack `by_task`: 1 canonical commit is a no-op (skips empty handoff commit);
+    // 2 untagged commits fold into 1 group (rewrites HEAD, keeps claim commit for crash recovery).
+    for (case, extra_commit, expect_new_commit) in [
+        ("by-task-canonical", false, false),
+        ("by-task-fold", true, true),
+    ] {
+        let CommitRepo {
+            _tmp,
+            root,
+            cfg,
+            eng,
+        } = commit_repo();
+        let profile = write_profile(
+            &root,
+            "ephemeral_repack.yaml",
+            "version: 2\ninherit: none\ngit: { isolation: worktree, worktrees: manual }\ngates:\n  - id: handoff\n    proof: none\n    save:\n      handoff: { commit_scope: true, repack: by_task, archive: true, prune: true }\n",
+        );
+        let wt = root.join("wt-repack");
+        git_ok(
+            &root,
+            &["worktree", "add", "-b", "run/repack", wt.to_str().unwrap()],
+        );
+        let started = start_run(
+            &eng,
+            StartReq {
+                goal: Some("Release v0.9.5".to_owned()),
+                workflow: Some(profile),
+                in_place: false,
+                target_base: Some("main".to_owned()),
+                worktree_path: Some(wt.clone()),
+                ..StartReq::default()
+            },
+        )
+        .expect(case);
+        fs::write(wt.join("c1.txt"), "one\n").unwrap();
+        git_ok(&wt, &["add", "c1.txt"]);
+        let c1_msg = if extra_commit {
+            "c1".to_owned()
+        } else {
+            format!(
+                "feat(goal): deliver\n\nAcdd-Claim: {}/task:goal:deliver/1",
+                started.run.run_id
+            )
+        };
+        git_ok(&wt, &["commit", "-m", &c1_msg]);
+        if extra_commit {
+            fs::write(wt.join("c2.txt"), "two\n").unwrap();
+            git_ok(&wt, &["add", "c2.txt"]);
+            git_ok(&wt, &["commit", "-m", "c2"]);
+        }
+        let claimed = claim_node(
+            &eng,
+            started.run.run_id.as_str(),
+            "handoff",
+            "w-eh",
+            None,
+            false,
+            false,
+            Some(wt.clone()),
+        )
+        .expect(case);
+        let head_before = git_ok(&wt, &["rev-parse", "HEAD"]);
+        let mut req = pass_req(
+            started.run.run_id.as_str(),
+            "handoff",
+            "w-eh",
+            Some(claimed.claim_revision),
+            false,
+        );
+        req.worktree = Some(wt.clone());
+        let resp = submit_req(&eng, req).expect(case);
+        let head_after = git_ok(&wt, &["rev-parse", "HEAD"]);
+        if expect_new_commit {
+            assert_ne!(
+                head_after, head_before,
+                "{case}: expected repack+claim commit"
+            );
+            assert_eq!(
+                resp.committed_oid.as_ref().map(|c| c.as_str()),
+                Some(head_after.as_str())
+            );
+            let msg = git_ok(&wt, &["show", "-s", "--format=%B", head_after.as_str()]);
+            assert!(msg.contains("Acdd-Claim:"), "{case}: missing claim trailer");
+            let tomb = reader_for(&cfg)
+                .load_tombstone(&started.run.run_id)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                tomb.closed_commit.as_ref().map(|c| c.as_str()),
+                Some(head_after.as_str())
+            );
+        } else {
+            assert_eq!(
+                head_after, head_before,
+                "{case}: expected no-op repack and no empty commit"
+            );
+            assert_eq!(
+                resp.committed_oid.as_ref().map(|c| c.as_str()),
+                Some(head_before.as_str())
+            );
+        }
+    }
+}
