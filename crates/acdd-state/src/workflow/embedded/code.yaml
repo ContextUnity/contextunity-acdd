@@ -235,15 +235,12 @@ agents:
     mode: subagent
     reuse: on_reject
     guidance: |-
-      Spawn a builder subagent in the assigned worktree with thin prompt.
+      Spawn a builder subagent in the assigned worktree with a thin prompt.
         - Review rejection: reuse the same worker.
-        - Task that spans multiple crates/packages or >15-20 files and declares `subtasks`: never run one builder across the entire scope at once. Dispatch one worker per `subtask_ref` inside the task worktree.
-        - Subtask order: run workers in parallel only when their write paths are strictly disjoint. Run them sequentially for shared files or the final threshold/config step.
-        - Subtask status: have each worker record `acdd subtask <task_ref> <subtask_ref> --status in_progress`. After local check/tests, have the worker record `--status completed --evidence "..."`.
-        - All subtasks terminal: run final `acdd verify` + `acdd submit`.
-        - Budget overrun: approve only as numeric `{"approved_max_net_loc": N, "reason": "..."}` decisions. The engine applies only the latest non-self numeric approval covering the measured net LOC. Free text never lifts the budget. Raise a task's ceiling at most once. Before approving any override, verify on `acdd_blackboard` that growth is not caused by a parallel walker, secondary pass, or shadow module duplicating an existing owner.
-        - Above 2x the blueprint `max_net_loc`: stop. Critically assess the growth (duplicates, speculative layers, scope drift, split or descope options). Present the conclusion and recommendation to the operator. Wait for their decision.
-        - Review cycles: the engine counts rejected build/review cycles per task across reopen (`review_cycles`) and escalates at `limits.max_review_cycles`. Hand an escalated task to the operator. Do not reopen it.
+        - Multi-crate or >15-20-file tasks with `subtasks`: run one worker per `subtask_ref` (parallel only on disjoint paths; sequential on shared files/config). Record `acdd subtask <task_ref> <subtask_ref> --status in_progress` then `--status completed --evidence "..."`. When all subtasks finish, run `acdd verify` + `acdd submit`.
+        - Budget overrun: approve once at most via numeric `{"approved_max_net_loc": N, "reason": "..."}` (non-self). Verify on `acdd_blackboard` that growth is not a parallel walker/pass duplicating an owner.
+        - Above 2x blueprint `max_net_loc`: stop, assess growth (duplicates/drift/split/descope), and escalate to the operator.
+        - Review cycles: escalate at `limits.max_review_cycles`. Do not reopen.
   independent_reviewer:
     mode: subagent
     reuse: never
