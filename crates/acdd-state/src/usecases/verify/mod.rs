@@ -775,6 +775,8 @@ pub(crate) fn handle_verify_with_failure_return(
             &loaded.snapshot,
             node,
         ),
+        candidate_tree: Some(scope.before.tree.clone()),
+        gate_trees: checks::collect_sibling_gate_trees(&loaded.snapshot, node),
     };
     let (mut check_results, mut index_generation, mut live_files_digest) =
         run_gate_checks(provider, &gate_def, &check_req)?;

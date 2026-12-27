@@ -164,6 +164,8 @@ fn score_baseline_materialization_domain_check_cli_and_rule_suggestions() {
         baseline_ref: None,
         node_tags: Vec::new(),
         deferred_public_seams: Vec::new(),
+        candidate_tree: None,
+        gate_trees: Default::default(),
     };
     assert!(matches!(
         providers.run_check("code.score", &json!({}), &req).unwrap(),

@@ -337,6 +337,11 @@ pub(super) fn build_check_req(
             preflight.snapshot,
             preflight.node,
         ),
+        candidate_tree: Some(preflight.current_tree.clone()),
+        gate_trees: crate::usecases::verify::checks::collect_sibling_gate_trees(
+            preflight.snapshot,
+            preflight.node,
+        ),
     }
 }
 

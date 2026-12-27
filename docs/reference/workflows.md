@@ -42,16 +42,18 @@ ACDD resolves the active workflow reference (`--workflow`, `ACDD_WORKFLOW`, spec
      universal guidance slots (`core.execution`, `core.review`, `hitl.pro`), and
      three domain-pure review contours (`paths`, `claims`, `administration`).
    - `code` ([`code.yaml`](../../crates/acdd-state/src/workflow/embedded/code.yaml)):
-     built-in code-delivery baseline inheriting `base`, adding the three-phase
-     milestone lifecycle (`blueprint_synthesis` -> `tasks:` -> `run_tests` ->
-     `polish` -> `integration_review` -> `handoff`), `tags: [default, docs]` so
-     `docs`-tagged tasks skip `code.seam`, all 18 `default_tools` (including
-     `code_map_lint`), additional contours (`architecture`, `concurrency`,
-     `project_isolation`), 4-layer clean guidance (`milestone.*` / `task.*`,
-     `core.*`, `code.principles`, `code.tools`, `hitl.pro`), `code.seam` +
-     `lint.lint` checks, `paths.*` / `docs.invariants` / `code.*` context lenses, and automatic
-     stripping of disabled `code.*` / `docs.*` hooks when `modules.code: false`
-     or `modules.docs: false`.
+     built-in code-delivery baseline inheriting `base`, adding the milestone
+     lifecycle (`blueprint_synthesis` -> `tasks:` -> `reconcile` -> `run_tests` ->
+     `polish` -> `integration_review` -> `handoff`), `limits.max_review_cycles: 5`,
+     `protected_paths: [".acdd/workflows/**", ".acdd/lint/**"]`, `minor_defect ->
+     quick_fix -> deliver` bounded by `code.diff_bounds`, `on_exhausted:
+     rearchitect`, `tags: [default, docs]` so `docs`-tagged tasks skip `code.seam`,
+     all 17 `default_tools` (including `code_map_lint`), additional contours
+     (`architecture`, `concurrency`, `project_isolation`), 4-layer clean guidance
+     (`milestone.*` / `task.*`, `core.*`, `code.principles`, `code.tools`,
+     `hitl.pro`), `code.seam` + `lint.lint` checks, `paths.*` / `docs.invariants`
+     / `code.*` context lenses, and automatic stripping of disabled `code.*` /
+     `docs.*` hooks when `modules.code: false` or `modules.docs: false`.
    - `documentation` ([`documentation.yaml`](../../crates/acdd-state/src/workflow/embedded/documentation.yaml)):
      compiler-free living-documentation and invariant authoring pipeline
      inheriting `base` with `modules: { required: [docs, code] }`,
@@ -214,18 +216,22 @@ Each entry in `commands:` is one of:
 - `coordinator`: Optional agent bound to the container (`thread_id = <container_cursor>`) and `@coordinator` mentions.
 - `with`: Parameters passed strictly to `call:`/`check:` domain providers.
 - `pass`: Explicit sibling gate ID on success (defaults to next sibling gate if omitted).
-- `fail`: Declarative rejection/failure routing — either a scalar target sibling gate ID (`fail: build`, routing any rejection kind without context reset) or a non-empty priority-ordered route map `{ <kind>: <gate> | { to: <gate>, reset_context?: bool } }` whose keys must be declared in the gate's (or `mode: parallel` children's) proof `rejection_kinds` (`base.yaml` declares `proofs.review` with `[defect, architectural_drift]`, while `proofs.<name>.rejection_kinds` or `proof: { scheme, rejection_kinds }` declares custom kinds). In `mode: parallel` barriers, the first matching route in YAML declaration order wins deterministically; routes with `reset_context: true` clear cached worker context (`ClaimResp.context_reset_required = true`) and rotate `ACDD_AGENT_SESSION_ID` / reset `last_session_id` on the resumed gate. Legacy `fail_drift:` is rejected fail-closed.
+- `fail`: Declarative rejection/failure routing — either a scalar target sibling gate ID (`fail: build`, routing any rejection kind without context reset) or a non-empty priority-ordered route map `{ <kind>: <gate> | { to: <gate>, reset_context?: bool } }` whose keys must be declared in the gate's (or `mode: parallel` children's) proof `rejection_kinds` (`base.yaml` declares `proofs.review` with `[defect, minor_defect, architectural_drift]`, while `proofs.<name>.rejection_kinds` or `proof: { scheme, rejection_kinds }` declares custom kinds). In `mode: parallel` barriers, the first matching route in YAML declaration order wins deterministically; routes with `reset_context: true` clear cached worker context (`ClaimResp.context_reset_required = true`) and rotate `ACDD_AGENT_SESSION_ID` / reset `last_session_id` on the resumed gate. Legacy `fail_drift:` is rejected fail-closed.
+- `on_exhausted`: Optional sibling recovery gate ID (for example, `on_exhausted: rearchitect`) activated when a gate hits `max_attempts` while below `limits.max_review_cycles` and the target gate still has remaining attempts. Routes with `reset_context: true` and resets the exhausted gate's `attempt` counter to `0`.
+- `allow_protected_paths`: Optional list of protected path globs (subset of static `gate.scope`) that the declaring gate is allowed to write despite workflow-level `protected_paths` (for example, `[".acdd/lint/**"]` on `reconcile`). `auto:lazy_scope`, `extend_scope`, and `extended_scope` never bypass `protected_paths`.
 - `when`: Pure boolean expression (`!`, `&`, `+`, `|`, parentheses) over `tags`, `spec.*`, `input.*`, `<gate_id>.*`, `item.*`, `event.*`, and `diff.*`, parsed and evaluated solely by `acdd_state::workflow::when::WhenExpr` and allowed on root, container, and shard gates. All referenced tags must appear in workflow `tags:` (or `"default"`).
 - `max_attempts`: Failure/rejection budget before escalation (default `3`, `>= 1`).
   `acdd reopen` resets this per-gate counter; the task-wide cumulative limit is
   `limits.max_review_cycles`.
 - `limits.max_review_cycles`: Cumulative rejected build/review cycles per task
-  (default `3`, `>= 1`). The count comes from persisted rejection findings on the
-  task's gates, so `reopen`, `sync`, and `rearchitect` never reset it. The
-  rejection that reaches the limit escalates the rejecting gate. An operator
-  `acdd reopen` releases one more claim, and the next rejection escalates again.
+  (default `3`, `>= 1`; `5` in embedded `code.yaml` so `on_exhausted: rearchitect`
+  is reachable after `max_attempts: 3`). The count comes from persisted rejection
+  findings on the task's gates, so `reopen`, `sync`, and `rearchitect` never reset
+  it. The rejection that reaches the limit escalates the rejecting gate. An
+  operator `acdd reopen` releases one more claim, and the next rejection escalates
+  again.
 - `independent_from`: Requires a `worker_id` distinct from the accepted worker of named predecessor gates (`TASK_REVIEW_NOT_INDEPENDENT`).
-- `need`: Predecessor gate selectors whose accepted candidate `TreeOid` must match at submit.
+- `need`: Predecessor gate selectors whose accepted candidate `TreeOid` must match at submit. Supports direct selectors (`- review`) and disjunctive `{ any_of: [review, quick_fix] }` groups that pass iff at least one `Completed` member matches the live `TreeOid`.
 
 ### Predecessor Gate Proof Propagation (`predecessor_proofs`)
 When sequential gates in the same container (e.g., `recon -> analyze -> triage` in
@@ -248,7 +254,7 @@ Structured review and approval verdicts are expressed declaratively via named ca
 ### `DomainProvider` Extensions (`call`, `checks`, `context`, `tools_add`, `tools_remove`)
 Domain-agnostic `acdd-state` delegates domain behavior via `DomainProvider` (`crates/acdd-core/src/ports/mod.rs`; see the [domain extensions guide](../architecture/domain-extensions.md)):
 - **`call: <domain>.<action>`** (`with: { ... }`): Executes a registered domain action (with `lookup_action_result` recovery for mutating actions).
-- **`checks: [<domain>.<check>]`** (or `{ check, with? }`): Automated domain verifiers executed during `acdd verify` / `acdd_verify` (e.g., `code.seam`, `lint.lint` supporting `with: { categories: [arch, syntax, docs, duplicates, dead_tails, cycles] }` and failing when `summary.errors > 0`, `code.signature_scope`, `docs.links`, `docs.specs`, `spec.deltas_applied`); `acdd submit` / `acdd_submit` re-validates live freshness against the recorded trace digest without re-running checks.
+- **`checks: [<domain>.<check>]`** (or `{ check, with? }`): Automated domain verifiers executed during `acdd verify` / `acdd_verify` (e.g., `code.seam`, `code.diff_bounds` with `{ against_gate, max_changed_lines, allow_new_files? }`, `lint.lint` supporting `with: { categories: [arch, syntax, docs, duplicates, dead_tails, cycles] }` and failing when `summary.errors > 0`, `code.signature_scope`, `docs.links`, `docs.specs`, `spec.deltas_applied`); `acdd submit` / `acdd_submit` re-validates live freshness against the recorded trace digest without re-running checks.
 - **`context: [<ref> | { context: <ref>, with?: { ... } }]`**: Explicit domain context lenses assembled into `ClaimResp` Tier 6, symmetric with `checks:`. Providers declare typed `ContextCapability` entries (`name`, `scope_mode: admitted | node_only`, `default_paths_key`, `input_schema`) and `supports_collection_context: bool` in `DomainCapabilities` (see the complete table below).
 - **`tools` / `tools_add` / `tools_remove`**: Per-gate MCP tool allowlists layered over `default_tools` (including built-in tools and `<domain>_<name>` plugin tools).
 

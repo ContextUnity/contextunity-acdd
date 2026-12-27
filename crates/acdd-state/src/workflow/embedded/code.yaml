@@ -5,6 +5,13 @@ tags:
   - default
   - docs
 
+protected_paths:
+  - ".acdd/workflows/**"
+  - ".acdd/lint/**"
+
+limits:
+  max_review_cycles: 5
+
 default_tools:
   - code_map_overview
   - code_map_inspect
@@ -221,6 +228,27 @@ proofs:
             verdict: { type: string, enum: [pass] }
             notes: { type: string }
 
+  reconcile:
+    description: "Post-task documentation, rules, and roadmap reconciliation attestation"
+    schema:
+      type: object
+      required: [decision, summary, dispositions]
+      additionalProperties: false
+      properties:
+        decision: { type: string, enum: [pass] }
+        summary: { type: string, minLength: 1 }
+        notes: { type: string }
+        dispositions:
+          type: array
+          items:
+            type: object
+            required: [surface, status, reason]
+            additionalProperties: false
+            properties:
+              surface: { type: string, minLength: 1 }
+              status: { type: string, enum: [updated, unchanged, deferred] }
+              reason: { type: string, minLength: 1 }
+
 agents:
   architect:
     mode: subagent
@@ -328,6 +356,16 @@ guidance:
       - "Diagnose the structural drift against invariants/canonical owners. Before routing to `build`, post the simplest seam correction to `acdd_blackboard` (`topic: decisions`)."
       - "By default, delete, consolidate, split the task, or descope an `AC-*` instead of enlarging the budget. Whenever the correction would push the task beyond `2×` its blueprint `max_net_loc`, propose a split or descope to the operator."
       - "Treat reviewer architecture suggestions as optional. Keep only real defects. Cut persistence, schema/version bumps, new fields and projections that no production consumer reads."
+  task.quick_fix:
+    description: "BOUNDED QUICK-FIX FOR MINOR DEFECTS"
+    criteria:
+      - "Fix only the cited `minor_defect` findings within `code.diff_bounds` (no new files, strictly within `max_changed_lines`)."
+      - "If the fix requires broader edits or new files, fail back to `build` instead of weakening checks."
+  milestone.reconcile:
+    description: "POST-TASK DOCS & LINT RECONCILIATION"
+    criteria:
+      - "Reconcile living docs, ADRs, instructions, skills, changelog, and `.acdd/lint/**` rules against the completed tasks before `run_tests`."
+      - "Submit structured `dispositions` (`updated | unchanged | deferred`) for every affected surface. Leave untouched files clean (`save: commit` no-ops on zero edits)."
   milestone.polish:
     description: "INTEGRATION POLISH & DOCS RECONCILIATION"
     criteria:
@@ -489,19 +527,56 @@ gates:
             readonly:
               immutable: true
           pass: deliver
+          on_exhausted: rearchitect
           fail:
             architectural_drift:
               to: rearchitect
               reset_context: true
             defect: build
+            minor_defect: quick_fix
+
+        - id: quick_fix
+          agent: builder
+          save: snapshot
+          command: build_check
+          proof: command
+          checks:
+            - check: code.diff_bounds
+              with:
+                against_gate: review
+                max_changed_lines: 25
+                allow_new_files: false
+            - check: lint.lint
+              with:
+                categories:
+                  - arch
+                  - syntax
+                  - docs
+                  - duplicates
+          guidance:
+            - task.quick_fix
+            - core.execution
+            - code.principles
+            - code.tools
+            - hitl.pro
+          context:
+            - paths.instructions
+            - code.review_signals
+            - code.symbols
+          pass: deliver
+          fail: build
 
         - id: deliver
           agent: independent_reviewer
           independent_from:
             - build
+            - quick_fix
           need:
-            - build
-            - review
+            - any_of:
+                - review
+                - quick_fix
+          context:
+            - code.review_signals
           guidance:
             - hitl.pro
           save:
@@ -524,6 +599,33 @@ gates:
             - code.symbols
           pass: build
           max_attempts: 3
+
+  - id: reconcile
+    agent: builder
+    proof: reconcile
+    scope:
+      - "paths.docs"
+      - "paths.adrs"
+      - "paths.instructions"
+      - ".acdd/lint/**"
+      - "skills/**"
+      - "CHANGELOG.md"
+    allow_protected_paths:
+      - ".acdd/lint/**"
+    checks:
+      - check: docs.specs
+    guidance:
+      - milestone.reconcile
+      - core.execution
+      - code.principles
+      - code.tools
+      - hitl.pro
+    context:
+      - paths.instructions
+      - paths.adrs
+      - docs.invariants
+    save: commit
+    pass: run_tests
 
   - id: run_tests
     command: verify_all
@@ -550,6 +652,9 @@ gates:
       - "paths.instructions"
       - "CHANGELOG.md"
       - ".gitignore"
+    allow_protected_paths:
+      - ".acdd/workflows/**"
+      - ".acdd/lint/**"
     command: verify_all
     proof: command
     max_attempts: 3

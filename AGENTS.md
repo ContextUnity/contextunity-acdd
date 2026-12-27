@@ -119,7 +119,7 @@ Do not use temporary exclusion lists.
 - Follow the active `WorkflowDef` (`.acdd/workflows/default.yaml`) and `ClaimResp` (`contract` and `guidance`) for gate sequence, proof policy, roles, models, and contours.
 - `acdd_state` is active-run-only. Use CLI `acdd roadmap` / `acdd draft` for spec planning and drafting.
 - Repository roles in `.acdd/workflows/default.yaml` (`code`) use `mode: subagent` without shell `runner:` commands. Coordinators MUST NOT call `acdd run` (`WORKFLOW_RUNNER_REQUIRED`).
-- Orchestrate gates explicitly via `claim`/`verify`/`submit`. Complete `blueprint_synthesis.synthesize` -> `blueprint_synthesis.review` before you claim tasks. Task reviews run sequentially: `build` -> `impl_review` -> `arch_review` -> `deliver`.
+- Orchestrate gates explicitly via `claim`/`verify`/`submit`. Complete `blueprint_synthesis.synthesize` -> `blueprint_synthesis.review` before you claim tasks. Task reviews run sequentially: `build` -> `impl_review` -> `arch_review` -> `deliver` (with `minor_defect -> quick_fix -> deliver` and `on_exhausted: rearchitect`). After tasks complete, `reconcile` runs before `run_tests` (`tasks -> reconcile -> run_tests`).
 - Task builds and reviews run scoped seam tests and strict Clippy. They do not force the full suite. Follow [TESTS.md](TESTS.md) for verification commands and counts.
 - The workflow registers `rust-check-and-test` as strict Clippy, scoped tests (`{scope_target}` + `{test_filter}`), and `cargo test --test commitment_integrity`.
 - For automated gates (`build`), run these commands against the same claimed worktree, without manual evidence assembly:
@@ -170,7 +170,7 @@ Do not use temporary exclusion lists.
    - Verify live file paths vs directory modules.
    - Keep milestone invariants aligned 1:1 with ADRs.
    - Escalate or split unrelated upstream gaps. Do not inflate task scope.
-2. Keep `protected_paths` (`Cargo.toml`, `crates/*/Cargo.toml`, `.acdd/workflows/**`) off-limits without explicit authorization.
+2. Keep `protected_paths` (`Cargo.toml`, `crates/*/Cargo.toml`, `.acdd/workflows/**`, `.acdd/lint/**`) off-limits without explicit authorization (`allow_protected_paths` or narrowed non-wildcard static `task.scope`).
 3. Before you submit, post a concise architectural decision on `acdd_blackboard` (`topic: decisions`) and materialize per-task slices (`proof.tasks[<task_ref>]`).
 4. Independent blueprint reviewers verify architecture, owners, scopes, and seams. They never demand pseudocode or low-level code recipes during `blueprint_synthesis.review`.
 <!-- acdd:contract-synthesis:end -->

@@ -848,6 +848,8 @@ fn retrospective_ignore_and_diff_aware_memory_ranking_matrix() {
         baseline_ref: None,
         node_tags: vec![],
         deferred_public_seams: vec![],
+        candidate_tree: None,
+        gate_trees: Default::default(),
     };
     let d0 = providers_code
         .observe_freshness("docs.specs", &serde_json::json!({}), &freshness_req)

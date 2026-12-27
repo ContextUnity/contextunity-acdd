@@ -147,6 +147,8 @@ impl Fx {
             baseline_ref: None,
             node_tags: vec![],
             deferred_public_seams: vec![],
+            candidate_tree: None,
+            gate_trees: Default::default(),
         };
         Fx {
             ws,
@@ -1034,6 +1036,8 @@ fn code_seam_live_overlay_matches_selectors_and_fails_closed() {
         baseline_ref: None,
         node_tags: vec![],
         deferred_public_seams: vec![],
+        candidate_tree: None,
+        gate_trees: Default::default(),
     };
     let passes =
         |provider: &CompositeDomainProvider, req: &DomainCheckReq, params: &serde_json::Value| {

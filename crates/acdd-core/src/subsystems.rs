@@ -97,6 +97,7 @@ pub static SUBSYSTEMS: [SubsystemDecl; 7] = [
             check("signature_scope"),
             check("claims"),
             check("score"),
+            check("diff_bounds"),
         ],
         lenses: &["symbols", "tests", "external_callers", "review_signals"],
         retired_keys: &["lint", "edit_pulse"],

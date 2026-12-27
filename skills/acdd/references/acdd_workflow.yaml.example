@@ -26,3 +26,18 @@ commands:
 scope_args_by_pattern:
   "src/**/*.rs": "--lib"
   "tests/*.rs": "--test {file_stem}"
+
+# Optional gates_patch overrides (code.yaml already defines reconcile,
+# minor_defect -> quick_fix -> deliver, on_exhausted: rearchitect,
+# need: [{ any_of: [review, quick_fix] }], and allow_protected_paths).
+gates_patch:
+  - id: tasks.quick_fix
+    checks:
+      - check: code.diff_bounds
+        with:
+          against_gate: review
+          max_changed_lines: 25
+          allow_new_files: false
+      - check: lint.lint
+        with:
+          categories: [arch, syntax, docs, duplicates]

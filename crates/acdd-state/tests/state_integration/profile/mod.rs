@@ -51,6 +51,23 @@ pub(super) fn code_and_docs_providers() -> CompositeDomainProvider {
         input_schema: score_schema,
         observes_changed_paths: false,
     });
+    let mut diff_bounds_schema = SchemaDef::object();
+    diff_bounds_schema
+        .properties
+        .insert("against_gate".to_owned(), SchemaDef::string());
+    diff_bounds_schema.properties.insert(
+        "max_changed_lines".to_owned(),
+        SchemaDef::of_type("integer"),
+    );
+    diff_bounds_schema
+        .properties
+        .insert("allow_new_files".to_owned(), SchemaDef::of_type("boolean"));
+    diff_bounds_schema.required = vec!["against_gate".to_owned(), "max_changed_lines".to_owned()];
+    code_checks.push(CheckCapability {
+        name: "diff_bounds".to_owned(),
+        input_schema: diff_bounds_schema,
+        observes_changed_paths: false,
+    });
     let lint = StubDomainProvider::new(
         "lint",
         DomainCapabilities {

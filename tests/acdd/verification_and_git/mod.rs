@@ -1,5 +1,6 @@
 mod budget_and_drift;
 mod git_lifecycle;
+mod quick_fix_reconcile;
 mod review_signals;
 
 pub(super) const GIT_E2E_PROFILE: &str = r#"version: 2

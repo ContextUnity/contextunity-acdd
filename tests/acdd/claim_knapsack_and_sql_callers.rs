@@ -606,6 +606,8 @@ fn sql_table_external_callers_and_signature_scope_seam_matrix() {
                     baseline_ref: None,
                     node_tags: vec![],
                     deferred_public_seams: vec![],
+                    candidate_tree: None,
+                    gate_trees: Default::default(),
                 },
             )
             .unwrap()

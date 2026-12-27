@@ -82,6 +82,7 @@ proofs:
     description: "Independent structured review attestation across declared contours"
     rejection_kinds:
       - defect
+      - minor_defect
       - architectural_drift
     schema:
       type: object

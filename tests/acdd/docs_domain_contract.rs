@@ -86,6 +86,8 @@ fn docs_domain_checks_links_and_filters_contracts_from_lenses() {
         baseline_ref: None,
         node_tags: vec![],
         deferred_public_seams: vec![],
+        candidate_tree: None,
+        gate_trees: Default::default(),
     };
     assert_check_matches_freshness(&provider, "links", "docs_live=", &check_req);
 

@@ -308,8 +308,49 @@ fn embedded_code_profile_shape_and_dispatch_plan() {
                 to: GateId::new("build").unwrap(),
                 reset_context: false,
             },
+            FailRouteEntry {
+                kind: RejectionKind::new("minor_defect").unwrap(),
+                to: GateId::new("quick_fix").unwrap(),
+                reset_context: false,
+            },
         ]))
     );
+    assert_eq!(
+        code_review.on_exhausted.as_ref().map(|g| g.as_str()),
+        Some("rearchitect")
+    );
+    assert_eq!(code_p.limits.max_review_cycles, 5);
+    assert!(code_p
+        .protected_paths
+        .iter()
+        .any(|p| p == ".acdd/workflows/**"));
+    assert!(code_p.protected_paths.iter().any(|p| p == ".acdd/lint/**"));
+    for key in ["task.quick_fix", "milestone.reconcile"] {
+        let rendered = serde_json::to_string(&code_p.guidance[key]).unwrap();
+        assert!(
+            rendered.len() <= 1_000,
+            "{key} guidance must remain <= 1000 bytes (got {}): {rendered}",
+            rendered.len()
+        );
+    }
+    let code_quick_fix = code_tasks
+        .gates
+        .iter()
+        .find(|g| g.id == "quick_fix")
+        .unwrap();
+    assert_eq!(code_quick_fix.checks[0].check, "code.diff_bounds");
+    assert_eq!(
+        code_quick_fix.checks[0].with,
+        json!({ "against_gate": "review", "max_changed_lines": 25, "allow_new_files": false })
+    );
+    let code_reconcile = code_p.gates.iter().find(|g| g.id == "reconcile").unwrap();
+    assert_eq!(
+        code_reconcile.allow_protected_paths,
+        vec![".acdd/lint/**".to_owned()]
+    );
+    assert!(!code_reconcile.scope.iter().any(|s| s == "ROADMAP.md"));
+    assert!(!code_reconcile.scope.iter().any(|s| s == "website/**"));
+    assert_eq!(code_reconcile.save.post_action(), SaveAction::Commit);
     assert_eq!(code_build.checks.len(), 2);
     assert_eq!(code_build.checks[0].check, "code.seam");
     assert_eq!(code_build.checks[1].check, "lint.lint");
@@ -358,8 +399,10 @@ fn embedded_code_profile_shape_and_dispatch_plan() {
             "blueprint_synthesis.review",
             "tasks.build",
             "tasks.review",
+            "tasks.quick_fix",
             "tasks.deliver",
             "tasks.rearchitect",
+            "reconcile",
             "run_tests",
             "polish",
             "integration_review",
@@ -372,8 +415,8 @@ fn embedded_code_profile_shape_and_dispatch_plan() {
         plan[2].reuse.as_ref().map(|r| r.policy),
         Some(acdd_core::AgentReuseMode::OnReject)
     );
-    assert_eq!(plan[6].agent, None);
-    assert_eq!(plan[6].command.as_deref(), Some("verify_all"));
+    assert_eq!(plan[8].agent, None);
+    assert_eq!(plan[8].command.as_deref(), Some("verify_all"));
     assert!(
         plan.iter().all(|g| g.guidance.is_none()),
         "dispatch_plan at start must omit per-role guidance: {plan:?}"
@@ -438,6 +481,25 @@ fn embedded_code_profile_shape_and_dispatch_plan() {
     let repo_polish = repo_p.gates.iter().find(|g| g.id == "polish").unwrap();
     assert!(repo_polish.scope.iter().any(|s| s == "ROADMAP.md"));
     assert!(repo_polish.scope.iter().any(|s| s == "website/**"));
+    let repo_reconcile = repo_p.gates.iter().find(|g| g.id == "reconcile").unwrap();
+    assert!(repo_reconcile.scope.iter().any(|s| s == "ROADMAP.md"));
+    assert!(repo_reconcile.scope.iter().any(|s| s == "website/**"));
+    assert_eq!(
+        repo_reconcile.allow_protected_paths,
+        vec![".acdd/lint/**".to_owned()]
+    );
+    let repo_run_tests = repo_p.gates.iter().find(|g| g.id == "run_tests").unwrap();
+    assert!(
+        repo_run_tests.need.is_empty(),
+        "run_tests must not pin need: [reconcile]"
+    );
+    let hotfix_p =
+        resolve_workflow_ref_with_dirs(".acdd/workflows/hotfix.yaml", Some(&repo_root), None, None)
+            .unwrap();
+    assert!(
+        !hotfix_p.gates.iter().any(|g| g.id == "reconcile"),
+        "hotfix.yaml must skip reconcile"
+    );
 }
 
 #[test]

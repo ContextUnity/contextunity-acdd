@@ -5,6 +5,7 @@ mod claims;
 mod command;
 mod common;
 mod context;
+mod diff_bounds;
 
 mod review_signals;
 #[cfg(test)]
@@ -56,6 +57,7 @@ impl DomainProvider for CodeDomainProvider {
                                 .insert("min_delta".to_owned(), SchemaDef::of_type("number"));
                             schema
                         }
+                        "diff_bounds" => diff_bounds::diff_bounds_schema(),
                         other => unreachable!("code check '{other}' has no schema binding"),
                     },
                     observes_changed_paths: check.observes_changed_paths,
@@ -110,6 +112,7 @@ impl DomainProvider for CodeDomainProvider {
             "signature_scope" => self.run_signature_scope_check(req),
             "claims" => self.run_claims_check(params, req),
             "score" => self.run_score_check(params, req),
+            "diff_bounds" => diff_bounds::run_diff_bounds_check(params, req),
             _ => Err(AcddError::new(
                 ErrorCode::DomainCapabilityUnavailable,
                 format!("unknown code check 'code.{check}'"),
@@ -149,6 +152,7 @@ impl DomainProvider for CodeDomainProvider {
                 })
             }
             "score" => self.observe_score_freshness(params, req),
+            "diff_bounds" => diff_bounds::observe_diff_bounds_freshness(params, req),
             _ => Err(AcddError::new(
                 ErrorCode::DomainCapabilityUnavailable,
                 format!("unknown code check 'code.{check}'"),

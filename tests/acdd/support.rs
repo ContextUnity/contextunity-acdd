@@ -94,6 +94,26 @@ impl TestProvider {
                         },
                         observes_changed_paths: false,
                     },
+                    CheckCapability {
+                        name: "diff_bounds".to_owned(),
+                        input_schema: {
+                            let mut s = SchemaDef::object();
+                            s.properties
+                                .insert("against_gate".to_owned(), SchemaDef::string());
+                            s.properties.insert(
+                                "max_changed_lines".to_owned(),
+                                SchemaDef::of_type("integer"),
+                            );
+                            s.properties.insert(
+                                "allow_new_files".to_owned(),
+                                SchemaDef::of_type("boolean"),
+                            );
+                            s.required =
+                                vec!["against_gate".to_owned(), "max_changed_lines".to_owned()];
+                            s
+                        },
+                        observes_changed_paths: false,
+                    },
                 ],
                 context: vec![
                     ContextCapability {

@@ -219,3 +219,26 @@ pub(crate) fn combine_check_observations(items: &[String]) -> Option<String> {
         Some(items.join("|"))
     }
 }
+
+/// Collect non-zero `TreeOid`s of sibling gates/containers in the same shard (`gate_id -> tree`).
+/// Prefers `accepted_tree`; falls back to `claim_tree` so rejected review gates expose the reviewed tree.
+pub(crate) fn collect_sibling_gate_trees(
+    snapshot: &crate::types::RunGraphSnapshot,
+    node: &crate::types::GateNodeRecord,
+) -> std::collections::BTreeMap<String, acdd_core::contracts::ids::TreeOid> {
+    let non_zero = |t: &&acdd_core::contracts::ids::TreeOid| !t.as_str().chars().all(|c| c == '0');
+    snapshot
+        .nodes
+        .iter()
+        .filter(|n| n.task_ref == node.task_ref && n.node_id != node.node_id)
+        .filter_map(|n| {
+            let gate_id = n.gate_id.as_str();
+            let tree = n
+                .accepted_tree
+                .as_ref()
+                .filter(non_zero)
+                .or_else(|| n.claim_tree.as_ref().filter(non_zero))?;
+            Some((gate_id.to_owned(), tree.clone()))
+        })
+        .collect()
+}

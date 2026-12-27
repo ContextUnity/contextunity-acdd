@@ -38,6 +38,15 @@ Scanning or executing file/SQLite/Git operations against broad roots (`/`, `/hom
 3. **`is_scope_admitted(rel_path, scope)`**: Component-wise normalized glob or directory match against the node's `admitted_scope` (`scope` + `extended_scope`).
 4. **`is_agent_writable(rel_path, admitted_scope, protected_paths)`**: Returns `true` strictly when `is_candidate_included(rel_path)` AND `!is_scope_admitted(rel_path, protected_paths)` AND `is_scope_admitted(rel_path, admitted_scope)`. Consequently, `.acdd/{workflows/**,specs/**,frameworks/**}` participate in `TreeOid` snapshots while remaining un-writable by agents unless explicitly admitted in `scope` and not in `protected_paths`.
 
+### 2.4 Reconciled `allow_protected_paths` and Narrowed Static `task.scope` Policy
+
+Workflows may protect repository control surfaces globally (for example, `protected_paths: [".acdd/workflows/**", ".acdd/lint/**"]` in embedded `code.yaml`). Writes to a protected path pass only under two explicit, fail-closed exceptions:
+
+1. **Declarative gate `allow_protected_paths`**: A gate (for example, `reconcile` or `polish`) explicitly declares `allow_protected_paths` as a subset of its static `gate.scope`.
+2. **Narrowed non-wildcard static spec `task.scope`**: A task explicitly lists a non-wildcard path in its static spec-authored `scope:`.
+
+`auto:lazy_scope`, `extend_scope`, `extended_scope`, unscoped gates, and wildcard entries in `task.scope` never bypass `protected_paths` and always fail closed with `OUT_OF_SCOPE_CHANGES`.
+
 ## Consequences
 
 - Indexing, SQLite storage, advisory locking, and Git operations stay strictly confined within authorized repository perimeters across Linux and macOS.

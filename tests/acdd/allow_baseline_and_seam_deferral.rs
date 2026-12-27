@@ -646,6 +646,8 @@ scope: [src/lib.rs]
             "crate::declared_seam".into(),
             "crate::DeclaredReexport".into(),
         ],
+        candidate_tree: None,
+        gate_trees: Default::default(),
     };
     let FreshnessObservation::Passed {
         execution_digest_salt: salt_with_seams,

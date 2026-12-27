@@ -11,7 +11,7 @@ and compiles via `acdd validate`. Repository defaults live in `.acdd/workflows/d
 - **`version: 2`** (required).
 - **`inherit`**:
   - `base`: domain-pure worktree-isolated baseline (`gates: []`, `save: commit`, `contours: [paths, claims, administration]`, 7 core tools).
-  - `code`: inherits `base`, adds full software lifecycle (`blueprint_synthesis` -> `tasks:` -> `run_tests` -> `polish` -> `integration_review` -> `handoff`), `tags: [default, docs]`, all 17 tools, `architecture`/`concurrency`/`project_isolation` contours, `code.seam` + `lint.lint` checks, and automatic stripping of disabled `code.*`/`docs.*` hooks when `modules.code: false` or `modules.docs: false`.
+  - `code`: inherits `base`, adds full software lifecycle (`blueprint_synthesis` -> `tasks:` -> `reconcile` -> `run_tests` -> `polish` -> `integration_review` -> `handoff`), `limits.max_review_cycles: 5`, `protected_paths: [".acdd/workflows/**", ".acdd/lint/**"]`, `minor_defect -> quick_fix -> deliver` bounded by `code.diff_bounds`, `on_exhausted: rearchitect`, `tags: [default, docs]`, all 17 tools, `architecture`/`concurrency`/`project_isolation` contours, `code.seam` + `lint.lint` checks, and automatic stripping of disabled `code.*`/`docs.*` hooks when `modules.code: false` or `modules.docs: false`.
   - `documentation`: inherits `base`, sets `modules: { required: [docs, code] }`, and provides a compiler-free documentation/invariant lifecycle (`blueprint_synthesis` -> per-task `build`/`review`/`deliver` -> `verify_docs` -> `polish` -> `integration_review` -> `handoff`) gated on `docs.links` and `lint.lint` (`[arch, docs]`).
   - `none`: standalone graph with zero inherited settings.
   - `<relpath>[:<sha256_prefix>]`: inherit from a repo-confined YAML file (optional min-7-hex SHA-256 content pin; ready-to-copy `audit.yaml`, `spec_planning.yaml`, and `hotfix.yaml` templates ship under `references/acdd-workflow-examples/`).
@@ -73,7 +73,7 @@ acdd validate .acdd/workflows/hotfix.yaml                                       
   - `{ command, description?, timeout_seconds?, test_filter?, scope_args_by_pattern? }`: detailed command (`test_filter: true | false | "-- {test}"` expands `{test_filter}` from `--test <filter>`; `{scope_target}` expands from `scope_args_by_pattern` matching task scope globs).
   - `{ by_pattern: { "<glob>": "<command>", ... }, description?, timeout_seconds?, test_filter?, scope_args_by_pattern? }` (or YAML list of `{ pattern, command, ... }`): selects the most specific scope-matching command.
 
-- **`proofs.<id>`**: `{ description?, schema: <JSON Schema>, rejection_kinds?: [...] }` reusable schema catalog referenced by `proof: <id>` (`base.yaml` defines `proofs.review` with `rejection_kinds: [defect, architectural_drift]` and `contours`).
+- **`proofs.<id>`**: `{ description?, schema: <JSON Schema>, rejection_kinds?: [...] }` reusable schema catalog referenced by `proof: <id>` (`base.yaml` defines `proofs.review` with `rejection_kinds: [defect, minor_defect, architectural_drift]` and `contours`; `code.yaml` adds `proofs.reconcile`).
 - **`guidance.<id>`**: plain string or `{ description, criteria: [...] }` reusable slot referenced on gates (inline overrides use `{ inline: "..." }`).
 - **`contours.<id>`**: `{ description, criteria: [...] }` required when referenced in a review gate's `contours:`.
 - **`gate_templates.<id>`**: `{ gates: [...], command?, guidance?, max_attempts? }` expanded into any gate setting `use: <id>`.
@@ -99,13 +99,13 @@ Inside `gates_patch`:
 - `when`: pure boolean expression (`!`, `&`, `+`, `|`, parentheses) over `tags`, `spec.*`, `input.*`, `<gate_id>.*`, `item.*`, `event.*`, and `diff.*` (allowed on root, container, and shard gates).
 - `use`: expand named template from `gate_templates`.
 - `agent`, `command`, `call` (`"<domain>.<action>"`), `with` (JSON arguments strictly for `call:`/`check:`).
-- `checks`: list of `"<domain>.<check>"` or `{ check, with? }` (e.g. `code.seam`, `lint.lint`, `code.signature_scope`, `docs.links`, `docs.specs`, `spec.deltas_applied`).
+- `checks`: list of `"<domain>.<check>"` or `{ check, with? }` (e.g. `code.seam`, `code.diff_bounds` with `{ against_gate, max_changed_lines, allow_new_files? }`, `lint.lint`, `code.signature_scope`, `docs.links`, `docs.specs`, `spec.deltas_applied`).
 - `context`: list of domain context lenses as string shorthand (`"<ref>"`) or parameterized object (`{ context: "<ref>", with?: { ... } }`), e.g. `specs.memories`, `specs.memory` (base-agnostic), `paths.instructions`, `paths.adrs`, `docs.invariants`, `code.symbols`, `code.tests`, `code.external_callers`.
 - `proof`: `none` (default) | `command` | `call` | `<catalog_id>` (including inherited `review` from `base.yaml` requiring `agent` + non-empty `contours`) | `{ scheme: <JSON Schema>, rejection_kinds?: [...] }` (`code` enforces `proofs.blueprint` with `rejected_alternatives` and non-empty `consumers`, `edge_cases`, and `reference_patterns` per task slice, and `proofs.blueprint_review` with `contours`, `spec_audit`, and `steelman_audit` verdicts on `blueprint_synthesis.review`).
 - `tools` / `tools_add` / `tools_remove`: replace or adjust `default_tools` (validated fail-closed against static + registered `DomainProvider` plugin tools).
-- `guidance`, `contours`, `scope` (`[<glob>, ...]` explicit gate scope e.g. `polish`).
+- `guidance`, `contours`, `scope` (`[<glob>, ...]` explicit gate scope e.g. `polish`, `reconcile`), `allow_protected_paths` (`[<glob>, ...]` subset of static `gate.scope` bypassing `protected_paths`).
 - `save`: mutually exclusive variants `none` | `readonly` | `snapshot` | `commit` | `handoff` (`{ archive, prune, commit_scope, immutable, scope_mode?: lazy|strict|off, repack?: none|linear|by_task|last|squash, report? }`), plus scalar `none | readonly | snapshot | commit` shorthand. `save: snapshot` is valid only on leaf task/shard gates. `save.report` writes `.md` or `.json` strictly under `.acdd/reports/` using `{run_id}`, `{run_name}`, `{gate_id}`, `{spec_id}`.
-- `max_attempts` (default `3`), `independent_from: [<cursor>]`, `need: [<cursor>]` (enforces predecessor accepted tree match), `pass`, `fail` (scalar `<gate>` or ordered `{ <kind>: <gate> | { to, reset_context? } }` map validated against proof `rejection_kinds`).
+- `max_attempts` (default `3`), `independent_from: [<cursor>]`, `need: [<cursor> | { any_of: [<cursor>, ...] }]` (enforces predecessor accepted tree match), `pass`, `on_exhausted` (sibling recovery gate when `max_attempts` is hit below `limits.max_review_cycles`), `fail` (scalar `<gate>` or ordered `{ <kind>: <gate> | { to, reset_context? } }` map validated against proof `rejection_kinds`).
 - Passing a container predecessor gate with `proof` propagates structured outputs into downstream `ClaimResp.pre_task_slice` (`tasks[<task_ref>]` and `predecessor_proofs`).
 
 ```yaml

@@ -14,6 +14,11 @@ commands:
 
   build_check: *build_check_cmd
 
+  reconcile_check:
+    command: "cargo run -q -- docs check && cargo run -q -- validate && ./website/build.sh --check"
+    description: "Verify docs links, specs/workflows, and website sync/build on reconcile before run_tests."
+    timeout_seconds: 600
+
   polish_check:
     command: "cargo test --test commitment_integrity && cargo clippy --workspace --all-targets --all-features -- -D warnings && cargo run -q -- docs check && cargo run -q -- validate && ./website/build.sh --check"
     description: "Run fast compilation, strict Clippy, commitment_integrity, docs/spec validation, and website sync/build check on polish before run_tests runs full Linux + macOS suites."
@@ -189,11 +194,13 @@ gates_patch:
           need:
             - build
           pass: arch_review
+          on_exhausted: rearchitect
           fail:
             architectural_drift:
               to: rearchitect
               reset_context: true
             defect: build
+            minor_defect: build
           contours:
             - paths
             - claims
@@ -218,11 +225,13 @@ gates_patch:
           need:
             - impl_review
           pass: deliver
+          on_exhausted: rearchitect
           fail:
             architectural_drift:
               to: rearchitect
               reset_context: true
             defect: build
+            minor_defect: quick_fix
           contours:
             - architecture
             - project_isolation
@@ -271,9 +280,53 @@ gates_patch:
       - code.external_callers
   - id: tasks.rearchitect
     guidance: [task.rearchitect, core.execution, code.principles, code.tools, repo.rust, hitl.pro]
+  - id: tasks.quick_fix
+    checks:
+      - check: code.diff_bounds
+        with:
+          against_gate: build
+          max_changed_lines: 25
+          allow_new_files: false
+      - check: lint.lint
+        with:
+          categories:
+            - arch
+            - syntax
+            - docs
+            - duplicates
+            - dead_tails
+            - cycles
+    guidance: [task.quick_fix, core.execution, code.principles, code.tools, repo.rust, repo.tests, hitl.pro]
+    context:
+      - paths.instructions
+      - specs.memories
+      - code.review_signals
+      - code.symbols
   - id: tasks.deliver
     need:
-      - arch_review
+      - any_of:
+          - arch_review
+          - quick_fix
+  - id: reconcile
+    command: reconcile_check
+    scope:
+      - "paths.docs"
+      - "paths.adrs"
+      - "paths.instructions"
+      - ".acdd/lint/**"
+      - "website/**"
+      - "skills/**"
+      - "ROADMAP.md"
+      - "INSTALL.md"
+      - "CHANGELOG.md"
+    allow_protected_paths:
+      - ".acdd/lint/**"
+    guidance: [milestone.reconcile, core.execution, code.principles, code.tools, repo.rust, repo.tests, hitl.pro]
+    context:
+      - paths.instructions
+      - paths.adrs
+      - docs.invariants
+      - specs.memories
   - id: run_tests
     command: check_full_repo
     checks:

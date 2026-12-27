@@ -98,6 +98,12 @@ pub struct DomainCheckReq {
     /// Blueprint `outgoing_seams` contract references declared for this task (empty on run-level gates).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deferred_public_seams: Vec<String>,
+    /// Optional active candidate tree OID for the claimed/inspected node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate_tree: Option<TreeOid>,
+    /// Accepted (or claim-time) `TreeOid`s of sibling gates/containers in the same shard (`gate_id -> tree`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub gate_trees: BTreeMap<String, TreeOid>,
 }
 
 /// Fail-closed check verdict (`Passed | Failed`, never `NotApplicable`).
@@ -1009,6 +1015,8 @@ mod tests {
             baseline_ref: None,
             node_tags: vec![],
             deferred_public_seams: vec![],
+            candidate_tree: None,
+            gate_trees: BTreeMap::new(),
         }
     }
 

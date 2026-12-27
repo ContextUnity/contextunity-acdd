@@ -35,6 +35,8 @@ fn make_check_req(root: &Path, scope: Vec<String>) -> DomainCheckReq {
         baseline_ref: None,
         node_tags: Vec::new(),
         deferred_public_seams: Vec::new(),
+        candidate_tree: None,
+        gate_trees: Default::default(),
     }
 }
 

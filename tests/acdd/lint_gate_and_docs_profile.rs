@@ -341,6 +341,8 @@ fn lint_gate_check_req(fx: &LintGateRun, node: &str, gate: &str, scope: &[&str])
         baseline_ref: None,
         node_tags: vec![],
         deferred_public_seams: vec![],
+        candidate_tree: None,
+        gate_trees: Default::default(),
     }
 }
 
@@ -942,6 +944,8 @@ fn xray_fixture() -> XrayFixture {
         baseline_ref: Some("HEAD".to_owned()),
         node_tags: vec![],
         deferred_public_seams: vec![],
+        candidate_tree: None,
+        gate_trees: Default::default(),
     };
     XrayFixture {
         ws,
