@@ -929,50 +929,58 @@ Verify protected configuration, receipts, and privileged delivery remain governe
   <div class="container">
     <div class="section-head">
       <div class="section-kicker">Roadmap &amp; Nightly · v{{ config.extra.next_minor }}</div>
-      <h2>What’s in <code>v{{ config.extra.next_minor }}</code> &amp; beyond</h2>
+      <h2>What’s planned for <code>v{{ config.extra.next_minor }}.0</code> &amp; beyond</h2>
       <p>
-        Rolling <code>nightly</code> builds from <code>dev</code> stage upcoming features ahead of the next stable release on <code>main</code>. <a href="{{ get_url(path='@/docs/releases/next.md') }}">View full v{{ config.extra.next_minor }} preview →</a>
+        <code>v{{ config.extra.next_minor }}.0</code> splits ACDD into <strong>five focused UNIX binaries across six symmetric Rust crates</strong> (<code>acdd</code>, <code>acdd-code</code>, <code>acdd-cas</code>, <code>acdd-gw</code>, <code>acdd-ui</code> over leaf <code>acdd-core</code>) across 6 parallel waves. Rolling <code>nightly</code> builds from <code>dev</code> stage each wave ahead of <code>main</code>. <a href="{{ get_url(path='@/docs/releases/next.md') }}">View full v{{ config.extra.next_minor }} roadmap →</a>
       </p>
     </div>
 
     <div class="split-2col">
       <div class="panel panel-flex">
         <div class="release-col-head">
-          <h3>Available now in Nightly</h3>
+          <h3>Live on Main &amp; Next on Nightly</h3>
           <span class="badge-nightly">nightly · dev</span>
         </div>
-        <p class="release-col-sub">Rolling builds from <code>dev</code> track the <code>v{{ config.extra.next_minor }}</code> wave as milestones land; <code>v{{ config.extra.version }}</code> is now live on <code>main</code>:</p>
+        <p class="release-col-sub"><code>v{{ config.extra.version }}</code> is the final monolithic cutover baseline on <code>main</code>; rolling <code>nightly</code> builds from <code>dev</code> deliver the <code>v{{ config.extra.next_minor }}.0</code> tracks:</p>
         <ul class="release-list">
-          <li><strong>Just shipped in <code>v{{ config.extra.version }}</code></strong> — scale-safe ingestion, query budgets &amp; worktree linking (<code>PF-010</code>–<code>PF-012</code>), unified liveness, import phase &amp; structural protocols (<code>LS-016</code>–<code>LS-018</code>), framework conventions &amp; shape-based rules (<code>LN-009</code>–<code>LN-010</code>), exhaustion routing, <code>quick_fix</code> &amp; universal <code>reconcile</code> (<code>AC-016</code>), <code>CanonicalPath</code> single owner, structural DIP <code>PossibleCalls</code> fix, and MCP schema compaction.</li>
-          <li><strong>Next on <code>dev</code></strong> — <code>acdd mcp</code> / read-only <code>acdd serve</code> Live Gate Board (<code>AC-007</code>), offline Architecture Map &amp; diff viewer (<code>UX-007</code>), and declarative <code>hooks.yaml</code> policy with role-scoped <code>git.*</code> guards (<code>UX-008</code>).</li>
+          <li><strong>Shipped in <code>v{{ config.extra.version }}</code></strong> — scale-safe ingestion, query budgets &amp; worktree linking (<code>PF-010</code>–<code>PF-012</code>), unified liveness, import phase &amp; structural protocols (<code>LS-016</code>–<code>LS-018</code>), framework conventions &amp; shape-based rules (<code>LN-009</code>–<code>LN-010</code>), exhaustion routing, <code>quick_fix</code> &amp; universal <code>reconcile</code> (<code>AC-016</code>), <code>CanonicalPath</code> single owner, and MCP schema compaction.</li>
+          <li><strong>Wave 0–1 on <code>dev</code></strong> — pure-Rust leaf seams &amp; 6-crate scaffold (<code>CORE-001</code>), priority standalone <code>acdd-code</code> extraction with <code>tree-sitter 0.25</code> &amp; zero-Tree-sitter slim <code>acdd</code> (<code>CODE-001</code>), <code>Impulse</code> gate optics &amp; Postgres-ready <code>StateBackend</code> (<code>STATE-001</code>), lock-free <code>acdd-cas</code> (<code>CAS-001</code>), and Landlock/Seatbelt process sandbox (<code>SEC-001</code>).</li>
+          <li><strong>Wave 2–5 on <code>dev</code></strong> — two-plane <code>ValenceShell</code>/<code>CoreBody</code> facts &amp; Salsa early-cutoff deltas (<code>CODE-002..004</code>), 6-harness native <code>acdd-plugin</code>, zero-token reactive <code>acdd tick</code>, Zed ACP client &amp; virtual-workspace fold (<code>STATE-002..005</code>), headless <code>acdd-gw</code> switchboard (<code>GW-001..003</code>), and zero-SQLite <code>acdd-ui</code> TUI/Web/Tray/PWA (<code>UI-001..002</code>).</li>
         </ul>
       </div>
 
       <div class="panel panel-flex">
         <div class="release-col-head">
-          <h3>Planned for v{{ config.extra.next_minor }}</h3>
-          <span class="badge-planned">next · v{{ config.extra.next_minor }}</span>
+          <h3>Planned for v{{ config.extra.next_minor }}.0</h3>
+          <span class="badge-planned">5 binaries · 6 crates</span>
         </div>
-        <p class="release-col-sub">Milestones before cutting <code>v{{ config.extra.next_minor }}.0</code> to <code>main</code>:</p>
+        <p class="release-col-sub">Organ tracks shipping in <code>v{{ config.extra.next_minor }}.0</code> (17 specs across 6 parallel waves):</p>
         <div class="planned-stack">
           <article class="planned-card">
-            <h4>Live Gate Board UI &amp; GenAI Telemetry</h4>
+            <h4>Standalone <code>acdd-code</code> · Two-Plane Facts &amp; Unified <code>Bond</code> Linker</h4>
             <p>
-              Explicit <code>acdd mcp</code> split from a read-only <code>acdd serve</code> with a Live Gate Board, Architecture Map, Prometheus metrics, and OTLP <code>gen_ai.usage.*</code>.
+              Unified indexer + 110+ rule linter on <code>tree-sitter 0.25</code> (<code>store/</code> vs <code>spectrum/</code> + flat <code>CsrGraph</code>), <code>ValenceShell</code>/<code>CoreBody</code> split with Salsa early-cutoff deltas (&lt;10% fan-out), intra-file Tarjan SCC inference, and unified <code>ClosedWorldPrecondition</code> lints.
             </p>
           </article>
 
           <article class="planned-card">
-            <h4>Zero-Daemon Timers, Approvals &amp; Child Runs</h4>
+            <h4>Slim <code>acdd</code> Control Plane · Gate Optics, 6-Harness Plugin, Reactive Swarm &amp; ACP</h4>
             <p>
-              Manual approvals that sleep at zero tokens, claim lease TTLs, durable timers driven by one-shot <code>acdd tick</code>, and pause-and-call child runs.
+              <code>Impulse</code> bus &amp; four gate optics (<code>retry: failed_only</code>), feature-gated <code>store-sqlite</code> (Postgres-ready seam), thin <code>stdio acdd mcp</code>, &lt;2 ms cached <code>hooks.yaml</code> + 6-harness <code>acdd-plugin</code>, zero-token approvals, <code>acdd tick</code>, child runs, and built-in Zed ACP client.
             </p>
           </article>
 
           <article class="planned-card">
-            <h4>ACP Multi-Harness Connector</h4>
+            <h4><code>acdd-cas</code> Stream Store, Kernel Sandbox &amp; Headless <code>acdd-gw</code></h4>
             <p>
-              <code>acdd run</code> drives any ACP-compatible harness per agent with auto-injected <code>acdd mcp</code> and fail-closed scope guardrails.
+              Lock-free BLAKE3+Zstd chunked CAS with pre-hash secret scrubbing, Landlock/Seatbelt <code>exec --oneshot</code>, L4 <code>Noise_IK</code> switchboard with OS Keyring &amp; <code>socketpair</code> identity, zero-SQLite <code>/metrics</code> + OTLP, warm <code>acdd-code --gw</code>, 3-tier <code>mem://*</code> bus, and HMAC webhooks.
+            </p>
+          </article>
+
+          <article class="planned-card">
+            <h4>Zero-SQLite <code>acdd-ui</code> Operator Plane</h4>
+            <p>
+              Client-only <code>ratatui</code> TUI, Web Live Gate Board, 3-view Canvas Architecture Map &amp; Task Diff Viewer, Linux Wayland <code>ksni</code> Tray with peer attestation prompts, 60s QR pairing, and Mobile PWA with VAPID Web Push.
             </p>
           </article>
         </div>
@@ -980,12 +988,13 @@ Verify protected configuration, receipts, and privileged delivery remain governe
     </div>
 
     <div class="future-strip">
-      <span class="future-strip-label">Beyond v{{ config.extra.next_minor }}</span>
+      <span class="future-strip-label">Beyond v{{ config.extra.next_minor }} (Upcoming Backlog)</span>
       <div class="future-items">
-        <span>Authenticated HTTP MCP &amp; plugins</span>
-        <span>Interactive Web UI steering</span>
-        <span>HMAC webhook ingress</span>
-        <span>Ecosystem domain crates</span>
+        <span>PostgreSQL <code>StateBackend</code> &amp; <code>LISTEN/NOTIFY</code></span>
+        <span>Lua/QML &amp; OpenAPI/SQL/Glossary linking</span>
+        <span>Incident ledger &amp; CI PR SARIF gatekeeper</span>
+        <span>L7 egress proxy &amp; <code>libkrun</code> MicroVM sandbox</span>
+        <span><code>bumpalo</code> arenas, Durability tiers &amp; voice/messaging adapters</span>
       </div>
     </div>
   </div>

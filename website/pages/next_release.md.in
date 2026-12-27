@@ -1,9 +1,10 @@
-# Upcoming Releases: `v0.10` & Beyond
+# Upcoming Releases: `v0.10.0` & Beyond
 
-`v0.9.5` shipped scale-safe ingestion and centralized query budgets (`PF-010`–`PF-012`), unified typed liveness and declarative value-position references (`LS-016`), raw import specifier identity and runtime-import phases (`LS-017`), structural interface and Protocol satisfaction (`LS-018`), context-owned framework convention facts and canonical callable roles (`LN-009`), shape-based callback error and assertion patterns (`LN-010`), declarative `on_exhausted` routing with bounded `quick_fix` delivery and a universal `reconcile` gate (`AC-016`), MCP tool schema compaction, and shared `contextunity-theme` website migration. The upcoming `v0.10` wave (staged on `dev` as `nightly`) adds the Live Gate Board and telemetry, offline Architecture Map and diff viewer, declarative `hooks.yaml` policy, zero-daemon approvals and timers, and the ACP multi-harness connector.
+`v0.9.5` is the final monolithic cutover baseline on `main` (scale-safe ingestion, centralized query budgets, unified typed liveness, structural `Protocol`/`interface` matching, framework conventions, declarative `on_exhausted` / `quick_fix` / `reconcile`, `CanonicalPath` SSOT, and MCP schema compaction). The **`v0.10.0` release line** (staged on `dev` as `nightly` across 17 organ specifications in 6 parallel waves) transitions ContextUnity ACDD into **five single-responsibility UNIX binaries across six symmetric Cargo crates under `crates/`** (`acdd`, `acdd-code`, `acdd-cas`, `acdd-gw`, `acdd-ui` over pure-Rust leaf `acdd-core`) with zero `rusqlite` in `acdd-gw`/`acdd-ui` and zero `tree-sitter*` in slim `acdd`.
 
 - **Current stable**: `v0.9.5` (`main`)
 - **Staging branch**: `dev` (published automatically as `nightly`)
+- **Full roadmap & organ specs**: [`ROADMAP.md`](https://github.com/ContextUnity/contextunity-acdd/blob/main/ROADMAP.md) · [`docs/specs/`](https://github.com/ContextUnity/contextunity-acdd/tree/main/docs/specs)
 
 ---
 
@@ -166,19 +167,37 @@ Installed by default with `install.sh`:
 - Fixed false `unresolved` `shadowed_binding` accounting on local-variable `EdgeKind::Mutates` across all languages.
 - Organized built-in framework manifests under `manifests/{rust,python,typescript,web}/` with declarative `rmcp`, `axum`, `actix`, and `clap` packs.
 
-## Planned for `v0.10`
+## Planned for `v0.10.0` (Five-Binary / Six-Crate Architecture)
 
-### Live Gate Board UI & GenAI Telemetry (`AC-007`)
-- Separates explicit `acdd mcp` from read-only `acdd serve` (`--webui` Live Gate Board + Architecture Map, Prometheus `/metrics`, OTLP `gen_ai.usage.*`).
+`v0.10.0` executes across **6 parallel organ tracks** (`Wave 0 -> Wave 5`, 17 active specs, 120 tasks) over a pure virtual `[workspace]` root `Cargo.toml`:
 
-### Zero-Daemon Timers, Approvals & Child Runs (`AC-008`)
-- `AgentDef.mode: manual` sleep-at-zero-tokens approvals, claim lease TTLs, durable SQLite timers/inbox/outbox driven by one-shot `acdd tick`, and pause-and-call child runs.
+### 1. Pure-Rust Leaf `acdd-core` & Process Sandbox (`CORE-001`, `SEC-001`)
+- **`CORE-001` (Wave 0)**: Absorbs `acdd-spec` into `acdd_core::spec`, splits `core_pure` (zero I/O, zero `anyhow`, `state_store` URI / `ACDD_STATE_STORE_URL`, typed `DomainProvider` / `DepTaskTarget`) from confined `core_host` (pure-Rust `.gitignore`/walk/Markdown-link helpers, typed `GitError`), pre-scaffolds `crates/acdd-{cas,gw,ui}` with frozen `Cargo.lock` dependencies, and adds git-style sibling binary delegation + `acdd roadmap --current` (landing consumer-specific `acdd-core` ports with their first live consumers in Waves 1–2).
+- **`SEC-001` (Wave 1)**: Pure-Rust `GuardVerdict` (`Allow | Ask | Deny`) + `guard.diff` hidden-Unicode (`U+E0000`, bidi/zero-width) & skill/control-plane scanner in `acdd-core`, plus fail-closed Linux Landlock/namespaces/seccomp/rlimits and macOS Seatbelt `acdd-gw exec --oneshot` (`INV-SANDBOX-NO-HOST-FALLBACK`).
 
-### ACP Multi-Harness Connector (`AC-010`, `crates/acdd-acp`)
-- Introduces a dedicated crate on Zed's `agent-client-protocol` Rust SDK so `acdd run` drives any ACP-compatible harness (Claude Code, Codex, Gemini CLI, OpenCode, etc.) per agent with auto-injected `acdd mcp`, capability-gated `session/load` reuse, `session/cancel` timeouts, and fail-closed `scope:` / `protected_paths` permission guardrails (laying the foundation for a future `acdd acp serve` ACP Agent mode).
+### 2. Standalone `acdd-code` Binary: Two-Plane Facts, Unified `Bond` Linker & Closed-World Linter (`CODE-001`..`CODE-004`)
+- **`CODE-001` (Wave 1 — Priority Split)**: Merges `acdd-index` and `acdd-lint` into standalone `crates/acdd-code` (`[[bin]] acdd-code`), physically separates `store/` (SQLite `Lattice`, overlays, Merkle sealing, generic `Page<T>`, typed `StoreError`) from `spectrum/` (`CsrGraph`-backed `Liveness`, `map.rs`, 110+ lint rules with injected `AtomFacts` — zero raw parser calls in `spectrum/`), severs `tree-sitter*` from slim `acdd` behind typed `CodeProviderClient` (`<= 25 ms` cold-CLI `--live-edit`), and upgrades all bundled grammars to **`tree-sitter 0.25`** (`kotlin-ng 1.1.0`, `Authoritative` vs `BestEffort` `syntax.parse_gap` + local/1-hop `Poisoned / AnalysisGap` bit).
+- **`CODE-002` (Wave 2)**: Splits facts into position-independent `ValenceShell` (`LogicalSymbolKey -> SymbolKeyHash(i64)` edges, promoted Python/JS/TS hidden-valence `ReturnContract`s and constructor field assignments, non-valence `line`/`end_line`/`byte_start`/`byte_end` on `nodes`) and universally Zstd-packed `CoreBody`, adds single-handle `#!` `languages::detect`, FS-agnostic LRU-2 `.composed.sqlite` overlays, kernel-scale `journal_mode=OFF -> DELETE` staging (`~/Projects/linux` `exit 0`), Salsa-style early cutoff on barrel re-exports (`pub use`, `__init__.py`, `index.ts`), and a metamorphic incremental oracle (`file-order permutation` + `cold == delta_chain == composed` Merkle parity) cutting multi-file delta fan-out from `~89.7%` to `< 10%`.
+- **`CODE-003` (Wave 3)**: Unified 4-state `Bond` linker sharing one import + `PathExpr` resolver across C/C++ `<...>` include roots, Python `sys.path[0]`/`try`-guards, Bash transitive `source` closures, intra-file condensed Tarjan SCC return/type summaries (`<= 8` widening), collision-free `TypeOrigin::External` receivers, hardened `Protocol`/TS `interface` structural polymorphism, WebIDL JS/TS parity, CSS `var(--token)`, and language-free FFI/PEP 621/Cargo `[[bin]]`/constructor/escaping-closure liveness.
+- **`CODE-004` (Wave 4)**: One `ClosedWorldPrecondition` contract (honoring the local/1-hop `Poisoned` bit across all 8 closed-world rules and `code_map_explain`), `CsrGraph`-backed structural field-read `Liveness` (`unread_field`, `unused_param`), Type-2 container/sibling clones, declarative `inline_template_script` & `unescaped_html_sink` security rules, and ratcheted 7+1 control-repository verification.
+
+### 3. Slim `acdd` Control Plane: `Impulse` Bus, 6-Harness Plugin, Reactive Swarm & Zed ACP (`STATE-001`..`STATE-005`)
+- **`STATE-001` (Wave 1)**: Deterministic `Impulse` `TransitionEvent` bus, four single-owner gate optics (`Lens` 24/48 KiB, `Membrane` `ScopeBarrierPolicy`, `Resonator` target-node `TreeOid`/salt freshness, `Prism` unified `AttemptLedger` + parallel `retry: all | failed_only`), crash-safe two-phase `PreparedSubmit`, `flock`+`WriteSeq`-guarded `.acdd/state-{metrics,snapshot}.json` & `.acdd/run/active-claim.json`, and feature-gated `store-sqlite = ["dep:rusqlite"]` (`--no-default-features` zero-`rusqlite` build with MVCC-safe CAS/upsert `StateBackend` contracts).
+- **`STATE-002` (Wave 2)**: Synchronous `acdd` CLI `main()` + explicit thin `stdio acdd mcp` (`~10–15 MiB` RSS, zero `acdd-code` startup, fail-closed `use 'acdd mcp'` on bare invocation), pure 15-metric/10-label Prometheus `0.0.4` & W3C OTLP serializers, digest-cached `< 2 ms` `hooks.yaml` reading `.acdd/run/active-claim.json` with fail-closed `git.*` shell guards, `PostToolUse` `@mention` piggybacking, and native `acdd plugin export|install` for **Claude Code, Codex, Cursor, Gemini CLI, OpenCode, and Antigravity**.
+- **`STATE-003` (Wave 2)**: Clean state schema `v7` (`timers`, deduplicated `inbox`, `outbox`, `lease_expires_at`, `state_store` URI / `ACDD_STATE_STORE_URL`, local Unix-socket `StateNotifier`), 0-token `mode: manual` approvals with CAS `claim_revision` & anti-self-approval, `spawner.rs` secret scrubbing, `acdd event`, crash-safe `acdd tick`, and `pause_and_spawn_child_run` (`max_run_depth = 4`).
+- **`STATE-004` (Wave 3)** & **`STATE-005` (Wave 5)**: Built-in Zed ACP client (`runner: { kind: acp }` with `Membrane` `fs/*`/`terminal/*` confinement and `acdd.gate_receipt.v1` sealing), followed by symmetric consolidation of `src/` + `crates/acdd-state/` into `crates/acdd/` under a pure virtual `[workspace]` root `Cargo.toml`.
+
+### 4. Lock-Free `acdd-cas`, Headless `acdd-gw` & Client-Only `acdd-ui` (`CAS-001`, `GW-001`..`GW-003`, `UI-001`..`UI-002`)
+- **`CAS-001` (Wave 1)**: Lock-free `~/.acdd/cas/` BLAKE3 + Zstd blob & chunked stream store (`Stream | Opaque`) with pre-hash secret scrubbing, `acdd.gate_receipt.v1`, `lease-dir`, grace-TTL GC, `pin`, and `shred`.
+- **`GW-001..003` (Waves 2–4)**: Zero-`rusqlite` L4 `Noise_IK` switchboard with `CAS_HAVE/WANT`, OS Keyring (`PR_SET_DUMPABLE=0`/`PT_DENY_ATTACH`), `socketpair` worker identity & `SO_PEERCRED` attestation, pooled tools & `services:`/`acdd up`, dual-plane `/metrics` (reading `.acdd/{state,codemap}-metrics.json`) + OTLP, warm `acdd-code --gw` epitaxy (`NEED_BASE` in TTL `lease-dir`), 3-tier `mem://*` bus with ContextUnity episode streaming, `--incoming` HMAC webhooks, and worker-bound Streamable HTTP MCP.
+- **`UI-001..002` (Waves 3–4)**: Zero-`rusqlite` client-only `acdd-ui` (`ratatui` TUI, Web Live Gate Board, 3-view Canvas Architecture Map, Task Diff Viewer & Span Waterfall over `.acdd/state-snapshot.json` + CAS + subprocess/IPC), plus L4 gateway client, Linux Wayland `ksni` Tray with attestation prompts, 60s QR pairing, and Mobile PWA with VAPID Web Push.
 
 ---
 
-## Beyond `v0.10`
+## Beyond `v0.10` (Upcoming Backlog)
 
-- **Authenticated HTTP MCP & Plugins (`AC-009`)** — Streamable HTTP MCP, interactive Web UI steering, Bearer + HMAC webhook ingress, multi-project hub, and pluggable `crates/acdd-domain-*` verification crates.
+- **PostgreSQL `StateBackend` & `LISTEN/NOTIFY` (`STATE-011`)** — Optional `store-postgres` driver (`FOR UPDATE SKIP LOCKED`, atomic `inbox` upserts) and `LISTEN/NOTIFY` `StateNotifier` for multi-host shared swarm state.
+- **Polyglot Profiles & Contract/Glossary Verification (`CODE-010`, `CODE-011`)** — Lua & QML/QML-JS profiles, plus deterministic OpenAPI/JSON-Schema/SQL-ORM/GraphQL/Proto/AsyncAPI/`.env` contract drift lints and bounded-context domain glossary verification.
+- **Indexer Turbo & Scope Graphs Study (`CODE-012`)** — Phase-scoped `bumpalo` arenas, Salsa `Durability` tiers, persistent `u32` symbol interning, Mold-style 256-shard parallel symbol tables, and kill-criterion-gated `Scope Graphs`.
+- **Incident Ledger & CI PR SARIF Gatekeeper (`STATE-010`)** — Graph-anchored `docs/incidents/INC-NNN-*.md`, 6-contour `security` scanner workflow (`--mode reachability`), and stateless `acdd ci pr-gate --format sarif`.
+- **Hardened L7 Egress, MicroVM Sandbox & External Adapters (`SEC-010`, `ADAPT-001`)** — Sandbox-only L7 TLS/registry egress proxy, `Membrane` `UntrustedExternal` taint quarantine, optional `libkrun` MicroVM backend, local voice (`whisper.cpp`/TTS) and messaging (`Signal`/`Telegram`/`ntfy`) adapters, and thin `crates/acdd-domain-*` verification crates.
