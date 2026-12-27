@@ -3,6 +3,16 @@ set -euo pipefail
 
 cd "$(dirname "$0")"
 
+if [[ ! -e themes/contextunity/theme.toml ]]; then
+  theme="${CU_THEME_ROOT:-../../contextunity-theme/templates/zola}"
+  if [[ ! -e "$theme/theme.toml" ]]; then
+    echo "Shared theme not found at $theme. Clone ContextUnity/contextunity-theme or set CU_THEME_ROOT." >&2
+    exit 1
+  fi
+  mkdir -p themes
+  ln -sfn "$(realpath "$theme")" themes/contextunity
+fi
+
 python3 sync-docs.py
 
 case "${1:-build}" in

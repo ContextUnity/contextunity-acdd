@@ -1,6 +1,7 @@
 base_url = "https://acdd.contextunity.com"
 title = "ContextUnity ACDD"
 description = "Augmented Context & Dispatch Discipline: build any verified gate sequence, wire any AI agent or CLI tool, and enforce code intelligence and architecture rules in one Rust engine."
+theme = "contextunity"
 compile_sass = true
 minify_html = true
 build_search_index = true
@@ -16,6 +17,16 @@ light_theme = "catppuccin-latte"
 dark_theme = "catppuccin-mocha"
 
 [extra]
+brand = "ACDD"
+brand_accent = "ContextUnity "
+site_css = "site.css"
+nav = [
+  { label = "State", path = "/", anchor = "state" },
+  { label = "Index", path = "/", anchor = "code-index" },
+  { label = "Lint", path = "/", anchor = "linter" },
+  { label = "Profiles", path = "/", anchor = "workflows" },
+  { label = "Roadmap", path = "/", anchor = "coming-soon" },
+]
 version = "0.9.4"
 next_minor = "0.10"
 github_url = "https://github.com/ContextUnity/contextunity-acdd"
@@ -23,3 +34,13 @@ github_issues_url = "https://github.com/ContextUnity/contextunity-acdd/issues"
 install_cmd = "curl -fsSL https://raw.githubusercontent.com/ContextUnity/contextunity-acdd/main/install.sh | sh"
 nightly_cmd = "curl -fsSL https://raw.githubusercontent.com/ContextUnity/contextunity-acdd/main/install.sh | sh -s -- --nightly"
 tagline = "Augmented Context & Dispatch Discipline"
+footer_note = "Pure Rust MCP & CLI · MIT License"
+footer_links = [
+  { label = "ContextUnity Platform", url = "https://contextunity.com" },
+  { label = "State", path = "@/docs/state/_index.md" },
+  { label = "Index", path = "@/docs/index/_index.md" },
+  { label = "Lint", path = "@/docs/lint/_index.md" },
+  { label = "Workflows", path = "@/docs/workflows/_index.md" },
+  { label = "acdd@contextunity.com", url = "mailto:acdd@contextunity.com" },
+  { label = "GitHub", url = "https://github.com/ContextUnity/contextunity-acdd" },
+]
