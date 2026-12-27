@@ -40,31 +40,31 @@ use std::{
 /// Input shared by both reader transports.
 #[derive(Debug, Clone, Default, Deserialize, schemars::JsonSchema)]
 pub struct ReadRequest {
-    /// Workspace-relative file, including configured linked-workspace paths.
+    /// Relative file path.
     pub path: Option<String>,
-    /// Optional batch file paths when reading multiple files.
+    /// Batch file paths.
     #[serde(default)]
     pub paths: Option<Vec<String>>,
-    /// Indexed symbol selector. When supplied, auto mode selects snippet.
+    /// Symbol selector (auto -> snippet).
     pub selector: Option<String>,
-    /// auto, lines, raw, search, delta, snippet, or outline.
+    /// auto|lines|raw|search|delta|snippet|outline.
     #[serde(default)]
     #[schemars(with = "String")]
     pub mode: ReadMode,
-    /// One-based first line.
+    /// 1-based first line.
     pub start_line: Option<usize>,
-    /// Maximum lines, default 100 for text modes.
+    /// Max lines.
     pub line_count: Option<usize>,
-    /// Search pattern, interpreted literally unless regex is true.
+    /// Search pattern (literal unless regex).
     pub pattern: Option<String>,
-    /// Interpret the search pattern as a regular expression.
+    /// Regex search.
     #[serde(default)]
     pub regex: bool,
-    /// Search context lines on each side, default 0.
+    /// Context lines per side.
     pub context: Option<usize>,
-    /// Git revision for delta; defaults to the active task baseline or HEAD.
+    /// Git rev for delta.
     pub baseline: Option<String>,
-    /// Include Hints footer with follow-up MCP suggestions (default false).
+    /// Include Hints footer.
     #[serde(default)]
     pub include_hints: bool,
 }

@@ -46,10 +46,13 @@ fn acdd_read_symbol_alias_matches_selector_with_and_without_path() {
         .expect("acdd_read tool");
     let properties = &tool["inputSchema"]["properties"];
     assert!(properties["selector"].is_object(), "{tool}");
-    assert!(properties["symbol"].is_object(), "{tool}");
     assert!(
-        tool["description"].as_str().unwrap().contains("symbol"),
-        "{tool}"
+        properties.get("symbol").is_none(),
+        "legacy alias symbol must be omitted from public schema: {tool}"
+    );
+    assert!(
+        tool["description"].as_str().unwrap().contains("selector"),
+        "canonical selector parameter must remain documented: {tool}"
     );
 
     for (name, path, expected_path, expected_source) in [

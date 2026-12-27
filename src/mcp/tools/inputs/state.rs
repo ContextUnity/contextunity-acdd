@@ -21,13 +21,13 @@ pub(super) fn output_format_schema(_: &mut schemars::SchemaGenerator) -> schemar
     schema.into()
 }
 
-/// Worktree routing selector or boolean `create_worktree` flag for `acdd_state(action: "start")`.
+/// Worktree selector or boolean `create_worktree` flag for `start`.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum WorktreeInput {
-    /// Boolean flag used by `acdd_state(action: "start")` (`worktree: true` creates a managed run worktree).
+    /// Create managed worktree (`start`).
     Flag(bool),
-    /// Explicit worktree path or unique name selector (empty selects the server root).
+    /// Worktree path/name.
     Selector(String),
 }
 
@@ -47,43 +47,26 @@ impl WorktreeInput {
     }
 }
 
-/// Supported active-run actions for the canonical `acdd_state` MCP tool.
+/// `acdd_state` actions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum McpStateAction {
-    /// Save, restore, or clear task checkpoints.
     Snapshot,
-    /// Read-only status of the active run (`StateQuery::Status`).
     Status,
-    /// Read-only paginated list of runs and tombstones (`StateQuery::List`).
     List,
-    /// Read-only details for a run or specific node cursor (`StateQuery::Show`).
     Show,
-    /// Read-only ready node cursors and topological execution waves (`StateQuery::Next`).
     Next,
-    /// Read-only aggregate state observability metrics and Prometheus text (`StateQuery::Observability`).
     Observability,
-    /// Read-only budgeted gate context refresh (`StateQuery::Context`).
     Context,
-    /// Start a new `Run` from a spec file or ephemeral `--goal` (`StateCommand::Start`).
     Start,
-    /// Extend a task's admitted write scope (`StateCommand::ExtendScope`).
     ExtendScope,
-    /// Reopen a gate or task container (`StateCommand::Reopen`).
     Reopen,
-    /// Synchronize spec edits and optional workflow rebind into an active `Run` (`StateCommand::Sync`).
     Sync,
-    /// Update a subtask's status and mandatory terminal evidence (`StateCommand::Subtask`).
     Subtask,
-    /// Clear/cancel an active `Run` into `run_tombstones` (`StateCommand::Clear`).
     Clear,
-    /// Execute automated DAG waves (`StateCommand::Run`).
     Run,
-    /// Atomically claim the next ready shard/gate (`swarm_claim`).
     SwarmClaim,
-    /// Read-only `< 5 ms` operational swarm status pulse (`StateQuery::SwarmPulse`).
     SwarmPulse,
-    /// Bounded wait until swarm/container settles or `timeout_seconds` expires (`StateQuery::SwarmWait`).
     SwarmWait,
 }
 
@@ -103,258 +86,255 @@ impl McpStateAction {
     }
 }
 
-/// Canonical `acdd_state` MCP tool input covering 9 active-run `StateCommand` actions and 8 read-only `StateQuery` actions.
+/// `acdd_state` input.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StateInput {
-    /// State action (`status`, `list`, `show`, `next`, `context`, `observability`, `start`, `extend_scope`, `reopen`, `sync`, `subtask`, `snapshot`, `clear`, `run`, `swarm_claim`, `swarm_pulse`, `swarm_wait`).
+    /// State action.
     pub action: McpStateAction,
-    /// Snapshot operation: save, restore, or clear.
+    /// save|restore|clear.
     pub snapshot_action: Option<acdd_state::usecases::SnapshotAction>,
-    /// Clear all run checkpoints.
+    /// Clear all checkpoints.
     pub all: Option<bool>,
     /// Snapshot revision.
     pub rev: Option<u32>,
-    /// Standalone snapshot label.
+    /// Snapshot label.
     pub name: Option<String>,
-    /// Delete refs older than `<N><s|m|h|d|w>`.
+    /// Age filter `<N><s|m|h|d|w>`.
     pub older_than: Option<String>,
-    /// When true, `snapshot` clears refs.
+    /// Delete snapshot refs.
     pub delete: Option<bool>,
-    /// Optional run ID or run name selector.
+    /// Run ID or name.
     pub run: Option<String>,
-    /// Target node cursor (`<gate>`, `<task_ref>`, `<task_ref>.<gate>`).
+    /// Node cursor (`<gate>`, `<task_ref>`, `<task_ref>.<gate>`).
     pub node: Option<String>,
-    /// Path or ID of the primary spec (`start`; mutually exclusive with `goal`).
+    /// Primary spec path/ID (`start`).
     pub spec_path: Option<String>,
-    /// Ordered 0..N spec paths or IDs (`start`; mutually exclusive with `goal`).
+    /// Spec paths/IDs (`start`).
     pub spec_paths: Option<Vec<String>>,
-    /// Ephemeral goal text materializing `.acdd/run/<run_id>/spec.md` (`start`).
+    /// Ephemeral goal text (`start`).
     pub goal: Option<String>,
-    /// Optional explicit run name override (`start`).
+    /// Run name (`start`).
     pub run_name: Option<RunName>,
-    /// Optional workflow override (`start`).
+    /// Workflow override (`start`).
     pub workflow: Option<String>,
-    /// Optional initial scope globs for ephemeral `goal` runs (`start`).
+    /// Initial scope globs (`start`).
     pub scope: Option<Vec<String>>,
-    /// Target integration base branch/ref for worktree isolation runs (`start`).
+    /// Target base branch/ref (`start`).
     pub target_base: Option<String>,
-    /// Create a managed run worktree under `.worktrees/<run_name>` (`start`).
+    /// Create managed worktree (`start`).
     pub create_worktree: Option<bool>,
-    /// Force `in_place` isolation for this run (`start`).
+    /// Force in_place isolation (`start`).
     pub in_place: Option<bool>,
-    /// Explicit worktree path override (`start`).
+    /// Explicit worktree path (`start`).
     pub worktree_path: Option<PathBuf>,
-    /// Optional structured run inputs JSON (`start`; `input.*` in `when:` / `swarm.over`).
+    /// Run inputs JSON (`start`).
     #[serde(default)]
     #[schemars(schema_with = "any_json_schema")]
     pub inputs: Option<Value>,
-    /// Optional triggering event payload JSON (`start`; `event.*` in `when:`).
+    /// Trigger event JSON (`start`).
     #[serde(default)]
     #[schemars(schema_with = "any_json_schema")]
     pub event: Option<Value>,
-    /// Additional repository-relative paths or globs to admit (`extend_scope`).
+    /// Paths/globs to admit (`extend_scope`).
     pub paths: Option<Vec<String>>,
-    /// Justification/cancellation reason (`extend_scope`, `reopen`, `clear`).
+    /// Reason (`extend_scope`, `reopen`, `clear`).
     pub reason: Option<String>,
-    /// Optional worker identity check (`extend_scope`).
+    /// Worker ID (`extend_scope`).
     pub worker_id: Option<WorkerId>,
-    /// Cascade-stale downstream dependent tasks (`reopen`).
+    /// Cascade-stale dependents (`reopen`).
     pub cascade: Option<bool>,
-    /// Rebind non-completed gates against the latest resolved workflow (`sync`).
+    /// Rebind workflow (`sync`).
     pub rebind_workflow: Option<bool>,
-    /// Rebind `target_base_commit` to the current commit of `target_base` after rebasing the run branch (`sync`).
+    /// Rebind target_base_commit (`sync`).
     pub rebind_base: Option<bool>,
-    /// Target task reference (`subtask`, `snapshot`).
+    /// Task ref (`subtask`, `snapshot`).
     pub task_ref: Option<TaskRef>,
-    /// Target subtask reference (`subtask`).
+    /// Subtask ref (`subtask`).
     pub subtask_ref: Option<SubtaskRef>,
-    /// Status filter (`list`: `active | completed | cancelled`) or new subtask status (`subtask`: `pending | in_progress | completed | cancelled`).
+    /// Status filter (`list`) or subtask status (`subtask`).
     pub status: Option<String>,
-    /// Alias for `status` on `subtask`.
+    #[schemars(skip)]
     pub subtask_status: Option<String>,
-    /// Required non-empty evidence when `subtask` status is `completed` or `cancelled`.
+    /// Terminal evidence (`subtask`).
     pub evidence: Option<String>,
-    /// Explicitly permit committing/integrating onto `main` / `master` (`run`).
+    /// Allow committing onto main/master (`run`).
     pub allow_main: Option<bool>,
-    /// Force cleanup of dirty managed worktrees (`clear`).
+    /// Force dirty worktree cleanup (`clear`).
     pub force: Option<bool>,
-    /// Maximum concurrent wave jobs (`run`).
+    /// Max concurrent jobs (`run`).
     pub jobs: Option<usize>,
-    /// Dry-run mode computing waves without mutating state (`run`).
+    /// Dry-run waves (`run`).
     pub dry_run: Option<bool>,
-    /// Optional workspace filter (`list`).
+    /// Workspace filter (`list`).
     pub workspace: Option<String>,
-    /// Include closed `run_tombstones` (`list`).
+    /// Include tombstones (`list`).
     pub include_tombstones: Option<bool>,
-    /// Page size (`1..=100`) (`list`, `next`).
+    /// Page size (`list`, `next`).
     pub limit: Option<usize>,
-    /// Zero-based page offset (`list`).
+    /// Page offset (`list`).
     pub offset: Option<usize>,
-    /// Optional `runs.generation` pin for stable pagination (`list`).
+    /// Generation pin (`list`).
     pub generation: Option<u64>,
-    /// Include Prometheus 0.0.4 text output (`observability`).
+    /// Include Prometheus text (`observability`).
     pub include_prometheus: Option<bool>,
-    /// Include `run.profile_json` on node-level `show` (`false` by default to omit ~25 KiB bloat).
+    /// Include run.profile_json (`show`).
     pub include_profile: Option<bool>,
-    /// Include parsed JSON payloads for persisted gate artifacts (`proof | findings | receipt | all`) on `show`.
+    /// Gate artifact payload (`show`).
     pub artifact: Option<acdd_state::usecases::ArtifactSelector>,
-    /// Context detail budget (`compact` default <= 24 KiB, or `full` up to 48 KiB) on `context`.
+    /// compact or full (`context`).
     pub detail: Option<acdd_core::response::Detail>,
-    /// Optional container cursor filter (`swarm_claim`, `swarm_pulse`, `swarm_wait`).
+    /// Container filter (`swarm_*`).
     pub container: Option<String>,
-    /// Mandatory bounded wait timeout in seconds (`swarm_wait`, `> 0`).
+    /// Wait timeout seconds (`swarm_wait`).
     pub timeout_seconds: Option<u64>,
-    /// Worktree routing selector (or boolean `true` on `action="start"` to create a managed worktree).
+    /// Worktree path/name (or bool for `start`).
     pub worktree: Option<WorktreeInput>,
-    /// Output format: markdown (default) or json.
+    /// markdown or json.
     #[serde(default)]
     #[schemars(schema_with = "output_format_schema")]
     pub format: Option<OutputFormat>,
 }
 
-/// Canonical `acdd_claim` MCP tool input (`StateCommand::Claim`).
+/// `acdd_claim` input.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ClaimInput {
-    /// Optional run ID or run name selector.
+    /// Run ID or name.
     pub run: Option<String>,
-    /// Target node cursor (`<gate>`, `<task_ref>`, `<task_ref>.<gate>`), or omit to auto-select the next ready node.
+    /// Node cursor (omit to auto-select next ready).
     pub node: Option<String>,
-    /// Claiming worker identity.
+    /// Worker ID.
     pub worker_id: WorkerId,
-    /// Force take-over of an existing active claim.
+    /// Force claim take-over.
     #[serde(default)]
     pub force: bool,
-    /// Explicitly authorize stealing an active claim from another host/remote session.
+    /// Allow stealing remote claim.
     #[serde(default)]
     pub steal_remote: bool,
-    /// Worktree selector.
+    /// Worktree path/name.
     pub worktree: Option<String>,
-    /// Context detail budget (`compact` default <= 24 KiB, or `full` up to 48 KiB).
+    /// compact or full.
     #[serde(default)]
     pub detail: Option<Detail>,
-    /// Output format: markdown (default) or json.
+    /// markdown or json.
     #[serde(default)]
     #[schemars(schema_with = "output_format_schema")]
     pub format: Option<OutputFormat>,
 }
 
-/// Canonical `acdd_verify` MCP tool input (`StateCommand::Verify`).
+/// `acdd_verify` input.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct VerifyInput {
-    /// Optional run ID or run name selector.
+    /// Run ID or name.
     pub run: Option<String>,
-    /// Target node cursor (`<gate>`, `<task_ref>.<gate>`).
+    /// Node cursor.
     pub node: String,
-    /// Optional claiming worker identity check.
+    /// Worker ID check.
     pub worker_id: Option<WorkerId>,
-    /// Optional `--test` filter target passed to `{test_filter}` and `code.seam`.
+    /// `--test` filter target.
     pub test_target: Option<String>,
-    /// Optional expected `claim_revision`.
+    /// Expected claim_revision.
     pub claim_revision: Option<u32>,
-    /// Worktree selector.
+    /// Worktree path/name.
     pub worktree: Option<String>,
-    /// Output format: markdown (default) or json.
+    /// markdown or json.
     #[serde(default)]
     #[schemars(schema_with = "output_format_schema")]
     pub format: Option<OutputFormat>,
 }
 
-/// Canonical `acdd_submit` MCP tool input (`StateCommand::Submit`).
+/// `acdd_submit` input.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SubmitInput {
-    /// Optional run ID or run name selector.
+    /// Run ID or name.
     pub run: Option<String>,
-    /// Target node cursor (`<gate>`, `<task_ref>.<gate>`).
+    /// Node cursor.
     pub node: String,
-    /// Submission action (`pass` or `reject`).
+    /// pass or reject.
     pub action: SubmitAction,
-    /// Submitting worker identity.
+    /// Worker ID.
     pub worker_id: WorkerId,
-    /// Optional expected `claim_revision`.
+    /// Expected claim_revision.
     pub claim_revision: Option<u32>,
-    /// Optional `--test` target forwarded to scoped verification contracts (`submit` requires a prior fresh `verify` trace on `command:`/`call:`/`checks:` gates).
+    /// `--test` filter target.
     pub test_target: Option<String>,
-    /// Structured rejection findings required for `action: "reject"` (supports optional `kind` defaulting to `"defect"`).
+    /// Rejection findings (required for reject).
     pub rejection_findings: Option<RejectionFindings>,
-    /// Custom schema JSON evidence (`proof: blueprint`, `proof: review`, or custom `proofs:` schema).
+    /// Custom schema JSON evidence.
     #[serde(default)]
     #[schemars(schema_with = "any_json_schema")]
     pub custom_evidence: Option<Value>,
-    /// Verified invariant identifiers attested by this submission.
+    /// Attested invariant IDs.
     #[serde(default)]
     pub verified_invariants: Vec<String>,
-    /// Optional human-readable summary for receipt rollups.
+    /// Receipt summary.
     pub summary: Option<String>,
-    /// Explicitly permit committing onto `main` / `master`.
+    /// Allow committing onto main/master.
     #[serde(default)]
     pub allow_main: bool,
-    /// Worktree selector.
+    /// Worktree path/name.
     pub worktree: Option<String>,
-    /// Output format: markdown (default) or json.
+    /// markdown or json.
     #[serde(default)]
     #[schemars(schema_with = "output_format_schema")]
     pub format: Option<OutputFormat>,
 }
 
-/// Blackboard operation (`read`, `post`, or `wait`).
+/// Blackboard action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum McpBlackboardAction {
-    /// Read paginated blackboard entries over `StateQueryEngine` (`SQLITE_OPEN_READ_ONLY`).
     Read,
-    /// Post a new message to the run blackboard (`StateCommand::BlackboardPost`).
     Post,
-    /// Zero-token bounded wait for matching blackboard entries (`StateQuery::BlackboardWait`).
     Wait,
 }
 
-/// Canonical `acdd_blackboard` MCP tool input (`StateQuery::BlackboardRead` + `StateCommand::BlackboardPost` + `StateQuery::BlackboardWait`).
+/// `acdd_blackboard` input.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BlackboardInput {
-    /// Blackboard action (`read`, `post`, or `wait`).
+    /// read|post|wait.
     pub action: McpBlackboardAction,
-    /// Optional run ID or run name selector.
+    /// Run ID or name.
     pub run: Option<String>,
-    /// Optional source node cursor filter (`read`) or source node (`post`).
+    /// Source node cursor.
     pub node: Option<String>,
-    /// Optional target recipient node cursor (`read` filter or `post` target).
+    /// Target node cursor.
     pub recipient_node: Option<String>,
-    /// Optional subtask reference (`post`).
+    /// Subtask ref (`post`).
     pub subtask_ref: Option<SubtaskRef>,
-    /// Optional gate label (`post`).
+    /// Gate label (`post`).
     pub gate: Option<String>,
-    /// Author identity (`post`; defaults to `"mcp"` when omitted).
+    /// Author ID (`post`).
     pub author: Option<String>,
-    /// Topic (`draft | notes | findings | blockers | decisions | deferred`; required for `post`, optional filter for `read`).
+    /// draft|notes|findings|blockers|decisions|deferred.
     pub topic: Option<String>,
-    /// Optional status filter for `read` (`open | acknowledged | resolved | carried_over`).
+    /// open|acknowledged|resolved|carried_over (`read`).
     pub status: Option<String>,
-    /// Message text or JSON payload (required for `post`).
+    /// Message payload (`post`).
     pub payload: Option<String>,
-    /// Page size (`1..=100`, default `50`) for `read`.
+    /// Page size (`read`).
     pub limit: Option<usize>,
-    /// Zero-based page offset for `read`.
+    /// Page offset (`read`).
     pub offset: Option<usize>,
-    /// Optional `runs.generation` pin for stable `read` pagination.
+    /// Generation pin (`read`).
     pub generation: Option<u64>,
-    /// Optional container thread cursor (`thread_id`) for `read` or `wait`.
+    /// Thread cursor (`read`, `wait`).
     pub thread_id: Option<String>,
-    /// Return entries strictly newer than this monotonic sequence number (`seq > since_seq`).
+    /// Return entries with `seq > since_seq`.
     pub since_seq: Option<i64>,
-    /// Optional `@mention` recipient filter (`@worker-a`, `@coordinator`, `@agent:<name>`, `@all`).
+    /// `@mention` filter.
     pub recipient: Option<String>,
-    /// Filter exclusively to matching `@mention` entries (defaults to `true` on `wait`, `false` on `read`).
+    /// Only `@mention` entries.
     pub mentions_only: Option<bool>,
-    /// Mandatory bounded wait timeout in seconds for `wait` (`> 0`).
+    /// Wait timeout seconds (`wait`).
     pub timeout_seconds: Option<u64>,
-    /// Worktree selector.
+    /// Worktree path/name.
     pub worktree: Option<String>,
-    /// Output format: markdown (default) or json.
+    /// markdown or json.
     #[serde(default)]
     #[schemars(schema_with = "output_format_schema")]
     pub format: Option<OutputFormat>,

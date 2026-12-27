@@ -292,7 +292,7 @@ fn topic_value(root: &Path, topic: &str, adapter: &scanner::Adapter) -> Result<V
                 "Use `get_doc(path_or_id, detail=compact)` for an outline, then `get_doc(path_or_id, section=...)` or default full `get_doc(path_or_id)` for exact content; CLI: `acdd docs get docs/guide.md`.",
                 "Run `code_map_lint(categories=[\"docs\"])` / `acdd docs check` to verify frontmatter, relative links, and uniquely linked symbol/invariant claims."
             ],
-            "example": { "mcp": { "name": ToolId::AcddSearch.as_str(), "arguments": { "query": "guide", "scope": "docs" } }, "cli": "acdd docs search guide" },
+            "example": { "mcp": { "name": ToolId::AcddSearch.as_str(), "arguments": { "pattern": "guide", "scope": "docs" } }, "cli": "acdd docs search guide" },
             "references": ["docs/AGENTS.md", "docs/reference/mcp-tools.md", "docs/reference/cli.md"]
         })),
         "acdd" => Ok(json!({

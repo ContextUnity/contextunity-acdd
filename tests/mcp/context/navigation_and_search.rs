@@ -132,7 +132,7 @@ fn mcp_search_previews_and_impact_depth_defaults_are_bounded() {
     assert!(ast_tool["description"]
         .as_str()
         .unwrap()
-        .contains("fragment_probe"));
+        .contains("acdd_guide(topic=ast)"));
     let inspect_tool = tools
         .iter()
         .find(|tool| tool["name"] == "code_map_inspect")
@@ -140,17 +140,10 @@ fn mcp_search_previews_and_impact_depth_defaults_are_bounded() {
     let selector_description = inspect_tool["inputSchema"]["properties"]["selector"]["description"]
         .as_str()
         .unwrap();
-    for selector_form in [
-        "path:name",
-        "path:known_kind:name",
-        "path:line",
-        "path#Lline",
-    ] {
-        assert!(
-            selector_description.contains(selector_form),
-            "{selector_description}"
-        );
-    }
+    assert!(
+        selector_description.contains("path:name"),
+        "{selector_description}"
+    );
 
     let without_previews = client
         .search("hit_*", json!({"kind":"function"}))

@@ -15,6 +15,31 @@ use rmcp::model::{CallToolResult, ContentBlock, Tool, ToolAnnotations};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
+const LEGACY_ALIAS_FIELDS: &[(&str, &[&str])] = &[
+    ("acdd_state", &["subtask_status"]),
+    ("code_map_overview", &["file_path"]),
+    ("code_map_inspect", &["symbol", "file_path"]),
+    (
+        "acdd_read",
+        &[
+            "symbol",
+            "file_path",
+            "end_line",
+            "lines",
+            "max_lines",
+            "query",
+        ],
+    ),
+    ("code_map_explain", &["symbol", "file_path"]),
+    ("acdd_search", &["query", "file_path"]),
+    ("code_map_impact", &["symbol", "file_path"]),
+    ("code_map_query", &["symbol", "query", "file_path"]),
+    ("code_map_analyze", &["path", "file_path", "selector"]),
+    ("ast_grep_search", &["query", "file_path"]),
+    ("get_doc", &["path", "file_path", "doc_id", "selector"]),
+    ("code_map_lint", &["path", "file_path"]),
+];
+
 fn allowed_fields_for_tool(tool_name: &str) -> &'static [String] {
     static CACHE: std::sync::OnceLock<std::collections::HashMap<String, Vec<String>>> =
         std::sync::OnceLock::new();
@@ -23,6 +48,7 @@ fn allowed_fields_for_tool(tool_name: &str) -> &'static [String] {
             .list_all()
             .into_iter()
             .map(|tool| {
+                let name = tool.name.into_owned();
                 let mut fields: Vec<String> = tool
                     .input_schema
                     .get("properties")
@@ -35,8 +61,15 @@ fn allowed_fields_for_tool(tool_name: &str) -> &'static [String] {
                             .collect()
                     })
                     .unwrap_or_default();
+                if let Some((_, aliases)) = LEGACY_ALIAS_FIELDS.iter().find(|(t, _)| *t == name) {
+                    for alias in *aliases {
+                        if !fields.iter().any(|f| f == alias) {
+                            fields.push((*alias).to_owned());
+                        }
+                    }
+                }
                 fields.sort();
-                (tool.name.into_owned(), fields)
+                (name, fields)
             })
             .collect()
     });
@@ -349,7 +382,7 @@ fn active_tool_count(server: &Server) -> usize {
 pub(super) fn get_info(server: &Server) -> rmcp::model::ServerConfig {
     let active_count = active_tool_count(server);
     let instructions = format!(
-        "Workspace code graph and task coordination, {active_count} tools. Responses have a 96 KiB maximum; lower configured byte limits remain authoritative. SQLite budget is 2 seconds. Start with code_map_overview and check coverage before an absence claim. Continue a page with offset and generation. Prefer detail=compact for acdd_search/code_map_inspect; use get_doc (default full) for Markdown docs/ADRs and bounded acdd_read(selector|detail=\"full\") for source. Selector rules and gate proofs: acdd_guide topic=query or acdd."
+        "Code graph & task coordination ({active_count} tools). Max 96 KiB, 2s SQLite. Check coverage before absence claims. See acdd_guide(topic)."
     );
     rmcp::model::ServerConfig::new(
         rmcp::model::ServerCapabilities::builder()

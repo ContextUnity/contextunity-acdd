@@ -1,3 +1,8 @@
+#![expect(
+    missing_docs,
+    reason = "doc comments become JSON Schema descriptions in LLM tool prompts; omit on skipped aliases, flattened wrappers, and enum variants"
+)]
+
 use crate::format::OutputFormat;
 use acdd_core::response::{
     Detail, QueryOptions, ResponsePolicy, SourceOptions, SymbolClassification,
@@ -70,22 +75,22 @@ fn analyze_mode_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
 }
 
 #[derive(Default, Deserialize, JsonSchema)]
-/// Shared pagination, detail, worktree, and format parameters.
+/// Shared pagination, detail, worktree, and format options.
 pub struct PageInput {
-    /// Items per page (1..=100; default 20).
+    /// Page size (1..=100).
     pub limit: Option<usize>,
     #[serde(default)]
-    /// Zero-based item offset.
+    /// Item offset.
     pub offset: usize,
     /// compact or full.
     pub detail: Option<Detail>,
-    /// Include file:// URIs in Markdown.
+    /// Include file:// URIs.
     pub file_uris: Option<bool>,
-    /// Generation token for offset > 0.
+    /// Paging generation token.
     pub generation: Option<String>,
-    /// Worktree path or name.
+    /// Worktree path/name.
     pub worktree: Option<String>,
-    /// Output format: markdown or json.
+    /// markdown or json.
     #[serde(default)]
     #[schemars(schema_with = "output_format_schema")]
     pub format: Option<OutputFormat>,
@@ -131,16 +136,15 @@ impl PageInput {
     }
 }
 #[derive(Default, Deserialize, JsonSchema)]
-/// Workspace overview request selecting summary aspects, optional path scope, and pagination bounds.
+/// Workspace overview request.
 pub struct OverviewInput {
-    /// Optional database ('counts', 'components', 'languages', 'coverage_by_workspace', 'cycles', 'entrypoints', 'entrypoints_with_tests', 'topology', 'compiled_profiles', 'metadata') or discovery ('discovery', 'manifest_components', 'documentation_hubs', 'milestones') aspects.
+    /// Aspects: counts, components, languages, coverage_by_workspace, cycles, entrypoints, entrypoints_with_tests, topology, compiled_profiles, metadata, discovery, manifest_components, documentation_hubs, milestones.
     pub aspects: Option<Vec<String>>,
-    /// Optional workspace-relative directory or file path to scope overview counts, languages, and files (alias: file_path).
+    /// Relative dir/file path scope.
     pub path: Option<String>,
-    /// Alias for path.
+    #[schemars(skip)]
     pub file_path: Option<String>,
     #[serde(flatten)]
-    /// Pagination, detail, worktree, and output format options.
     pub page: PageInput,
 }
 impl OverviewInput {
@@ -149,15 +153,15 @@ impl OverviewInput {
     }
 }
 #[derive(Default, Deserialize, JsonSchema)]
-/// Shared source preview and continuation options.
+/// Source preview options.
 pub struct SourceInput {
-    /// Override `response.source_context.enabled_by_default` to include or omit source text.
+    /// Include source text.
     pub show_source: Option<bool>,
-    /// Leading context lines before the symbol declaration (`0..=20`).
+    /// Leading lines (0..=20).
     pub leading_lines: Option<usize>,
-    /// Source body line limit (1..=500; default 100).
+    /// Max source lines (1..=500).
     pub max_body_lines: Option<usize>,
-    /// Source line offset; nonzero requires previous generation.
+    /// Source line offset.
     #[serde(default)]
     pub source_offset: usize,
 }
@@ -193,28 +197,26 @@ impl SourceInput {
 }
 
 #[derive(Deserialize, JsonSchema)]
-/// Symbol inspection request covering metadata, linked docs, coverage, and source preview.
+/// Symbol inspection request.
 pub struct Inspect {
-    /// Symbol ID/name or path:name, path:known_kind:name, path:line, path#Lline (alias: symbol).
+    /// Symbol ID/name or path:name/line.
     #[serde(default)]
     pub selector: Option<String>,
-    /// Alias for selector.
+    #[schemars(skip)]
     pub symbol: Option<String>,
-    /// Relative file or directory scope (alias: file_path).
+    /// Relative path scope.
     pub path: Option<String>,
-    /// Alias for path.
+    #[schemars(skip)]
     pub file_path: Option<String>,
     #[serde(default = "yes")]
-    /// Include linked documentation sections in the inspection result.
+    /// Include linked docs.
     pub show_doc: bool,
-    /// Include paged resolution coverage.
+    /// Include resolution coverage.
     #[serde(default)]
     pub include_coverage: bool,
     #[serde(flatten)]
-    /// Source preview and continuation options.
     pub source_input: SourceInput,
     #[serde(flatten)]
-    /// Pagination, detail, worktree, and output format options.
     pub page: PageInput,
 }
 impl Inspect {
@@ -238,28 +240,25 @@ pub enum LinesInput {
 }
 
 #[derive(Deserialize, JsonSchema)]
-/// Layered reader options and source continuation bounds.
+/// Layered code/config reader request.
 pub struct Snippet {
     #[serde(flatten)]
-    /// Shared layered reader request.
     pub read: acdd_index::reader::ReadRequest,
-    /// Indexed symbol name, ID, or qualified selector; alias for selector. Supply only one.
+    #[schemars(skip)]
     pub symbol: Option<String>,
-    /// Alias for path.
+    #[schemars(skip)]
     pub file_path: Option<String>,
-    /// One-based last line; computes line_count with start_line.
+    #[schemars(skip)]
     pub end_line: Option<usize>,
-    /// Line range (e.g. "100-200") or line count integer.
+    #[schemars(skip)]
     pub lines: Option<LinesInput>,
-    /// Alias for line_count.
+    #[schemars(skip)]
     pub max_lines: Option<usize>,
-    /// Alias for pattern search.
+    #[schemars(skip)]
     pub query: Option<String>,
     #[serde(flatten)]
-    /// Source preview and continuation options.
     pub source_input: SourceInput,
     #[serde(flatten)]
-    /// Pagination, detail, worktree, and output format options.
     pub page: PageInput,
 }
 impl Snippet {
@@ -339,30 +338,28 @@ impl Snippet {
 }
 
 #[derive(Deserialize, JsonSchema)]
-/// Relationship explanation request listing callers, callees, and type hierarchy links.
+/// Symbol relationship explanation request.
 pub struct Explain {
-    /// Symbol ID/name or path:name, path:known_kind:name, path:line, path#Lline (alias: symbol).
+    /// Symbol ID/name or path:name/line.
     #[serde(default)]
     pub selector: Option<String>,
-    /// Alias for selector.
+    #[schemars(skip)]
     pub symbol: Option<String>,
-    /// Relative file or directory scope (alias: file_path).
+    /// Relative path scope.
     pub path: Option<String>,
-    /// Alias for path.
+    #[schemars(skip)]
     pub file_path: Option<String>,
-    /// Edge direction filter (`incoming`, `outgoing`, or `both`).
+    /// incoming|outgoing|both.
     pub direction: Option<String>,
     #[serde(default = "yes")]
-    /// Include linked documentation sections in the explain payload.
+    /// Include linked docs.
     pub show_doc: bool,
-    /// Include paged resolution coverage.
+    /// Include resolution coverage.
     #[serde(default)]
     pub include_coverage: bool,
     #[serde(flatten)]
-    /// Source preview and continuation options.
     pub source_input: SourceInput,
     #[serde(flatten)]
-    /// Pagination, detail, worktree, and output format options.
     pub page: PageInput,
 }
 impl Explain {
@@ -379,46 +376,45 @@ impl Explain {
     reason = "independent search flags on the MCP wire schema"
 )]
 #[derive(Deserialize, JsonSchema)]
-/// Unified federated search parameters across code symbols, docs, rules, and config.
+/// Federated search request.
 pub struct SearchSymbols {
-    /// Search pattern or natural-language query (alias: query). Use '*' with path or kind scope to list symbols.
+    /// Search pattern or query (`*` lists symbols in scope).
     #[serde(default)]
     pub pattern: String,
-    /// Alias for pattern.
+    #[schemars(skip)]
     pub query: Option<String>,
-    /// Federated search scope: 'code' (default), 'docs', 'rules', 'config', or 'all'.
+    /// code|docs|rules|config|all.
     pub scope: Option<String>,
-    /// Match complete name or qualname only.
+    /// Exact name/qualname match.
     #[serde(default)]
     pub exact: bool,
-    /// Optional symbol kind filter (e.g. `function`, `struct`, `class`).
+    /// Symbol kind filter.
     pub kind: Option<String>,
-    /// Optional classification filter ('production', 'test', or 'documentation').
+    /// production|test|documentation.
     pub classification: Option<SymbolClassification>,
-    /// Relative file, directory, or component scope (aliases: file_path, component).
+    /// Relative path/dir scope.
     pub path: Option<String>,
-    /// Alias for path.
+    #[schemars(skip)]
     pub file_path: Option<String>,
-    /// Documentation component or directory prefix (alias for path; implies scope='docs' if scope is omitted).
+    /// Doc component prefix (implies scope=docs).
     pub component: Option<String>,
-    /// Filter docs by frontmatter `doc_type` (e.g. `architecture`, `adr`, `reference`; implies scope='docs' if scope is omitted).
+    /// Doc frontmatter type (implies scope=docs).
     pub doc_type: Option<String>,
-    /// Include short match-centered excerpt for doc hits (implies scope='docs' if scope is omitted).
+    /// Include doc match excerpt (implies scope=docs).
     #[serde(default)]
     pub include_excerpt: bool,
-    /// Group symbol results by file path.
+    /// Group hits by file.
     #[serde(default)]
     pub group_by_file: bool,
-    /// Include Markdown documentation nodes in code search.
+    /// Include doc nodes in code search.
     #[serde(default)]
     pub include_docs: bool,
-    /// Include source previews for up to 3 hits (auto-included when total <= 3).
+    /// Include source previews.
     #[serde(default)]
     pub include_preview: bool,
-    /// Include or suppress graph_pulse on the top search hit.
+    /// Include graph_pulse on top hit.
     pub include_pulse: Option<bool>,
     #[serde(flatten)]
-    /// Pagination, detail, worktree, and output format options.
     pub page: PageInput,
 }
 impl SearchSymbols {
@@ -450,30 +446,29 @@ impl SearchSymbols {
     }
 }
 #[derive(Deserialize, JsonSchema)]
-/// Impact traversal request for a symbol selector or Git change view.
+/// Impact traversal request.
 pub struct Impact {
-    /// Symbol ID or name (alias: symbol); provide one of selector or changes.
+    /// Symbol selector (one of selector or changes).
     pub selector: Option<String>,
-    /// Alias for selector.
+    #[schemars(skip)]
     pub symbol: Option<String>,
-    /// Git change view: staged, unstaged, or head.
+    /// Git view: staged|unstaged|head.
     pub changes: Option<String>,
-    /// Relative file or directory scope (alias: file_path).
+    /// Relative path scope.
     pub path: Option<String>,
-    /// Alias for path.
+    #[schemars(skip)]
     pub file_path: Option<String>,
-    /// Impact direction: 'inbound' (default) or 'outbound'.
+    /// inbound|outbound.
     #[serde(default = "inbound")]
     pub direction: String,
     #[serde(default = "impact_depth")]
-    /// Maximum graph depth; omitted depth defaults to one edge.
+    /// Max depth.
     pub depth: u32,
-    /// Traversal mode: 'calls' (default, invocation/call graph), 'data-flow' (parameter/assignment flow), 'all' (all dependency edges).
+    /// calls|data-flow|all.
     pub mode: Option<String>,
-    /// Optional specific edge kinds to follow (e.g. ['calls', 'mutates', 'inherits', 'implements', 'imports']).
+    /// Edge kinds filter.
     pub edge_types: Option<Vec<String>>,
     #[serde(flatten)]
-    /// Pagination, detail, worktree, and output format options.
     pub page: PageInput,
 }
 impl Impact {
@@ -490,43 +485,38 @@ impl Impact {
     }
 }
 #[derive(Deserialize, JsonSchema)]
-/// Bounded graph or read-only SQL query. SQL uses the compact canonical tables;
-/// join nodes to path_dictionary on path_id and edges to nodes on node_hash.
+/// Graph operation or read-only SQL query.
 pub struct Query {
-    /// Query operation: 'sql' (default when 'sql' is provided), 'tests', 'prove_removal', 'untested', 'implementations', 'slice', 'unwired', 'duplicates', or 'dead_tails'.
+    /// sql|tests|prove_removal|untested|implementations|slice|unwired|duplicates|dead_tails.
     #[serde(default)]
     pub operation: String,
-    /// Symbol selector or SQL statement when operation='sql' (aliases: symbol, query).
+    /// Symbol selector (or SQL when operation=sql).
     pub selector: Option<String>,
-    /// Alias for selector.
+    #[schemars(skip)]
     pub symbol: Option<String>,
-    /// Read-only SELECT/WITH SQL statement; implies operation='sql' when operation is omitted.
-    /// Schema: nodes(node_id, id, kind, name, qualname, path_id, line, end_line, is_test, language, generated, details, node_hash, owner_path_id); path_dictionary(path_id, path); edges(src_hash, kind, dst_hash, path_id, line, evidence_id, confidence_id, occurrence_count); files(path, status, digest, size, language, is_test, generated, path_hash); doc_sections(doc_id, path, section_title, doc_type, content, invariants, referenced_symbols, is_invariant).
-    /// Paths: FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id.
-    /// Endpoints: FROM edges e JOIN nodes src ON e.src_hash=src.node_hash JOIN nodes dst ON e.dst_hash=dst.node_hash.
+    /// Read-only SELECT/WITH SQL (see acdd_guide(topic=query) for schema).
     pub sql: Option<String>,
-    /// Alias for selector (or SQL query when operation='sql').
+    #[schemars(skip)]
     pub query: Option<String>,
-    /// File or directory scope for untested, duplicates, and dead_tails operations; cannot conflict with selector or path.
+    /// File/dir scope for untested, duplicates, dead_tails.
     pub target: Option<String>,
-    /// Duplicate search granularity for duplicates operation: 'symbol' (default) or 'file'.
+    /// Duplicates level: symbol|file.
     pub level: Option<String>,
-    /// Minimum function/method statement count for duplicates operation (default: 5).
+    /// Min statements for duplicates.
     pub min_lines: Option<usize>,
-    /// Relative file or directory scope (alias: file_path).
+    /// Relative path scope.
     pub path: Option<String>,
-    /// Alias for path.
+    #[schemars(skip)]
     pub file_path: Option<String>,
-    /// Impact direction: 'inbound' (default) or 'outbound'.
+    /// inbound|outbound.
     pub direction: Option<String>,
-    /// Include paged resolution coverage for inspect and explain operations.
+    /// Include resolution coverage.
     #[serde(default)]
     pub include_coverage: bool,
     #[serde(default = "depth")]
-    /// Maximum graph depth for generic query operations; impact defaults to two.
+    /// Max graph depth.
     pub depth: u32,
     #[serde(flatten)]
-    /// Pagination, detail, worktree, and output format options.
     pub page: PageInput,
 }
 impl Query {
@@ -543,31 +533,30 @@ impl Query {
     }
 }
 #[derive(Deserialize, JsonSchema)]
-/// Workspace or directory diagnostic analysis request covering summary, hotspots, boundary, path, entrypoints, diff_impact, cochange, file_domains, score, and worktree_diff.
+/// Diagnostic analysis request.
 pub struct Analyze {
-    /// Relative file/directory target or SQL statement (aliases: path, file_path, selector); omit for workspace totals.
+    /// Relative file/dir target or SQL (omit for workspace).
     #[serde(default)]
     pub target: String,
-    /// Alias for target.
+    #[schemars(skip)]
     pub path: Option<String>,
-    /// Alias for target.
+    #[schemars(skip)]
     pub file_path: Option<String>,
-    /// Alias for target.
+    #[schemars(skip)]
     pub selector: Option<String>,
-    /// Analysis mode: 'summary' (default), 'hotspots', 'boundary', 'path', 'entrypoints', 'diff_impact', 'cochange', 'file_domains', 'score', or 'worktree_diff'.
+    /// Analysis mode.
     #[schemars(schema_with = "analyze_mode_schema")]
     pub mode: Option<String>,
-    /// Destination symbol selector for mode='path'.
+    /// Destination selector for mode=path.
     pub to: Option<String>,
-    /// Optional Git base ref for mode='diff_impact', 'cochange', or 'score'.
+    /// Git base ref for diff_impact/cochange/score.
     pub base: Option<String>,
-    /// Compute cross-module and cross-symbol dependency cycles in the selected scope.
+    /// Include dependency cycles.
     pub include_cycles: Option<bool>,
-    /// Read stored syntax diagnostics only; does not run a linter or reparse source.
+    /// Include stored syntax diagnostics.
     #[serde(default)]
     pub lint: bool,
     #[serde(flatten)]
-    /// Pagination, detail, worktree, and output format options.
     pub page: PageInput,
 }
 impl Analyze {
@@ -585,21 +574,20 @@ impl Analyze {
     }
 }
 #[derive(Deserialize, JsonSchema)]
-/// Structural tree-sitter AST pattern search parameters.
+/// Structural AST search request.
 pub struct Ast {
-    /// AST pattern (alias: query).
+    /// AST pattern ($NAME, $$$SEQ).
     #[serde(default)]
     pub pattern: String,
-    /// Alias for pattern.
+    #[schemars(skip)]
     pub query: Option<String>,
-    /// Language profile ID (e.g. 'python', 'rust', 'typescript'); omitted infers from path or grammar.
+    /// Language profile ID (e.g. rust, python, typescript).
     pub language: Option<String>,
-    /// Restrict the structural AST search to a workspace-relative file or directory (alias: `file_path`).
+    /// Relative file/dir scope.
     pub path: Option<String>,
-    /// Alias for path.
+    #[schemars(skip)]
     pub file_path: Option<String>,
     #[serde(flatten)]
-    /// Pagination, detail, worktree, and output format options.
     pub page: PageInput,
 }
 impl Ast {
@@ -612,26 +600,25 @@ impl Ast {
     }
 }
 #[derive(Deserialize, JsonSchema)]
-/// Indexed Markdown document or section retrieval parameters.
+/// Markdown document retrieval request.
 pub struct GetDoc {
-    /// Document path or ID (aliases: path, file_path, doc_id, selector).
+    /// Document path or ID.
     #[serde(default)]
     pub path_or_id: String,
-    /// Alias for path_or_id.
+    #[schemars(skip)]
     pub path: Option<String>,
-    /// Alias for path_or_id.
+    #[schemars(skip)]
     pub file_path: Option<String>,
-    /// Alias for path_or_id.
+    #[schemars(skip)]
     pub doc_id: Option<String>,
-    /// Alias for path_or_id.
+    #[schemars(skip)]
     pub selector: Option<String>,
-    /// Exact section title; omit with detail='compact' for outline.
+    /// Exact section title.
     pub section: Option<String>,
-    /// Include ambiguous documentary symbol reference candidates (default false).
+    /// Include ambiguous symbol candidates.
     #[serde(default)]
     pub include_candidates: bool,
     #[serde(flatten)]
-    /// Pagination, detail, worktree, and output format options.
     pub page: PageInput,
 }
 impl GetDoc {
@@ -649,37 +636,36 @@ impl GetDoc {
     }
 }
 #[derive(Default, Deserialize, JsonSchema)]
-/// Unified architectural, graph hygiene, syntax, and documentation lint query.
+/// Unified lint request.
 #[expect(clippy::struct_excessive_bools, reason = "independent MCP lint flags")]
 pub struct Lint {
-    /// Relative file, directory, or glob target (aliases: path, file_path); omit for full workspace.
+    /// Relative file, dir, or glob target.
     pub target: Option<String>,
-    /// Alias for target.
+    #[schemars(skip)]
     pub path: Option<String>,
-    /// Alias for target.
+    #[schemars(skip)]
     pub file_path: Option<String>,
-    /// Optional lint categories (`arch`, `duplicates`, `dead_tails`, `cycles`, `syntax`, `docs`); omit for default `[arch, syntax, docs]`.
+    /// Categories (default: arch, syntax, docs).
     pub categories: Option<Vec<LintCategory>>,
-    /// Optional exact rule ID filters (the rule's `invariant:` field is not matched); a `<category>.<rule>` id also enables its category.
+    /// Exact rule IDs.
     pub rules: Option<Vec<String>>,
-    /// Optional minimum severity threshold (`warn`, alias `warning`, or `error`).
+    /// Min severity: warn|error.
     pub severity: Option<LintSeverity>,
-    /// List active repository and embedded lint rules with origin and fix guidance instead of running lint.
+    /// List active rules instead of running lint.
     #[serde(default)]
     pub list_rules: bool,
-    /// List every callable above the complexity limit without Git baseline suppression (full debt listing).
+    /// Ignore Git baseline suppression.
     #[serde(default)]
     pub no_baseline: bool,
-    /// Lint only staged changes (`git diff --cached`); conflicts with `changed` and `base`.
+    /// Staged changes only.
     #[serde(default)]
     pub staged: bool,
-    /// Lint only working-tree changes against `HEAD`, including untracked files; conflicts with `staged` and `base`.
+    /// Working-tree changes only.
     #[serde(default)]
     pub changed: bool,
-    /// Lint only changes against the given Git revision or ref; conflicts with `staged` and `changed`.
+    /// Changes against Git ref.
     pub base: Option<String>,
     #[serde(flatten)]
-    /// Pagination, detail, worktree, and output format options.
     pub page: PageInput,
 }
 #[cfg(feature = "lint")]
@@ -693,17 +679,17 @@ impl Lint {
     }
 }
 #[derive(Deserialize, JsonSchema)]
-/// Built-in ACDD topic guide and workspace config scaffolding parameters.
+/// Built-in guide request.
 pub struct Guide {
     #[serde(default)]
-    /// Optional topic: query (default), lifecycle, acdd, gates, subtasks, code, docs, ast, lint, adapter, init, or validate. The query index advertises enabled topics; known disabled topics return empty guidance.
+    /// query|lifecycle|acdd|gates|subtasks|code|docs|ast|lint|adapter|init|validate.
     pub topic: Option<String>,
     #[serde(default)]
-    /// Overwrite existing scaffolded files when `topic == "init"`.
+    /// Overwrite files when topic=init.
     pub force: bool,
-    /// Worktree path or unique name/prefix selector; omit or '.' for server root.
+    /// Worktree path/name.
     pub worktree: Option<String>,
-    /// Output format: markdown (default) or json.
+    /// markdown or json.
     #[serde(default)]
     #[schemars(schema_with = "output_format_schema")]
     pub format: Option<OutputFormat>,

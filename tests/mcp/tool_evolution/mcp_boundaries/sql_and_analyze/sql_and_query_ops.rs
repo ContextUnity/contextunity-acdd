@@ -18,7 +18,6 @@ fn unified_navigation_parameters_and_sql_preserve_mcp_results() {
             "path_or_id",
             vec!["path", "file_path", "doc_id", "selector"],
         ),
-        ("acdd_search", "query", vec!["pattern", "path", "file_path"]),
         ("ast_grep_search", "pattern", vec!["query", "file_path"]),
         ("acdd_search", "pattern", vec!["query", "file_path"]),
         ("code_map_inspect", "selector", vec!["symbol", "file_path"]),
@@ -45,8 +44,8 @@ fn unified_navigation_parameters_and_sql_preserve_mcp_results() {
         );
         for alias in aliases {
             assert!(
-                schema["properties"][alias].is_object(),
-                "{name} omits {alias}: {schema}"
+                schema["properties"].get(alias).is_none(),
+                "{name} exposes legacy alias {alias} in public schema: {schema}"
             );
         }
     }
