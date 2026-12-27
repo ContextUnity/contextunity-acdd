@@ -32,7 +32,7 @@ Code-map storage requires cryptographic verification across cold builds and incr
 
 ### 3. Single-Pass Positioned Spooling & `CompactTag` Pooling (`PF-002`)
 
-Building on the archived [PF-002](../../docs/milestones/archive/PF-002-indexing-delta-and-query-acceleration.md) design:
+Building on the archived [PF-002](../specs/archive/PF-002-indexing-delta-and-query-acceleration.md) design:
 
 - **Single-pass positioned spooling (`payloads.bin`)**: Cold extraction borrows `&TypedFacts` directly without allocating single-file `BTreeMap` wrappers or running redundant double Zstd compression passes, writing/reading bounded spooled payloads via positioned I/O (`write_at`/`read_at`) while preserving `MemoryPermit` bounds (`INV-PERF-STAGE-PAYLOAD-SPOOLING`).
 - **`CompactTag` and string pooling**: [`CompactTag`](../../crates/acdd-index/src/models/compact_graph.rs) static known variants and shared `Arc<str>` path/module pooling deduplicate repeated node/reference `kind`, `language`, and file-path allocations across AST extraction, `TypedFacts` binary decode, and `LinkerInterner` pre-hashing without altering public `Node`/`Reference` compatibility or `output_root` commitment bytes.

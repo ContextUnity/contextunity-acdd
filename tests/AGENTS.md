@@ -87,9 +87,9 @@ When you move, rename, split, or remove a suite file, update this file and
 
 Read [test harness architecture](../docs/architecture/test-harness.md). These archived plans give background:
 
-- [test-suite-debloat-and-contract-consolidation.md](../docs/plans/archive/test-suite-debloat-and-contract-consolidation.md): debloat and contract consolidation. It builds on the two plans below.
-- [decomposition plan](../docs/plans/archive/test-suite-decomposition-and-shared-fixtures.md)
-- [reality-reset plan](../docs/plans/archive/test-suite-diet-and-fixture-hardening.md)
+- [test-suite-debloat-and-contract-consolidation.md](../docs/specs/archive/test-suite-debloat-and-contract-consolidation.md): debloat and contract consolidation. It builds on the two plans below.
+- [decomposition plan](../docs/specs/archive/test-suite-decomposition-and-shared-fixtures.md)
+- [reality-reset plan](../docs/specs/archive/test-suite-diet-and-fixture-hardening.md)
 
 1. **Extend a capability**: Add a table row or a single harness mutation. Do not
    copy a 100-line test to flip one field.

@@ -7,7 +7,7 @@ doc_type: reference
 
 [ADR 0006](../adr/0006-budgeted-gate-context-and-dual-surface-parity.md)
 owns the output decision.
-[Milestone 054](../milestones/archive/054-markdown-first-dual-surface-and-agent-ergonomics.md)
+[Milestone 054](../specs/archive/054-markdown-first-dual-surface-and-agent-ergonomics.md)
 owns implementation and acceptance.
 
 ## Shared format selection

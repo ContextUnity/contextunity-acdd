@@ -78,7 +78,7 @@ This page tracks related agentic development systems, specifications, and archit
 - **Repository:** [future-agi/future-agi](https://github.com/future-agi/future-agi)
 - **Focus:** Open-source (Apache-2.0) end-to-end LLMOps platform combining OpenTelemetry-native tracing, evaluation/simulation/optimization tooling, versioned datasets and CI experiments, and an AI Gateway with real-time guardrails (note: some self-improving features are enterprise-gated and self-hosted defaults include telemetry unless disabled).
 - **Overlap & ideas to watch:**
-  - Closing the `failure trace -> versioned golden dataset -> experiment -> CI` loop so past rejections and `RETRO-*` defects drive regression checks for workflow prompts, skills, and lint rules (see [Golden Evals, Reflective Instruction Optimization & Adversarial Simulation](../plans/golden-evals-and-adversarial-simulation.md)).
+  - Closing the `failure trace -> versioned golden dataset -> experiment -> CI` loop so past rejections and `RETRO-*` defects drive regression checks for workflow prompts, skills, and lint rules (see [Golden Evals, Reflective Instruction Optimization & Adversarial Simulation](../specs/backlog/PLAN-003-golden-evals-and-adversarial-simulation.md)).
   - Composite evaluation rubrics pairing hard deterministic checks with structured judge criteria.
   - Telemetry invariants adopted in `AC-007` (content-off by default with exception redaction, `null != 0`, leaf-only token accounting, loaded instruction hashes).
   - Scripted adversarial tool-call sequences to stress-test `acdd hook pre-tool` and workflow guardrails.

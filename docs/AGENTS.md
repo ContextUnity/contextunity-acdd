@@ -21,7 +21,7 @@ doc_type: guide
 - Keep each contract on one page and link its consumers.
 - Record accepted decisions in `adr/` under owner approval. Delivery agents escalate decision changes to that process.
 - Use [`ROADMAP.md`](../ROADMAP.md) for release direction and strategic context.
-- Read admitted commitments, ordering, and dependencies from `milestones/`.
+- Read admitted commitments, ordering, and dependencies from `specs/`.
 - In [`ROADMAP.md`](../ROADMAP.md), state version numbers only for shipped releases and the single active release currently in development.
 - Group all subsequent planned and future waves without version numbers (for example, `Next`, `Upcoming`, `Future`).
 
@@ -101,7 +101,7 @@ to code symbols in the SQLite code map. Follow these structural standards:
    - Keep illustrative `INV-*` examples inside fenced code blocks. `docs/mod.rs`
      `declared_invariants` skips these blocks.
    - Keep each `INV-*` bullet self-contained so the rule and its forbidden pattern read cleanly without chasing other sections.
-   - Verify with `acdd lint` (`code_map_lint`), `acdd lint eval` (when editing rules), and `acdd docs check` (including after archiving milestones).
+   - Verify with `acdd lint` (`code_map_lint`), `acdd lint eval` (when editing rules), and `acdd docs check` (including after archiving specifications).
    - See [documentation queries](reference/mcp-tools.md#documentation-queries)
      for the distinction between invariant discovery and verified governance.
 
@@ -116,7 +116,7 @@ to code symbols in the SQLite code map. Follow these structural standards:
 
 ## Milestone and plan authoring
 
-When creating, reviewing, or materially amending a milestone (`docs/milestones/`) or plan:
+When creating, reviewing, or materially amending an organ specification (`docs/specs/<organ>/`) or backlog contract (`docs/specs/backlog/`):
 - **Mandatory skill**: Load and execute the [`contract-planning`](../skills/contract-planning/SKILL.md) skill.
 - **Architectural viability audit**: Evaluate whether the proposed architecture is appropriate and minimal (Occam's razor). Challenge unnecessary code creation or in-binary bloat before you commit to task boundaries.
 - **ADR and invariant reconciliation**: Reconcile the proposal against `docs/adr/`, `docs/architecture/`, and active repository invariants. Reconcile past architectural trade-offs. Do not silently overturn them.
@@ -149,7 +149,7 @@ architecture, or reference docs, follow these steps:
 
 1. Update `website/` (`website/pages/`, `website/templates/`, `website/sync-docs.py`) in the same documentation scope.
 2. Run `rg -n` for removed or renamed config keys, lens names, and workflow identifiers
-   across `README.md`, `AGENTS.md`, `docs/adr/`, `docs/milestones/AGENTS.md`, and
+   across `README.md`, `AGENTS.md`, `docs/adr/`, `docs/specs/AGENTS.md`, and
    `website/pages/*.md.in`. `sync-docs.py` does not rewrite surrounding `.md.in` prose.
 3. Verify that `./website/build.sh --check` (`sync-docs.py && zola build && zola check`)
    passes with zero errors and zero orphaned pages. Do this before you submit documentation

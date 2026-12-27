@@ -29,7 +29,7 @@ Unaffected files retain their cached nodes, edges, compressed `local_facts`, and
 
 ### 2. Parallel `ExtractionCache` Delta, Batch Hydration & `TEMP TABLE` Frontier (`PF-002`)
 
-Within [`delta_inner`](../../crates/acdd-index/src/pipeline/delta.rs), [`crates/acdd-index/src/db/writer/delta.rs`](../../crates/acdd-index/src/db/writer/delta.rs), and archived [PF-002](../milestones/archive/PF-002-indexing-delta-and-query-acceleration.md):
+Within [`delta_inner`](../../crates/acdd-index/src/pipeline/delta.rs), [`crates/acdd-index/src/db/writer/delta.rs`](../../crates/acdd-index/src/db/writer/delta.rs), and archived [PF-002](../specs/archive/PF-002-indexing-delta-and-query-acceleration.md):
 
 - **Parallel extraction**: Modified files extract concurrently via Rayon directly from verified source files (`PF-007` retired the historical `ExtractionCache` disk mirror `ACDD-EXTRACTION-FACTS\0\x04` in favor of linked-workspace `local_facts` reuse and primary worktree delta overlays).
 - **Batch Zstd hydration**: Persisted `local_facts.facts_blob` rows for transitive frontier neighbors are batch-fetched from SQLite and decoded/hydrated in parallel rather than row-by-row.
