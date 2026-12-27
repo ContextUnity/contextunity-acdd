@@ -1,4 +1,4 @@
-DEBUG: true
+DEBUG: false
 roots:
   - src
   - crates
@@ -13,28 +13,126 @@ docs:
   - docs/adr
   - docs/architecture
   - docs/memories
-  - docs/milestones
-  - docs/plans
+  - docs/specs
   - docs/reference
   - docs/runbooks
 specs_dirs:
   - .acdd/specs
+roadmap:
+  badges:
+    - track
+    - binary
+    - release
+  group_by: wave
+  color: auto
 specs:
-  milestones:
-    path: docs/milestones
+  core:
+    path: docs/specs/core
+    prefixes:
+      - CORE
+      - SEC
+    digits: 3
+    roadmap: true
+    fields: &organ_spec_fields
+      track:
+        type: string
+        enum: [core, sec, code, state, cas, gw, ui]
+      binary:
+        type: string
+        enum: [acdd-core, acdd, acdd-code, acdd-cas, acdd-gw, acdd-ui]
+      release:
+        type: string
+        enum: ["v0.10", "backlog"]
+      supersedes:
+        type: array
+        items:
+          type: string
+    items: &organ_spec_items
+      tasks:
+        item: task
+        fields:
+          max_net_loc:
+            type: integer
+            minimum: 1
+  code:
+    path: docs/specs/code
+    workflow: .acdd/workflows/code-engine.yaml
+    prefixes:
+      - CODE
+    digits: 3
+    roadmap: true
+    fields: *organ_spec_fields
+    items: *organ_spec_items
+  state:
+    path: docs/specs/state
+    prefixes:
+      - STATE
+    digits: 3
+    roadmap: true
+    fields: *organ_spec_fields
+    items: *organ_spec_items
+  cas:
+    path: docs/specs/cas
+    prefixes:
+      - CAS
+    digits: 3
+    roadmap: true
+    fields: *organ_spec_fields
+    items: *organ_spec_items
+  gw:
+    path: docs/specs/gw
+    prefixes:
+      - GW
+    digits: 3
+    roadmap: true
+    fields: *organ_spec_fields
+    items: *organ_spec_items
+  ui:
+    path: docs/specs/ui
+    prefixes:
+      - UI
+    digits: 3
+    roadmap: true
+    fields: *organ_spec_fields
+    items: *organ_spec_items
+  backlog:
+    path: docs/specs/backlog
+    prefixes:
+      - CODE
+      - STATE
+      - SEC
+      - ADAPT
+      - PLAN
+    digits: 3
+    roadmap: false
+    fields: *organ_spec_fields
+    items: *organ_spec_items
+  history:
+    path: docs/specs
+    ignore:
+      - archive
+      - ".*"
+      - README.md
+      - AGENTS.md
+      - CLAUDE.md
+      - core
+      - code
+      - state
+      - cas
+      - gw
+      - ui
+      - backlog
     prefixes:
       - AC
       - AR
       - PF
       - LS
-      - UX
       - LN
+      - UX
       - SC
+      - IN
     digits: 3
-  plans:
-    path: docs/plans
-    prefixes: []
-    digits: 3
+    roadmap: false
   memories:
     path: docs/memories
     base: memory

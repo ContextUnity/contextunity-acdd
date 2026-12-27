@@ -1,0 +1,15 @@
+version: 2
+# Specialized workflow for crates/acdd-code specifications (`specs.code`):
+# extends `.acdd/workflows/default.yaml` so `run_tests` enforces both full Linux + macOS
+# repository verification and mandatory 7+1 control-repository live-corpus verification.
+inherit: .acdd/workflows/default.yaml
+
+commands:
+  check_full_repo_and_live_corpus:
+    command: "./scripts/check-full-repo.sh && ./scripts/verify-live-corpus.sh"
+    description: "Run full Linux + macOS repository checks followed by mandatory 7+1 control-repository live-corpus verification."
+    timeout_seconds: 2700
+
+gates_patch:
+  - id: run_tests
+    command: check_full_repo_and_live_corpus

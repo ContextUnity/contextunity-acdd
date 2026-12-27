@@ -2,25 +2,39 @@ version: 2
 inherit: code
 tags: [default, docs]
 
+protected_paths:
+  - ".acdd/workflows/**"
+  - ".acdd/lint/**"
+  - "Cargo.toml"
+  - "Cargo.lock"
+  - "crates/*/Cargo.toml"
+
 commands:
   rust-check-and-test: &build_check_cmd
     by_pattern:
+      "crates/acdd-code/src/languages/**": "cargo clippy --package acdd-code --all-targets --all-features -- -D warnings && cargo test --package acdd-code --lib && cargo test --package acdd-code --test languages --test linker {test_filter}"
+      "crates/acdd-code/src/linker/**": "cargo clippy --package acdd-code --all-targets --all-features -- -D warnings && cargo test --package acdd-code --lib && cargo test --package acdd-code --test languages --test linker {test_filter}"
+      "crates/acdd-code/**": "cargo clippy --package acdd-code --all-targets --all-features -- -D warnings && cargo test {scope_target} {test_filter}"
+      "crates/acdd/**": "cargo clippy --package acdd --all-targets --all-features -- -D warnings && cargo test {scope_target} {test_filter}"
+      "crates/acdd-cas/**": "cargo clippy --package acdd-cas --all-targets -- -D warnings && cargo test {scope_target} {test_filter}"
+      "crates/acdd-gw/**": "cargo clippy --package acdd-gw --all-targets -- -D warnings && cargo test {scope_target} {test_filter}"
+      "crates/acdd-ui/**": "cargo clippy --package acdd-ui --all-targets -- -D warnings && cargo test {scope_target} {test_filter}"
       "crates/acdd-index/src/languages/**": "cargo clippy --package acdd-index --lib --all-features -- -D warnings && cargo clippy --test languages --test linker --all-features -- -D warnings && cargo test --package acdd-index --lib && cargo test --test languages --test linker {test_filter}"
       "crates/acdd-index/src/linker/**": "cargo clippy --package acdd-index --lib --all-features -- -D warnings && cargo clippy --test languages --test linker --all-features -- -D warnings && cargo test --package acdd-index --lib && cargo test --test languages --test linker {test_filter}"
       "**": "cargo clippy {scope_target} --all-features -- -D warnings && cargo test {scope_target} {test_filter}"
     post_command: "cargo test --test commitment_integrity"
     test_filter: "{test}"
-    description: "Run strict Rust checks, the scoped test suite (including cross-package languages/linker suites), and commitment_integrity boundary fences."
+    description: "Run strict Rust checks, the scoped test suite across all 6 workspace crates, and commitment_integrity boundary fences."
 
   build_check: *build_check_cmd
 
   reconcile_check:
-    command: "cargo run -q -- docs check && cargo run -q -- validate && ./website/build.sh --check"
-    description: "Verify docs links, specs/workflows, and website sync/build on reconcile before run_tests."
+    command: "cargo metadata --locked --format-version 1 >/dev/null && cargo run -q --bin acdd -- docs check && cargo run -q --bin acdd -- validate && ./website/build.sh --check"
+    description: "Verify Cargo.lock consistency, docs links, specs/workflows, and website sync/build on reconcile before run_tests."
     timeout_seconds: 600
 
   polish_check:
-    command: "cargo test --test commitment_integrity && cargo clippy --workspace --all-targets --all-features -- -D warnings && cargo run -q -- docs check && cargo run -q -- validate && ./website/build.sh --check"
+    command: "cargo metadata --locked --format-version 1 >/dev/null && cargo test --test commitment_integrity && cargo clippy --workspace --all-targets --all-features -- -D warnings && cargo run -q --bin acdd -- docs check && cargo run -q --bin acdd -- validate && ./website/build.sh --check"
     description: "Run fast compilation, strict Clippy, commitment_integrity, docs/spec validation, and website sync/build check on polish before run_tests runs full Linux + macOS suites."
     timeout_seconds: 600
 
@@ -34,12 +48,46 @@ commands:
 scope_args_by_pattern:
   "src/main.rs": "--bin acdd"
   "src/**/*.rs": "--lib"
+  "crates/acdd/src/main.rs": "--package acdd --bin acdd"
+  "crates/acdd/src/**/*.rs": "--package acdd --lib"
+  "crates/acdd/src/workflow/embedded/**": "--package acdd --lib"
+  "crates/acdd/tests/*.rs": "--package acdd --test {file_stem}"
+  "crates/acdd/tests/acdd/**/*.rs": "--package acdd --test acdd"
+  "crates/acdd/tests/common/**/*.rs": "--package acdd --all-targets"
+  "crates/acdd/tests/commitment_integrity/**/*.rs": "--package acdd --test commitment_integrity"
+  "crates/acdd/tests/core/**/*.rs": "--package acdd --test core"
+  "crates/acdd/tests/mcp/**/*.rs": "--package acdd --test mcp"
+  "crates/acdd/tests/mcp_context/**/*.rs": "--package acdd --test mcp"
+  "crates/acdd/tests/state_integration/**/*.rs": "--package acdd --test state_integration"
+  "crates/acdd-core/tests/*.rs": "--package acdd-core --test {file_stem}"
+  "crates/acdd-core/src/**/*.rs": "--package acdd-core --lib"
   "crates/acdd-core/**/*.rs": "--package acdd-core --lib"
+  "crates/acdd-code/src/main.rs": "--package acdd-code --bin acdd-code"
+  "crates/acdd-code/src/**/*.rs": "--package acdd-code --lib"
+  "crates/acdd-code/tests/*.rs": "--package acdd-code --test {file_stem}"
+  "crates/acdd-code/tests/core/**/*.rs": "--package acdd-code --test core"
+  "crates/acdd-code/tests/incremental/**/*.rs": "--package acdd-code --test core"
+  "crates/acdd-code/tests/languages/**/*.rs": "--package acdd-code --test languages"
+  "crates/acdd-code/tests/framework_manifests/**/*.rs": "--package acdd-code --test languages"
+  "crates/acdd-code/tests/linker/**/*.rs": "--package acdd-code --test linker"
+  "crates/acdd-code/tests/receivers/**/*.rs": "--package acdd-code --test linker"
+  "crates/acdd-code/tests/query_context/**/*.rs": "--package acdd-code --test query_context"
+  "crates/acdd-code/tests/commitment_integrity/**/*.rs": "--package acdd-code --test commitment_integrity"
+  "crates/acdd-cas/src/main.rs": "--package acdd-cas --bin acdd-cas"
+  "crates/acdd-cas/src/**/*.rs": "--package acdd-cas --lib"
+  "crates/acdd-cas/tests/**/*.rs": "--package acdd-cas --tests"
+  "crates/acdd-gw/src/main.rs": "--package acdd-gw --bin acdd-gw"
+  "crates/acdd-gw/src/**/*.rs": "--package acdd-gw --lib"
+  "crates/acdd-gw/tests/**/*.rs": "--package acdd-gw --tests"
+  "crates/acdd-ui/src/**/*.rs": "--package acdd-ui --bin acdd-ui"
+  "crates/acdd-ui/tests/**/*.rs": "--package acdd-ui --tests"
   "crates/acdd-spec/**/*.rs": "--package acdd-spec --lib"
+  "crates/acdd-lint/**/*.rs": "--package acdd-lint --lib"
   "crates/acdd-index/**/*.rs": "--package acdd-index --lib"
   "crates/acdd-state/**/*.rs": "--package acdd-state --lib"
   "crates/acdd-state/src/workflow/embedded/**": "--package acdd-state --lib"
   "crates/acdd-state/tests/**/*.rs": "--package acdd-state --test state_integration"
+  "tests/state_integration/**/*.rs": "--test state_integration"
   "tests/*.rs": "--test {file_stem}"
   "tests/acdd/**/*.rs": "--test acdd"
   "tests/common/**/*.rs": "--all-targets"
@@ -99,7 +147,7 @@ agents:
     models:
       - gemini-4-neon-xhigh
       - gpt-6.3-sol
-    guidance: "Run AFTER impl_review has passed. Audit ONLY architecture quality, layer boundaries, single-owner seams (INV-SINGLE-OWNER), task alignment, and ADR compliance. Do NOT duplicate impl_review's edge-case, test-matrix, or line-by-line correctness audit. Search sibling crates/modules for duplicate functionality. Reject parallel shadow mechanisms duplicating `SinglePassExtractor`, `ScopeAnalysis`, `CallableRoles`, or `Liveness` via `architectural_drift`."
+    guidance: "Run AFTER impl_review has passed. Audit ONLY architecture quality, domain-block cohesion, layer boundaries, single-owner seams (INV-SINGLE-OWNER), ADR compliance, crate AGENTS.md co-evolution, and ARCH-V010-* migration ratchet discipline. Do NOT duplicate impl_review's line-by-line correctness audit. Search sibling crates/modules for duplicate functionality. Reject procedural spaghetti, new serde_json::Value or anyhow leaks across typed seams, un-updated crate AGENTS.md after structural changes, or parallel shadow mechanisms duplicating `SinglePassExtractor`, `ScopeAnalysis`, `CallableRoles`, or `Liveness` via `architectural_drift`."
   integration_reviewer:
     mode: subagent
     models:
@@ -121,6 +169,13 @@ agents:
     guidance: "Inspect stalled or stuck swarm shards via `acdd status`, `acdd show`, and `acdd blackboard --action read --thread-id tasks`. Diagnose root causes (`Stale` / `Escalated`). Post remediation guidance on `blackboard` (`topic: decisions` or `findings`). When authorized, unblock shards via `acdd sync` / `acdd reopen`. Post numeric budget approvals (`{\"approved_max_net_loc\":N,\"reason\":...}`) on `decisions` with `node_id` set to the task container. Otherwise the budget gate ignores them. When a review rejects only for (C)-class items, strike them. Do not start another build round."
 
 guidance:
+  repo.domain_architecture:
+    description: "DEEP ANALYSIS, DOMAIN BLOCKS, REFACTOR-ON-SIGHT & CRATE AGENTS.MD CO-EVOLUTION"
+    criteria:
+      - "Analyze deeply before editing: run `code_map_overview`, `code_map_analyze(mode=\"file_domains\"|\"hotspots\")`, `code_map_inspect`/`impact`, and `acdd lint --categories arch --rule ARCH-V010-*` over the touched crate to map owners, cycles, weak types, and legacy shims first."
+      - "Build cohesive domain blocks around each crate's canonical architecture metaphor instead of procedural spaghetti: `acdd-core` (`core_pure` Lawbook vs `core_host` Customs Border), `acdd-code` (acyclic Optical Crystal DAG `models -> semantic -> codec -> languages/scanner/docs -> ast -> linker -> pipeline -> store -> spectrum -> reader`), `acdd` (`Control Tower` `transport -> app -> bridge -> format` + pure `machine` with `AttemptLedger`/Gate Optics + `StateStoreFactory`)."
+      - "Make illegal states unrepresentable with closed `enum`s, validated newtypes, `PatchField<T>`, and narrow ports. Replace, don't stack: inside the touched seam, burn down `ARCH-V010-*` warnings, delete retired compatibility shims/aliases/mirror structs, and promote owned `ARCH-V010-*` rules from `warn` to `error` once at `0` violations."
+      - "Co-evolve crate and subsystem `AGENTS.md` files (`crates/acdd-{core,code,cas,gw,ui}/AGENTS.md`, `crates/acdd/AGENTS.md`, `src/AGENTS.md`) in the same task whenever a crate's module topology, ownership seams, or invariants change; delete routers for retired crates so `paths.instructions` always serves the live architecture."
   repo.rust:
     description: "RUST HOT-PATH & CODEC STANDARDS"
     criteria:
@@ -129,15 +184,16 @@ guidance:
       - "Batch Git/SQLite/spec reads (`git cat-file --batch`, single `ls-tree`, preloaded `BTreeMap`). Prove `Ok(None) => slow_path` non-fallbacks. Benchmark hot paths on `--release`."
       - "Before editing, run `code_map_impact`/`ast_grep_search` across `archive`/`sync`/`restore`/examples/docs. Reuse adjacent owners/DTO fields. When touching a file >1000 LOC or a callable with cognitive complexity >20, split it along domain seams (`INV-SPLIT-ALONG-DOMAIN-SEAMS`), never by line count. Guard UTF-8 `is_char_boundary` and empty scopes."
       - "Never add language-name checks in universal `linker/` or `db/lint/`. Never write parallel walkers/parsers/lexers. Extend the canonical upstream owner or escalate."
-      - "Reuse owners: `code_domain/{common,signature_scope,seam}.rs` (signatures, callers, seam files), `symbols/test_discovery.rs` (covering tests). Move host owners down. Never copy them."
-      - "Route all Spec consumers through one `acdd-spec` resolver. Cover all 3 precedence cases (path-inferred, matching `spec:`, cross-dir `spec:` override)."
+      - "Reuse owners: `CodeProviderClient` (`code_domain/`) and `symbols/test_discovery.rs` (covering tests). Move host owners down. Never copy them."
+      - "Route all Spec consumers through one `acdd_core::spec` (`acdd-spec`) resolver. Cover all 3 precedence cases (path-inferred, matching `spec:`, cross-dir `spec:` override)."
       - "Refactor bottlenecks on sight inside the touched seam, without out-of-scope drift. Collapse flag/`Option` soup into closed `enum`s. Replace linear scans with indexed maps. Make multi-step mutations atomic (`plan/preflight -> commit`). Route limits/budgets through one owner. On a 2nd defect of the same class, redesign the representation. Do not add another `if`."
       - "Before submitting `tasks.build`, self-audit 4 adversarial cases: (a) alias/same-name/foreign-scope collision, (b) partial failure or corrupt state leaves no stale/false-complete output, (c) same-line uniqueness and pre-charged budgets before descent/clone, (d) direct honest test assertions without masking/substitutions."
       - "Before submitting `tasks.build`, run `acdd context <node_cursor>` (and `code_map_analyze(mode=\"diff\")`) to re-check `specs.memories` against the live diff."
       - "Before submitting `tasks.build`, run `cargo fmt --all --check` (or `rustfmt --edition 2021` on changed `.rs`/`include!` files), verify feature-gate builds (`--no-default-features` and `--all-features`) when touching gated code, and run `acdd lint` (plus `acdd lint eval` when editing `.acdd/lint/rules.yaml`)."
       - "For hot-path edits, verify `--release` cold-build timing, row counts, and Merkle parity."
-      - "Confine `classify_path` to live-path owners without a `files` row (`ARCH-FILE-ROLE-CLASSIFY-PATH-CONFINED`); confine `rayon` to top-level parallel owners in `crates/acdd-index/src` (`PERF-RAYON-CONFINED`)."
+      - "Confine `classify_path` to live-path owners without a `files` row (`ARCH-FILE-ROLE-CLASSIFY-PATH-CONFINED`); confine `rayon` to top-level parallel owners in `crates/acdd-code/src` (`crates/acdd-index/src`) (`PERF-RAYON-CONFINED`)."
       - "Use `walk_in_order_with_ancestors` and visitor ancestor stacks instead of manual `TreeCursor` descent (`PERF-AST-NO-MANUAL-CURSOR-DESCENT`) or `parent()` fact lookups (`PERF-AST-NO-ANCESTOR-FACT-LOOKUP`)."
+      - "Parallel task rules: never list broad `crates/<x>/`, `src/`, `tests/`, or `.acdd/lint/` directories in fan-out task scopes; declare exact literal Cargo manifests or `.acdd/lint/rules-<organ>.yaml` files only on authorized seam tasks, keep one schema-bump owner per spec, and pair every new seam type with a live consumer."
   repo.tests:
     description: "REPOSITORY TEST BUDGETS"
     criteria:
@@ -157,7 +213,7 @@ guidance:
 
 gates_patch:
   - id: blueprint_synthesis.synthesize
-    guidance: [milestone.synthesis, repo.rust, core.execution, code.principles, code.tools, hitl.pro]
+    guidance: [milestone.synthesis, repo.domain_architecture, repo.rust, core.execution, code.principles, code.tools, hitl.pro]
     context:
       - paths.instructions
       - paths.adrs
@@ -166,7 +222,7 @@ gates_patch:
       - code.symbols
   - id: blueprint_synthesis.review
     agent: blueprint_reviewer
-    guidance: [milestone.blueprint_review, core.review, repo.rust, code.principles, code.tools, hitl.pro]
+    guidance: [milestone.blueprint_review, core.review, repo.domain_architecture, repo.rust, code.principles, code.tools, hitl.pro]
     context:
       - paths.instructions
       - paths.adrs
@@ -175,6 +231,7 @@ gates_patch:
       - code.symbols
   - id: tasks
     coordinator: coordinator
+    max_concurrency: 4
     swarm:
       supervisor:
         agent: supervisor
@@ -208,7 +265,7 @@ gates_patch:
           save:
             readonly:
               immutable: true
-          guidance: [task.review, core.review, code.principles, code.tools, repo.rust, repo.tests, hitl.pro]
+          guidance: [task.review, core.review, code.principles, code.tools, repo.domain_architecture, repo.rust, repo.tests, hitl.pro]
           context:
             - paths.instructions
             - docs.invariants
@@ -247,7 +304,7 @@ gates_patch:
           save:
             readonly:
               immutable: true
-          guidance: [task.review, core.review, code.principles, code.tools, repo.rust, hitl.pro]
+          guidance: [task.review, core.review, code.principles, code.tools, repo.domain_architecture, repo.rust, hitl.pro]
           context:
             - paths.instructions
             - paths.adrs
@@ -268,7 +325,7 @@ gates_patch:
             - duplicates
             - dead_tails
             - cycles
-    guidance: [task.code, core.execution, code.principles, code.tools, repo.rust, repo.tests, hitl.pro]
+    guidance: [task.code, core.execution, code.principles, code.tools, repo.domain_architecture, repo.rust, repo.tests, hitl.pro]
     context:
       - paths.instructions
       - paths.adrs
@@ -279,7 +336,7 @@ gates_patch:
       - code.tests
       - code.external_callers
   - id: tasks.rearchitect
-    guidance: [task.rearchitect, core.execution, code.principles, code.tools, repo.rust, hitl.pro]
+    guidance: [task.rearchitect, core.execution, code.principles, code.tools, repo.domain_architecture, repo.rust, hitl.pro]
   - id: tasks.quick_fix
     checks:
       - check: code.diff_bounds
@@ -319,9 +376,12 @@ gates_patch:
       - "ROADMAP.md"
       - "INSTALL.md"
       - "CHANGELOG.md"
+      - "TESTS.md"
+      - "scripts/live-corpus/manifest.json"
+      - "docs/reference/cli*.md"
     allow_protected_paths:
       - ".acdd/lint/**"
-    guidance: [milestone.reconcile, core.execution, code.principles, code.tools, repo.rust, repo.tests, hitl.pro]
+    guidance: [milestone.reconcile, core.execution, code.principles, code.tools, repo.domain_architecture, repo.rust, repo.tests, hitl.pro]
     context:
       - paths.instructions
       - paths.adrs
@@ -341,7 +401,7 @@ gates_patch:
             - cycles
   - id: integration_review
     agent: integration_reviewer
-    guidance: [milestone.review, core.review, code.principles, code.tools, repo.rust, repo.tests, hitl.pro]
+    guidance: [milestone.review, core.review, code.principles, code.tools, repo.domain_architecture, repo.rust, repo.tests, hitl.pro]
     context:
       - paths.instructions
       - paths.adrs
@@ -363,6 +423,9 @@ gates_patch:
       - "ROADMAP.md"
       - "INSTALL.md"
       - "CHANGELOG.md"
+      - "TESTS.md"
+      - "scripts/live-corpus/manifest.json"
+      - "install.sh"
       - ".gitignore"
     command: polish_check
     checks:

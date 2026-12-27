@@ -1,0 +1,887 @@
+# Non-blocking v0.10 migration ratchet rules (`severity: warn`).
+# These rules surface legacy shims, weak typing, untyped serde_json::Value bags,
+# anyhow error tunneling, SQLite/index coupling, and cross-stage leaks immediately
+# during Waves 0-4 without blocking unrelated work. Each milestone promotes its
+# owned rules from `warn` to `error` once its slice reaches 0 violations.
+rules:
+  # =========================================================================
+  # 1. Foundation & Pure Core (`acdd-core`, `acdd-spec`, `acdd-lint`) -> CORE-001
+  # =========================================================================
+
+  - id: ARCH-V010-FOUNDATION-NO-ANYHOW
+    severity: warn
+    kind: forbid_dependency
+    from:
+      zones: [core, spec, lint, state]
+      exclude_paths:
+        - "**/tests.rs"
+        - "**/tests/**"
+        - "**/harness.rs"
+    to:
+      external_symbols: ["anyhow"]
+    message: "[v0.10 ratchet -> CORE-001/STATE-001] Foundational crates (acdd-core, acdd-spec, acdd-lint, acdd-state) should propagate typed AcddError/GitError/io::Error instead of anyhow"
+    fix: "Return typed Result<T, AcddError> / GitError / std::io::Result and remove anyhow from core/state."
+    examples:
+      fail:
+        - path: "crates/acdd-core/src/sample.rs"
+          code: |
+            use anyhow::Result;
+            pub fn bad() -> Result<()> { Ok(()) }
+      pass:
+        - path: "crates/acdd-core/src/sample.rs"
+          code: |
+            pub fn good() -> Result<(), std::io::Error> { Ok(()) }
+      skip:
+        - path: "crates/acdd-index/src/sample.rs"
+          code: |
+            use anyhow::Result;
+            pub fn outside() -> Result<()> { Ok(()) }
+
+  - id: ARCH-V010-NO-SERDE-ALIAS-OR-SKIP-WIRE
+    severity: warn
+    kind: ast_pattern
+    from:
+      zones: [core, spec, lint, state, host_mcp]
+      exclude_paths:
+        - "**/tests.rs"
+        - "**/tests/**"
+      languages: ["rust"]
+    ast_pattern:
+      any_of:
+        - "#[schemars(skip)]"
+        - "#[serde(alias = $A)]"
+        - "#[serde(default, alias = $A)]"
+        - "#[serde(default, rename = $R, alias = $A)]"
+    message: "[v0.10 ratchet -> CORE-001/STATE-002] Legacy #[serde(alias = ...)] and #[schemars(skip)] shadow wire fields are scheduled for removal (Replace, Don't Stack)"
+    fix: "Use one canonical field name and strict #[serde(deny_unknown_fields)] instead of hidden legacy aliases."
+    examples:
+      fail:
+        - name: schemars_skip
+          path: "src/mcp/tools/inputs/sample.rs"
+          code: |
+            pub struct Bad { #[schemars(skip)] pub old: Option<String> }
+        - name: serde_alias
+          path: "crates/acdd-core/src/config/sample.rs"
+          code: |
+            pub struct Bad { #[serde(alias = "doc_roots")] pub docs: Vec<String> }
+      pass:
+        - path: "crates/acdd-core/src/config/sample.rs"
+          code: |
+            pub struct Good { pub docs: Vec<String> }
+      skip:
+        - path: "crates/acdd-index/src/sample.rs"
+          code: |
+            pub struct Outside { #[serde(alias = "x")] pub y: usize }
+
+  - id: ARCH-V010-CORE-NO-LEGACY-CONFIG-OR-IDS
+    severity: warn
+    kind: ast_pattern
+    from:
+      zones: [core, spec, host_cli, host_mcp, host_state_bridge]
+      exclude_paths:
+        - "**/tests.rs"
+        - "**/tests/**"
+      languages: ["rust"]
+    ast_pattern:
+      any_of:
+        - "TaskRef::WHOLE_SPEC"
+        - "CommandId::from_persisted($$$A)"
+        - "SubsystemId::Memory"
+        - "$X.eligible_roots"
+        - "$X.excluded_directory_names"
+        - "$X.excluded_file_names"
+        - "$X.milestones"
+    message: "[v0.10 ratchet -> CORE-001] Remove legacy config aliases (eligible_roots, excluded_*_names, Adapter.milestones), dead SubsystemId::Memory, TaskRef::WHOLE_SPEC sentinel, and CommandId::from_persisted"
+    fix: "Use canonical Adapter fields (roots, ignored_names, specs), DepTaskTarget::{WholeSpec, Task}, and strict CommandId::new."
+    examples:
+      fail:
+        - path: "crates/acdd-core/src/sample.rs"
+          code: |
+            pub fn bad() -> &'static str { TaskRef::WHOLE_SPEC }
+      pass:
+        - path: "crates/acdd-core/src/sample.rs"
+          code: |
+            pub fn good() -> usize { 1 }
+      skip:
+        - path: "crates/acdd-index/src/sample.rs"
+          code: |
+            pub fn outside() -> &'static str { TaskRef::WHOLE_SPEC }
+
+  - id: ARCH-V010-NO-MANUAL-HEX-OID-CHECK
+    severity: warn
+    kind: ast_pattern
+    from:
+      zones: [core, spec, lint, index, state]
+      exclude_paths:
+        - "crates/acdd-core/src/contracts/ids.rs"
+        - "**/tests.rs"
+        - "**/tests/**"
+      languages: ["rust"]
+    ast_pattern: "$X.len() == 40 || $X.len() == 64"
+    message: "[v0.10 ratchet -> CORE-001] Manual 40/64-char Git OID length checks duplicate CommitOid/TreeOid/GitOid::new"
+    fix: "Construct CommitOid, TreeOid, or GitOid via ::new(...) instead of hand-rolling hex length validation."
+    examples:
+      fail:
+        - path: "crates/acdd-core/src/git/sample.rs"
+          code: |
+            pub fn bad(s: &str) -> bool { s.len() == 40 || s.len() == 64 }
+      pass:
+        - path: "crates/acdd-core/src/git/sample.rs"
+          code: |
+            pub fn good(s: &str) -> bool { !s.is_empty() }
+      skip:
+        - path: "crates/acdd-core/src/contracts/ids.rs"
+          code: |
+            pub fn owner(s: &str) -> bool { s.len() == 40 || s.len() == 64 }
+
+  # =========================================================================
+  # 2. Control Tower Host (`src/` -> `crates/acdd/src/`) -> CODE-001 / STATE-002
+  # =========================================================================
+
+  - id: ARCH-V010-NO-RETIRED-MCP-SHIMS
+    severity: warn
+    kind: ast_pattern
+    from:
+      paths:
+        - "crates/acdd-core/src/**"
+        - "src/**"
+        - "crates/acdd/src/**"
+      exclude_paths:
+        - "**/tests.rs"
+        - "**/tests/**"
+      languages: ["rust"]
+    ast_pattern:
+      any_of:
+        - "RETIRED_MCP_TOOLS"
+        - "LEGACY_ALIAS_FIELDS"
+        - "ARGUMENT_REDIRECTS"
+        - "retired_tool_redirect($$$A)"
+        - "removed_state_action_redirect($$$A)"
+        - "TasksPageDto"
+        - "ast_legacy_error($$$A)"
+    message: "[v0.10 ratchet -> CORE-001/STATE-002] Remove retired MCP tool/argument redirect tables, hidden LEGACY_ALIAS_FIELDS, dead pre-0.6 TasksPageDto, and ast_legacy_error"
+    fix: "Delete transitional redirect tables and dead pre-0.6 DTOs; rely on strict typed #[serde(deny_unknown_fields)] schemas."
+    examples:
+      fail:
+        - path: "crates/acdd-core/src/ports/sample.rs"
+          code: |
+            const RETIRED_MCP_TOOLS: [&str; 1] = ["old"];
+            pub fn bad() -> usize { RETIRED_MCP_TOOLS.len() }
+      pass:
+        - path: "crates/acdd-core/src/ports/sample.rs"
+          code: |
+            pub fn good() -> usize { 0 }
+      skip:
+        - path: "crates/acdd-index/src/sample.rs"
+          code: |
+            const RETIRED_MCP_TOOLS: [&str; 1] = ["old"];
+            pub fn outside() -> usize { RETIRED_MCP_TOOLS.len() }
+
+  - id: ARCH-V010-HOST-NO-INDEX-COUPLING
+    severity: warn
+    kind: forbid_dependency
+    from:
+      paths:
+        - "src/cli/paths.rs"
+        - "src/cli/hooks/**"
+        - "src/mcp/response.rs"
+        - "src/mcp/server/**"
+        - "src/mcp/tools/dispatch.rs"
+        - "src/engine/guide.rs"
+        - "src/state_bridge/services.rs"
+        - "src/state_bridge/spec_collection.rs"
+        - "src/state_bridge/specs_digest.rs"
+        - "src/state_bridge/worktree_scope.rs"
+        - "src/state_bridge/docs_domain/**"
+        - "crates/acdd/src/**"
+      exclude_paths:
+        - "**/tests.rs"
+        - "**/tests/**"
+    to:
+      zones: [index]
+      external_symbols: ["acdd_index", "acdd_code"]
+    message: "[v0.10 ratchet -> CODE-001] Non-code host shell modules must not depend on acdd-index/acdd-code; route through acdd-core or CodeProviderClient"
+    fix: "Use acdd_core::config::Adapter, acdd-core pure walker/links, or CodeProviderClient instead of importing acdd_index."
+    examples:
+      fail:
+        - files:
+            - path: "crates/acdd-index/src/scanner/mod.rs"
+              code: |
+                pub struct Adapter;
+            - path: "src/mcp/server/sample.rs"
+              code: |
+                use acdd_index::scanner::Adapter;
+                pub fn bad(_: Adapter) {}
+      pass:
+        - path: "src/mcp/server/sample.rs"
+          code: |
+            pub fn good() -> usize { 0 }
+      skip:
+        - files:
+            - path: "crates/acdd-index/src/scanner/mod.rs"
+              code: |
+                pub struct Adapter;
+            - path: "src/cli/dispatch_code.rs"
+              code: |
+                use acdd_index::scanner::Adapter;
+                pub fn transitional(_: Adapter) {}
+
+  - id: ARCH-V010-HOST-NO-STRING-ERROR-BAIL
+    severity: warn
+    kind: ast_pattern
+    from:
+      paths:
+        - "src/**"
+        - "crates/acdd/src/**"
+        - "crates/acdd-state/src/**"
+      exclude_paths:
+        - "**/tests.rs"
+        - "**/tests/**"
+      languages: ["rust"]
+    ast_pattern:
+      any_of:
+        - "anyhow::bail!($$$A)"
+        - "AcddError::from_anyhow($E)"
+    message: "[v0.10 ratchet -> CORE-001/STATE-002] Avoid string-prefixed anyhow::bail! and AcddError::from_anyhow error tunneling across host/state boundaries"
+    fix: "Return typed Result<T, AcddError> with an explicit ErrorCode variant directly."
+    examples:
+      fail:
+        - path: "src/cli/sample.rs"
+          code: |
+            pub fn bad() -> anyhow::Result<()> { anyhow::bail!("CLI_PATH_MISSING: nope") }
+      pass:
+        - path: "src/cli/sample.rs"
+          code: |
+            pub fn good() -> Result<(), usize> { Err(1) }
+      skip:
+        - path: "crates/acdd-index/src/sample.rs"
+          code: |
+            pub fn outside() -> anyhow::Result<()> { anyhow::bail!("ok") }
+
+  - id: ARCH-V010-NO-TOKIO-MAIN-IN-CLI
+    severity: warn
+    kind: ast_pattern
+    from:
+      paths:
+        - "src/main.rs"
+        - "crates/acdd/src/main.rs"
+      languages: ["rust"]
+    ast_pattern: "tokio::main"
+    message: "[v0.10 ratchet -> STATE-002] Keep acdd CLI main() synchronous; initialize tokio strictly inside mcp/ and acp/ so < 2 ms hooks pay zero async boot cost"
+    fix: "Use a plain synchronous fn main() in main.rs and construct a current-thread tokio runtime lazily inside mcp/ and acp/."
+    examples:
+      fail:
+        - path: "src/main.rs"
+          code: |
+            #[tokio::main]
+            async fn main() {}
+      pass:
+        - path: "src/main.rs"
+          code: |
+            fn main() {}
+      skip:
+        - path: "crates/acdd-gw/src/main.rs"
+          code: |
+            #[tokio::main]
+            async fn main() {}
+
+  - id: ARCH-V010-NO-VALUE-IN-FORMAT
+    severity: warn
+    kind: forbid_dependency
+    from:
+      zones: [host_format]
+    to:
+      external_symbols: ["serde_json::Value"]
+    message: "[v0.10 ratchet -> CODE-001/STATE-002] src/format/ should accept typed DTOs instead of serde_json::Value"
+    fix: "Pass typed DTO structs from acdd_core::contracts / acdd_state::usecases::dto directly into formatters instead of extracting fields from serde_json::Value."
+    examples:
+      fail:
+        - path: "src/format/sample.rs"
+          code: |
+            use serde_json::Value;
+            pub fn bad(v: &Value) -> bool { v.is_null() }
+      pass:
+        - path: "src/format/sample.rs"
+          code: |
+            pub fn good(name: &str) -> usize { name.len() }
+      skip:
+        - path: "src/cli/sample.rs"
+          code: |
+            use serde_json::Value;
+            pub fn outside(v: &Value) -> bool { v.is_null() }
+
+  - id: ARCH-V010-NO-UNTAGGED-JSON-BRIDGE
+    severity: warn
+    kind: ast_pattern
+    from:
+      paths:
+        - "src/cli/**"
+        - "src/mcp/**"
+        - "crates/acdd/src/cli/**"
+        - "crates/acdd/src/mcp/**"
+        - "crates/acdd-state/src/**"
+      exclude_paths:
+        - "**/tests.rs"
+        - "**/tests/**"
+      languages: ["rust"]
+    ast_pattern:
+      any_of:
+        - "$X.into_untagged_json()"
+        - "into_untagged_json"
+    message: "[v0.10 ratchet -> STATE-001/STATE-002] Avoid erasing typed state DTOs via into_untagged_json()"
+    fix: "Pass typed StateCommandOutput / StateQueryOutput variants directly to formatters instead of erasing into serde_json::Value."
+    examples:
+      fail:
+        - path: "src/cli/sample.rs"
+          code: |
+            pub fn bad<T: IntoJson>(x: T) { let _ = x.into_untagged_json(); }
+            pub trait IntoJson { fn into_untagged_json(self) -> usize; }
+      pass:
+        - path: "src/cli/sample.rs"
+          code: |
+            pub fn good(x: usize) -> usize { x }
+      skip:
+        - path: "crates/acdd-core/src/sample.rs"
+          code: |
+            pub fn outside<T: IntoJson>(x: T) { let _ = x.into_untagged_json(); }
+            pub trait IntoJson { fn into_untagged_json(self) -> usize; }
+
+  # =========================================================================
+  # 3. Code Optical Crystal (`acdd-index` -> `crates/acdd-code`) -> CODE-001/002
+  # =========================================================================
+
+  - id: ARCH-V010-NO-VALUE-IN-CODE-PROVIDER
+    severity: warn
+    kind: forbid_dependency
+    from:
+      paths:
+        - "crates/acdd-core/src/ports/code_client.rs"
+        - "crates/acdd-code/src/provider/**"
+        - "src/state_bridge/code_domain/**"
+        - "crates/acdd/src/state_bridge/code_domain/**"
+      exclude_paths:
+        - "**/tests.rs"
+        - "**/tests/**"
+    to:
+      external_symbols: ["serde_json::Value"]
+    message: "[v0.10 ratchet -> CODE-001] Inter-binary CodeProviderClient RPCs must use closed typed CodeRequest/CodeResponse enums instead of serde_json::Value"
+    fix: "Define explicit typed variants on acdd_core::ports::code_client::{CodeRequest, CodeResponse} instead of untyped JSON bags."
+    examples:
+      fail:
+        - path: "crates/acdd-code/src/provider/sample.rs"
+          code: |
+            use serde_json::Value;
+            pub fn bad(v: Value) -> bool { v.is_null() }
+      pass:
+        - path: "crates/acdd-code/src/provider/sample.rs"
+          code: |
+            pub fn good(code: u32) -> u32 { code }
+      skip:
+        - path: "src/cli/sample.rs"
+          code: |
+            use serde_json::Value;
+            pub fn outside(v: Value) -> bool { v.is_null() }
+
+  - id: ARCH-V010-NO-RAW-PARSER-IN-SPECTRUM
+    severity: warn
+    kind: ast_pattern
+    from:
+      paths:
+        - "crates/acdd-index/src/db/lint/**"
+        - "crates/acdd-index/src/db/traversal/**"
+        - "crates/acdd-index/src/db/symbols/**"
+        - "crates/acdd-index/src/db/source.rs"
+        - "crates/acdd-index/src/db/test_scope.rs"
+        - "crates/acdd-code/src/spectrum/**"
+        - "crates/acdd-code/src/store/**"
+      exclude_paths:
+        - "**/eval.rs"
+        - "**/tests.rs"
+        - "**/tests/**"
+      languages: ["rust"]
+    ast_pattern:
+      any_of:
+        - "crate::ast::extract_typed($$$A)"
+        - "crate::ast::extract_typed_with_role($$$A)"
+        - "crate::ast::extract_typed_with_registry($$$A)"
+        - "crate::ast::parse::find_symbol_byte_ranges($$$A)"
+        - "crate::pipeline::extract_source_facts($$$A)"
+        - "extract_typed($$$A)"
+    message: "[v0.10 ratchet -> CODE-001] Store/Spectrum evaluators must consume injected AtomFacts / SourceExtractor rather than calling raw AST extractors directly"
+    fix: "Extract AtomFacts upstream or inject &dyn SourceExtractor from the crate facade instead of calling crate::ast::extract* inside store/ or spectrum/."
+    examples:
+      fail:
+        - path: "crates/acdd-index/src/db/lint/sample.rs"
+          code: |
+            pub fn bad() { let _ = crate::ast::extract_typed("a", 0, ""); }
+      pass:
+        - path: "crates/acdd-index/src/db/lint/sample.rs"
+          code: |
+            pub fn good(count: usize) -> usize { count }
+      skip:
+        - path: "crates/acdd-index/src/db/lint/eval.rs"
+          code: |
+            pub fn harness() { let _ = crate::ast::extract_typed("a", 0, ""); }
+
+  - id: ARCH-V010-CODE-NO-THREAD-LOCAL-SIDECHANNELS
+    severity: warn
+    kind: ast_pattern
+    from:
+      paths:
+        - "crates/acdd-index/src/db/**"
+        - "crates/acdd-code/src/store/**"
+        - "crates/acdd-code/src/spectrum/**"
+      exclude_paths:
+        - "**/tests.rs"
+        - "**/tests/**"
+      languages: ["rust"]
+    ast_pattern: "thread_local! { $$$BODY }"
+    message: "[v0.10 ratchet -> CODE-001] Replace thread_local! side-channels (LAST_EXPIRED_BUDGET, ACTIVE_LINT_CACHE) with explicit StoreError and SpectrumView parameters"
+    fix: "Return StoreError::BudgetExceeded directly and pass LintReportCache via SpectrumView instead of thread_local! state."
+    examples:
+      fail:
+        - path: "crates/acdd-index/src/db/sample.rs"
+          code: |
+            thread_local! { static X: core::cell::Cell<u8> = const { core::cell::Cell::new(0) }; }
+      pass:
+        - path: "crates/acdd-index/src/db/sample.rs"
+          code: |
+            pub fn good(x: u8) -> u8 { x }
+      skip:
+        - path: "src/cli/sample.rs"
+          code: |
+            thread_local! { static X: core::cell::Cell<u8> = const { core::cell::Cell::new(0) }; }
+
+  - id: ARCH-V010-CODE-NO-CRATE-ALLOW-DEAD-CODE
+    severity: warn
+    kind: ast_pattern
+    from:
+      paths:
+        - "crates/acdd-index/src/lib.rs"
+        - "crates/acdd-code/src/lib.rs"
+      languages: ["rust"]
+    ast_pattern:
+      pattern: "#![cfg_attr($$$A)]"
+      has: "dead_code"
+    message: "[v0.10 ratchet -> CODE-001] Gate lint-only items with #[cfg(feature = \"lint\")] instead of a crate-wide allow(dead_code) suppression"
+    fix: "Remove crate-wide allow(dead_code) and apply #[cfg(feature = \"lint\")] directly on lint-only items."
+    examples:
+      fail:
+        - path: "crates/acdd-index/src/lib.rs"
+          code: |
+            #![cfg_attr(not(feature = "lint"), allow(dead_code, reason = "x"))]
+            pub fn f() {}
+      pass:
+        - path: "crates/acdd-index/src/lib.rs"
+          code: |
+            pub fn f() {}
+      skip:
+        - path: "src/lib.rs"
+          code: |
+            #![cfg_attr(not(feature = "lint"), allow(dead_code, reason = "x"))]
+            pub fn f() {}
+
+  - id: ARCH-V010-CODE-NO-VALUE-RETURNS
+    severity: warn
+    kind: type_contract
+    from:
+      paths:
+        - "crates/acdd-index/src/db/**"
+        - "crates/acdd-index/src/pipeline/**"
+        - "crates/acdd-index/src/reader/**"
+        - "crates/acdd-code/src/store/**"
+        - "crates/acdd-code/src/spectrum/**"
+        - "crates/acdd-code/src/pipeline/**"
+        - "crates/acdd-code/src/reader/**"
+      exclude_paths:
+        - "**/sql_console.rs"
+        - "**/diagnostics.rs"
+        - "**/tests.rs"
+        - "**/tests/**"
+      node_kinds: [function, method]
+      type_patterns:
+        return_type:
+          - "*Result<Value*"
+          - "*Result<serde_json::Value*"
+          - "*Result<Vec<Value>*"
+          - "*Result<Option<Value>*"
+          - "*Result<*, String>"
+    message: "[v0.10 ratchet -> CODE-001/CODE-002] acdd-code store/spectrum/pipeline/reader functions should return typed Serialize DTOs, Page<T>, and StoreError rather than serde_json::Value or String errors"
+    fix: "Replace db/paging.rs Value builders with generic Page<T> and return typed response structs + StoreError."
+    examples:
+      fail:
+        - path: "crates/acdd-index/src/db/analyze/sample.rs"
+          code: |
+            pub fn bad() -> Result<serde_json::Value, ()> { Err(()) }
+      pass:
+        - path: "crates/acdd-index/src/db/analyze/sample.rs"
+          code: |
+            pub struct Report;
+            pub fn good() -> Result<Report, ()> { Ok(Report) }
+      skip:
+        - path: "crates/acdd-index/src/db/reader/diagnostics.rs"
+          code: |
+            pub fn sql_console() -> Result<serde_json::Value, ()> { Err(()) }
+
+  - id: ARCH-V010-CODE-NO-ENUM-AS-STR-MATCH
+    severity: warn
+    kind: ast_pattern
+    from:
+      paths:
+        - "crates/acdd-index/src/**"
+        - "crates/acdd-code/src/**"
+      exclude_paths:
+        - "**/tests.rs"
+        - "**/tests/**"
+      languages: ["rust"]
+    ast_pattern:
+      any_of:
+        - "matches!($X.kind.as_str(), $$$A)"
+        - "matches!($X.language.as_str(), $$$A)"
+        - "languages::by_id($X.language.as_str())"
+    message: "[v0.10 ratchet -> CODE-002] Match NodeKind/LanguageId/ReferenceKind enum variants directly and look up profiles by LanguageId instead of .as_str()"
+    fix: "Pattern-match NodeKind/LanguageId directly and call languages::by_language(node.language) for O(1) lookup."
+    examples:
+      fail:
+        - path: "crates/acdd-index/src/linker/sample.rs"
+          code: |
+            pub fn bad(n: &N) -> bool { matches!(n.kind.as_str(), "function") }
+            pub struct N { pub kind: K }
+            pub struct K;
+            impl K { pub fn as_str(&self) -> &str { "" } }
+      pass:
+        - path: "crates/acdd-index/src/linker/sample.rs"
+          code: |
+            pub fn good(k: u8) -> bool { matches!(k, 1) }
+      skip:
+        - path: "src/cli/sample.rs"
+          code: |
+            pub fn outside(n: &N) -> bool { matches!(n.kind.as_str(), "function") }
+            pub struct N { pub kind: K }
+            pub struct K;
+            impl K { pub fn as_str(&self) -> &str { "" } }
+
+  - id: ARCH-V010-CODE-NO-LEGACY-ROUTE-OR-CACHE-SHIMS
+    severity: warn
+    kind: ast_pattern
+    from:
+      paths:
+        - "crates/acdd-index/src/**"
+        - "crates/acdd-code/src/**"
+      exclude_paths:
+        - "**/tests.rs"
+        - "**/tests/**"
+      languages: ["rust"]
+    ast_pattern:
+      any_of:
+        - "typed_scope_projections"
+        - "extract_routes_with_rule_ir"
+        - "publish_scope_projections"
+        - "merge_legacy_framework_array"
+        - "check_legacy_tasks_db_collision"
+    message: "[v0.10 ratchet -> CODE-001/CODE-002] Delete retired LanguageProfile route-extraction hooks and check_legacy_tasks_db_collision shims"
+    fix: "Collapse route extraction into one typed extract_routes method and drop legacy YAML collision/cache shims."
+    examples:
+      fail:
+        - path: "crates/acdd-index/src/pipeline/sample.rs"
+          code: |
+            pub fn bad() { check_legacy_tasks_db_collision(); }
+            fn check_legacy_tasks_db_collision() {}
+      pass:
+        - path: "crates/acdd-index/src/pipeline/sample.rs"
+          code: |
+            pub fn good() -> usize { 0 }
+      skip:
+        - path: "src/cli/sample.rs"
+          code: |
+            pub fn outside() { check_legacy_tasks_db_collision(); }
+            fn check_legacy_tasks_db_collision() {}
+
+  - id: ARCH-V010-NO-LEGACY-BINARY-DECODERS
+    severity: warn
+    kind: ast_pattern
+    from:
+      paths:
+        - "crates/acdd-index/src/**"
+        - "crates/acdd-code/src/**"
+      exclude_paths:
+        - "**/tests.rs"
+        - "**/tests/**"
+      languages: ["rust"]
+    ast_pattern:
+      any_of:
+        - "STATEMENT_SKELETONS_MAGIC_V1"
+        - "V1SkeletonMap"
+        - "NodeSemanticEntry::ingest($$$A)"
+        - "FlowState::Invalid($$$A)"
+        - "SemanticState::Invalid"
+        - "deserialize_for_scope($$$A)"
+        - "VueTypedPropMember"
+        - "VueSetupMacroCallable"
+        - "VueSetupRuntimeCallable"
+        - "reference_keys_from_value($$$A)"
+        - "ENTRYPOINT_ORIGINAL_JSON"
+    message: "[v0.10 ratchet -> CODE-002] Legacy binary v1 decoders, dead ReceiverHint::Vue* variants, malformed-JSON metadata crutches, and JSON shadow-walkers are scheduled for deletion (Replace, Don't Stack)"
+    fix: "Delete legacy decoders, dead ReceiverHint variants, ENTRYPOINT_ORIGINAL_JSON, and reference_keys_from_value when cutting over to ValenceShell + CoreBody."
+    examples:
+      fail:
+        - path: "crates/acdd-index/src/typed_facts/sample.rs"
+          code: |
+            const STATEMENT_SKELETONS_MAGIC_V1: &[u8] = b"v1";
+            pub fn bad() -> usize { STATEMENT_SKELETONS_MAGIC_V1.len() }
+      pass:
+        - path: "crates/acdd-index/src/typed_facts/sample.rs"
+          code: |
+            pub fn good() -> usize { 2 }
+      skip:
+        - path: "src/cli/sample.rs"
+          code: |
+            const STATEMENT_SKELETONS_MAGIC_V1: &[u8] = b"v1";
+            pub fn outside() -> usize { STATEMENT_SKELETONS_MAGIC_V1.len() }
+
+  - id: ARCH-V010-NO-JSON-VALUE-IN-NODE-DOCS
+    severity: warn
+    kind: forbid_dependency
+    from:
+      paths:
+        - "crates/acdd-index/src/db/writer/payload_store.rs"
+        - "crates/acdd-code/src/store/writer/payload_store.rs"
+        - "crates/acdd-index/src/linker/model/contracts.rs"
+        - "crates/acdd-code/src/linker/model/contracts.rs"
+    to:
+      external_symbols: ["serde_json::Value"]
+    message: "[v0.10 ratchet -> CODE-002] Replace serde_json::Value in NodeDocumentation and linker ContractProjector with typed Option<String> / ContractDigest"
+    fix: "Store typed Option<String> in NodeDocumentation and hash typed ContractDigest enums directly in linker/model/contracts.rs."
+    examples:
+      fail:
+        - path: "crates/acdd-index/src/db/writer/payload_store.rs"
+          code: |
+            use serde_json::Value;
+            pub struct Bad { pub doc: Option<Value> }
+      pass:
+        - path: "crates/acdd-index/src/db/writer/payload_store.rs"
+          code: |
+            pub struct Good { pub doc: Option<String> }
+      skip:
+        - path: "src/cli/sample.rs"
+          code: |
+            use serde_json::Value;
+            pub struct Outside { pub doc: Option<Value> }
+
+  - id: ARCH-V010-CODE-NO-DOC-HIDDEN-PLUMBING
+    severity: warn
+    kind: ast_pattern
+    from:
+      paths:
+        - "crates/acdd-index/src/**"
+        - "crates/acdd-code/src/**"
+      exclude_paths:
+        - "**/tests.rs"
+        - "**/tests/**"
+      languages: ["rust"]
+    ast_pattern: "#[doc(hidden)]"
+    message: "[v0.10 ratchet -> CODE-002] Avoid leaking internal index plumbing behind pub + #[doc(hidden)]; use pub(crate) or a clean typed abstraction"
+    fix: "Convert #[doc(hidden)] internal shims (native_semantic, NodeSemanticEntry, pending_flow_nodes, route hooks) into pub(crate) or delete them."
+    examples:
+      fail:
+        - path: "crates/acdd-index/src/models/sample.rs"
+          code: |
+            #[doc(hidden)]
+            pub struct Leak;
+      pass:
+        - path: "crates/acdd-index/src/models/sample.rs"
+          code: |
+            pub(crate) struct Clean;
+      skip:
+        - path: "src/cli/sample.rs"
+          code: |
+            #[doc(hidden)]
+            pub struct Outside;
+
+  # =========================================================================
+  # 4. State Engine (`acdd-state` -> `crates/acdd/src/`) -> STATE-001/003
+  # =========================================================================
+
+  - id: ARCH-V010-STATE-NO-CONCRETE-SQLITE-IN-USECASES
+    severity: warn
+    kind: forbid_dependency
+    from:
+      paths:
+        - "crates/acdd-state/src/usecases/**"
+        - "crates/acdd-state/src/context/**"
+        - "crates/acdd-state/src/machine/**"
+        - "crates/acdd-state/src/observability/**"
+        - "crates/acdd/src/usecases/**"
+        - "crates/acdd/src/context/**"
+        - "crates/acdd/src/machine/**"
+        - "crates/acdd/src/observability/**"
+      exclude_paths:
+        - "**/tests.rs"
+        - "**/tests/**"
+    to:
+      paths:
+        - "crates/acdd-state/src/store/sqlite/**"
+        - "crates/acdd/src/store/sqlite/**"
+    message: "[v0.10 ratchet -> STATE-001] Usecases/context/machine/observability must depend on StateBackend/StateReader traits via StateStoreFactory, never concrete store/sqlite/** types"
+    fix: "Open backends and readers via store::open_backend / store::open_reader so --no-default-features compiles with zero rusqlite types."
+    examples:
+      fail:
+        - files:
+            - path: "crates/acdd-state/src/store/sqlite/mod.rs"
+              code: |
+                pub struct SqliteStateReader;
+            - path: "crates/acdd-state/src/usecases/sample.rs"
+              code: |
+                use crate::store::sqlite::SqliteStateReader;
+                pub fn bad(_: SqliteStateReader) {}
+      pass:
+        - path: "crates/acdd-state/src/usecases/sample.rs"
+          code: |
+            pub fn good() -> usize { 0 }
+      skip:
+        - files:
+            - path: "crates/acdd-state/src/store/sqlite/mod.rs"
+              code: |
+                pub struct SqliteStateReader;
+            - path: "crates/acdd-state/src/store/mod.rs"
+              code: |
+                use crate::store::sqlite::SqliteStateReader;
+                pub fn factory(_: SqliteStateReader) {}
+
+  - id: ARCH-V010-STATE-NO-ZERO-TREE-SENTINEL
+    severity: warn
+    kind: ast_pattern
+    from:
+      paths:
+        - "crates/acdd-state/src/**"
+        - "crates/acdd/src/**"
+      exclude_paths:
+        - "**/tests.rs"
+        - "**/tests/**"
+      languages: ["rust"]
+    ast_pattern:
+      any_of:
+        - "$X.bytes().all(|$B| $B == b'0')"
+        - "$X.chars().all(|$C| $C == '0')"
+        - "TreeOid::new(\"0\".repeat(40))"
+    message: "[v0.10 ratchet -> STATE-001] Replace ad-hoc all-zero TreeOid sentinel checks with typed CandidateTree::{StateOnly, Tree(TreeOid)}"
+    fix: "Pattern-match CandidateTree instead of constructing or scanning 40-zero sentinel strings."
+    examples:
+      fail:
+        - path: "crates/acdd-state/src/machine/sample.rs"
+          code: |
+            pub fn bad(s: &str) -> bool { s.bytes().all(|b| b == b'0') }
+      pass:
+        - path: "crates/acdd-state/src/machine/sample.rs"
+          code: |
+            pub fn good(s: &str) -> bool { s.is_empty() }
+      skip:
+        - path: "crates/acdd-core/src/sample.rs"
+          code: |
+            pub fn outside(s: &str) -> bool { s.bytes().all(|b| b == b'0') }
+
+  - id: ARCH-V010-NO-LEGACY-STATE-COUNTERS
+    severity: warn
+    kind: ast_pattern
+    from:
+      paths:
+        - "crates/acdd-state/src/**"
+        - "crates/acdd/src/machine/**"
+        - "crates/acdd/src/types/**"
+        - "crates/acdd/src/workflow/**"
+        - "crates/acdd/src/store/**"
+      exclude_paths:
+        - "**/tests.rs"
+        - "**/tests/**"
+      languages: ["rust"]
+    ast_pattern:
+      any_of:
+        - "$X.root_cycle_count"
+        - "$X.cycle_count"
+        - "normalize_legacy_persisted_workflow($$$A)"
+        - "$X.starts_with(\"tasks#\")"
+        - "\"root:tasks#0\""
+        - "parse_node_kind_compat($$$A)"
+    message: "[v0.10 ratchet -> STATE-001/STATE-003] Replace duplicate attempt/cycle counters, tasks# prefix shims, parse_node_kind_compat, and legacy workflow JSON rewriters with AttemptLedger and exact NodeKind"
+    fix: "Delete root_cycle_count, cycle_count, tasks# prefix heuristics, parse_node_kind_compat, and normalize_legacy_persisted_workflow once AttemptLedger and state schema v7 land."
+    examples:
+      fail:
+        - path: "crates/acdd-state/src/machine/sample.rs"
+          code: |
+            pub struct R { pub cycle_count: u32 }
+            pub fn bad(r: &R) -> u32 { r.cycle_count }
+      pass:
+        - path: "crates/acdd-state/src/machine/sample.rs"
+          code: |
+            pub fn good(attempts: u32) -> u32 { attempts }
+      skip:
+        - path: "src/cli/sample.rs"
+          code: |
+            pub struct R { pub cycle_count: u32 }
+            pub fn outside(r: &R) -> u32 { r.cycle_count }
+
+  - id: ARCH-V010-STATE-NO-OPTION-BOOL
+    severity: warn
+    kind: type_contract
+    from:
+      paths:
+        - "crates/acdd-state/src/types/**"
+        - "crates/acdd-state/src/machine/**"
+        - "crates/acdd-state/src/usecases/**"
+        - "crates/acdd-state/src/context/**"
+        - "crates/acdd/src/types/**"
+        - "crates/acdd/src/machine/**"
+        - "crates/acdd/src/usecases/**"
+        - "crates/acdd/src/context/**"
+      exclude_paths:
+        - "**/tests.rs"
+        - "**/tests/**"
+      node_kinds: [field, function, method]
+      type_patterns:
+        field: ["*Option<bool>*"]
+        return_type: ["*Option<bool>*"]
+    message: "[v0.10 ratchet -> STATE-001] Replace tri-state Option<bool> with explicit domain enums (LocalPidProbe, PatchField<bool>, or plain bool)"
+    fix: "Define a 3-variant domain enum or drop the Option wrapper instead of exposing Option<bool>."
+    examples:
+      fail:
+        - path: "crates/acdd-state/src/machine/sample.rs"
+          code: |
+            pub struct Bad { pub alive: Option<bool> }
+      pass:
+        - path: "crates/acdd-state/src/machine/sample.rs"
+          code: |
+            pub enum Probe { Alive, Dead, NotLocal }
+            pub struct Good { pub alive: Probe }
+      skip:
+        - path: "src/cli/sample.rs"
+          code: |
+            pub struct Outside { pub flag: Option<bool> }
+
+  # =========================================================================
+  # 5. Gateway & UI SQLite Firewall -> CORE-001 / GW-002 / UI-001
+  # =========================================================================
+
+  - id: ARCH-V010-GW-UI-NO-SQLITE
+    severity: warn
+    kind: forbid_dependency
+    from:
+      zones: [gw, ui]
+    to:
+      external_symbols: ["rusqlite"]
+    message: "[v0.10 ratchet -> CORE-001/GW-002/UI-001] acdd-gw and acdd-ui must never link rusqlite or open workspace SQLite files directly"
+    fix: "Read confined .acdd/state-metrics.json, .acdd/codemap-metrics.json, or .acdd/state-snapshot.json snapshots and delegate point queries/mutations over subprocess/IPC."
+    examples:
+      fail:
+        - path: "crates/acdd-gw/src/sample.rs"
+          code: |
+            use rusqlite::Connection;
+            pub fn bad(_: Connection) {}
+      pass:
+        - path: "crates/acdd-gw/src/sample.rs"
+          code: |
+            pub fn good() -> usize { 0 }
+      skip:
+        - path: "crates/acdd-state/src/store/sqlite/sample.rs"
+          code: |
+            use rusqlite::Connection;
+            pub fn allowed(_: Connection) {}

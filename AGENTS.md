@@ -66,7 +66,7 @@ Permitted targeted exceptions:
 - Read [documentation instructions](docs/AGENTS.md) before documentation changes.
 - Read [architecture](docs/architecture/README.md) and [decisions](docs/adr/README.md) before structural changes.
 - Read [src/AGENTS.md](src/AGENTS.md) and the crate instructions ([`acdd-core`](crates/acdd-core/AGENTS.md), [`acdd-lint`](crates/acdd-lint/AGENTS.md), [`acdd-spec`](crates/acdd-spec/AGENTS.md), [`acdd-index`](crates/acdd-index/AGENTS.md), [`acdd-state`](crates/acdd-state/AGENTS.md)) before source code changes.
-- Read [roadmap](ROADMAP.md) and [milestones](docs/milestones/README.md) for admitted direction and commitments.
+- Read [roadmap](ROADMAP.md) and [specifications](docs/specs/README.md) for admitted direction and commitments.
 - Read [tests/AGENTS.md](tests/AGENTS.md) for test placement and authoring boundaries.
 
 ## Routes
@@ -76,8 +76,8 @@ Permitted targeted exceptions:
 - Architecture and modularity: [src/AGENTS.md](src/AGENTS.md), [architecture](docs/architecture/README.md), and [decisions](docs/adr/README.md).
 - Interfaces: [configuration and tools](docs/reference/README.md), [task operations](docs/reference/tasks.md), [ACDD navigation](docs/reference/acdd.md), and [CLI commands](docs/reference/cli.md).
 - Operations: [runbooks](docs/runbooks/README.md).
-- Planning & live DAG waves: Use `acdd roadmap [spec_id] [--spec NAME] [--ready] [--active] [--tasks]` alongside [roadmap](ROADMAP.md) and [milestones](docs/milestones/README.md).
-- Roadmap updates: When you author milestones or refine milestone scope, sequencing, or release lines with the user, update [roadmap](ROADMAP.md) in the same change.
+- Planning & live DAG waves: Use `acdd roadmap [spec_id] [--spec NAME] [--ready] [--active] [--tasks]` alongside [roadmap](ROADMAP.md) and [specifications](docs/specs/README.md).
+- Roadmap updates: When you author specifications or refine milestone scope, sequencing, or release lines with the user, update [roadmap](ROADMAP.md) in the same change.
 - Verification: [required gates](TESTS.md) and [test invariants](tests/AGENTS.md).
 - ACDD tool discovery and task operations: Load the shared `acdd` skill.
 - Blackboard: Follow the [Blackboard procedure](skills/acdd/SKILL.md#blackboard) for claim context, progress reports, and gate or agent handoffs.
@@ -94,6 +94,10 @@ Permitted targeted exceptions:
   - Split callables above cognitive complexity `20`.
   - Split along domain seams, never by line count.
 - Escalate via `acdd_blackboard` (`topic: decisions` / `--action escalate`) before you add any new subsystem or exceed `~80-100` net production LOC for a defect fix.
+- **Deep analysis, cohesive domain blocks & refactor-on-sight ("Replace, Don't Stack")**:
+  - Before editing, analyze the owning crate's live graph (`code_map_analyze(mode="file_domains"|"hotspots")`, `code_map_impact`, and `acdd lint --categories arch --rule ARCH-V010-*`) so changes reinforce each crate's canonical architecture metaphor (`acdd-core` `core_pure`/`core_host`, `acdd-code` acyclic `models -> semantic -> codec -> languages/scanner/docs -> ast -> linker -> pipeline -> store -> spectrum -> reader`, `acdd` Control Tower + pure `machine` + `StateStoreFactory`) rather than layering procedural spaghetti.
+  - Inside the touched seam, burn down non-blocking `ARCH-V010-*` migration warnings (`.acdd/lint/rules-v010-migration.yaml`), delete retired shims/aliases/untyped `Value`/`anyhow` leaks, and promote each owned `ARCH-V010-*` rule from `warn` to `error` once its slice reaches `0` violations.
+- **Mandatory crate `AGENTS.md` co-evolution**: Whenever a task creates, splits, folds, or changes a crate's or subsystem's architecture, ownership seams, or invariants, create or update that crate's `AGENTS.md` (`crates/acdd-{core,code,cas,gw,ui}/AGENTS.md`, `crates/acdd/AGENTS.md`, `src/AGENTS.md`) in the same task (and delete retired crate routers) so `paths.instructions` always serves the live architecture.
 - **No scope-avoidance shadow logic**: Never re-derive upstream facts via secondary AST walkers, text scans, or `db/` SQL passes to stay inside a narrow task `scope:`. Extend scope to the canonical upstream producer (`ScopeTraversal`/`ScopeAnalysis`/linker facts) or escalate to `rearchitect`.
 - **No `approved_max_net_loc` rubber-stamping**: Before approving any `approved_max_net_loc` override above a task budget (or `> 400` prod LOC), verify on `acdd_blackboard` that the growth does not come from a parallel walker/pass duplicating an existing owner (`SinglePassExtractor`, `ScopeAnalysis`, `CallableRoles`, `Liveness`).
 
@@ -188,7 +192,7 @@ Before terminal handoff, launch a documentation agent in the run worktree.
 3. Require the agent to reconcile these surfaces with live code and tests:
    - Behavior, CLI/MCP, configuration, workflows, architecture, invariant descriptions, skills, and examples.
    - `website/` (`website/pages/`, `website/templates/`, `website/sync-docs.py`).
-4. Run `rg -n` for removed or renamed config keys, lens names, and workflow identifiers across `README.md`, `AGENTS.md`, `docs/AGENTS.md`, `docs/adr/`, `docs/milestones/AGENTS.md`, and `website/pages/*.md.in`. `sync-docs.py` does not rewrite hand-authored `.md.in` prose outside sync markers.
+4. Run `rg -n` for removed or renamed config keys, lens names, and workflow identifiers across `README.md`, `AGENTS.md`, `docs/AGENTS.md`, `docs/adr/`, `docs/specs/AGENTS.md`, and `website/pages/*.md.in`. `sync-docs.py` does not rewrite hand-authored `.md.in` prose outside sync markers.
 5. Update affected pages. Explain when no update is needed. Preserve task-level documentation co-evolution.
 6. Route source defects to their task owner. Route architecture decision changes to owner approval.
 7. Post the scanned content binding, updates, checks, and unresolved findings on `acdd_blackboard`.
