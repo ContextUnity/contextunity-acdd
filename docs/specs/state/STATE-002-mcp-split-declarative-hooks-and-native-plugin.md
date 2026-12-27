@@ -1,0 +1,335 @@
+---
+id: STATE-002-mcp-split-declarative-hooks-and-native-plugin
+title: "Thin stdio acdd mcp split, pure 15-metric Prometheus/OTLP serializers, declarative hooks.yaml with fail-closed git.* guards, and 6-harness acdd-plugin"
+spec: contract
+status: planned
+track: state
+binary: acdd
+release: "v0.10"
+supersedes:
+  - UX-008-declarative-hooks-policy-git-guards-and-custom-harnesses
+depends_on:
+  - STATE-001-impulse-bus-and-gate-optics
+  - CODE-001-standalone-acdd-code-extraction-and-linter-unification
+  - SEC-001-guard-pdp-taint-and-process-sandbox
+guidance:
+  hitl: pro
+owners:
+  - crates/acdd-core/src/platform/telemetry.rs
+  - crates/acdd-core/src/platform/telemetry/
+  - crates/acdd-core/src/config/hooks.rs
+  - src/main.rs
+  - src/format/mod.rs
+  - src/format/analyze.rs
+  - src/format/coordination.rs
+  - src/format/core.rs
+  - src/format/discovery/
+  - src/format/fields.rs
+  - src/format/lint.rs
+  - src/format/presentation.rs
+  - src/format/presentation_budget.rs
+  - src/format/presentation_page_tails.rs
+  - src/format/presentation_uris.rs
+  - src/format/roadmap.rs
+  - src/format/text.rs
+  - src/format/traversal.rs
+  - src/mcp/
+  - src/plugin/
+  - src/telemetry.rs
+  - src/state_bridge/mod.rs
+  - src/state_bridge/services.rs
+  - src/state_bridge/guard_domain.rs
+  - src/cli/mod.rs
+  - src/cli/lint.rs
+  - src/cli/reload.rs
+  - src/cli/commands/mod.rs
+  - src/cli/commands/mcp.rs
+  - src/cli/commands/plugin.rs
+  - src/cli/hooks/
+  - install.sh
+  - skills/acdd/
+  - tests/common/cli.rs
+  - tests/common/mcp_client.rs
+  - tests/mcp/
+  - tests/acdd.rs
+  - tests/acdd/mod.rs
+  - tests/acdd/guard_domain/
+  - tests/acdd/telemetry/
+  - tests/acdd/hooks/
+  - tests/acdd/plugin/
+  - docs/reference/mcp-setup.md
+  - docs/reference/mcp-tools.md
+  - docs/reference/hooks-and-plugin.md
+  - website/
+invariants:
+  - 'INV-STDIO-MCP-SEPARATION: Explicit `acdd mcp` serves session-scoped `stdio` MCP (`~10–15 MiB` RSS without starting `acdd-code`) over a Typed Control Tower (`transport/{cli,mcp,hooks}` -> unified `app/` `AppRequest`/`AppOutcome` -> `bridge/` -> pure typed `format/` with `TrimmablePage`), bare `acdd` with no subcommand returns a clear `use ''acdd mcp''` diagnostic (zero fragile `isatty(stdin)` heuristic), `src/main.rs` removes eager `#[tokio::main]` (`ARCH-V010-NO-TOKIO-MAIN-IN-CLI`, initializing `tokio` strictly inside `src/mcp/`), wire schemas delete `LEGACY_ALIAS_FIELDS`, `#[schemars(skip)]` mirror fields, `ARGUMENT_REDIRECTS`/`suggestions.rs`, `retired_tool_redirect`, `removed_state_action_redirect`, dead pre-0.6 `TasksPageDto`, `ast_legacy_error`, `shorten_metadata_hashes`, hidden `ReadDedupCache` `_file_digest`/`_sections` JSON keys, and the 38-field `StateInput` god-struct (replaced by tagged `McpStateRequest` with `#[serde(deny_unknown_fields)]`), host error boundaries return typed `AcddError` (eliminating 29 string-prefixed `anyhow::bail!` sites and lossy `RequestAdapter::Failed` flattening), `src/format/` renders typed DTOs without `serde_json::Value` smuggling (`ARCH-V010-NO-VALUE-IN-FORMAT`, `ARCH-V010-NO-UNTAGGED-JSON-BRIDGE`, `ARCH-V010-NO-RETIRED-MCP-SHIMS`, `ARCH-V010-NO-SERDE-ALIAS-OR-SKIP-WIRE`, `ARCH-V010-HOST-NO-STRING-ERROR-BAIL`), `approve`/`reject` stay unexposed over MCP, and `acdd serve --telemetry --once` remains a read-only snapshot dump.'
+  - 'INV-PROMETHEUS-BOUNDED-CARDINALITY: Pure Prometheus `0.0.4` (`acdd_*`) and W3C OTLP JSON serializers in `crates/acdd-core/src/platform/telemetry/` (keeping `crates/acdd-core/src/` at `15/15`) emit only the 15-metric catalog across the 10-label allow-list (`workspace`, `spec`, `workflow`, `gate`, `agent`, `kind`, `tool`, `status`, `direction`, `reason`) with zero filesystem/network I/O.'
+  - 'INV-HOOKS-FAST-DECLARATIVE: `acdd hook pre-tool` resolves digest-cached policies (`role > workflow > acdd.yaml > defaults`, working cleanly with no `hooks.yaml` present), reads the confined local worktree micro-cache `.acdd/run/active-claim.json` (zero DB connection opens or remote network round-trips) to evaluate admitted scope and `Membrane` guards, auto-allows safe read-only `acdd` CLI calls in `< 2 ms` (`--release` benchmark verified), denies `acdd approve|reject` in harness sessions, fails closed on unrecognized indirect `git` shell constructs (`eval`, `sh -c`, `git -c alias`, `GIT_DIR=`, `command git`, `xargs git`, subshells, heredocs), and adds zero `Stop` hooks.'
+  - 'INV-PLUGIN-ZERO-MCP-TAX: `acdd plugin export|install` generates valid bundles for all 6 harnesses (Claude Code, Codex, Cursor, Gemini CLI, OpenCode, and Antigravity), custom YAML harness descriptors behave identically across `hook pre-tool`, `lint --live-edit`, and `init --hooks`, and `PostToolUse` piggybacks unread `@mention` messages.'
+acceptance_criteria:
+  - 'AC-1: GIVEN `acdd mcp` and pure serializers in `crates/acdd-core/src/platform/telemetry/`, WHEN `acdd mcp` handles stdio requests without `acdd-code`, THEN RSS stays `~10–15 MiB`, bare `acdd` fails closed with an explicit `use ''acdd mcp''` diagnostic (updating `src/cli/reload.rs`, `install.sh`, `tests/mcp/installer/reload_and_update.rs`, `tests/common/{cli,mcp_client}.rs`, and `tests/mcp/transport.rs`), `acdd serve --telemetry --once` dumps snapshot metrics, `approve`/`reject` are absent from MCP tools, and the 15-metric / 10-label Prometheus + W3C OTLP formatters reject high-cardinality labels.'
+  - 'AC-2: GIVEN `hooks.yaml` (`#[serde(deny_unknown_fields)]`, `mode: block | advisory | allow`, unknown rule ID rejection) and `acdd hook pre-tool`, WHEN evaluated via `--release` benchmark and adversarial shell matrices, THEN cached pure-Rust `allow` paths finish in `< 2 ms`, indirect `git` shell wrappers (`eval`, `sh -c`, `git -c alias`, `GIT_DIR=`, `command git`, `xargs git`, subshells, heredocs) fail closed, `acdd approve|reject` is denied in harness sessions, and `acdd validate` rejects unknown rule IDs or malformed descriptors.'
+  - 'AC-3: GIVEN custom YAML harness descriptors, `PostToolUse` `@mention` piggybacking, and `acdd plugin export|install`, WHEN tested across all 6 harnesses (including Antigravity `.agents/hooks.json`), THEN custom harnesses act identically across `pre-tool`, `live-edit`, and `init --hooks`, `PostToolUse` surfaces unread `@mention`s in 1 RTT, `skills/acdd/references/` examples pass `acdd validate`, and `./website/build.sh --check` passes.'
+required_skills:
+  - acdd
+  - contract-planning
+repositories: []
+linked_to: []
+---
+
+# STATE-002: Thin `stdio acdd mcp` split, pure 15-metric Prometheus/OTLP serializers, declarative `hooks.yaml` with fail-closed `git.*` guards, and 6-harness `acdd-plugin`
+
+`STATE-002` advances **Track `state` in Wave 2** ([ADR 0018](../../adr/0018-five-binary-six-crate-workspace-and-native-harness-plugin.md), [ADR 0021](../../adr/0021-operator-ui-separation-dual-plane-metrics-and-organ-specs.md), absorbing `UX-008` and the MCP split + pure serializer slice of `AC-007`). Its write scopes stay strictly outside `crates/acdd-state/` and `src/cli/commands/reactive/` so it runs **in parallel with `STATE-003`, `CODE-002`, and `GW-001`**, leaving the symmetric consolidation into `crates/acdd/` to `STATE-005` in Wave 5.
+
+## Quantified Baseline and Target
+
+| Surface | Measured Baseline (`v0.9.5`) | `STATE-002` Target |
+|---|---|---|
+| `stdio` MCP coupling & session footprint | `stdio` MCP coupled in root `acdd` startup; 17 tool schemas injected in every session | **Explicit `acdd mcp` (`~10–15 MiB` RSS)** with zero `acdd-code` startup, safe bare-`acdd` transition, `0` schema tokens in plugin mode, and zero MCP `approve`/`reject` tools |
+| Telemetry metrics & label cardinality | Minimal ad-hoc `observability/metrics.rs` without bounded 15-metric/10-label catalog | **15 Prometheus metrics + 10-label allow-list** + W3C OTLP JSON pure serializers in `crates/acdd-core/src/platform/telemetry/` (`acdd serve --telemetry --once` preserved) |
+| `PreToolUse` latency & `git.*` shell guard coverage | Cold parse on every invocation; no `allow` on read-only `acdd` CLI; no `git.*` shell guard | **Digest-cached `< 2 ms` pure-Rust `--release` fast path**; fail-closed shell tokenizer covering `cd`/`git -C` and indirect wrappers (`eval`, `sh -c`, `git -c alias`, `GIT_DIR=`, `command git`, `xargs git`, subshells, heredocs) |
+| Harness & plugin parity | 5 built-in harnesses (Codex/Antigravity `native: false`); no custom YAML descriptors | **All 6 harnesses (Claude, Codex, Cursor, Gemini CLI, OpenCode, Antigravity)** + uniform custom YAML descriptors across `pre-tool`, `live-edit`, `init --hooks` |
+| `@mention` delivery without polling | Requires active MCP polling call | **1-RTT piggybacked `@mention` push** in `PostToolUse` |
+
+## Governing Decisions
+
+| Decision | Constraint for this specification |
+|---|---|
+| [ADR 0018](../../adr/0018-five-binary-six-crate-workspace-and-native-harness-plugin.md) | Root `acdd` owns `< 10 ms` declarative hooks, 6-harness `acdd-plugin` packaging, and thin `stdio acdd mcp` without spawning `acdd-code`. |
+| [ADR 0021](../../adr/0021-operator-ui-separation-dual-plane-metrics-and-organ-specs.md) | Pure 15-metric Prometheus `0.0.4` (`acdd_*`) and W3C OTLP JSON serializers live in `crates/acdd-core/src/platform/telemetry/` for reuse by both `acdd serve --telemetry --once` and `acdd-gw`. |
+
+## Tasks in this milestone
+
+### task: thin-stdio-mcp-split-from-serve
+
+```yaml
+task_ref: thin-stdio-mcp-split-from-serve
+target: "Separate explicit stdio acdd mcp (without acdd-code startup or MCP approve/reject tools) from acdd serve --telemetry --once, remove eager #[tokio::main] from src/main.rs (confining tokio runtime creation to src/mcp/), emit explicit 'use acdd mcp' on bare acdd (zero isatty heuristic), replace 38-field StateInput god-struct with tagged McpStateRequest (#[serde(deny_unknown_fields)]), delete LEGACY_ALIAS_FIELDS / #[schemars(skip)] aliases / ARGUMENT_REDIRECTS / retired_tool_redirect / removed_state_action_redirect / dead pre-0.6 TasksPageDto / ast_legacy_error / ReadDedupCache hidden JSON keys / string-prefixed anyhow::bail! sites inside src/mcp/ and src/cli/commands/mcp.rs (remaining 3 host bail! sites in worktree_db/lint_domain/dispatch_state finish in STATE-005), route MCP dispatch via typed AppRequest -> AppOutcome, and complete typed DTO + TrimmablePage migration in src/format/"
+max_net_loc: 420
+contract_revision: 1
+depends_on: []
+tags:
+  - default
+scope:
+  - src/main.rs
+  - src/format/mod.rs
+  - src/format/analyze.rs
+  - src/format/coordination.rs
+  - src/format/core.rs
+  - src/format/discovery/
+  - src/format/fields.rs
+  - src/format/lint.rs
+  - src/format/presentation.rs
+  - src/format/presentation_budget.rs
+  - src/format/presentation_page_tails.rs
+  - src/format/presentation_uris.rs
+  - src/format/roadmap.rs
+  - src/format/text.rs
+  - src/format/traversal.rs
+  - src/mcp/
+  - src/cli/mod.rs
+  - src/cli/reload.rs
+  - src/cli/commands/mod.rs
+  - src/cli/commands/mcp.rs
+  - install.sh
+  - tests/common/cli.rs
+  - tests/common/mcp_client.rs
+  - tests/mcp/
+invariants:
+  - 'INV-STDIO-MCP-SEPARATION: `acdd mcp` serves stdio MCP at `~10–15 MiB` RSS without starting `acdd-code`, bare `acdd` prints `use ''acdd mcp''` (no `isatty` heuristic), `src/main.rs` is synchronous (`ARCH-V010-NO-TOKIO-MAIN-IN-CLI`), `src/format/` consumes typed DTOs (`ARCH-V010-NO-VALUE-IN-FORMAT`), and `approve`/`reject` stay unexposed over MCP.'
+acceptance_criteria:
+  - 'AC-1: `tests/mcp/thin/` verifies stdio handshake without `acdd-code`, explicit `use ''acdd mcp''` diagnostic on bare `acdd`, synchronous CLI startup without `#[tokio::main]`, typed `src/format/` rendering with zero `serde_json::Value` smuggling, `acdd serve --telemetry --once` dump continuity, and absence of MCP approval mutations.'
+status: planned
+subtasks:
+  - subtask_ref: explicit-acdd-mcp-command-and-sync-main
+    title: "Add explicit acdd mcp entrypoint in src/cli/commands/mcp.rs, emit 'use acdd mcp' on bare acdd, and remove #[tokio::main] from src/main.rs"
+  - subtask_ref: slim-mcp-session-typed-format-and-tests
+    title: "Ensure src/mcp/ runs without starting acdd-code or approve/reject tools, finish typed DTO migration in src/format/, and add tests/mcp/thin/"
+```
+
+### task: prometheus-and-otlp-pure-serializers
+
+```yaml
+task_ref: prometheus-and-otlp-pure-serializers
+target: "Relocate and delete flat crates/acdd-core/src/platform/telemetry.rs -> crates/acdd-core/src/platform/telemetry/mod.rs (zero Rust E0761 collision), implement pure 15-metric / 10-label bounded-cardinality Prometheus 0.0.4 (defining read-only wire-format StateMetricsSnapshot / CodemapMetricsSnapshot serializer input DTOs matching STATE-001/CODE-001 JSON schemas so Wave 2 stays disjoint; producer re-export unification finishes in STATE-005) and content-off W3C OTLP JSON span serializers, and wire into src/telemetry.rs"
+max_net_loc: 400
+contract_revision: 2
+depends_on: []
+tags:
+  - default
+scope:
+  - crates/acdd-core/src/platform/telemetry.rs
+  - crates/acdd-core/src/platform/telemetry/
+  - src/telemetry.rs
+  - tests/acdd/mod.rs
+  - tests/acdd/telemetry/
+invariants:
+  - 'INV-PROMETHEUS-BOUNDED-CARDINALITY: Pure serializers consume `.acdd/state-metrics.json` and `.acdd/codemap-metrics.json` DTOs (zero SQLite dependency), admit only the 15 cataloged `acdd_*` metrics and 10 bounded label keys (`workspace`, `spec`, `workflow`, `gate`, `agent`, `kind`, `tool`, `status`, `direction`, `reason`), emit `null` for missing numeric usage, and keep span content off by default.'
+acceptance_criteria:
+  - 'AC-1: Contract tests in `tests/acdd/telemetry/` verify all 15 Prometheus `0.0.4` metrics from JSON snapshot DTOs, reject high-cardinality labels (`run_id`, `task_ref`, file paths), and validate redacted OTLP JSON payloads.'
+status: planned
+subtasks:
+  - subtask_ref: pure-15-metric-prometheus-serializer
+    title: "Implement pure Prometheus 0.0.4 catalog (15 metrics, 10 allowed label keys) over StateMetricsSnapshot/CodemapMetricsSnapshot in crates/acdd-core/src/platform/telemetry/"
+  - subtask_ref: pure-otlp-span-serializer-and-telemetry-wire
+    title: "Implement redacted content-off W3C OTLP JSON serializer and wire GenAI token/session fields in src/telemetry.rs"
+```
+
+### task: hooks-yaml-policy-and-git-shell-guards
+
+```yaml
+task_ref: hooks-yaml-policy-and-git-shell-guards
+target: "Extend hooks.rs schema (hooks.yaml with deny_unknown_fields, mode: block|advisory|allow, unknown rule ID rejection, role precedence), build digest-cached policy evaluator (< 2 ms --release) reading local .acdd/run/active-claim.json via acdd_state::observability without DB round-trips, deny acdd approve|reject in harness PreToolUse, register SEC-001's live guard.diff DomainProvider in src/state_bridge/{mod,services,guard_domain}.rs, and add fail-closed git.* shell tokenizer"
+max_net_loc: 460
+contract_revision: 2
+depends_on:
+  - prometheus-and-otlp-pure-serializers
+tags:
+  - default
+scope:
+  - crates/acdd-core/src/config/hooks.rs
+  - src/state_bridge/mod.rs
+  - src/state_bridge/services.rs
+  - src/state_bridge/guard_domain.rs
+  - src/cli/hooks/mod.rs
+  - src/cli/hooks/shell.rs
+  - src/cli/hooks/policy.rs
+  - tests/acdd.rs
+  - tests/acdd/mod.rs
+  - tests/acdd/guard_domain/
+  - tests/acdd/hooks/git_guards/
+invariants:
+  - 'INV-HOOKS-FAST-DECLARATIVE: `hooks.yaml` validates strictly via `acdd validate` (zero requirement when absent), resolves `role > workflow > acdd.yaml > defaults` from a digest-keyed policy cache and `.acdd/run/active-claim.json` micro-cache (`< 2 ms` `--release`, zero DB opens/network round-trips), denies `acdd approve|reject` in harness sessions, and fails closed on unrecognized indirect `git` shell forms.'
+acceptance_criteria:
+  - 'AC-2: `acdd validate` fails on unknown `hooks.yaml` fields or rule IDs; `pre-tool` evaluates admitted scope and `Membrane` guards from `.acdd/run/active-claim.json` without opening a DB connection; adversarial shell tests verify `cd`/`git -C` tracking plus fail-closed `ask`/`deny` on `eval`, `sh -c`, `git -c alias`, `GIT_DIR=`, `command git`, `xargs git`, subshells, and heredocs; `--release` benchmark verifies `< 2 ms` cached evaluation.'
+status: planned
+subtasks:
+  - subtask_ref: hooks-yaml-schema-cache-and-validate
+    title: "Extend crates/acdd-core/src/config/hooks.rs for hooks.yaml validation, mode: block|advisory|allow, precedence, digest-keyed caching, and active-claim.json micro-cache reads"
+  - subtask_ref: fail-closed-git-shell-tokenizer-and-self-approve-deny
+    title: "Implement cd/git -C and indirect-git fail-closed shell tokenization in shell.rs + policy.rs and deny acdd approve|reject in harness PreToolUse"
+```
+
+### task: post-tool-mention-piggyback
+
+```yaml
+task_ref: post-tool-mention-piggyback
+target: "Piggyback unread blackboard @mention messages in 1-RTT on PostToolUse hook responses without polling or MCP server overhead"
+max_net_loc: 220
+contract_revision: 1
+depends_on:
+  - hooks-yaml-policy-and-git-shell-guards
+tags:
+  - default
+scope:
+  - src/cli/hooks/mod.rs
+  - src/cli/hooks/post_tool.rs
+  - tests/acdd/mod.rs
+  - tests/acdd/hooks/mentions/
+invariants:
+  - 'INV-PLUGIN-ZERO-MCP-TAX: `PostToolUse` delivers unread `@mention` items deterministically in 1 RTT without spawning `acdd-code` or introducing `Stop` hooks.'
+acceptance_criteria:
+  - 'AC-3: `tests/acdd/hooks/mentions/` proves unread `@mention` messages surface once on `PostToolUse` and stay silent when no unread mentions exist.'
+status: planned
+subtasks:
+  - subtask_ref: post-tool-mention-envelope
+    title: "Read unread node/worker @mentions in src/cli/hooks/post_tool.rs and attach compact piggyback context"
+  - subtask_ref: post-tool-mention-tests
+    title: "Add 1-RTT PostToolUse @mention delivery and deduplication tests in tests/acdd/hooks/mentions/"
+```
+
+### task: custom-harness-descriptors-and-cli-auto-allow
+
+```yaml
+task_ref: custom-harness-descriptors-and-cli-auto-allow
+target: "Support all 6 harnesses (including Antigravity) and YAML-declared custom harness descriptors uniformly across pre-tool, live-edit (src/cli/lint.rs), and init --hooks (src/cli/hooks/install.rs) plus decision.rs/matchers.rs, with cached < 2 ms read-only acdd CLI auto-allow"
+max_net_loc: 420
+contract_revision: 2
+depends_on:
+  - post-tool-mention-piggyback
+tags:
+  - default
+scope:
+  - src/cli/lint.rs
+  - src/cli/hooks/mod.rs
+  - src/cli/hooks/protocol.rs
+  - src/cli/hooks/pre_tool.rs
+  - src/cli/hooks/install.rs
+  - src/cli/hooks/decision.rs
+  - src/cli/hooks/matchers.rs
+  - src/cli/hooks/harness/
+  - tests/acdd/mod.rs
+  - tests/acdd/hooks/harness/
+invariants:
+  - 'INV-HOOKS-FAST-DECLARATIVE: All 6 built-in harnesses and YAML custom harness descriptors share one descriptor resolution path across `hook pre-tool`, `lint --live-edit`, and `init --hooks`.'
+acceptance_criteria:
+  - 'AC-3: Custom YAML harness descriptors and all 6 built-in harnesses (Claude, Codex, Cursor, Gemini CLI, OpenCode, Antigravity) decode identically across `pre-tool`, `live-edit`, and `init --hooks`, and safe read-only `acdd` CLI commands auto-allow in `< 2 ms` (`--release`).'
+status: planned
+subtasks:
+  - subtask_ref: six-harness-and-custom-descriptor-loader
+    title: "Align protocol.rs and src/cli/hooks/harness/ for 6 harnesses (incl. Antigravity) + uniform YAML custom harness descriptors"
+  - subtask_ref: cached-cli-auto-allow-and-harness-matrix
+    title: "Wire digest-cached read-only acdd CLI auto-allow in pre_tool.rs and add 6-harness + custom-descriptor tests"
+```
+
+### task: multi-harness-plugin-export-install
+
+```yaml
+task_ref: multi-harness-plugin-export-install
+target: "Implement acdd plugin export|install generating bundles for all 6 harnesses (incl. Antigravity) with read-only acdd-independent-reviewer profiles and lean-ctx non-interference"
+max_net_loc: 440
+contract_revision: 1
+depends_on:
+  - thin-stdio-mcp-split-from-serve
+  - custom-harness-descriptors-and-cli-auto-allow
+tags:
+  - default
+scope:
+  - src/plugin/
+  - src/cli/commands/mod.rs
+  - src/cli/commands/plugin.rs
+  - skills/acdd/
+  - tests/acdd/mod.rs
+  - tests/acdd/plugin/
+invariants:
+  - 'INV-PLUGIN-ZERO-MCP-TAX: Generated `acdd-plugin` bundles cover all 6 harnesses, keep `acdd-independent-reviewer` edit-disabled, and inject zero MCP schema tokens when `lean-ctx` or native hooks suffice.'
+acceptance_criteria:
+  - 'AC-3: `acdd plugin export|install` produces valid manifests for Claude Code, Codex, Cursor, Gemini CLI, OpenCode, and Antigravity, passes `lean-ctx` non-interference checks, and passes `tests/acdd/plugin/`.'
+status: planned
+subtasks:
+  - subtask_ref: plugin-bundle-generator-six-harnesses
+    title: "Build src/plugin/ and src/cli/commands/plugin.rs exporting manifests, role agents, and slash commands for all 6 harnesses"
+  - subtask_ref: reviewer-profile-and-plugin-tests
+    title: "Add edit-disabled acdd-independent-reviewer role bundle, lean-ctx guard, and tests/acdd/plugin/ matrix"
+```
+
+### task: workflow-examples-website-and-hooks-docs
+
+```yaml
+task_ref: workflow-examples-website-and-hooks-docs
+target: "Repair skills/acdd/references/ workflow examples, document acdd mcp, acdd plugin, hooks.yaml, git.* rules, and custom harnesses in docs/reference/ and website/, and verify acdd validate + ./website/build.sh --check"
+max_net_loc: 380
+contract_revision: 1
+depends_on:
+  - thin-stdio-mcp-split-from-serve
+  - prometheus-and-otlp-pure-serializers
+  - multi-harness-plugin-export-install
+tags:
+  - default
+scope:
+  - skills/acdd/references/
+  - docs/reference/mcp-setup.md
+  - docs/reference/mcp-tools.md
+  - docs/reference/hooks-and-plugin.md
+  - website/
+invariants:
+  - 'INV-PLUGIN-ZERO-MCP-TAX: Reference docs, website pages, and workflow examples stay synchronized with live `acdd mcp`, `acdd plugin`, and `hooks.yaml` contracts.'
+acceptance_criteria:
+  - 'AC-3: All workflow examples in `skills/acdd/references/` pass `acdd validate`, `docs/reference/{mcp-setup,mcp-tools,hooks-and-plugin}.md` pass `acdd docs check`, and `./website/build.sh --check` exits `0`.'
+status: planned
+subtasks:
+  - subtask_ref: fix-workflow-examples-and-reference-docs
+    title: "Repair skills/acdd/references/ workflow examples and update mcp-setup.md, mcp-tools.md, and hooks-and-plugin.md"
+  - subtask_ref: update-website-hooks-and-plugin-pages
+    title: "Update website/ pages for acdd mcp, hooks.yaml git.* rules, and 6-harness acdd-plugin and verify ./website/build.sh --check"
+```
