@@ -1,5 +1,8 @@
 //! Post-save Git persistence (`save.post`) and container blackboard cleanup.
 
+use super::commit_message::{
+    extract_spec_title, format_gate_commit_message, read_spec_title, CommitMessageCtx,
+};
 use super::freshness::SubmitPreflight;
 use crate::context::slices::extract_predecessor_gate_proofs;
 use crate::git_ops::commit::{
@@ -41,81 +44,6 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 pub(super) type PersistPostSaveOutcome = (Option<CommitOid>, Option<String>, Option<String>);
-
-fn extract_spec_title(raw: &str, run_name: &str) -> Option<String> {
-    let candidate = raw.lines().find_map(|line| {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("title:") {
-            let value = rest.trim().trim_matches(|c| c == '"' || c == '\'').trim();
-            return (!value.is_empty()).then_some(value);
-        }
-        if let Some(rest) = trimmed.strip_prefix("# ") {
-            let value = rest.trim();
-            return (!value.is_empty()).then_some(value);
-        }
-        None
-    })?;
-    let stripped = if !run_name.is_empty() {
-        candidate
-            .strip_prefix(run_name)
-            .and_then(|rest| rest.strip_prefix(':'))
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(candidate)
-    } else {
-        candidate
-    };
-    let clean = stripped.trim();
-    (!clean.is_empty() && !clean.starts_with("GOAL-goal-")).then(|| clean.to_owned())
-}
-
-fn read_spec_title(
-    primary: &Path,
-    worktree: &Path,
-    spec_path: Option<&str>,
-    run_name: &str,
-) -> Option<String> {
-    let rel = spec_path?;
-    let raw = read_confined_utf8(worktree, rel)
-        .or_else(|_| read_confined_utf8(primary, rel))
-        .ok()?;
-    extract_spec_title(&raw, run_name)
-}
-
-fn format_gate_commit_message(
-    cursor: &NodeCursor,
-    snapshot: &RunGraphSnapshot,
-    req: &SubmitReq,
-    spec_title: Option<&str>,
-) -> String {
-    let run_name = snapshot.run.run_name.as_str();
-    let spec_line = snapshot
-        .run
-        .spec_id
-        .as_ref()
-        .map(|s| s.as_str().trim())
-        .filter(|s| !s.is_empty());
-
-    let subject = req
-        .summary
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| spec_title.map(str::trim).filter(|s| !s.is_empty()));
-
-    if let Some(subject) = subject {
-        let spec = spec_line.map_or_else(String::new, |id| format!("\nSpec: {id}"));
-        return format!("{subject}\n\nGate: {cursor}\nRun: {run_name}{spec}");
-    }
-
-    match spec_line.filter(|id| !id.starts_with("GOAL-goal-")) {
-        Some(spec_id) => format!("acdd({cursor}): {spec_id} ({run_name})"),
-        None if !run_name.is_empty() && !run_name.starts_with("goal-") => {
-            format!("acdd({cursor}): {run_name}")
-        }
-        None => format!("acdd({cursor}): accept gate"),
-    }
-}
 
 fn prevalidate_report_destination(
     pf: &SubmitPreflight<'_>,
@@ -269,13 +197,35 @@ fn persist_archive_or_scoped_commit(
             admitted_scope: commit_scope,
             path_policy: policy.clone(),
             message: {
-                let spec_title = read_spec_title(
-                    primary,
-                    target_worktree,
-                    snapshot.run.spec_path.as_deref(),
-                    snapshot.run.run_name.as_str(),
-                );
-                format_gate_commit_message(cursor, snapshot, req, spec_title.as_deref())
+                let spec_doc = crate::context::slices::read_spec_readonly(config, &snapshot.run);
+                let spec_title = spec_doc
+                    .as_ref()
+                    .map(|doc| doc.title.trim())
+                    .filter(|s| !s.is_empty() && !s.starts_with("GOAL-goal-"))
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        read_spec_title(
+                            primary,
+                            target_worktree,
+                            snapshot.run.spec_path.as_deref(),
+                            snapshot.run.run_name.as_str(),
+                        )
+                    });
+                let task_target = match (cursor, spec_doc.as_ref()) {
+                    (NodeCursor::Task { task, .. }, Some(doc)) => doc
+                        .tasks
+                        .iter()
+                        .find(|t| t.task_ref == *task)
+                        .and_then(|t| t.target.as_deref()),
+                    _ => None,
+                };
+                format_gate_commit_message(&CommitMessageCtx {
+                    cursor,
+                    snapshot,
+                    req,
+                    spec_title: spec_title.as_deref(),
+                    task_target,
+                })
             },
             allow_main: req.allow_main,
         },
@@ -999,51 +949,5 @@ mod tests {
         assert_eq!(plan.blackboard_patches.len(), 106);
         // Existing run-level CarriedOver record prevented duplication.
         assert!(plan.new_blackboard.is_empty());
-    }
-
-    #[test]
-    fn gate_commit_message_prefers_summary_then_spec_title_over_goal_placeholders() {
-        let mut snapshot = crate::harness::RunHarness::build_sample_graph(
-            "goal-20261223174729-1",
-            "goal-20261223174729-1",
-            "/tmp",
-            None,
-            &["t1"],
-        )
-        .expect("sample graph");
-        snapshot.run.spec_id = Some("GOAL-goal-20261223174729-1".parse().expect("spec id"));
-        let cursor =
-            NodeCursor::root(vec!["handoff".parse().expect("gate id")]).expect("root cursor");
-        let mut req = SubmitReq {
-            run: None,
-            node: "handoff".to_owned(),
-            action: crate::types::SubmitAction::Pass,
-            worker_id: "w".parse().expect("worker"),
-            claim_revision: None,
-            test_target: None,
-            rejection_findings: None,
-            custom_evidence: None,
-            verified_invariants: Vec::new(),
-            summary: None,
-            allow_main: false,
-            worktree: None,
-        };
-
-        let title = extract_spec_title(
-            "title: \"goal-20261223174729-1: Release v0.9.4\"\n",
-            snapshot.run.run_name.as_str(),
-        );
-        assert_eq!(title.as_deref(), Some("Release v0.9.4"));
-        let from_title = format_gate_commit_message(&cursor, &snapshot, &req, title.as_deref());
-        assert!(from_title.starts_with(
-            "Release v0.9.4\n\nGate: handoff\nRun: goal-20261223174729-1\nSpec: GOAL-goal-20261223174729-1"
-        ));
-
-        let fallback = format_gate_commit_message(&cursor, &snapshot, &req, None);
-        assert_eq!(fallback, "acdd(handoff): accept gate");
-
-        req.summary = Some("chore(release): prepare v0.9.4".to_owned());
-        let from_summary = format_gate_commit_message(&cursor, &snapshot, &req, title.as_deref());
-        assert!(from_summary.starts_with("chore(release): prepare v0.9.4\n\nGate: handoff"));
     }
 }

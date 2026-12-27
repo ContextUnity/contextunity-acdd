@@ -5,7 +5,7 @@ use acdd_state::usecases::{StateCommand, StateCommandOutput, StateEngineConfig};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-fn route(kind: RejectionKind, to: &str, reset_context: bool) -> MachineFailRoute {
+pub(super) fn route(kind: RejectionKind, to: &str, reset_context: bool) -> MachineFailRoute {
     MachineFailRoute {
         kind,
         to: to.to_owned(),

@@ -4,7 +4,7 @@ use super::freshness::SubmitPreflight;
 use crate::git_ops::integrate::verify_tasks_integrated_with_mode;
 use crate::git_ops::snapshot::{current_scope_tree, diff_scope_changed_paths};
 use crate::machine::graph::is_post_task_root_node;
-use crate::machine::verify::detect_scope_violations;
+use crate::machine::verify::{detect_scope_violations, ScopeBarrierPolicy};
 use crate::machine::{MachineGateDef, MachineProfileInput};
 use crate::types::{
     GateNodeRecord, NodeKind, NodeStatus, RunGraphSnapshot, SaveAction, ValidatedObservations,
@@ -110,15 +110,19 @@ fn needs_predecessor_live_tree(
     current_tree: &TreeOid,
 ) -> bool {
     current_tree.as_str().bytes().all(|b| b == b'0')
-        && machine_gate.need.iter().any(|sel| {
-            crate::machine::submit::resolve_need_targets(snapshot, node, sel).is_ok_and(|preds| {
-                preds.iter().any(|pred| {
-                    pred.status == NodeStatus::Completed
-                        && pred
-                            .accepted_tree
-                            .as_ref()
-                            .is_some_and(|t| t.as_str().bytes().any(|b| b != b'0'))
-                })
+        && machine_gate.need.iter().any(|req| {
+            req.selectors().iter().any(|sel| {
+                crate::machine::submit::resolve_need_targets(snapshot, node, sel).is_ok_and(
+                    |preds| {
+                        preds.iter().any(|pred| {
+                            pred.status == NodeStatus::Completed
+                                && pred
+                                    .accepted_tree
+                                    .as_ref()
+                                    .is_some_and(|t| t.as_str().bytes().any(|b| b != b'0'))
+                        })
+                    },
+                )
             })
         })
 }
@@ -188,13 +192,19 @@ pub(super) fn prepare_submit_observations<'m>(
         ..ValidatedObservations::default()
     };
     let scope_mode = crate::machine::scope::effective_scope_mode(snapshot, node);
+    let static_task_scope: &[String] = crate::machine::graph::find_shard_root(snapshot, node)
+        .map_or(&[], |sr| sr.scope.as_slice());
     let scope_violations = detect_scope_violations(
         snapshot,
         machine_profile,
         &scope_obs,
-        admitted_scope,
-        is_unscoped_root,
-        scope_mode,
+        ScopeBarrierPolicy {
+            admitted_scope,
+            is_unscoped_root_gate: is_unscoped_root,
+            scope_mode,
+            gate_allow_protected: &machine_gate.allow_protected_paths,
+            static_task_scope,
+        },
     );
     if !scope_violations.is_empty() {
         return Err(AcddError::new(

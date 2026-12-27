@@ -686,7 +686,7 @@ pub(crate) fn execute_gate_node(
             rejection_findings: None,
             custom_evidence: None,
             verified_invariants: Vec::new(),
-            summary: Some(format!("automated mechanical gate pass for {cursor}")),
+            summary: None,
             allow_main,
             worktree: None,
         },

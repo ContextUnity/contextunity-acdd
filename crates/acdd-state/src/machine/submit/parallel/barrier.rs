@@ -28,14 +28,13 @@ fn reset_barrier_subtree<'a>(
     profile: &MachineProfileInput,
     node: &'a GateNodeRecord,
     status: NodeStatus,
-    current_attempt: (&str, u32),
+    (current_attempt, reset_counters): ((&str, u32), bool),
     watch_ids: &mut Vec<&'a str>,
     plan: &mut TransitionPlan,
 ) -> Result<(), AcddError> {
     if is_precompleted_skip(snapshot, &plan.node_patches, node) {
         return Ok(());
     }
-    watch_ids.push(node.node_id.as_str());
     let mut patch = crate::machine::clear_claim_patch(node.node_id.as_str(), status, true);
     if node_has_barrier_pending(snapshot, node) {
         patch.claim_revision = Some(node.claim_revision + 1);
@@ -43,7 +42,11 @@ fn reset_barrier_subtree<'a>(
     if node.node_id.as_str() == current_attempt.0 {
         patch.attempt = Some(current_attempt.1);
     }
-    plan.push_node_patch(patch);
+    if reset_counters {
+        patch.attempt = Some(0);
+        patch.cycle_count = Some(0);
+    }
+    crate::machine::tree::patch::upsert_patch(watch_ids, plan, node.node_id.as_str(), patch, None);
 
     if node.kind != NodeKind::Container {
         return Ok(());
@@ -76,12 +79,28 @@ fn reset_barrier_subtree<'a>(
             profile,
             grandchild,
             grand_status,
-            current_attempt,
+            (current_attempt, reset_counters),
             watch_ids,
             plan,
         )?;
     }
     Ok(())
+}
+
+fn cancel_node_active_claim(
+    snapshot: &RunGraphSnapshot,
+    node: &GateNodeRecord,
+    now_utc: &str,
+    plan: &mut TransitionPlan,
+) {
+    if let Some(active) = active_claim_for_node(snapshot, node.node_id.as_str()) {
+        plan.push_claim_patch(ClaimOutcomePatch {
+            node_id: node.node_id.clone(),
+            claim_revision: active.claim_revision,
+            outcome: ClaimOutcome::Cancelled,
+            ended_at: now_utc.to_owned(),
+        });
+    }
 }
 
 fn settle_escalated_subtree<'a>(
@@ -106,14 +125,7 @@ fn settle_escalated_subtree<'a>(
             settled_status,
             false,
         ));
-        if let Some(active) = active_claim_for_node(snapshot, node.node_id.as_str()) {
-            plan.push_claim_patch(ClaimOutcomePatch {
-                node_id: node.node_id.clone(),
-                claim_revision: active.claim_revision,
-                outcome: ClaimOutcome::Cancelled,
-                ended_at: now_utc.to_owned(),
-            });
-        }
+        cancel_node_active_claim(snapshot, node, now_utc, plan);
     }
     if node.kind == NodeKind::Container {
         for child in &snapshot.nodes {
@@ -142,13 +154,33 @@ enum ResetMode<'a> {
     Window(usize),
 }
 
+fn compute_child_reset_status(
+    child_id: &str,
+    ready_target_id: Option<&str>,
+    max_ready: Option<usize>,
+    active: &mut usize,
+) -> NodeStatus {
+    if let Some(tid) = ready_target_id {
+        return if child_id == tid {
+            NodeStatus::Ready
+        } else {
+            NodeStatus::Pending
+        };
+    }
+    if max_ready.is_some_and(|limit| *active < limit) {
+        *active += 1;
+        return NodeStatus::Ready;
+    }
+    NodeStatus::Pending
+}
+
 fn reset_parallel_children_and_parent<'a>(
     ctx: EvalCtx<'a>,
     parent_node: &'a GateNodeRecord,
     children: &[&'a GateNodeRecord],
     current_attempt: (&str, u32),
     new_parent_cycle: u32,
-    mode: ResetMode<'_>,
+    (mode, reset_child_counters): (ResetMode<'_>, bool),
     sink: &mut TransitionSink<'_, 'a>,
 ) -> Result<(), AcddError> {
     let (watch_ids, plan) = sink.split();
@@ -162,24 +194,18 @@ fn reset_parallel_children_and_parent<'a>(
         if is_precompleted_skip(ctx.snapshot, &plan.node_patches, child) {
             continue;
         }
-        let status = if let Some(tid) = ready_target_id {
-            if child.node_id.as_str() == tid {
-                NodeStatus::Ready
-            } else {
-                NodeStatus::Pending
-            }
-        } else if max_ready.is_some_and(|limit| active < limit) {
-            active += 1;
-            NodeStatus::Ready
-        } else {
-            NodeStatus::Pending
-        };
+        let status = compute_child_reset_status(
+            child.node_id.as_str(),
+            ready_target_id,
+            max_ready,
+            &mut active,
+        );
         reset_barrier_subtree(
             ctx.snapshot,
             ctx.profile,
             child,
             status,
-            current_attempt,
+            (current_attempt, reset_child_counters),
             watch_ids,
             plan,
         )?;
@@ -302,6 +328,23 @@ fn choose_barrier_fail_route<'a>(
     Ok((consolidated_kind, resolved_fail))
 }
 
+fn settle_escalated_trailing<'a>(
+    current_node_id: &str,
+    accepted_tree: &Option<acdd_core::contracts::ids::TreeOid>,
+    completed_trailing: &[&'a str],
+    sink: &mut TransitionSink<'_, 'a>,
+) {
+    for &cid in completed_trailing {
+        if cid == current_node_id {
+            continue;
+        }
+        sink.watch(cid);
+        let mut cpatch = NodeStatusPatch::status_only(cid, NodeStatus::Completed);
+        cpatch.accepted_tree = Some(accepted_tree.clone());
+        sink.plan.push_node_patch(cpatch);
+    }
+}
+
 fn apply_escalated_barrier_settlement<'a>(
     ctx: EvalCtx<'a>,
     parent_node: &GateNodeRecord,
@@ -325,15 +368,12 @@ fn apply_escalated_barrier_settlement<'a>(
         .current_tree
         .clone()
         .or_else(|| current_node.claim_tree.clone());
-    for &cid in completed_trailing {
-        if cid == current_node.node_id.as_str() {
-            continue;
-        }
-        sink.watch(cid);
-        let mut cpatch = NodeStatusPatch::status_only(cid, NodeStatus::Completed);
-        cpatch.accepted_tree = Some(accepted_tree.clone());
-        sink.plan.push_node_patch(cpatch);
-    }
+    settle_escalated_trailing(
+        current_node.node_id.as_str(),
+        &accepted_tree,
+        completed_trailing,
+        sink,
+    );
 
     for child in children {
         if child.node_id == current_node.node_id {
@@ -382,6 +422,52 @@ fn apply_escalated_barrier_settlement<'a>(
     }
 }
 
+fn resolve_barrier_exhaustion<'a>(
+    snapshot: &'a RunGraphSnapshot,
+    profile: &'a MachineProfileInput,
+    (parent_node, parent_gate): (&'a GateNodeRecord, &'a MachineGateDef),
+    current: Attempt<'a>,
+    (has_current_rejection, new_attempt, new_parent_cycle): (bool, u32, u32),
+) -> Result<(bool, Option<&'a GateNodeRecord>), AcddError> {
+    let mut any_parked_exhausted = false;
+    let mut parked_target: Option<(&GateNodeRecord, &str)> = None;
+    for n in snapshot.nodes.iter().filter(|n| {
+        n.parent_id.as_ref().map(|p| p.as_str()) == Some(parent_node.node_id.as_str())
+            && n.node_id != current.node.node_id
+            && node_has_barrier_pending(snapshot, n)
+            && !n.is_shard_root()
+    }) {
+        let g = resolve_gate_def_in_snapshot(snapshot, profile, n)?;
+        if n.attempt >= g.max_attempts {
+            any_parked_exhausted = true;
+            parked_target = g.on_exhausted.as_deref().map(|tid| (n, tid));
+            break;
+        }
+    }
+    let cur_exhausted = has_current_rejection && new_attempt >= current.gate.max_attempts;
+    let attempts_exhausted =
+        cur_exhausted || any_parked_exhausted || new_parent_cycle >= parent_gate.max_attempts;
+    let candidate = parent_gate
+        .on_exhausted
+        .as_deref()
+        .map(|tid| (parent_node, tid))
+        .or_else(|| {
+            cur_exhausted
+                .then_some(current.gate.on_exhausted.as_deref())
+                .flatten()
+                .map(|tid| (current.node, tid))
+        })
+        .or(parked_target);
+    crate::machine::submit::exhaustion::resolve_exhaustion_decision(
+        snapshot,
+        profile,
+        current.node,
+        crate::machine::submit::exhaustion::ExhaustionMode::ReviewRejection,
+        attempts_exhausted,
+        candidate,
+    )
+}
+
 pub(crate) fn finalize_parallel_barrier_failure(
     ctx: EvalCtx<'_>,
     (parent_node, parent_gate): (&GateNodeRecord, &MachineGateDef),
@@ -398,7 +484,7 @@ pub(crate) fn finalize_parallel_barrier_failure(
     } = ctx;
     let Attempt {
         node: current_node,
-        gate: current_gate,
+        gate: _,
         claim_revision: current_claim_revision,
     } = current;
 
@@ -421,8 +507,30 @@ pub(crate) fn finalize_parallel_barrier_failure(
         .iter()
         .find_map(|(_, _, s)| s.findings.blackboard_message_id);
 
-    let (consolidated_kind, resolved_fail) =
+    let (consolidated_kind, mut resolved_fail) =
         choose_barrier_fail_route(ctx, parent_node, parent_gate, &branches)?;
+    let new_attempt = current_node.attempt + u32::from(current_rejection.is_some());
+    let mut new_parent_cycle = parent_node.cycle_count + 1;
+    let (escalated, exhaustion_target) = resolve_barrier_exhaustion(
+        snapshot,
+        profile,
+        (parent_node, parent_gate),
+        current,
+        (current_rejection.is_some(), new_attempt, new_parent_cycle),
+    )?;
+    let mut reset_child_counters = false;
+    if let Some(ex_target) = exhaustion_target {
+        resolved_fail = Some(ResolvedFailRoute {
+            fail_id: &ex_target.gate_id,
+            target: ex_target,
+            reset_context: true,
+        });
+        new_parent_cycle = 0;
+        reset_child_counters = true;
+    }
+    let effective_attempt = if reset_child_counters { 0 } else { new_attempt };
+    let is_reset_context = resolved_fail.as_ref().is_some_and(|r| r.reset_context);
+
     let consolidated_findings = RejectionFindings {
         kind: consolidated_kind,
         summary: summaries.join("; "),
@@ -449,7 +557,7 @@ pub(crate) fn finalize_parallel_barrier_failure(
         parent_node.claim_revision,
         &consolidated_findings,
         FindingsMeta {
-            reset_worker_context: resolved_fail.as_ref().is_some_and(|r| r.reset_context),
+            reset_worker_context: is_reset_context,
             reset_gate_id: resolved_fail
                 .as_ref()
                 .map(|r| compute_reset_gate_id(snapshot, profile, reset_anchor, r, swarm_ctx))
@@ -460,28 +568,6 @@ pub(crate) fn finalize_parallel_barrier_failure(
         },
         &obs.now_utc,
     )?;
-
-    let new_attempt = current_node.attempt + u32::from(current_rejection.is_some());
-    let mut any_parked_exhausted = false;
-    for n in snapshot.nodes.iter().filter(|n| {
-        n.parent_id.as_ref().map(|p| p.as_str()) == Some(parent_node.node_id.as_str())
-            && n.node_id != current_node.node_id
-            && node_has_barrier_pending(snapshot, n)
-            && !n.is_shard_root()
-    }) {
-        if n.attempt >= resolve_gate_def_in_snapshot(snapshot, profile, n)?.max_attempts {
-            any_parked_exhausted = true;
-            break;
-        }
-    }
-    let new_parent_cycle = parent_node.cycle_count + 1;
-    let review_loop_exhausted =
-        crate::machine::task_review_cycles(snapshot, current_node, profile.max_review_cycles)
-            .is_some_and(|cycles| cycles.count.saturating_add(1) >= cycles.limit);
-    let escalated = (current_rejection.is_some() && new_attempt >= current_gate.max_attempts)
-        || any_parked_exhausted
-        || new_parent_cycle >= parent_gate.max_attempts
-        || review_loop_exhausted;
 
     let mut plan = TransitionPlan::new(build_preconditions(snapshot, &[], Some(current_node)));
     let mut sink = TransitionSink {
@@ -521,9 +607,12 @@ pub(crate) fn finalize_parallel_barrier_failure(
                 ctx,
                 parent_node,
                 &children,
-                (current_node.node_id.as_str(), new_attempt),
+                (current_node.node_id.as_str(), effective_attempt),
                 new_parent_cycle,
-                ResetMode::Target(resolved.target.node_id.as_str()),
+                (
+                    ResetMode::Target(resolved.target.node_id.as_str()),
+                    reset_child_counters,
+                ),
                 &mut sink,
             )?;
         } else {
@@ -551,9 +640,9 @@ pub(crate) fn finalize_parallel_barrier_failure(
                 ctx,
                 parent_node,
                 &children,
-                (current_node.node_id.as_str(), new_attempt),
+                (current_node.node_id.as_str(), effective_attempt),
                 new_parent_cycle,
-                ResetMode::Exit,
+                (ResetMode::Exit, reset_child_counters),
                 &mut sink,
             )?;
         }
@@ -563,9 +652,9 @@ pub(crate) fn finalize_parallel_barrier_failure(
             ctx,
             parent_node,
             &children,
-            (current_node.node_id.as_str(), new_attempt),
+            (current_node.node_id.as_str(), effective_attempt),
             new_parent_cycle,
-            ResetMode::Window(limit),
+            (ResetMode::Window(limit), reset_child_counters),
             &mut sink,
         )?;
     }
@@ -577,10 +666,10 @@ pub(crate) fn finalize_parallel_barrier_failure(
 }
 
 /// Resolved declarative `fail:` target node and `reset_context` flag.
-pub(in crate::machine::submit) struct ResolvedFailRoute<'a> {
-    pub(in crate::machine::submit) fail_id: &'a acdd_core::contracts::ids::NodeGateId,
-    pub(in crate::machine::submit) target: &'a GateNodeRecord,
-    pub(in crate::machine::submit) reset_context: bool,
+pub(in crate::machine) struct ResolvedFailRoute<'a> {
+    pub(in crate::machine) fail_id: &'a acdd_core::contracts::ids::NodeGateId,
+    pub(in crate::machine) target: &'a GateNodeRecord,
+    pub(in crate::machine) reset_context: bool,
 }
 
 fn is_fail_target_excluded(
@@ -742,7 +831,7 @@ pub(in crate::machine::submit) fn compute_reset_gate_id<'a>(
 
 /// Reset an earlier re-entry gate and intermediate siblings (`< anchor_node.seq_order`) to
 /// `Pending` when routing to a recovery sibling placed after `anchor_node`.
-pub(in crate::machine::submit) fn reset_reentry_before_anchor<'a>(
+pub(in crate::machine) fn reset_reentry_before_anchor<'a>(
     snapshot: &'a RunGraphSnapshot,
     profile: &MachineProfileInput,
     anchor_node: &'a GateNodeRecord,

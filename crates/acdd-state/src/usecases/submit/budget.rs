@@ -407,6 +407,18 @@ fn is_budget_target_of(gate_node: &GateNodeRecord, target: &str) -> bool {
         || gate_node.parent_id.as_ref().map(|p| p.as_str()) == Some(target)
 }
 
+/// Recursively check whether any gate in `gates` resets context to `target_id` via `fail:` or `on_exhausted:`.
+fn gates_reset_target(gates: &[MachineGateDef], target_id: &str) -> bool {
+    gates.iter().any(|g| {
+        g.fail.as_ref().is_some_and(|f| f.resets_target(target_id))
+            || g.on_exhausted.as_deref() == Some(target_id)
+            || gates_reset_target(&g.children, target_id)
+            || g.swarm
+                .as_ref()
+                .is_some_and(|sw| gates_reset_target(&sw.gates, target_id))
+    })
+}
+
 /// Whether submitting `node` through `gate` enforces the blueprint budget (a mutable task implementation gate).
 fn is_budget_enforced_gate(
     profile: &MachineProfileInput,
@@ -414,16 +426,7 @@ fn is_budget_enforced_gate(
     node: &GateNodeRecord,
     gate: &MachineGateDef,
 ) -> Result<bool, AcddError> {
-    let is_reset_context_target = profile.gates.iter().any(|g| {
-        g.swarm.as_ref().is_some_and(|sw| {
-            sw.gates.iter().any(|child| {
-                child
-                    .fail
-                    .as_ref()
-                    .is_some_and(|f| f.resets_target(gate.id.as_str()))
-            })
-        })
-    });
+    let is_reset_context_target = gates_reset_target(&profile.gates, gate.id.as_str());
     Ok(node.kind == NodeKind::Gate
         && node.task_ref.is_some()
         && gate.save != crate::workflow::SavePolicy::None

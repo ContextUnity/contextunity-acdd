@@ -179,26 +179,57 @@ pub(crate) fn effective_path_policy(
     policy
 }
 
-/// Check pure scope barrier for changed paths against `container_scope` and `protected_paths`.
+/// Scope-barrier configuration for a single gate evaluation.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct ScopeBarrierPolicy<'a> {
+    pub(crate) admitted_scope: &'a [String],
+    pub(crate) is_unscoped_root_gate: bool,
+    pub(crate) scope_mode: crate::machine::scope::ScopeMode,
+    pub(crate) gate_allow_protected: &'a [String],
+    pub(crate) static_task_scope: &'a [String],
+}
+
+/// Check pure scope barrier for changed paths against `policy`, `protected_paths`,
+/// and optional declarative `allow_protected_paths` / narrowed static `task.scope` exemptions.
+/// Exemptions never apply under `is_unscoped_root_gate` or `ScopeMode::Lazy`.
 pub(crate) fn detect_scope_violations(
     snapshot: &RunGraphSnapshot,
     profile: &MachineProfileInput,
     obs: &ValidatedObservations,
-    admitted_scope: &[String],
-    is_unscoped_root_gate: bool,
-    scope_mode: crate::machine::scope::ScopeMode,
+    barrier: ScopeBarrierPolicy<'_>,
 ) -> Vec<String> {
     let mut violations: BTreeSet<String> = obs.out_of_scope_paths.iter().cloned().collect();
     let policy = effective_path_policy(snapshot, obs);
-    let protected_only =
-        is_unscoped_root_gate || scope_mode == crate::machine::scope::ScopeMode::Lazy;
+    let protected_only = barrier.is_unscoped_root_gate
+        || barrier.scope_mode == crate::machine::scope::ScopeMode::Lazy;
 
     for path in &obs.changed_paths {
-        let allowed = if protected_only {
+        let base_allowed = if protected_only {
             policy.is_candidate_included(path)
                 && !policy.is_protected_path(path, &profile.protected_paths)
         } else {
-            policy.is_agent_writable(path, admitted_scope, &profile.protected_paths)
+            policy.is_agent_writable(path, barrier.admitted_scope, &profile.protected_paths)
+        };
+        let allowed = if base_allowed {
+            true
+        } else if barrier.is_unscoped_root_gate {
+            false
+        } else {
+            let in_gate_exempt = !barrier.gate_allow_protected.is_empty()
+                && policy.is_candidate_included(path)
+                && (barrier.scope_mode == crate::machine::scope::ScopeMode::Lazy
+                    || policy.is_scope_admitted(path, barrier.admitted_scope))
+                && policy.is_scope_admitted(path, barrier.gate_allow_protected);
+            let in_static_narrowed = !barrier.static_task_scope.is_empty()
+                && policy.is_candidate_included(path)
+                && barrier.static_task_scope.iter().any(|s| {
+                    crate::machine::scope::is_narrowed_non_wildcard_scope(
+                        &policy,
+                        s,
+                        &profile.protected_paths,
+                    ) && policy.is_scope_admitted(path, std::slice::from_ref(s))
+                });
+            in_gate_exempt || in_static_narrowed
         };
         if !allowed {
             violations.insert(path.clone());
@@ -233,13 +264,19 @@ fn classify_verify_outcome(
     let is_unscoped_root =
         node.task_ref.is_none() && node.kind == NodeKind::Gate && admitted_scope.is_empty();
     let scope_mode = crate::machine::scope::effective_scope_mode(snapshot, node);
+    let static_task_scope: &[String] = crate::machine::graph::find_shard_root(snapshot, node)
+        .map_or(&[], |sr| sr.scope.as_slice());
     let scope_violations = detect_scope_violations(
         snapshot,
         profile,
         obs,
-        admitted_scope,
-        is_unscoped_root,
-        scope_mode,
+        ScopeBarrierPolicy {
+            admitted_scope,
+            is_unscoped_root_gate: is_unscoped_root,
+            scope_mode,
+            gate_allow_protected: &gate.allow_protected_paths,
+            static_task_scope,
+        },
     );
     if !scope_violations.is_empty() {
         return (
@@ -435,13 +472,30 @@ fn build_mechanical_failure_transition(
     obs: &ValidatedObservations,
 ) -> Result<TransitionPlan, AcddError> {
     let is_top_level_root = node.parent_id.is_none();
-    let (new_root_cycle_count, new_node_cycle_count, exceeded) = if is_top_level_root {
+    let (mut new_root_cycle_count, mut new_node_cycle_count, exceeded) = if is_top_level_root {
         let next_cycle = snapshot.run.root_cycle_count + 1;
         (Some(next_cycle), None, next_cycle >= gate.max_attempts)
     } else {
         let next_cycle = node.cycle_count + 1;
         (None, Some(next_cycle), next_cycle >= gate.max_attempts)
     };
+    let candidate = gate.on_exhausted.as_deref().map(|tid| (node, tid));
+    let (escalated, exhaustion_target) =
+        crate::machine::submit::exhaustion::resolve_exhaustion_decision(
+            snapshot,
+            profile,
+            node,
+            crate::machine::submit::exhaustion::ExhaustionMode::MechanicalFailure,
+            exceeded,
+            candidate,
+        )?;
+    if exhaustion_target.is_some() {
+        if is_top_level_root {
+            new_root_cycle_count = Some(0);
+        } else {
+            new_node_cycle_count = Some(0);
+        }
+    }
 
     let mut plan = TransitionPlan::new(build_preconditions(snapshot, &[], Some(node)));
     if let Some(active) = active_claim_for_node(snapshot, node.node_id.as_str()) {
@@ -455,27 +509,48 @@ fn build_mechanical_failure_transition(
 
     let mut watch_ids = vec![node.node_id.as_str()];
 
-    let cleared_patch = |status: NodeStatus| {
+    let cleared_patch = |status: NodeStatus, reset_attempt: bool| {
         let mut patch = super::clear_claim_patch(node.node_id.as_str(), status, false);
         patch.cycle_count = new_node_cycle_count;
+        if reset_attempt {
+            patch.attempt = Some(0);
+        }
         patch
     };
 
-    if exceeded {
-        plan.push_node_patch(cleared_patch(NodeStatus::Escalated));
+    if escalated {
+        plan.push_node_patch(cleared_patch(NodeStatus::Escalated, false));
     } else {
+        let target_id = exhaustion_target.map_or(fail_id, |t| t.gate_id.as_str());
+        let reset_attempt = exhaustion_target.is_some();
         let target = reset_fail_target_and_intermediates(
             snapshot,
             profile,
             node,
-            fail_id,
-            false,
+            target_id,
+            reset_attempt,
             &mut watch_ids,
             &mut plan,
         )?;
+        if let Some(ex_target) = exhaustion_target {
+            let resolved = crate::machine::submit::parallel::ResolvedFailRoute {
+                fail_id: &ex_target.gate_id,
+                target: ex_target,
+                reset_context: true,
+            };
+            crate::machine::submit::parallel::reset_reentry_before_anchor(
+                snapshot,
+                profile,
+                node,
+                &resolved,
+                None,
+                &mut watch_ids,
+                &mut plan,
+            )?;
+        }
 
         if target.node_id != node.node_id {
-            plan.push_node_patch(cleared_patch(NodeStatus::Pending));
+            plan.push_node_patch(cleared_patch(NodeStatus::Pending, reset_attempt));
         } else if let Some(mut first) = plan.node_patches.first().cloned() {
             // Self-loop fallback (rare, update cycle_count on target_patch).
             first.cycle_count = new_node_cycle_count;
@@ -811,9 +886,12 @@ mod tests {
                 &snapshot,
                 &custom_profile,
                 &custom_obs,
-                &scope,
-                unscoped_root,
-                crate::machine::scope::ScopeMode::Strict,
+                super::ScopeBarrierPolicy {
+                    admitted_scope: &scope,
+                    is_unscoped_root_gate: unscoped_root,
+                    scope_mode: crate::machine::scope::ScopeMode::Strict,
+                    ..super::ScopeBarrierPolicy::default()
+                },
             );
             assert_eq!(
                 !v.is_empty(),
@@ -831,9 +909,12 @@ mod tests {
             &snapshot,
             &custom_profile,
             &lazy_obs,
-            &["src/only_a.rs".to_owned()],
-            false,
-            crate::machine::scope::ScopeMode::Lazy,
+            super::ScopeBarrierPolicy {
+                admitted_scope: &["src/only_a.rs".to_owned()],
+                is_unscoped_root_gate: false,
+                scope_mode: crate::machine::scope::ScopeMode::Lazy,
+                ..super::ScopeBarrierPolicy::default()
+            },
         );
         assert_eq!(lazy_violations, vec!["Cargo.toml".to_owned()]);
         custom_profile.protected_paths.clear();

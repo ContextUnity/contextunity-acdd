@@ -432,7 +432,9 @@ impl RunHarness {
             proof: MachineProofKind::CustomSchema("review".to_owned()),
             contours: vec!["paths".to_owned(), "claims".to_owned()],
             independent_from: vec![selector("build")],
-            need: vec![selector("build")],
+            need: vec![crate::workflow::schema::NeedRequirement::Single(selector(
+                "build",
+            ))],
             pass: Some("deliver".to_owned()),
             fail: Some(MachineFailRouting::Scalar("build".to_owned())),
             save: SavePolicy::Readonly(SaveOptions {
@@ -452,7 +454,10 @@ impl RunHarness {
         let deliver = MachineGateDef {
             agent: Some("independent_reviewer".to_owned()),
             independent_from: vec![selector("build")],
-            need: vec![selector("build"), selector("review")],
+            need: vec![
+                crate::workflow::schema::NeedRequirement::Single(selector("build")),
+                crate::workflow::schema::NeedRequirement::Single(selector("review")),
+            ],
             fail: Some(MachineFailRouting::Scalar("build".to_owned())),
             save: deliver_save,
             ..MachineGateDef::minimal(gate_id("deliver"))
@@ -480,7 +485,9 @@ impl RunHarness {
             proof: MachineProofKind::CustomSchema("review".to_owned()),
             contours: vec!["paths".to_owned(), "claims".to_owned()],
             independent_from: vec![selector("polish"), selector("tasks.build")],
-            need: vec![selector("verify")],
+            need: vec![crate::workflow::schema::NeedRequirement::Single(selector(
+                "verify",
+            ))],
             pass: Some("handoff".to_owned()),
             fail: Some(MachineFailRouting::Scalar("polish".to_owned())),
             save: SavePolicy::Readonly(SaveOptions {
@@ -491,7 +498,10 @@ impl RunHarness {
         };
         let handoff = MachineGateDef {
             agent: Some("independent_reviewer".to_owned()),
-            need: vec![selector("verify"), selector("integration_review")],
+            need: vec![
+                crate::workflow::schema::NeedRequirement::Single(selector("verify")),
+                crate::workflow::schema::NeedRequirement::Single(selector("integration_review")),
+            ],
             fail: Some(MachineFailRouting::Scalar("polish".to_owned())),
             save: SavePolicy::Handoff(HandoffSaveConfig {
                 immutable: true,

@@ -4,6 +4,7 @@
 
 mod archive;
 mod budget;
+mod commit_message;
 mod evaluation;
 mod freshness;
 pub use budget::{compute_scoped_prod_net_loc, git_blobs_at_paths, git_diff_z, parse_numstat};
@@ -136,16 +137,7 @@ pub(crate) fn handle_submit_dyn(
                 &req,
                 preflight.as_ref(),
             )?;
-            let verified_hint = match preflight {
-                Some(pf) if pf.trace_eligible => {
-                    let fresh_digest = match pf.existing_fresh {
-                        Some(ref tr) => observe_existing_trace_freshness(provider, &pf, &req, tr)?,
-                        None => None,
-                    };
-                    fresh_digest.map(|digest| (pf.current_tree, digest))
-                }
-                _ => None,
-            };
+            let verified_hint = evaluate_save_none_preflight_hints(provider, preflight, &req)?;
             submit_inner(
                 config,
                 backend,
@@ -183,16 +175,20 @@ pub(crate) fn handle_submit_dyn(
     // Phase 2 (no `repo.lock`): check domain freshness without running verification and read the content-bound
     // test facts of the submit budget from the exact baseline and candidate blobs.
     ground_submit_custom_evidence(config, backend, provider, &req, preflight.as_ref())?;
-    let (verified_hint, budget_facts) = if let Some(pf) = preflight.filter(|p| p.trace_eligible) {
-        let budget_facts = collect_budget_test_facts(provider, &pf);
-        let fresh_digest = match pf.existing_fresh {
-            Some(ref tr) => observe_existing_trace_freshness(provider, &pf, &req, tr)?,
-            None => None,
-        };
-        (
-            fresh_digest.map(|digest| (pf.current_tree, digest)),
-            budget_facts,
-        )
+    let (verified_hint, budget_facts) = if let Some(pf) = preflight {
+        if pf.trace_eligible {
+            let budget_facts = collect_budget_test_facts(provider, &pf);
+            let fresh_digest = match pf.existing_fresh {
+                Some(ref tr) => observe_existing_trace_freshness(provider, &pf, &req, tr)?,
+                None => None,
+            };
+            (
+                fresh_digest.map(|digest| (pf.current_tree, digest)),
+                budget_facts,
+            )
+        } else {
+            (None, None)
+        }
     } else {
         (None, None)
     };
@@ -208,6 +204,26 @@ pub(crate) fn handle_submit_dyn(
             budget_facts,
         )
     })
+}
+
+fn evaluate_save_none_preflight_hints(
+    provider: &CompositeDomainProvider,
+    preflight: Option<SubmitPreflight<'_>>,
+    req: &SubmitReq,
+) -> Result<Option<(TreeOid, String)>, AcddError> {
+    let Some(pf) = preflight else {
+        return Ok(None);
+    };
+    let hint = if pf.trace_eligible {
+        match pf.existing_fresh {
+            Some(ref tr) => observe_existing_trace_freshness(provider, &pf, req, tr)?,
+            None => None,
+        }
+        .map(|digest| (pf.current_tree, digest))
+    } else {
+        None
+    };
+    Ok(hint)
 }
 
 fn ground_submit_custom_evidence_once(

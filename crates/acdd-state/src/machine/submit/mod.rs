@@ -6,30 +6,33 @@ use crate::machine::graph::{
     is_post_task_root_node, resolve_gate_def_in_snapshot,
 };
 use crate::machine::inputs::{
-    MachineGateDef, MachineProfileInput, MachineProofKind, SubmitEvaluation, SubmitInput,
-    SwarmSubmitEvaluation,
+    MachineGateDef, MachineProfileInput, SubmitEvaluation, SubmitInput, SwarmSubmitEvaluation,
 };
 use crate::machine::schedule::{
     all_non_cancelled_tasks_completed, check_post_task_integration_barrier,
 };
 use crate::machine::swarm::SwarmEvalContext;
-use crate::machine::verify::detect_scope_violations;
+use crate::machine::verify::{detect_scope_violations, ScopeBarrierPolicy};
 use crate::types::{
     ArtifactKind, BlackboardStatus, BlackboardStatusPatch, BlackboardTopic, ClaimOutcome,
-    ClaimOutcomePatch, GateArtifactRecord, GateNodeRecord, NodeKind, NodeStatus, NodeStatusPatch,
-    PredecessorTreeExpectation, RunGraphSnapshot, SubmitAction, TraceStatus, TransitionPlan,
-    ValidatedObservations,
+    ClaimOutcomePatch, GateNodeRecord, NodeKind, NodeStatus, NodeStatusPatch, RunGraphSnapshot,
+    SubmitAction, TransitionPlan, ValidatedObservations,
 };
-use acdd_core::contracts::ids::{GateSelector, NodeCursor, TreeOid, WorkerId};
+use acdd_core::contracts::ids::TreeOid;
 use acdd_core::errors::{AcddError, ErrorCode};
 use serde_json::json;
 use std::collections::BTreeSet;
 
 mod eval_ctx;
+pub(in crate::machine) mod exhaustion;
+mod need;
 pub(crate) mod parallel;
+mod proofs;
 mod reject;
 mod swarm_transitions;
 use eval_ctx::{Attempt, EvalCtx, TransitionSink};
+pub(crate) use need::resolve_need_targets;
+use need::{check_need_predecessors, enforce_independent_from, NeedPredecessorCheck};
 use parallel::{
     activate_pass_chain, close_shard_root, make_gate_artifact, propagate_container_completion,
     PassChainOutcome, PropagationOutcome,
@@ -38,6 +41,7 @@ pub(crate) use parallel::{
     is_branch_in_progress, parse_findings_artifact, resolve_parallel_parent,
     shares_parallel_ancestor, subtree_activation_limit,
 };
+use proofs::{collect_pass_proof_artifacts, verify_pass_trace};
 use reject::evaluate_reject;
 use swarm_transitions::apply_post_submit_swarm_transitions;
 
@@ -137,193 +141,14 @@ pub(crate) fn evaluate_submit_with_swarm(
     }
 }
 
-fn find_all_tasks_gate_nodes<'a>(
-    snapshot: &'a RunGraphSnapshot,
-    gates: &[acdd_core::contracts::ids::GateId],
-) -> Vec<&'a GateNodeRecord> {
-    let suffix = gates
-        .iter()
-        .map(|g| g.as_str())
-        .collect::<Vec<_>>()
-        .join(".");
-    snapshot
-        .nodes
-        .iter()
-        .filter(|n| n.is_shard_root() && n.status != NodeStatus::Cancelled)
-        .filter_map(|task_node| {
-            let nid = format!("task:{}:{suffix}", task_node.task_ref.as_ref()?);
-            snapshot.nodes.iter().find(|n| n.node_id.as_str() == nid)
-        })
-        .collect()
-}
-
-fn enforce_independent_from(
-    snapshot: &RunGraphSnapshot,
-    node: &GateNodeRecord,
-    gate: &MachineGateDef,
-    worker_id: &WorkerId,
-) -> Result<(), AcddError> {
-    for selector in &gate.independent_from {
-        let targets = match selector {
-            GateSelector::Local(gates) => vec![resolve_local_selector(snapshot, node, gates)?],
-            GateSelector::AllTasksGate(gates) => find_all_tasks_gate_nodes(snapshot, gates),
-        };
-        for target in targets {
-            if latest_accepted_or_current_worker(snapshot, target).as_ref() == Some(worker_id) {
-                return Err(AcddError::new(
-                    ErrorCode::TaskReviewNotIndependent,
-                    format!(
-                        "worker '{worker_id}' cannot satisfy independent_from '{selector}' on '{}' because they authored '{}'",
-                        node.node_id, target.node_id
-                    ),
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
-fn latest_accepted_or_current_worker(
-    snapshot: &RunGraphSnapshot,
-    target: &GateNodeRecord,
-) -> Option<WorkerId> {
-    if let Some(claim) = snapshot
-        .claims
-        .iter()
-        .filter(|c| c.node_id == target.node_id && c.outcome == ClaimOutcome::Passed)
-        .max_by_key(|c| c.claim_revision)
-    {
-        return Some(claim.worker_id.clone());
-    }
-    target.worker_id.clone()
-}
-
-fn scoped_selector_candidates(
-    cursor: NodeCursor,
-    gates: &[acdd_core::contracts::ids::GateId],
-) -> Vec<String> {
-    let mut out = Vec::new();
-    match cursor {
-        NodeCursor::Task {
-            task,
-            gates: mut cur_gates,
-        } => {
-            cur_gates.pop();
-            if !cur_gates.is_empty() {
-                cur_gates.extend(gates.iter().cloned());
-                // allow-discard: skip invalid candidate cursor
-                out.extend(NodeCursor::task(task.clone(), cur_gates).to_node_id().ok());
-            }
-            // allow-discard: skip invalid candidate cursor
-            out.extend(NodeCursor::task(task, gates.to_vec()).to_node_id().ok());
-        }
-        NodeCursor::Root(mut cur_gates) => {
-            cur_gates.pop();
-            if !cur_gates.is_empty() {
-                cur_gates.extend(gates.iter().cloned());
-                out.extend(
-                    NodeCursor::root(cur_gates)
-                        .and_then(|c| c.to_node_id())
-                        .ok(),
-                );
-            }
-        }
-    }
-    out
-}
-
-fn resolve_local_selector<'a>(
-    snapshot: &'a RunGraphSnapshot,
-    node: &GateNodeRecord,
-    gates: &[acdd_core::contracts::ids::GateId],
-) -> Result<&'a GateNodeRecord, AcddError> {
-    let mut candidates = NodeCursor::from_node_id(node.node_id.as_str())
-        .map(|cursor| scoped_selector_candidates(cursor, gates))
-        .unwrap_or_default();
-    candidates.extend(
-        NodeCursor::root(gates.to_vec())
-            .and_then(|c| c.to_node_id())
-            .ok(),
-    );
-    if let Some(found) = candidates
-        .into_iter()
-        .find_map(|nid| snapshot.nodes.iter().find(|n| n.node_id.as_str() == nid))
-    {
-        return Ok(found);
-    }
-    let joined = gates
-        .iter()
-        .map(|g| g.as_str())
-        .collect::<Vec<_>>()
-        .join(".");
-    Err(AcddError::new(
-        ErrorCode::WorkflowSchemaInvalid,
-        format!(
-            "selector '{joined}' referenced from '{}' does not match any gate node",
-            node.node_id
-        ),
-    ))
-}
-
-enum NeedPredecessorCheck {
-    Ok(Vec<crate::types::PredecessorTreeExpectation>),
-    Stale(Box<SubmitEvaluation>),
-}
-
-fn check_need_predecessors(
-    snapshot: &RunGraphSnapshot,
-    node: &GateNodeRecord,
-    gate: &MachineGateDef,
-    current_tree: &TreeOid,
-    obs: &ValidatedObservations,
-) -> Result<NeedPredecessorCheck, AcddError> {
-    let mut required_predecessor_trees = Vec::new();
-    let mut stale_node_ids = Vec::new();
-    let mut stale_watch_ids = Vec::new();
-    let live_tree = if is_zero_tree(current_tree) {
-        obs.predecessor_live_tree.as_ref()
-    } else {
-        Some(current_tree)
-    };
-    for selector in &gate.need {
-        for pred in resolve_need_targets(snapshot, node, selector)? {
-            stale_watch_ids.push(pred.node_id.as_str());
-            match need_predecessor_expectation(pred, live_tree) {
-                Some(expectation) => required_predecessor_trees.push(expectation),
-                None => stale_node_ids.push(pred.node_id.as_str().to_owned()),
-            }
-        }
-    }
-    if stale_node_ids.is_empty() {
-        return Ok(NeedPredecessorCheck::Ok(required_predecessor_trees));
-    }
-    stale_node_ids.sort();
-    stale_node_ids.dedup();
-    let preconditions = build_preconditions(snapshot, &stale_watch_ids, None);
-    Ok(NeedPredecessorCheck::Stale(Box::new(
-        SubmitEvaluation::MarkStaleAndReject {
-            error: AcddError::new(
-                ErrorCode::TaskCandidateMismatch,
-                format!(
-                    "predecessor node(s) [{}] drifted from current tree '{}' and were marked stale",
-                    stale_node_ids.join(", "),
-                    current_tree
-                ),
-            ),
-            stale_node_ids,
-            preconditions,
-        },
-    )))
-}
-
 fn try_advance_pass_chain<'a>(
-    snapshot: &'a RunGraphSnapshot,
-    profile: &MachineProfileInput,
-    node: &'a GateNodeRecord,
-    gate: &MachineGateDef,
+    ctx: EvalCtx<'a>,
+    attempt: Attempt<'a>,
     closes_container: bool,
     sink: &mut TransitionSink<'_, 'a>,
 ) -> Result<(bool, Option<&'a GateNodeRecord>), AcddError> {
+    let (snapshot, profile) = (ctx.snapshot, ctx.profile);
+    let (node, gate) = (attempt.node, attempt.gate);
     let is_leaf_swarm_gate = node.task_ref.is_some() && gate.is_leaf_swarm();
     if is_leaf_swarm_gate || closes_container {
         return Ok((false, None));
@@ -383,13 +208,19 @@ fn evaluate_pass(
     let is_unscoped_root =
         node.task_ref.is_none() && node.kind == NodeKind::Gate && admitted_scope.is_empty();
     let scope_mode = crate::machine::scope::effective_scope_mode(snapshot, node);
+    let static_task_scope: &[String] =
+        find_shard_root(snapshot, node).map_or(&[], |sr| sr.scope.as_slice());
     let violations = detect_scope_violations(
         snapshot,
         profile,
         obs,
-        &admitted_scope,
-        is_unscoped_root,
-        scope_mode,
+        ScopeBarrierPolicy {
+            admitted_scope: &admitted_scope,
+            is_unscoped_root_gate: is_unscoped_root,
+            scope_mode,
+            gate_allow_protected: &gate.allow_protected_paths,
+            static_task_scope,
+        },
     );
     if !violations.is_empty() {
         return Err(AcddError::new(
@@ -456,7 +287,7 @@ fn evaluate_pass(
     let closes_container = profile.gate_closes_container(snapshot, node, gate)?;
     let is_leaf_swarm_gate = node.task_ref.is_some() && gate.is_leaf_swarm();
     let (activated_pass_target, pass_terminal) =
-        try_advance_pass_chain(snapshot, profile, node, gate, closes_container, &mut sink)?;
+        try_advance_pass_chain(ctx, attempt, closes_container, &mut sink)?;
 
     if let Some(eval) = settle_parallel_parent(ctx, attempt, &mut sink)? {
         return Ok(eval);
@@ -521,314 +352,8 @@ fn settle_parallel_parent<'a>(
     attempt: Attempt<'a>,
     sink: &mut TransitionSink<'_, 'a>,
 ) -> Result<Option<SubmitEvaluation>, AcddError> {
-    parallel::settle_parallel_node(ctx, attempt, attempt.node, &[], sink)
-}
-
-fn is_zero_tree(tree: &TreeOid) -> bool {
-    tree.as_str().bytes().all(|b| b == b'0')
-}
-
-fn need_predecessor_expectation(
-    pred: &GateNodeRecord,
-    live_tree: Option<&TreeOid>,
-) -> Option<PredecessorTreeExpectation> {
-    if pred.status != NodeStatus::Completed {
-        return None;
-    }
-    let pred_tree = pred.accepted_tree.as_ref()?;
-    (is_zero_tree(pred_tree) || live_tree == Some(pred_tree)).then(|| PredecessorTreeExpectation {
-        node_id: pred.node_id.clone(),
-        expected_accepted_tree: pred_tree.clone(),
-    })
-}
-
-fn verify_pass_trace(
-    snapshot: &RunGraphSnapshot,
-    node: &GateNodeRecord,
-    gate: &MachineGateDef,
-    claim_revision: u32,
-    current_tree: &TreeOid,
-    expected_execution_digest: Option<&String>,
-) -> Result<(), AcddError> {
-    let needs_trace = matches!(
-        gate.proof,
-        MachineProofKind::Command | MachineProofKind::Call
-    ) || !gate.checks.is_empty()
-        || gate.command.is_some()
-        || gate.call.is_some();
-    if !needs_trace {
-        return Ok(());
-    }
-
-    let trace = snapshot
-        .traces
-        .iter()
-        .filter(|t| {
-            t.node_id == node.node_id
-                && t.claim_revision == claim_revision
-                && t.status == TraceStatus::Passed
-        })
-        .max_by_key(|t| t.trace_row_id.unwrap_or(0))
-        .ok_or_else(|| {
-            AcddError::new(
-                ErrorCode::TaskProofUnobserved,
-                format!(
-                    "missing fresh '{}' verification trace for '{}' at claim_revision {}",
-                    TraceStatus::Passed,
-                    node.node_id,
-                    claim_revision
-                ),
-            )
-        })?;
-
-    if trace.contract_revision != node.contract_revision {
-        return Err(AcddError::new(
-            ErrorCode::TaskProofUnobserved,
-            format!(
-                "trace contract_revision {} is stale (current contract_revision: {})",
-                trace.contract_revision, node.contract_revision
-            ),
-        ));
-    }
-
-    if let Some(expected_digest) = expected_execution_digest {
-        if &trace.execution_digest != expected_digest {
-            return Err(AcddError::new(
-                ErrorCode::TaskProofUnobserved,
-                format!(
-                    "trace execution_digest '{}' does not match current '{}'",
-                    trace.execution_digest, expected_digest
-                ),
-            ));
-        }
-    }
-
-    if gate.save != crate::workflow::SavePolicy::None {
-        let tree_after_ok = trace.candidate_tree_after.as_ref() == Some(current_tree);
-        if &trace.candidate_tree_before != current_tree || !tree_after_ok {
-            return Err(AcddError::new(
-                ErrorCode::TaskProofUnobserved,
-                format!(
-                    "trace candidate trees ({} -> {:?}) do not match current_tree '{}'",
-                    trace.candidate_tree_before, trace.candidate_tree_after, current_tree
-                ),
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn collect_pass_proof_artifacts(
-    snapshot: &RunGraphSnapshot,
-    profile: &MachineProfileInput,
-    node: &GateNodeRecord,
-    gate: &MachineGateDef,
-    current_tree: &TreeOid,
-    input: &SubmitInput,
-    obs: &ValidatedObservations,
-) -> Result<Vec<GateArtifactRecord>, AcddError> {
-    let mut new_artifacts = Vec::new();
-    match &gate.proof {
-        MachineProofKind::CustomSchema(schema_name) => {
-            let schema = profile.proof_schemas.get(schema_name).ok_or_else(|| {
-                AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
-                    format!("proof schema '{schema_name}' is not declared in profile.proofs"),
-                )
-            })?;
-            let val = input.custom_evidence.as_ref().ok_or_else(|| {
-                AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
-                    format!(
-                        "proof schema '{schema_name}' on '{}' requires --evidence JSON",
-                        node.node_id
-                    ),
-                )
-            })?;
-            schema.validate_value(val, &format!("proof.{schema_name}"))?;
-            validate_pre_task_tasks_proof(snapshot, node, schema, schema_name, val)?;
-            validate_contours_proof(gate, schema, schema_name, val)?;
-            new_artifacts.push(make_gate_artifact(
-                snapshot,
-                node,
-                ArtifactKind::Proof,
-                val,
-                input,
-                obs,
-                "custom proof evidence",
-            )?);
-        }
-        _ => {
-            if input.custom_evidence.is_some() {
-                return Err(AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
-                    format!(
-                        "gate '{}' (proof {:?}) does not accept proof --evidence JSON",
-                        node.node_id, gate.proof
-                    ),
-                ));
-            }
-        }
-    }
-
-    let snapshot_payload = json!({
-        "gate_id": gate.id.as_str(),
-        "definition_digest": gate.definition_digest,
-        "accepted_tree": current_tree.as_str(),
-        "contract_revision": node.contract_revision,
-    });
-    new_artifacts.push(make_gate_artifact(
-        snapshot,
-        node,
-        ArtifactKind::AcceptedSnapshot,
-        &snapshot_payload,
-        input,
-        obs,
-        "accepted_snapshot",
-    )?);
-    Ok(new_artifacts)
-}
-
-fn validate_task_proof_slice(
-    schema_name: &str,
-    tref: &str,
-    slice_val: &serde_json::Value,
-    expected_refs: &BTreeSet<&str>,
-) -> Result<(), AcddError> {
-    if let Some(loc_val) = slice_val.get("max_net_loc") {
-        if !loc_val.as_i64().is_some_and(|n| n >= 1) {
-            return Err(AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
-                format!("proof.{schema_name}.tasks.{tref}.max_net_loc must be >= 1"),
-            ));
-        }
-    }
-    for (arr_key, peer_key) in [
-        ("incoming_seams", "source_task"),
-        ("outgoing_seams", "target_task"),
-    ] {
-        let Some(seams) = slice_val.get(arr_key).and_then(serde_json::Value::as_array) else {
-            continue;
-        };
-        for (idx, seam) in seams.iter().enumerate() {
-            let Some(peer) = seam.get(peer_key).and_then(serde_json::Value::as_str) else {
-                continue;
-            };
-            if !expected_refs.contains(peer) {
-                return Err(AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
-                    format!(
-                        "proof.{schema_name}.tasks.{tref}.{arr_key}[{idx}].{peer_key} '{peer}' does not match any non-cancelled task_ref in {expected_refs:?}"
-                    ),
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
-fn validate_pre_task_tasks_proof(
-    snapshot: &RunGraphSnapshot,
-    node: &GateNodeRecord,
-    schema: &acdd_core::contracts::schema::SchemaDef,
-    schema_name: &str,
-    val: &serde_json::Value,
-) -> Result<(), AcddError> {
-    if !crate::machine::graph::is_pre_task_root_node(snapshot, node)
-        || !schema.properties.contains_key("tasks")
-    {
-        return Ok(());
-    }
-    let expected_refs: BTreeSet<&str> = snapshot
-        .nodes
-        .iter()
-        .filter(|n| n.is_shard_root() && n.status != NodeStatus::Cancelled)
-        .filter_map(|n| n.task_ref.as_ref().map(|t| t.as_str()))
-        .collect();
-    if expected_refs.is_empty() {
-        return Ok(());
-    }
-    let tasks_obj = val
-        .get("tasks")
-        .and_then(serde_json::Value::as_object)
-        .ok_or_else(|| {
-            AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
-                format!("proof.{schema_name}.tasks must be an object keyed by task_ref"),
-            )
-        })?;
-    let provided_keys: BTreeSet<&str> = tasks_obj.keys().map(String::as_str).collect();
-    let missing_tasks: Vec<&str> = expected_refs.difference(&provided_keys).copied().collect();
-    let unknown_tasks: Vec<&str> = provided_keys.difference(&expected_refs).copied().collect();
-    if !missing_tasks.is_empty() || !unknown_tasks.is_empty() {
-        return Err(AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
-            format!(
-                "proof.{schema_name}.tasks keys must match non-cancelled task_ref set 1:1 (missing_tasks: {missing_tasks:?}, unknown_tasks: {unknown_tasks:?}; use plain unquoted task_ref keys)"
-            ),
-        ));
-    }
-    for (tref, slice_val) in tasks_obj {
-        validate_task_proof_slice(schema_name, tref, slice_val, &expected_refs)?;
-    }
-    Ok(())
-}
-
-fn validate_contours_proof(
-    gate: &MachineGateDef,
-    schema: &acdd_core::contracts::schema::SchemaDef,
-    schema_name: &str,
-    val: &serde_json::Value,
-) -> Result<(), AcddError> {
-    if !schema.properties.contains_key("contours") || gate.contours.is_empty() {
-        return Ok(());
-    }
-    if val
-        .get("summary")
-        .and_then(serde_json::Value::as_str)
-        .is_some_and(|s| s.trim().is_empty())
-    {
-        return Err(AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
-            format!("proof.{schema_name}.summary must not be blank"),
-        ));
-    }
-    let contours_obj = val
-        .get("contours")
-        .and_then(serde_json::Value::as_object)
-        .ok_or_else(|| {
-            AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
-                format!(
-                    "proof.{schema_name}.contours must be an object keyed by declared contours"
-                ),
-            )
-        })?;
-    let declared: BTreeSet<&str> = gate.contours.iter().map(String::as_str).collect();
-    let provided: BTreeSet<&str> = contours_obj.keys().map(String::as_str).collect();
-    if declared != provided {
-        return Err(AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
-            format!(
-                "proof.{schema_name} contours {provided:?} must match declared gate contours {declared:?} 1:1"
-            ),
-        ));
-    }
-    for (contour, entry) in contours_obj {
-        if entry
-            .get("evidence")
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|s| s.trim().is_empty())
-        {
-            return Err(AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
-                format!(
-                    "proof.{schema_name}.contours.{contour}.evidence must not be blank on pass"
-                ),
-            ));
-        }
-    }
-    Ok(())
+    let trailing = [attempt.node.node_id.as_str()];
+    parallel::settle_parallel_node(ctx, attempt, attempt.node, &trailing, sink)
 }
 
 fn handle_root_receipt_completion(
@@ -929,24 +454,4 @@ pub fn plan_container_blackboard_cleanup(
         });
     }
     patches
-}
-
-pub(crate) fn resolve_need_targets<'a>(
-    snapshot: &'a RunGraphSnapshot,
-    node: &GateNodeRecord,
-    selector: &GateSelector,
-) -> Result<Vec<&'a GateNodeRecord>, AcddError> {
-    match selector {
-        GateSelector::Local(gates) => Ok(vec![resolve_local_selector(snapshot, node, gates)?]),
-        GateSelector::AllTasksGate(gates) => {
-            let out = find_all_tasks_gate_nodes(snapshot, gates);
-            if out.is_empty() {
-                return Err(AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
-                    format!("need selector '{selector}' matched no task gates"),
-                ));
-            }
-            Ok(out)
-        }
-    }
 }

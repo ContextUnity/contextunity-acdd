@@ -10,6 +10,7 @@ pub(super) use acdd_state::types::{
     RejectionFindings, RejectionKind, SubmitAction,
 };
 
+mod ac016_routing;
 mod core_lifecycle;
 mod custom_schema_fanout;
 mod reject_routing;

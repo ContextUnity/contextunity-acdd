@@ -70,7 +70,7 @@ pub(crate) fn save_none_changed_paths(
         None => Ok(Vec::new()),
     }
 }
-use crate::machine::verify::detect_scope_violations;
+use crate::machine::verify::{detect_scope_violations, ScopeBarrierPolicy};
 use crate::machine::{
     compute_execution_digest, container_scope, evaluate_submit, ExecutionDigestInput,
     MachineGateDef, MachineProfileInput, MachineProofKind, SubmitEvaluation, SubmitInput,
@@ -266,13 +266,19 @@ pub(super) fn inspect_submit_preflight<'a>(
         ..ValidatedObservations::default()
     };
     let scope_mode = crate::machine::scope::effective_scope_mode(snapshot, node);
+    let static_task_scope: &[String] = crate::machine::graph::find_shard_root(snapshot, node)
+        .map_or(&[], |sr| sr.scope.as_slice());
     if !detect_scope_violations(
         snapshot,
         &loaded.machine_profile,
         &pre_obs,
-        &pf.admitted_scope,
-        is_unscoped_root,
-        scope_mode,
+        ScopeBarrierPolicy {
+            admitted_scope: &pf.admitted_scope,
+            is_unscoped_root_gate: is_unscoped_root,
+            scope_mode,
+            gate_allow_protected: &pf.machine_gate.allow_protected_paths,
+            static_task_scope,
+        },
     )
     .is_empty()
     {

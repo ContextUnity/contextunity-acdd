@@ -335,7 +335,11 @@ fn validate_document_invalid_specs_fail_and_never_emit_spec_valid() {
         ),
         (
             "docs/milestones/AC-005-protected.md",
-            "---\nid: AC-005-protected\ntitle: Protected\nstatus: planned\n---\n### task: t1\n```yaml\ntarget: x\nscope: [Cargo.toml]\n```\n",
+            "---\nid: AC-005-protected\ntitle: Protected\nstatus: planned\n---\n### task: t1\n```yaml\ntarget: x\nscope: [\"**\"]\n```\n",
+        ),
+        (
+            "docs/milestones/AC-005b-extended-protected.md",
+            "---\nid: AC-005b-extended-protected\ntitle: Extended protected\nstatus: planned\n---\n### task: t1\n```yaml\ntarget: x\nscope: [src/]\nextended_scope:\n  - path: Cargo.toml\n    reason: runtime extension blocked\n```\n",
         ),
         (
             "docs/milestones/AC-006-ext-dep.md",
@@ -370,6 +374,26 @@ fn validate_workspace_valid_specs_warn_on_plan_case_and_enforce_metadata_limit()
     );
     fs::create_dir_all(root.join("docs/milestones")).unwrap();
     fs::create_dir_all(root.join("docs/plans")).unwrap();
+
+    // Valid spec with narrowed non-wildcard static task.scope targeting a protected path passes.
+    fs::write(
+        root.join("docs/milestones/AC-010-narrowed.md"),
+        "---\nid: AC-010-narrowed\ntitle: Narrowed static\nstatus: planned\n---\n### task: t1\n```yaml\ntarget: x\nscope: [Cargo.toml]\n```\n",
+    )
+    .unwrap();
+    let narrowed = validate_document(
+        root,
+        Path::new("docs/milestones/AC-010-narrowed.md"),
+        None,
+        None,
+        &providers,
+    )
+    .unwrap();
+    assert!(
+        narrowed.valid,
+        "narrowed static scope should pass: {narrowed:?}"
+    );
+    fs::remove_file(root.join("docs/milestones/AC-010-narrowed.md")).unwrap();
 
     // Valid spec with lowercase plan prefix warning + cross-spec planned dependency passes.
     write_acdd_yaml(root, &acdd_yaml_with_specs(""));

@@ -3,8 +3,8 @@
 use super::options::{ensure_domain_enabled, validate_tool_name, WorkflowValidationOptions};
 use crate::types::{RejectionKind, SaveAction};
 use crate::workflow::schema::{
-    CommandDef, ContextEntry, FailRouting, GateDef, GateGuidanceRef, ProofDef, ProofKind,
-    ResolvedWorkflow, SavePolicy,
+    CommandDef, ContextEntry, FailRouting, GateDef, GateGuidanceRef, NeedRequirement, ProofDef,
+    ProofKind, ResolvedWorkflow, SavePolicy,
 };
 use crate::workflow::when::WhenExpr;
 use acdd_core::config::SpecConfig;
@@ -304,6 +304,21 @@ fn validate_gate_transitions(
     if let Some(pass_target) = &gate.pass {
         validate_transition_targets(&gate.id, ctx, "pass", &[pass_target], sibling_ids)?;
     }
+    if let Some(exhausted_target) = &gate.on_exhausted {
+        validate_transition_targets(
+            &gate.id,
+            ctx,
+            "on_exhausted",
+            &[exhausted_target],
+            sibling_ids,
+        )?;
+        if gate.pass.as_ref() == Some(exhausted_target) {
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("{ctx}: 'pass:' and 'on_exhausted:' cannot target the same gate"),
+            ));
+        }
+    }
     let Some(fail_routing) = &gate.fail else {
         return Ok(());
     };
@@ -391,13 +406,33 @@ fn validate_single_gate(
         ));
     }
 
-    for (field, selectors) in [
-        ("need", &gate.need),
-        ("independent_from", &gate.independent_from),
-    ] {
-        for sel in selectors {
-            validate_gate_selector(sel, &gate.id, scope_kind, sibling_ids, task_gate_ids, field)?;
+    for req in &gate.need {
+        if matches!(req, NeedRequirement::AnyOf { any_of } if any_of.is_empty()) {
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("{ctx}: 'need' any_of group cannot be empty"),
+            ));
         }
+        for sel in req.selectors() {
+            validate_gate_selector(
+                sel,
+                &gate.id,
+                scope_kind,
+                sibling_ids,
+                task_gate_ids,
+                "need",
+            )?;
+        }
+    }
+    for sel in &gate.independent_from {
+        validate_gate_selector(
+            sel,
+            &gate.id,
+            scope_kind,
+            sibling_ids,
+            task_gate_ids,
+            "independent_from",
+        )?;
     }
 
     validate_gate_execution_refs(profile, gate, opts, providers, &ctx)?;
@@ -769,6 +804,36 @@ fn validate_gate_context_entry(
     }
 }
 
+fn validate_allow_protected_paths(
+    allow_protected_paths: &[String],
+    expanded_scope: &[String],
+    ctx: &str,
+) -> Result<(), AcddError> {
+    if allow_protected_paths.is_empty() {
+        return Ok(());
+    }
+    let policy = acdd_core::path_policy::WorkspacePathPolicy::default();
+    for pat in allow_protected_paths {
+        if !is_valid_scope_glob(pat) {
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!(
+                    "{ctx}: allow_protected_paths contains invalid or non-normalized glob '{pat}'"
+                ),
+            ));
+        }
+        if !crate::machine::scope::within_owners(&policy, pat, expanded_scope) {
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!(
+                    "{ctx}: allow_protected_paths entry '{pat}' is not covered by gate scope {expanded_scope:?}"
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn validate_gate_scope(
     gate: &GateDef,
     profile: &ResolvedWorkflow,
@@ -776,11 +841,18 @@ fn validate_gate_scope(
     ctx: &str,
 ) -> Result<(), AcddError> {
     if gate.scope.is_empty() {
+        if !gate.allow_protected_paths.is_empty() {
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("{ctx}: 'allow_protected_paths' requires non-empty 'scope:'"),
+            ));
+        }
         return Ok(());
     }
     let empty_specs = BTreeMap::new();
     let effective_specs =
         acdd_spec::effective_spec_collections(opts.spec_collections.unwrap_or(&empty_specs));
+    let mut expanded_scope = Vec::new();
     for pat in &gate.scope {
         reject_legacy_lens_or_scope(pat, ctx, "scope:")?;
         if pat.starts_with("specs.") {
@@ -795,6 +867,7 @@ fn validate_gate_scope(
                     format!("{ctx}: spec reference '{pat}' in scope: resolves to empty or invalid globs {patterns:?}"),
                 ));
             }
+            expanded_scope.extend(patterns.into_iter().map(str::to_owned));
         } else if pat.starts_with("paths.") {
             let globs = validate_named_path_ref(pat, profile, ctx, "scope:")?;
             if globs.is_empty() || globs.iter().any(|g| !is_valid_scope_glob(g)) {
@@ -803,14 +876,17 @@ fn validate_gate_scope(
                     format!("{ctx}: path reference '{pat}' in scope: resolves to empty or invalid globs {globs:?}"),
                 ));
             }
+            expanded_scope.extend(globs.iter().cloned());
         } else if !is_valid_scope_glob(pat) {
             return Err(AcddError::new(
                 ErrorCode::WorkflowSchemaInvalid,
                 format!("{ctx}: scope contains invalid or non-normalized scope glob '{pat}'"),
             ));
+        } else {
+            expanded_scope.push(pat.clone());
         }
     }
-    Ok(())
+    validate_allow_protected_paths(&gate.allow_protected_paths, &expanded_scope, ctx)
 }
 
 fn consume_report_placeholder(

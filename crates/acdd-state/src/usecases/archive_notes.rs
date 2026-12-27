@@ -21,32 +21,34 @@ pub(super) fn collect_need_check_results(
 ) -> Result<BTreeMap<String, serde_json::Value>, AcddError> {
     let mut out = BTreeMap::new();
     let gate_def = crate::machine::graph::resolve_gate_def_in_snapshot(snapshot, profile, node)?;
-    for selector in &gate_def.need {
-        for pred in crate::machine::submit::resolve_need_targets(snapshot, node, selector)? {
-            let Some(trace) = snapshot
-                .traces
-                .iter()
-                .filter(|tr| {
-                    tr.node_id == pred.node_id
-                        && tr.status == TraceStatus::Passed
-                        && tr.claim_revision == pred.claim_revision
-                        && tr.contract_revision == pred.contract_revision
-                })
-                .max_by_key(|tr| tr.trace_row_id.unwrap_or(0))
-            else {
-                continue;
-            };
-            if trace.check_results.is_empty() {
-                continue;
+    for req in &gate_def.need {
+        for selector in req.selectors() {
+            for pred in crate::machine::submit::resolve_need_targets(snapshot, node, selector)? {
+                let Some(trace) = snapshot
+                    .traces
+                    .iter()
+                    .filter(|tr| {
+                        tr.node_id == pred.node_id
+                            && tr.status == TraceStatus::Passed
+                            && tr.claim_revision == pred.claim_revision
+                            && tr.contract_revision == pred.contract_revision
+                    })
+                    .max_by_key(|tr| tr.trace_row_id.unwrap_or(0))
+                else {
+                    continue;
+                };
+                if trace.check_results.is_empty() {
+                    continue;
+                }
+                let val = serde_json::to_value(&trace.check_results).map_err(|err| {
+                    AcddError::new(
+                        acdd_core::errors::ErrorCode::WorkflowSchemaInvalid,
+                        format!("failed serializing check_results for receipt: {err}"),
+                    )
+                })?;
+                let key = NodeCursor::from_node_id(pred.node_id.as_str())?.to_string();
+                out.insert(key, json!({ "check_results": val }));
             }
-            let val = serde_json::to_value(&trace.check_results).map_err(|err| {
-                AcddError::new(
-                    acdd_core::errors::ErrorCode::WorkflowSchemaInvalid,
-                    format!("failed serializing check_results for receipt: {err}"),
-                )
-            })?;
-            let key = NodeCursor::from_node_id(pred.node_id.as_str())?.to_string();
-            out.insert(key, json!({ "check_results": val }));
         }
     }
     Ok(out)

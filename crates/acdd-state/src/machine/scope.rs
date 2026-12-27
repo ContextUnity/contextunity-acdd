@@ -17,11 +17,12 @@ use acdd_core::path_policy::{is_valid_scope_glob, normalize_rel_path, scopes_ove
 use acdd_spec::{ExtendedScopeEntry, SpecDocument};
 
 /// Scope enforcement mode for a gate or task node.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ScopeMode {
     /// Protected-paths-only write barrier; non-protected changed paths auto-admit into `extended_scope`.
     Lazy,
     /// Strict admitted-scope enforcement (`scope ∪ extended_scope`).
+    #[default]
     Strict,
 }
 
@@ -412,19 +413,48 @@ pub(crate) fn plan_extend_scope_with_obs(
     ))
 }
 
+/// Whether `pat` is a non-wildcard static scope entry narrowed inside/equal to every overlapping
+/// `protected_paths` glob (so broad prefixes like `.acdd/` or wildcards like `**` fail closed).
+pub(crate) fn is_narrowed_non_wildcard_scope(
+    policy: &acdd_core::path_policy::WorkspacePathPolicy,
+    pat: &str,
+    protected_paths: &[String],
+) -> bool {
+    if pat.contains(['*', '?', '[']) {
+        return false;
+    }
+    protected_paths
+        .iter()
+        .filter(|prot| {
+            scopes_overlap(
+                std::slice::from_ref(&pat.to_owned()),
+                std::slice::from_ref(*prot),
+            )
+        })
+        .all(|prot| within_owners(policy, pat, std::slice::from_ref(prot)))
+}
+
 /// Fail closed on swarm-match drift and on task scopes that are malformed or hit `protected_paths`.
 pub(crate) fn validate_tasks_against_profile(
     spec: &SpecDocument,
     profile: &ResolvedWorkflow,
 ) -> Result<(), AcddError> {
     crate::machine::swarm::validate_task_swarm_matches(spec, profile)?;
+    let policy = acdd_core::path_policy::WorkspacePathPolicy::default();
     for task in &spec.tasks {
         validate_task_scopes(
             task.task_ref.as_str(),
-            task.scope
-                .iter()
-                .chain(task.extended_scope.iter().map(|e| &e.path)),
+            task.scope.iter(),
             &profile.protected_paths,
+            &policy,
+            true,
+        )?;
+        validate_task_scopes(
+            task.task_ref.as_str(),
+            task.extended_scope.iter().map(|e| &e.path),
+            &profile.protected_paths,
+            &policy,
+            false,
         )?;
     }
     Ok(())
@@ -434,6 +464,8 @@ fn validate_task_scopes<'a>(
     task_ref: &str,
     scopes: impl Iterator<Item = &'a String>,
     protected_paths: &[String],
+    policy: &acdd_core::path_policy::WorkspacePathPolicy,
+    allow_static_narrowed: bool,
 ) -> Result<(), AcddError> {
     for pat in scopes {
         if !is_valid_scope_glob(pat) {
@@ -442,7 +474,10 @@ fn validate_task_scopes<'a>(
                 format!("task '{task_ref}' has invalid or non-normalized scope glob '{pat}'"),
             ));
         }
-        if !protected_paths.is_empty() && scopes_overlap(std::slice::from_ref(pat), protected_paths)
+        if !protected_paths.is_empty()
+            && scopes_overlap(std::slice::from_ref(pat), protected_paths)
+            && !(allow_static_narrowed
+                && is_narrowed_non_wildcard_scope(policy, pat, protected_paths))
         {
             return Err(AcddError::new(
                 ErrorCode::OutOfScopeChanges,

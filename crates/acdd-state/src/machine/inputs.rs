@@ -5,7 +5,7 @@ use crate::types::{
     RunGraphSnapshot, SaveAction, StoragePreconditions, SubmitAction, TaskDependencyRecord,
     TransitionPlan, WorktreeLifecycle,
 };
-use crate::workflow::schema::FailRouting;
+use crate::workflow::schema::{FailRouting, NeedRequirement};
 use crate::workflow::{GateDef, ProofDef, ProofKind, ResolvedWorkflow, SavePolicy};
 use acdd_core::config::SpecConfig;
 use acdd_core::contracts::ids::{
@@ -150,12 +150,15 @@ pub struct MachineGateDef {
     pub contours: Vec<String>,
     /// Gate selectors whose closing workers must differ from this gate's worker.
     pub independent_from: Vec<acdd_core::contracts::ids::GateSelector>,
-    /// Predecessor gate selectors whose `accepted_tree` must match at submission.
-    pub need: Vec<acdd_core::contracts::ids::GateSelector>,
+    /// Predecessor gate requirements whose `accepted_tree` must match at submission.
+    pub need: Vec<NeedRequirement>,
     /// Optional successor gate ID on `pass`.
     pub pass: Option<String>,
     /// Optional declarative rejection/failure routing.
     pub fail: Option<MachineFailRouting>,
+    /// Optional recovery sibling gate ID routed to with `reset_context: true` when `max_attempts` is exhausted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_exhausted: Option<String>,
     /// Maximum attempts or cycles allowed before transitioning to `Escalated` (`>= 1`).
     pub max_attempts: u32,
     /// Gate persistence policy (`none | readonly | snapshot | commit | handoff`).
@@ -166,6 +169,9 @@ pub struct MachineGateDef {
     pub mutates_workspace: bool,
     /// Optional explicit scope globs (for root gates such as `polish`).
     pub scope: Vec<String>,
+    /// Protected path globs explicitly exempted for this gate.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow_protected_paths: Vec<String>,
     /// Optional boolean `when:` tag expression.
     pub when: Option<String>,
     /// Child gates if this gate is a structural container.
@@ -197,10 +203,12 @@ impl MachineGateDef {
             need: Vec::new(),
             pass: None,
             fail: None,
+            on_exhausted: None,
             max_attempts: 3,
             save: SavePolicy::default(),
             mutates_workspace: false,
             scope: Vec::new(),
+            allow_protected_paths: Vec::new(),
             when: None,
             children: Vec::new(),
             swarm: None,
@@ -905,10 +913,12 @@ fn convert_gate_def(
                     .collect(),
             ),
         }),
+        on_exhausted: gate.on_exhausted.as_ref().map(|g| g.as_str().to_owned()),
         max_attempts: gate.max_attempts.max(1),
         save: gate.save.clone(),
         mutates_workspace: gate.mutates_workspace,
         scope: expanded_scope,
+        allow_protected_paths: gate.allow_protected_paths.clone(),
         when: gate.when.clone(),
         children,
         swarm,

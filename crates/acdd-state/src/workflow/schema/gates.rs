@@ -138,6 +138,89 @@ impl<'de> Deserialize<'de> for FailRouting {
     }
 }
 
+/// Predecessor requirement in a gate's `need:` list: a single selector or an `any_of` group.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NeedRequirement {
+    /// Single required predecessor selector (`need: [build]`).
+    Single(GateSelector),
+    /// Satisfied when at least one `Completed` member matches the live tree (`need: [{ any_of: [review, quick_fix] }]`).
+    AnyOf {
+        /// Alternative predecessor selectors.
+        any_of: Vec<GateSelector>,
+    },
+}
+
+impl NeedRequirement {
+    /// Return all predecessor selectors referenced by this requirement.
+    pub fn selectors(&self) -> &[GateSelector] {
+        match self {
+            Self::Single(sel) => std::slice::from_ref(sel),
+            Self::AnyOf { any_of } => any_of.as_slice(),
+        }
+    }
+}
+
+impl Serialize for NeedRequirement {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match self {
+            Self::Single(sel) => sel.serialize(serializer),
+            Self::AnyOf { any_of } => {
+                use serde::ser::SerializeMap;
+                let mut map = serializer.serialize_map(Some(1))?;
+                map.serialize_entry("any_of", any_of)?;
+                map.end()
+            }
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for NeedRequirement {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct NeedRequirementVisitor;
+
+        impl<'de> Visitor<'de> for NeedRequirementVisitor {
+            type Value = NeedRequirement;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a gate selector string or a map `{ any_of: [<selector>, ...] }`")
+            }
+
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                v.parse::<GateSelector>()
+                    .map(NeedRequirement::Single)
+                    .map_err(E::custom)
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut any_of: Option<Vec<GateSelector>> = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    if key != "any_of" {
+                        return Err(de::Error::unknown_field(&key, &["any_of"]));
+                    }
+                    if any_of.is_some() {
+                        return Err(de::Error::duplicate_field("any_of"));
+                    }
+                    let vals = map.next_value::<Vec<GateSelector>>()?;
+                    if vals.is_empty() {
+                        return Err(de::Error::custom("need.any_of cannot be empty"));
+                    }
+                    any_of = Some(vals);
+                }
+                let any_of = any_of.ok_or_else(|| de::Error::missing_field("any_of"))?;
+                Ok(NeedRequirement::AnyOf { any_of })
+            }
+        }
+
+        deserializer.deserialize_any(NeedRequirementVisitor)
+    }
+}
+
 /// Reusable subgraph template declared in `profile.gate_templates`.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -215,6 +298,9 @@ pub struct GateDef {
     /// Explicit admitted write scope globs for this gate (e.g. `polish`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub scope: Vec<String>,
+    /// Protected path globs explicitly exempted for this gate (must be covered by non-empty `scope:`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub allow_protected_paths: Vec<String>,
     /// Mutually exclusive persistence policy (`none | readonly | snapshot | commit | handoff`).
     pub save: SavePolicy,
     /// True when `in_place` isolation neutralized `save: commit` -> `readonly`
@@ -228,13 +314,16 @@ pub struct GateDef {
     pub independent_from: Vec<GateSelector>,
     /// Predecessor gates whose accepted candidate snapshots must match at submit.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub need: Vec<GateSelector>,
+    pub need: Vec<NeedRequirement>,
     /// Target sibling gate activated on pass.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pass: Option<GateId>,
     /// Declarative rejection/failure routing (`fail: <gate>` or ordered `fail: { <kind>: ... }`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fail: Option<FailRouting>,
+    /// Recovery sibling gate activated with `reset_context: true` when `max_attempts` is exhausted below `limits.max_review_cycles`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub on_exhausted: Option<GateId>,
 }
 
 impl PartialEq for GateDef {
@@ -258,6 +347,7 @@ impl PartialEq for GateDef {
             && self.guidance == other.guidance
             && self.contours == other.contours
             && self.scope == other.scope
+            && self.allow_protected_paths == other.allow_protected_paths
             && self.save == other.save
             && self.mutates_workspace == other.mutates_workspace
             && self.max_attempts == other.max_attempts
@@ -265,6 +355,7 @@ impl PartialEq for GateDef {
             && self.need == other.need
             && self.pass == other.pass
             && self.fail == other.fail
+            && self.on_exhausted == other.on_exhausted
     }
 }
 
@@ -291,6 +382,7 @@ impl Default for GateDef {
             guidance: Vec::new(),
             contours: Vec::new(),
             scope: Vec::new(),
+            allow_protected_paths: Vec::new(),
             save: SavePolicy::default(),
             mutates_workspace: false,
             max_attempts: DEFAULT_MAX_ATTEMPTS,
@@ -298,6 +390,7 @@ impl Default for GateDef {
             need: Vec::new(),
             pass: None,
             fail: None,
+            on_exhausted: None,
         }
     }
 }
@@ -361,6 +454,9 @@ impl GateDef {
             .clone()
             .apply(&mut self.contours, Default::default);
         raw.scope.clone().apply(&mut self.scope, Default::default);
+        raw.allow_protected_paths
+            .clone()
+            .apply(&mut self.allow_protected_paths, Default::default);
         raw.save.clone().apply(&mut self.save, || SavePolicy::None);
         match &raw.max_attempts {
             PatchField::Unset => {}
@@ -373,6 +469,8 @@ impl GateDef {
         raw.need.clone().apply(&mut self.need, Default::default);
         raw.pass.apply_to_option(&mut self.pass, Clone::clone);
         raw.fail.apply_to_option(&mut self.fail, Clone::clone);
+        raw.on_exhausted
+            .apply_to_option(&mut self.on_exhausted, Clone::clone);
         Ok(())
     }
 
@@ -541,6 +639,9 @@ pub struct RawGateDef {
     /// Explicit admitted scope globs.
     #[serde(skip_serializing)]
     pub scope: PatchField<Vec<String>>,
+    /// Protected path globs explicitly exempted for this gate.
+    #[serde(skip_serializing)]
+    pub allow_protected_paths: PatchField<Vec<String>>,
     /// Persistence variant override.
     #[serde(skip_serializing)]
     pub save: PatchField<SavePolicy>,
@@ -552,13 +653,16 @@ pub struct RawGateDef {
     pub independent_from: PatchField<Vec<GateSelector>>,
     /// Predecessor snapshot dependency list.
     #[serde(skip_serializing)]
-    pub need: PatchField<Vec<GateSelector>>,
+    pub need: PatchField<Vec<NeedRequirement>>,
     /// Pass transition target.
     #[serde(skip_serializing)]
     pub pass: PatchField<GateId>,
     /// Declarative fail transition routing.
     #[serde(skip_serializing)]
     pub fail: PatchField<FailRouting>,
+    /// Recovery sibling target on attempt exhaustion.
+    #[serde(skip_serializing)]
+    pub on_exhausted: PatchField<GateId>,
 }
 
 /// Single element in a YAML `gates:` sequence: either a gate/patch object or `<id>: null` deletion.

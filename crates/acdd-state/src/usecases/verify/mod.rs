@@ -4,7 +4,7 @@
 use crate::git_ops::snapshot::{current_scope_tree, diff_scope_changed_paths};
 use crate::git_ops::worktree::RepoWorktreeLayout;
 use crate::machine::scope::{effective_scope_mode, plan_auto_admit_lazy_scope, ScopeMode};
-use crate::machine::verify::detect_scope_violations;
+use crate::machine::verify::{detect_scope_violations, ScopeBarrierPolicy};
 use crate::machine::{
     compute_execution_digest, container_scope, evaluate_verify, require_active_claim,
     ActionExecutionOutcome, ExecutionDigestInput, MachineGateDef, MachineProfileInput,
@@ -324,13 +324,20 @@ impl VerifyEnv<'_> {
         let is_unscoped_root =
             node.task_ref.is_none() && node.kind == NodeKind::Gate && admitted_scope.is_empty();
         let scope_mode = effective_scope_mode(&loaded.snapshot, node);
+        let static_task_scope: &[String] =
+            crate::machine::graph::find_shard_root(&loaded.snapshot, node)
+                .map_or(&[], |sr| sr.scope.as_slice());
         let has_violations = !detect_scope_violations(
             &loaded.snapshot,
             &loaded.machine_profile,
             &obs,
-            &admitted_scope,
-            is_unscoped_root,
-            scope_mode,
+            ScopeBarrierPolicy {
+                admitted_scope: &admitted_scope,
+                is_unscoped_root_gate: is_unscoped_root,
+                scope_mode,
+                gate_allow_protected: &machine_gate.allow_protected_paths,
+                static_task_scope,
+            },
         )
         .is_empty();
         if !has_violations && scope_mode == ScopeMode::Lazy && !obs.changed_paths.is_empty() {

@@ -45,7 +45,11 @@ fn sibling_targets_candidate(
         }
         let def = resolve_gate_def_in_snapshot(snapshot, profile, from_node)?;
         let selectors: Vec<&str> = if on_fail {
-            def.fail.as_ref().map(|f| f.targets()).unwrap_or_default()
+            let mut out = def.fail.as_ref().map(|f| f.targets()).unwrap_or_default();
+            if let Some(target) = def.on_exhausted.as_deref() {
+                out.push(target);
+            }
+            out
         } else {
             def.pass.as_deref().into_iter().collect()
         };

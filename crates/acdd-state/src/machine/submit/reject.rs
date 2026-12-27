@@ -7,7 +7,7 @@ use super::parallel::{
 };
 use crate::machine::graph::build_preconditions;
 use crate::machine::inputs::{SubmitEvaluation, SubmitInput};
-use crate::types::{ClaimOutcome, ClaimOutcomePatch, NodeStatus, TransitionPlan};
+use crate::types::{ClaimOutcome, ClaimOutcomePatch, NodeStatus, RunGraphSnapshot, TransitionPlan};
 use acdd_core::errors::{AcddError, ErrorCode};
 
 fn validate_rejection_findings(
@@ -31,6 +31,8 @@ fn validate_rejection_findings(
     }
     Ok(())
 }
+
+use super::exhaustion::{resolve_exhaustion_decision, ExhaustionMode};
 
 fn evaluate_parallel_reject(
     ctx: EvalCtx<'_>,
@@ -126,6 +128,23 @@ fn evaluate_parallel_reject(
     )
 }
 
+fn next_reject_cycle_counts(
+    snapshot: &RunGraphSnapshot,
+    node: &crate::types::GateNodeRecord,
+    max_attempts: u32,
+    has_route: bool,
+) -> (Option<u32>, Option<u32>, bool) {
+    if !has_route {
+        return (None, None, false);
+    }
+    if node.parent_id.is_none() {
+        let next_rc = snapshot.run.root_cycle_count + 1;
+        return (Some(next_rc), None, next_rc >= max_attempts);
+    }
+    let next_cc = node.cycle_count + 1;
+    (None, Some(next_cc), next_cc >= max_attempts)
+}
+
 pub(super) fn evaluate_reject(
     ctx: EvalCtx<'_>,
     attempt: Attempt<'_>,
@@ -176,7 +195,7 @@ pub(super) fn evaluate_reject(
     }
 
     let is_leaf_swarm_gate = node.task_ref.is_some() && gate.is_leaf_swarm();
-    let resolved_route = if is_leaf_swarm_gate {
+    let mut resolved_route = if is_leaf_swarm_gate {
         None
     } else if let Some(ref routing) = gate.fail {
         Some(resolve_fail_route(
@@ -189,6 +208,37 @@ pub(super) fn evaluate_reject(
         )?)
     } else {
         None
+    };
+
+    let new_attempt = node.attempt + 1;
+    let (mut new_root_cycle_count, mut new_cycle_count, cycle_exceeded) =
+        next_reject_cycle_counts(snapshot, node, gate.max_attempts, resolved_route.is_some());
+
+    let _ = max_review_cycles;
+    let attempts_exhausted = new_attempt >= gate.max_attempts || cycle_exceeded;
+    let candidate = gate.on_exhausted.as_deref().map(|tid| (node, tid));
+    let (escalated, exhaustion_target) = resolve_exhaustion_decision(
+        snapshot,
+        profile,
+        node,
+        ExhaustionMode::ReviewRejection,
+        attempts_exhausted,
+        candidate,
+    )?;
+    let effective_attempt = if let Some(ex_target) = exhaustion_target {
+        resolved_route = Some(super::parallel::ResolvedFailRoute {
+            fail_id: &ex_target.gate_id,
+            target: ex_target,
+            reset_context: true,
+        });
+        if node.parent_id.is_none() {
+            new_root_cycle_count = Some(0);
+        } else {
+            new_cycle_count = Some(0);
+        }
+        0
+    } else {
+        new_attempt
     };
     let reset_worker_context = resolved_route.as_ref().is_some_and(|r| r.reset_context);
     let reset_gate_id = resolved_route
@@ -211,26 +261,6 @@ pub(super) fn evaluate_reject(
         &obs.now_utc,
     )?;
 
-    let new_attempt = node.attempt + 1;
-    let is_top_level_root = node.parent_id.is_none();
-    let (new_root_cycle_count, new_cycle_count, cycle_exceeded) = if resolved_route.is_some() {
-        if is_top_level_root {
-            let next_rc = snapshot.run.root_cycle_count + 1;
-            (Some(next_rc), None, next_rc >= gate.max_attempts)
-        } else {
-            let next_cc = node.cycle_count + 1;
-            (None, Some(next_cc), next_cc >= gate.max_attempts)
-        }
-    } else {
-        (None, None, false)
-    };
-
-    // `INV-CUMULATIVE-REVIEW-LOOP`: this rejection adds one persisted findings cycle to the task.
-    let review_loop_exhausted =
-        crate::machine::task_review_cycles(snapshot, node, max_review_cycles)
-            .is_some_and(|cycles| cycles.count.saturating_add(1) >= cycles.limit);
-    let escalated = new_attempt >= gate.max_attempts || cycle_exceeded || review_loop_exhausted;
-
     let mut plan = TransitionPlan::new(build_preconditions(snapshot, &[], Some(node)));
     plan.push_claim_patch(ClaimOutcomePatch {
         node_id: node.node_id.clone(),
@@ -248,41 +278,21 @@ pub(super) fn evaluate_reject(
         patch.cycle_count = new_cycle_count;
         plan.push_node_patch(patch);
     } else if let Some(ref resolved) = resolved_route {
-        let target = crate::machine::verify::reset_fail_target_and_intermediates(
-            snapshot,
-            profile,
-            node,
-            resolved.fail_id.as_str(),
-            true,
-            &mut watch_ids,
-            &mut plan,
-        )?;
-        reset_reentry_before_anchor(
+        apply_linear_fail_route(
             snapshot,
             profile,
             node,
             resolved,
             swarm_ctx,
+            (effective_attempt, new_cycle_count),
             &mut watch_ids,
             &mut plan,
         )?;
-
-        if target.node_id != node.node_id {
-            let mut cur_patch =
-                crate::machine::clear_claim_patch(node.node_id.as_str(), NodeStatus::Pending, true);
-            cur_patch.attempt = Some(new_attempt);
-            cur_patch.cycle_count = new_cycle_count;
-            plan.push_node_patch(cur_patch);
-        } else if let Some(mut first) = plan.node_patches.first().cloned() {
-            first.attempt = Some(new_attempt);
-            first.cycle_count = new_cycle_count;
-            plan.merge_node_patch(first);
-        }
     } else {
         // Reject without explicit `fail:`: keep node ready for retry.
         let mut cur_patch =
             crate::machine::clear_claim_patch(node.node_id.as_str(), NodeStatus::Ready, false);
-        cur_patch.attempt = Some(new_attempt);
+        cur_patch.attempt = Some(effective_attempt);
         plan.push_node_patch(cur_patch);
     }
 
@@ -292,4 +302,44 @@ pub(super) fn evaluate_reject(
         new_root_cycle_count,
         ..plan
     }))
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "shares TransitionPlan sink and watch_ids with evaluate_reject"
+)]
+fn apply_linear_fail_route<'a>(
+    snapshot: &'a RunGraphSnapshot,
+    profile: &crate::machine::inputs::MachineProfileInput,
+    node: &'a crate::types::GateNodeRecord,
+    resolved: &super::parallel::ResolvedFailRoute<'a>,
+    swarm_ctx: Option<&crate::machine::swarm::SwarmEvalContext<'_>>,
+    (effective_attempt, new_cycle_count): (u32, Option<u32>),
+    watch_ids: &mut Vec<&'a str>,
+    plan: &mut TransitionPlan,
+) -> Result<(), AcddError> {
+    let target = crate::machine::verify::reset_fail_target_and_intermediates(
+        snapshot,
+        profile,
+        node,
+        resolved.fail_id.as_str(),
+        true,
+        watch_ids,
+        plan,
+    )?;
+    reset_reentry_before_anchor(
+        snapshot, profile, node, resolved, swarm_ctx, watch_ids, plan,
+    )?;
+    if target.node_id != node.node_id {
+        let mut cur_patch =
+            crate::machine::clear_claim_patch(node.node_id.as_str(), NodeStatus::Pending, true);
+        cur_patch.attempt = Some(effective_attempt);
+        cur_patch.cycle_count = new_cycle_count;
+        plan.push_node_patch(cur_patch);
+    } else if let Some(mut first) = plan.node_patches.first().cloned() {
+        first.attempt = Some(effective_attempt);
+        first.cycle_count = new_cycle_count;
+        plan.merge_node_patch(first);
+    }
+    Ok(())
 }
