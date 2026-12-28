@@ -8,7 +8,7 @@ status: accepted
 
 ## Status
 
-Accepted for `crates/acdd-code` (`CODE-001..CODE-004`). Extends and refines [ADR 0008](0008-merkle-commitments-and-compressed-fact-storage.md), [ADR 0009](0009-incremental-delta-and-transitive-relinking.md), [ADR 0010](0010-static-value-flow-and-receiver-resolution.md), [ADR 0011](0011-language-linkers-and-framework-manifests.md), and [ADR 0017](0017-call-site-facts-from-profile-declared-syntax.md).
+Accepted for `crates/acdd-code` (`CODE-001..CODE-005`). Extends and refines [ADR 0008](0008-merkle-commitments-and-compressed-fact-storage.md), [ADR 0009](0009-incremental-delta-and-transitive-relinking.md), [ADR 0010](0010-static-value-flow-and-receiver-resolution.md), [ADR 0011](0011-language-linkers-and-framework-manifests.md), [ADR 0016](0016-subsystem-boundaries-lint-contract-crate-and-compile-time-features.md), and [ADR 0017](0017-call-site-facts-from-profile-declared-syntax.md).
 
 ## Context
 
@@ -23,15 +23,20 @@ Empirical profiling and live-corpus audits across `contextunity-acdd`, seven pin
 
 ## Decision
 
-### 1. Monotonic Four-Stage `acdd-code` Pipeline (`store/` vs `spectrum/`) and Two-Plane Fact Storage
+### 1. Complete Optical Crystallography Architecture (`Formula -> Atom -> Bond -> Lattice/Epitaxy -> Spectrum -> Spectrometer`) and Two-Plane Fact Storage
 
-`crates/acdd-code` enforces a strictly unidirectional pipeline (`Atom -> Bond -> Lattice/Epitaxy -> Spectrum`) with **physical root-module separation** between `store/` (SQLite storage, overlays, Merkle sealing) and `spectrum/` (`Liveness`, `CallableRoles`, clones, cycles, `map.rs`, `ClosedWorldPrecondition`, 110+ rules, `EditPulse`) over two binary-encoded per-file fact planes (`INV-CODE-TWO-PLANE-FACTS`):
+`crates/acdd-code` organizes all 15 top-level `src/` modules into one strictly unidirectional **Optical Crystallography** pipeline (`models -> semantic -> lint_contract -> scanner/docs/languages -> ast -> linker -> pipeline -> store -> spectrum -> reader -> cli`) with **zero internal cycles**, **100% SQLite confinement inside `store/`**, and **retired `feature = "lint"`** (lint is an integral read-only spectroscopy layer of standalone `acdd-code`, while `lang-*` grammars remain optional):
 
 ```text
-  Source Admission (single open_confined handle: languages::detect + ContentShapeStats)
+  Stage 0: Formula (Pure Leaf Laws — 0 I/O, 0 SQLite, 0 Tree-sitter, #![forbid(unsafe_code)] on lint_contract)
+        • models/ (NodeKind, LanguageId, SymbolKeyHash, interner)
+        • semantic/ (ValenceShell, CoreBody, TypedFacts contracts)
+        • lint_contract/ (Selection Rules: declarative rule schemas, BuiltinRuleId, selectors, settings, allow types)
         │
         ▼
-  Stage 1: Atom (ast/ + languages/ — single TreeCursor pass, zero secondary node.walk())
+  Stage 1: Atom (Source Admission & Single-Pass Extraction — Tree-sitter confined here)
+        • scanner/, docs/, languages/, ast/ (single open_confined handle + single TreeCursor pass,
+          zero secondary node.walk(), zero hidden on-demand Tree-sitter parsers like special_case.rs)
         ├──► Plane A: ValenceShell (position-independent exported contract)
         │      • ProgramUnitHeader (LanguageId, FileRole, ProgramUnitLinkage:
         │        Importable | Executable | Embedded | Sourced, GrammarFidelity,
@@ -54,11 +59,38 @@ Empirical profiling and live-corpus audits across `contextunity-acdd`, seven pin
                  proven non-callable local/param value identifiers filtered lexically)
                • OwnerInlineEdges (lexical owner -> escaping inline callable / IIFE)
                • BodyLintFacts (CallSites, TestFacts, ErrorHandlingFacts,
-                 Suppressions, StatementSkeletons, InlineTemplateSinks)
+                 Suppressions, StatementSkeletons, InlineTemplateSinks, ContractFacts)
+        │
+        ▼
+  Stage 2: Bond (linker/ — 4-State Resolution: Resolved | Orbital | External | Radical; 0 SQLite, 0 FS)
+        │
+        ▼
+  Stage 3: Lattice / Epitaxy (pipeline/ -> store/ — 100% of rusqlite confined here)
+        • Persisted SQLite crystal, worktree Epitaxy overlays (store/facade/overlay.rs), Merkle sealing,
+          commitments/, metrics.rs, and pure low-level symbol/node queries (store/reader/{open,inspect}.rs)
+        • Exposes typed read-only `LatticeView` trait implemented by BOTH `SqliteLattice` (disk/overlay)
+          and `InMemoryLattice` (constructed directly from Atom + Bond outputs without SQLite)
+        │
+        ▼
+  Stage 4: Spectrum (spectrum/ — Pure Read-Only Spectroscopy: 0 rusqlite, 0 Tree-sitter, 0 thread_local!, 0 std::fs)
+        • Consumes strictly `&dyn LatticeView` + `&SpectrumContext` (LintReportCache, WorkspaceSourcePort,
+          SourceExtractor for diff baselines)
+        • Owns flat `CsrGraph`, `Liveness`, `CallableRoles`, clones, cycles, `map.rs`, 7-axis `Score`,
+          `ClosedWorldPrecondition`, and all 110+ lint evaluators
+        │
+        ▼
+  Stage 5: Spectrometer & Assay Bench (reader/ — Composes Lattice + Spectrum + Atom downward; 0 cycles)
+        • `CodeMapReader` facade (reader/codemap.rs), `governance`, `diagnostics`, `shields`
+        • `reader/edit_pulse/` (live-edit `< 25 ms` via single-file Atom -> Bond -> `InMemoryLattice` -> Spectrum;
+          zero `:memory:` SQLite, zero `populate_eval_db`, zero `with_text_only_neighbor_annotations`)
+        • `reader/eval.rs` (Assay Bench running `acdd-code lint eval` over `InMemoryLattice` -> Spectrum)
+        │
+        ▼
+  Stage 6: Instrument Interface (cli/ — [[bin]] acdd-code, stdio-oneshot, hook-probe, describe-manifest [ADR 0023], --gw)
 ```
 
-- **Flat `CsrGraph` in `spectrum/`**: In-memory graph analytics (`spectrum/map.rs` PageRank/Kosaraju SCCs, `Liveness`, and structural field-read reachability) operate over a compact Compressed Sparse Row graph (`CsrGraph`: `offsets: Vec<u32>`, `targets: Vec<u32>`, `kinds: Vec<u8>`) projected from `GraphSnapshot` inside `SpectrumView`, replacing scattered `HashMap<i64, Vec<...>>` adjacency allocations.
-- **Zero untyped JSON or legacy binary decoders (`Replace, Don't Stack`)**: `Bond` and `spectrum/` read typed `ValenceShell` tables, streamed `CoreBody` `OccurrenceTable` slices, and injected `AtomFacts` (for diff rules `weakened_assertion` / `suppression_growth` and `--live-edit`, so `spectrum/` never invokes raw Tree-sitter parsers directly) without materializing `serde_json::Value` maps, scanning magic `:included:` string sentinels, or preserving legacy decoders (`STATEMENT_SKELETONS_MAGIC_V1`, un-tabled `TypedFacts::decode`, `NodeSemanticEntry::ingest` malformed-JSON fallback, `FlowState::Invalid(Value)`, legacy empty HTML-scope slot decoding, `NodeDocumentation` `Option<Value>`, or `decode_param_types_lenient`). On binary upgrade, `acdd-code` performs one clean cold rebuild; public JSON `nodes.details` projections render strictly at the read/query boundary.
+- **Flat `CsrGraph` in `spectrum/` & SQLite-Free Spectroscopy**: `store/` is the sole owner of `rusqlite` and exposes typed `LatticeView` projections (`SqliteLattice` for persisted/overlay crystals; `InMemoryLattice` for `reader/eval.rs` and `reader/edit_pulse/`). In-memory graph analytics (`spectrum/map.rs` PageRank/Kosaraju SCCs, `Liveness`, structural field-read reachability) operate over a compact Compressed Sparse Row graph (`CsrGraph`: `offsets: Vec<u32>`, `targets: Vec<u32>`, `kinds: Vec<u8>`) projected from `LatticeView` inside `SpectrumView`, replacing scattered `HashMap<i64, Vec<...>>` adjacency allocations and ~60 raw SQL queries inside `db/lint/`.
+- **Zero untyped JSON, zero `feature = "lint"` scars, and zero legacy binary decoders (`Replace, Don't Stack`)**: Retiring Cargo `feature = "lint"` inside standalone `crates/acdd-code` removes 175 `#[cfg(feature = "lint")]` gates, the `lint_config.rs` stand-in, duplicated threshold constants, and crate-wide `#![allow(dead_code)]`. `Bond` and `spectrum/` read typed `ValenceShell` tables, streamed `CoreBody` `OccurrenceTable` slices, `LatticeView` snapshots, and injected `AtomFacts` without materializing `serde_json::Value` maps, scanning magic `:included:` string sentinels, or preserving legacy decoders (`STATEMENT_SKELETONS_MAGIC_V1`, un-tabled `TypedFacts::decode`, `NodeSemanticEntry::ingest` malformed-JSON fallback, `FlowState::Invalid(Value)`, legacy empty HTML-scope slot decoding, `NodeDocumentation` `Option<Value>`, or `decode_param_types_lenient`). On binary upgrade, `acdd-code` performs one clean cold rebuild; public JSON `nodes.details` projections render strictly at the read/query boundary.
 - **Persisted language & role SSOT**: `languages::detect` (extension -> dialect content claim -> `filenames()` -> bounded `#!` shebang/`env -S` sniffing) classifies each file once at admission; all indexed consumers read persisted `files.language` and `files.file_role` (`INV-PERSISTED-LANGUAGE-SSOT`).
 
 ### 2. Position-Independent `LogicalSymbolKey` -> `SymbolKeyHash` Edges, Scoped `DeltaSymbolDiff`, Salsa Early Cutoff, and Metamorphic Oracle

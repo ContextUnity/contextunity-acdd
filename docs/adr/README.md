@@ -23,6 +23,7 @@ Accepted decisions live here as owner-approved ADR files with stable IDs, govern
 18. [ADR 0018: Five-Binary, Six-Crate Workspace Architecture, Priority acdd-code Extraction, and Native Harness Plugin](0018-five-binary-six-crate-workspace-and-native-harness-plugin.md)
 20. [ADR 0020: Single-Writer Local Swarm Authority and Pluggable Three-Tier Memory Bus](0020-local-swarm-authority-and-three-tier-memory-bus.md)
 21. [ADR 0021: Operator UI Separation, Dual-Plane Telemetry, and Organ-Scoped docs/specs/ Layout](0021-operator-ui-separation-dual-plane-metrics-and-organ-specs.md)
+23. [ADR 0023: Two-Plane Domain Extensions, First-Class Audit Subsystem, and Reconcile Governance Loop](0023-two-plane-domain-extensions-first-class-audit-and-reconcile-loop.md)
 
 ## Group II: Indexing, CAS Storage, Overlays & Concurrency
 

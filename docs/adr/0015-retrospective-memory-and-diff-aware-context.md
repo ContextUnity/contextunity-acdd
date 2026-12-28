@@ -9,7 +9,7 @@ date: 2026-11-28
 
 ## Status
 
-Accepted.
+Accepted. Extended for `v0.10` by [ADR 0020](0020-local-swarm-authority-and-three-tier-memory-bus.md) (three-tier `mem://*` memory bus) and [ADR 0023](0023-two-plane-domain-extensions-first-class-audit-and-reconcile-loop.md) (`memory:` config namespace, four non-overlapping knowledge surfaces, and `reconcile` vs `handoff` separation).
 
 ## Context
 
@@ -60,7 +60,7 @@ Accepted.
 ### 4. Flat Repository Memory Layout (`docs/memories/`)
 
 - Active consolidated memories live directly in `docs/memories/<domain>.md` (Git-tracked, validated by `specs.memories`), grouped by problem domain (typically 5–8 files, including `instructions-and-skills.md` with `scope: ["AGENTS.md", "**/AGENTS.md", "skills/**"]` so edits to instructions automatically receive prior lessons through the same lens).
-- Retired/superseded memories move to `docs/memories/archive/` (Git-tracked, consistent with `docs/milestones/archive/`).
+- Retired/superseded memories move to `docs/memories/archive/` (Git-tracked, consistent with `docs/specs/archive/`).
 - Raw retrospectives live in `docs/memories/.retro/<workflow>/` and move to `docs/memories/.retro/<workflow>/.processed/` after consolidation (both gitignored).
 
 ### 5. Unified `ContextRef` + `ContextCapability` SPI & Diff-Aware Ranking

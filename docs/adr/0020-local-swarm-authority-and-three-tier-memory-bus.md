@@ -29,7 +29,7 @@ Coordinating concurrent multi-agent runs across linked worktrees, delayed human 
   - `inbox` with `(dedup_key, coalesce_window)` deduplication (dispatching lock-free on `save: none` and taking `repo.lock` strictly when `save != none`),
   - idempotent `outbox`,
   - zero-token `AgentDef.mode: manual` sleep/resume (`acdd approve` / `acdd reject`),
-  - bounded `pause_and_spawn_child_run` (`parent_run_id`, `waiting_on_run_id`, `max_run_depth = 4`).
+  - nested `workflow: <name>` gates (`parent_run_id`, `waiting_on_run_id`, with nesting depth governed explicitly by the gate's `limits.max_depth` / `WorkflowDef.limits`), `pass: <gate_id>` loop edges, and tail-call `pass: workflow:<name>` chaining (including from non-terminal `save: handoff`, per [ADR 0023](0023-two-plane-domain-extensions-first-class-audit-and-reconcile-loop.md)).
 
 ### 2. Three-Tier Pluggable Memory Bus (`mem://*`) Over Five Primitives
 

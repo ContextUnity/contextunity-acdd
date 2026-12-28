@@ -9,7 +9,7 @@ date: 2026-11-17
 
 ## Status
 
-Accepted.
+Accepted. Extended for `v0.10` by [ADR 0018](0018-five-binary-six-crate-workspace-and-native-harness-plugin.md) (typed `CodeProviderClient`, retirement of `RETIRED_MCP_TOOLS`) and [ADR 0023](0023-two-plane-domain-extensions-first-class-audit-and-reconcile-loop.md) (three-class extension architecture, `ExtensionManifest` / `BinaryManifestBundle`, binary-gated config, seven gate extension windows).
 
 ## Context
 
@@ -22,7 +22,7 @@ Hardcoding AST seam checks, documentation link checks, or language-specific heur
 [`DomainProvider`](../../crates/acdd-core/src/ports/domain.rs) (`Send + Sync`) defines the canonical domain boundary:
 
 - `domain_id(&self) -> &str`
-- `capabilities(&self) -> DomainCapabilities` (`actions: Vec<ActionCapability>`, `checks: Vec<CheckCapability>` (`name`, `input_schema`, `observes_changed_paths`), `context_lenses: BTreeSet<String>`, `tools: Vec<DomainToolDef>`)
+- `capabilities(&self) -> DomainCapabilities` (`actions: Vec<ActionCapability>`, `checks: Vec<CheckCapability>` (`name`, `input_schema`, `observes_changed_paths`), `context: Vec<ContextCapability>`, `tools: Vec<DomainToolDef>`, plus `requires` / `ExtensionManifest` fields in `v0.10` per [ADR 0023](0023-two-plane-domain-extensions-first-class-audit-and-reconcile-loop.md))
 - `execute_action(&self, action: &str, params: &Value, idempotency_key: &str, req: &DomainActionReq) -> Result<DomainActionResult>` (with optional `lookup_action_result` for crash recovery when `supports_result_lookup: true`)
 - `run_check(&self, check: &str, params: &Value, req: &DomainCheckReq) -> Result<DomainCheckOutcome>`
 - `provide_context(&self, lens: &str, req: &DomainContextReq) -> Result<Value>` (receiving strictly domain-agnostic graph metadata in [`DomainContextReq`](../../crates/acdd-core/src/ports/domain.rs): `admitted_scope`, `max_bytes`, `path_policy`, shard-root `baseline_ref` fallback, `candidate_tree`, `rejected_claim_trees`, `reserved_task_scopes` via [`DomainTaskScope`](../../crates/acdd-core/src/ports/domain.rs), `lens_globs`, `citation_text`, and validated `with:` `params`)
@@ -38,10 +38,10 @@ Hardcoding AST seam checks, documentation link checks, or language-specific heur
 
 ### 3. Host Providers and Thin Shim-Crate Extensions
 
-- **Host providers ([`src/state_bridge/services.rs`](../../src/state_bridge/services.rs))**: `build_domain_providers` registers `CodeDomainProvider` (`domain_id = "code"`: `code.seam`, `code.signature_scope`, `code.symbols`, `code.tests`, `code.external_callers`, `code.review_signals`), `LintDomainProvider` (`domain_id = "lint"`: `lint.lint`, `lint.edit_pulse`; requires `code`), `DocsDomainProvider` (`domain_id = "docs"`: `docs.links`, `docs.specs`, `docs.invariants`, `docs.workspace_config`, `paths.<name>`, `specs.<collection>`), and `SpecDomainProvider` (`domain_id = "spec"`: `spec.deltas_applied`), all with `tools: []`.
+- **Host providers ([`src/state_bridge/services.rs`](../../src/state_bridge/services.rs))**: `build_domain_providers` registers `CodeDomainProvider` (`domain_id = "code"`), `LintDomainProvider` (`domain_id = "lint"`; requires `code`), `DocsDomainProvider` (`domain_id = "docs"`), and `SpecDomainProvider` (`domain_id = "spec"`), all with `tools: []`. In `v0.10`, [ADR 0023](0023-two-plane-domain-extensions-first-class-audit-and-reconcile-loop.md) generalizes this contract into a uniform **three-class architecture** (Class 1 Core, Class 2 built-in domains/adapters in `acdd`, Class 3 binary-gated external binaries `acdd-{code,cas,gw,ui}` and `acdd-domain-*`) publishing typed `ExtensionManifest` entries (via `<bin> describe-manifest` `BinaryManifestBundle` cached on disk by `ExecutableIdentity`) across seven gate extension windows (`when:`, `context:`, `checks:`, `call:` normalized to `GateDef.calls: Vec<CallRef>`, `executor:`, `guidance:`, and `ExtensionSurface` CLI+MCP).
   - Replacing legacy default-blocking signature-scope heuristics, `code.external_callers` surfaces modified-signature callers non-blockingly via `ClaimResp.context_lenses`, while `code.signature_scope` remains available as an opt-in `checks:` rule.
   - Domain-specific claim context signals (`code.review_signals`, `lint.edit_pulse`, `code.external_callers`, `docs.invariants`) are declared on gates via `context: [<domain>.<lens>]` and computed strictly inside the owning `DomainProvider::provide_context` using only domain-agnostic graph metadata in `DomainContextReq`; `acdd-state` core context assembly never hardcodes code/test/review signal logic.
-- **External thin shim-crates (`crates/acdd-domain-<name>`)**: New verification domains live in thin shim-crates depending solely on `acdd-core` plus an existing Rust ecosystem library (never `acdd-state` or `acdd-index`), wired once in `src/state_bridge/services.rs` and gated by `modules.domains.<name>` in `acdd.yaml`. See the practical [domain extensions guide](../architecture/domain-extensions.md).
+- **External extensions (`crates/acdd-domain-<name>` / `acdd-domain-<name>`)**: New verification domains depend solely on `acdd-core` plus an existing Rust ecosystem library (never `acdd-state` or `acdd-code`) and mount through `ExtensionManifest` under their own binary-gated `<ext>:` config block (`v0.10`; transitional `modules.domains.<name>` in `v0.9.5`). See the [Three-Class Extension & Config Architecture](../architecture/domain-extensions.md).
 
 ## Consequences
 

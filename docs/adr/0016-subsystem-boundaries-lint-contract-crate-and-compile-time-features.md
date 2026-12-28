@@ -9,7 +9,7 @@ date: 2026-12-17
 
 ## Status
 
-Accepted. Amends [ADR 0001](0001-crate-dag-and-layer-boundaries.md) (`INV-CORE-LEAF`, `INV-STATE-NO-INDEX`, and their `acdd-rule` blocks). Records the first task of the `AR-010` subsystem-boundaries milestone; later tasks of that milestone extend this ADR with the subsystem registry and the compile-time `lint` feature.
+Accepted for `v0.9.5`. Amends [ADR 0001](0001-crate-dag-and-layer-boundaries.md) (`INV-CORE-LEAF`, `INV-STATE-NO-INDEX`, and their `acdd-rule` blocks). Superseded for `v0.10` by [ADR 0018](0018-five-binary-six-crate-workspace-and-native-harness-plugin.md) and [ADR 0022](0022-two-plane-fact-storage-scoped-delta-and-closed-world-linking.md) (`crates/acdd-lint` folds into standalone `crates/acdd-code/src/lint_contract/` with `#![forbid(unsafe_code)]`, retiring the compile-time `feature = "lint"` toggle).
 
 ## Context
 

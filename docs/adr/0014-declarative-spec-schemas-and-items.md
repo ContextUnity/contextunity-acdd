@@ -9,7 +9,7 @@ date: 2026-11-27
 
 ## Status
 
-Accepted.
+Accepted. Collection layout is refined by [ADR 0021](0021-operator-ui-separation-dual-plane-metrics-and-organ-specs.md), and `v0.10` Extension-Owned Configuration Inversion (`spec:`, `roadmap:`, `audit:`, `memory:`, and binary-gated `<ext>:` blocks replacing flat `specs:` + `roadmap: true/false` flags and `modules:`) is governed by [ADR 0023](0023-two-plane-domain-extensions-first-class-audit-and-reconcile-loop.md).
 
 ## Context
 
@@ -179,7 +179,7 @@ No hidden magic bridges `specs:` to `paths:`:
 
 ### 10. Repository Memory Tracking and Retrospective Path Alignment
 
-- **Tracked memory specs vs. gitignored retrospectives**: `docs/memories/` is tracked in Git for durable `spec: memory` rule specs (`specs.memories`), while transient milestone telemetry retrospectives live under gitignored `docs/memories/retrospectives/<spec.name>.md` (`.gitignore` narrowed from `/docs/memories/` to `/docs/memories/retrospectives/` in Wave 5, with `.acdd/workflows/default.yaml` `coordinator` / `repo.memory_synthesis` guidance reconciled under `polish` or explicit authorization prior to `handoff` so `handoff` never creates an untracked file directly under tracked `docs/memories/`).
+- **Tracked memory specs vs. gitignored retrospectives**: `docs/memories/` is tracked in Git for durable `spec: memory` empirical trap specs (`specs.memories`), while per-run telemetry retrospectives (`spec: retrospectives`, `.acdd/specs/retrospective.yaml`) write directly to primary-repository gitignored `docs/memories/.retro/<workflow>/<spec_id_or_run_name>.md` (preserving `TreeOid` immutability on `handoff` and strictly separated from active `AGENTS.md` instructions, `.acdd/lint/` rules, and `docs/specs/audit/` defect ledgers per [ADR 0023](0023-two-plane-domain-extensions-first-class-audit-and-reconcile-loop.md)).
 
 ## Consequences
 

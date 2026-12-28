@@ -26,7 +26,7 @@ Accepted for the `v0.10` architecture. Amends documentation collection layout co
 
 ### 2. Dual-Plane Host Prometheus Telemetry Without Double Counting or SQLite Coupling
 
-When `acdd-gw` runs on a host, it links **zero `rusqlite` or SQL crates** and exposes **one** `GET /metrics` endpoint serving bounded-cardinality metrics (zero `run_id`, blob hash, or file-path labels) across two strictly local planes:
+When `acdd-gw` is enabled (`gw: true | { ... }`) on a host, it links **zero `rusqlite` or SQL crates**, subscribes `gw.metrics` / `gw.otlp` onto the Class 1 `Impulse` telemetry bus ([ADR 0023](0023-two-plane-domain-extensions-first-class-audit-and-reconcile-loop.md)), and exposes **one** `GET /metrics` endpoint serving bounded-cardinality metrics (zero `run_id`, blob hash, or file-path labels) across two strictly local planes:
 
 1. **Per-Workspace Plane (`acdd_*`, label `{workspace="<id>", workflow, gate}`)**: Read on scrape via confined `O_NOFOLLOW` regular-file reads of `.acdd/state-metrics.json` (atomically updated on state commits by `acdd` `TelemetryTap` under monotonic `WriteSeq` guard) and `.acdd/codemap-metrics.json` (atomically updated on cold build / delta publication by `acdd-code`), never creating missing files and folding linked worktrees under their primary workspace ID so switching `acdd` from SQLite to Postgres requires zero changes in `acdd-gw`.
 2. **Per-Host Infrastructure Plane (`acdd_gw_*`, `acdd_cas_*`, `acdd_code_worker_*`, label `{host="<node_id>"}` + `{caller_workspace="<id>"}`)**: Reports local `~/.acdd/cas/` storage, pooled tool/code worker counters, and L4 peer traffic exactly once per host, never re-exporting remote peer metrics.
@@ -44,7 +44,7 @@ Repository specifications move from `docs/milestones/` and `docs/plans/` into or
   - `docs/specs/ui/` (`UI-NNN`)
 - Non-roadmap collections (`roadmap: false`, still validated by `acdd validate` and `acdd docs check`):
   - `docs/specs/backlog/` (`CODE-010+`, `STATE-010+`, `SEC-010+`, `ADAPT-NNN`, `PLAN-NNN`) for deferred capabilities and research studies (numbered `010+` on shared prefixes to avoid `acdd draft` collisions).
-  - `docs/specs/archive/` (bound to the `specs.history` anchor collection in `acdd.yaml`) holding all closed `v0.1..v0.9.5` contracts plus `docs/specs/archive/superseded/` preserving cancelled pre-cutover `v0.9.x` planned contracts verbatim; active organ specs archive into `docs/specs/<organ>/archive/` upon terminal `handoff`.
+  - `docs/specs/archive/` (bound transitionally to `specs.history` until `STATE-002` activates `roadmap.archive_dirs` under [ADR 0023](0023-two-plane-domain-extensions-first-class-audit-and-reconcile-loop.md)) holding all closed `v0.1..v0.9.5` contracts plus `docs/specs/archive/superseded/` preserving cancelled pre-cutover `v0.9.x` planned contracts verbatim; active organ specs archive into `docs/specs/<organ>/archive/` upon terminal `handoff`.
 
 ## Consequences
 

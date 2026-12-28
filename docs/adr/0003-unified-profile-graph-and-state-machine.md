@@ -9,7 +9,7 @@ date: 2026-11-17
 
 ## Status
 
-Accepted.
+Accepted. Extended for `v0.10` by [ADR 0018](0018-five-binary-six-crate-workspace-and-native-harness-plugin.md) (`Impulse` bus, four Gate Optics, `acdd-spec` absorbed into `acdd-core`), [ADR 0020](0020-local-swarm-authority-and-three-tier-memory-bus.md) (`v7` reactive queues, Postgres-ready `StateBackend`, nested `workflow:` gates and `pass: workflow:<name>` chaining), [ADR 0021](0021-operator-ui-separation-dual-plane-metrics-and-organ-specs.md) (organ-scoped `docs/specs/`), and [ADR 0023](0023-two-plane-domain-extensions-first-class-audit-and-reconcile-loop.md) (three-class extensions, seven gate windows, non-terminal `handoff.allowed_scope`, first-class embedded `audit`).
 
 ## Context
 

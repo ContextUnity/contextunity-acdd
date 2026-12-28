@@ -9,7 +9,7 @@ date: 2026-11-17
 
 ## Status
 
-Accepted. Amended by [ADR 0016](0016-subsystem-boundaries-lint-contract-crate-and-compile-time-features.md): lint contracts and configuration moved from `acdd-core` into the fifth library crate `crates/acdd-lint`.
+Accepted for `v0.9.5`. Amended by [ADR 0016](0016-subsystem-boundaries-lint-contract-crate-and-compile-time-features.md) (`crates/acdd-lint`) and superseded for `v0.10` by [ADR 0018](0018-five-binary-six-crate-workspace-and-native-harness-plugin.md) (five UNIX binaries across six symmetric workspace crates under a pure virtual root, absorbing `acdd-spec` into `acdd-core`, unifying `acdd-index` + `acdd-lint` into `acdd-code`, and consolidating `src/` + `acdd-state` into `crates/acdd`).
 
 ## Context
 
