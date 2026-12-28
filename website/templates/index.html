@@ -928,69 +928,59 @@ Verify protected configuration, receipts, and privileged delivery remain governe
 <section class="section" id="coming-soon">
   <div class="container">
     <div class="section-head">
-      <div class="section-kicker">Roadmap &amp; Nightly · v{{ config.extra.next_minor }}</div>
+      <div class="section-kicker">Roadmap &amp; Architecture · v{{ config.extra.next_minor }} &amp; beyond</div>
       <h2>What’s planned for <code>v{{ config.extra.next_minor }}.0</code> &amp; beyond</h2>
       <p>
-        <code>v{{ config.extra.next_minor }}.0</code> splits ACDD into <strong>five focused UNIX binaries across six symmetric Rust crates</strong> (<code>acdd</code>, <code>acdd-code</code>, <code>acdd-cas</code>, <code>acdd-gw</code>, <code>acdd-ui</code> over leaf <code>acdd-core</code>) across 6 parallel waves. Rolling <code>nightly</code> builds from <code>dev</code> stage each wave ahead of <code>main</code>. <a href="{{ get_url(path='@/docs/releases/next.md') }}">View full v{{ config.extra.next_minor }} roadmap →</a>
+        <code>v{{ config.extra.version }}</code> is the final monolithic baseline on <code>main</code>. From <code>v{{ config.extra.next_minor }}.0</code> onward, ACDD moves onto a modular <strong>three-class, five-binary architecture</strong> (<code>acdd</code>, <code>acdd-code</code>, <code>acdd-cas</code>, <code>acdd-gw</code>, <code>acdd-ui</code> over leaf <code>acdd-core</code>) delivered in focused phases on <code>dev</code> / <code>nightly</code>. <a href="{{ get_url(path='@/docs/releases/next.md') }}">View full roadmap →</a>
       </p>
     </div>
 
-    <div class="split-2col">
-      <div class="panel panel-flex">
-        <div class="release-col-head">
-          <h3>Live on Main &amp; Next on Nightly</h3>
-          <span class="badge-nightly">nightly · dev</span>
-        </div>
-        <p class="release-col-sub"><code>v{{ config.extra.version }}</code> is the final monolithic cutover baseline on <code>main</code>; rolling <code>nightly</code> builds from <code>dev</code> deliver the <code>v{{ config.extra.next_minor }}.0</code> tracks:</p>
-        <ul class="release-list">
-          <li><strong>Shipped in <code>v{{ config.extra.version }}</code></strong> — scale-safe ingestion, query budgets &amp; worktree linking (<code>PF-010</code>–<code>PF-012</code>), unified liveness, import phase &amp; structural protocols (<code>LS-016</code>–<code>LS-018</code>), framework conventions &amp; shape-based rules (<code>LN-009</code>–<code>LN-010</code>), exhaustion routing, <code>quick_fix</code> &amp; universal <code>reconcile</code> (<code>AC-016</code>), <code>CanonicalPath</code> single owner, and MCP schema compaction.</li>
-          <li><strong>Wave 0–1 on <code>dev</code></strong> — pure-Rust leaf seams &amp; 6-crate scaffold (<code>CORE-001</code>), priority standalone <code>acdd-code</code> extraction with <code>tree-sitter 0.25</code> &amp; zero-Tree-sitter slim <code>acdd</code> (<code>CODE-001</code>), <code>Impulse</code> gate optics &amp; Postgres-ready <code>StateBackend</code> (<code>STATE-001</code>), lock-free <code>acdd-cas</code> (<code>CAS-001</code>), and Landlock/Seatbelt process sandbox (<code>SEC-001</code>).</li>
-          <li><strong>Wave 2–5 on <code>dev</code></strong> — two-plane <code>ValenceShell</code>/<code>CoreBody</code> facts &amp; Salsa early-cutoff deltas (<code>CODE-002..004</code>), 6-harness native <code>acdd-plugin</code>, zero-token reactive <code>acdd tick</code>, Zed ACP client &amp; virtual-workspace fold (<code>STATE-002..005</code>), headless <code>acdd-gw</code> switchboard (<code>GW-001..003</code>), and zero-SQLite <code>acdd-ui</code> TUI/Web/Tray/PWA (<code>UI-001..002</code>).</li>
-        </ul>
+    <div class="panel">
+      <div class="release-col-head">
+        <h3>Target Architecture &amp; Phased Rollout</h3>
+        <span class="badge-planned">3 classes · 5 binaries · 6 crates</span>
       </div>
+      <p class="release-col-sub">
+        <strong>Class 1 Core</strong> (domain-agnostic <code>acdd-core</code>, <code>Impulse</code> bus, 4 gate optics, 7 typed gate windows, Postgres-ready <code>StateBackend</code>) ·
+        <strong>Class 2 Built-in Layer</strong> (in-process <code>state</code>/<code>workflow</code>/<code>vcs</code>, <code>spec</code>/<code>docs</code>/<code>roadmap</code>/<code>audit</code>/<code>memory</code>/<code>guard</code>, federated <code>read</code>/<code>search</code>/<code>guide</code>, plus <code>hooks</code>/<code>mcp</code>/<code>plugin</code>/<code>acp</code> adapters) ·
+        <strong>Class 3 External Binaries</strong> (binary-gated sibling executables discovered via <code>describe-manifest</code> — no binary, no config keys).
+      </p>
+      <div class="planned-stack">
+        <article class="planned-card">
+          <h4><code>v{{ config.extra.next_minor }}.0</code> — New Architectural Rails &amp; Three-Class Foundation</h4>
+          <p>
+            Moves ACDD onto the new symmetric six-crate workspace: pure-Rust leaf <code>acdd-core</code> (absorbing <code>acdd-spec</code>, typed <code>GitWorktree</code>/<code>Clock</code>/<code>Styx</code> lifecycle), slim zero-Tree-sitter <code>acdd</code> control plane (<code>Impulse</code> bus, 4 gate optics, 7 gate extension windows, non-terminal <code>handoff.allowed_scope</code>, first-class <code>audit</code> &amp; <code>reconcile</code> loop, <code>&lt; 2 ms</code> <code>hooks.yaml</code>, 6-harness <code>acdd-plugin</code>, thin <code>stdio acdd mcp</code>, reactive <code>acdd tick</code>, Zed ACP, and binary-gated <code>acdd.yaml</code>), standalone <code>acdd-code</code> extraction on <code>tree-sitter 0.25</code>, lock-free <code>acdd-cas</code> stream store, and pure guard PDP + Landlock/Seatbelt kernel sandbox.
+          </p>
+        </article>
 
-      <div class="panel panel-flex">
-        <div class="release-col-head">
-          <h3>Planned for v{{ config.extra.next_minor }}.0</h3>
-          <span class="badge-planned">5 binaries · 6 crates</span>
-        </div>
-        <p class="release-col-sub">Organ tracks shipping in <code>v{{ config.extra.next_minor }}.0</code> (17 specs across 6 parallel waves):</p>
-        <div class="planned-stack">
-          <article class="planned-card">
-            <h4>Standalone <code>acdd-code</code> · Two-Plane Facts &amp; Unified <code>Bond</code> Linker</h4>
-            <p>
-              Unified indexer + 110+ rule linter on <code>tree-sitter 0.25</code> (<code>store/</code> vs <code>spectrum/</code> + flat <code>CsrGraph</code>), <code>ValenceShell</code>/<code>CoreBody</code> split with Salsa early-cutoff deltas (&lt;10% fan-out), intra-file Tarjan SCC inference, and unified <code>ClosedWorldPrecondition</code> lints.
-            </p>
-          </article>
+        <article class="planned-card">
+          <h4><code>v0.11.0</code> — Deep <code>acdd-code</code> Overhaul (Optical Crystallography)</h4>
+          <p>
+            Full re-architecture of the standalone indexer, linker, and linter: two-plane <code>ValenceShell</code> / <code>CoreBody</code> facts with position-independent <code>SymbolKeyHash</code> edges, Salsa early-cutoff deltas (<code>&lt; 10%</code> fan-out), kernel-scale staging, unified 4-state <code>Bond</code> linker (Tarjan SCC summaries, collision-free <code>TypeOrigin</code> receivers, FFI/entrypoint liveness), unified <code>ClosedWorldPrecondition</code> (<code>Poisoned</code> bit) + <code>CsrGraph</code> field-read liveness, zero-config contract-fidelity &amp; effect-purity lints, and smart <code>--suggest-rules</code> synthesis.
+          </p>
+        </article>
 
-          <article class="planned-card">
-            <h4>Slim <code>acdd</code> Control Plane · Gate Optics, 6-Harness Plugin, Reactive Swarm &amp; ACP</h4>
-            <p>
-              <code>Impulse</code> bus &amp; four gate optics (<code>retry: failed_only</code>), feature-gated <code>store-sqlite</code> (Postgres-ready seam), thin <code>stdio acdd mcp</code>, &lt;2 ms cached <code>hooks.yaml</code> + 6-harness <code>acdd-plugin</code>, zero-token approvals, <code>acdd tick</code>, child runs, and built-in Zed ACP client.
-            </p>
-          </article>
+        <article class="planned-card">
+          <h4>Beyond — Headless <code>acdd-gw</code> Switchboard &amp; Distributed Execution</h4>
+          <p>
+            Zero-SQLite L4 <code>Noise_IK</code> transport with OS Keyring and <code>socketpair</code> / <code>SO_PEERCRED</code> anti-impersonation, sandboxed <code>lease-dir</code> execution &amp; pooled tool broker, companion <code>services:</code> / <code>acdd up</code>, dual-plane <code>/metrics</code> + OTLP over <code>Impulse</code> snapshots, warm <code>acdd-code --gw</code> overlays, 3-tier <code>mem://*</code> memory bus, and HMAC webhooks.
+          </p>
+        </article>
 
-          <article class="planned-card">
-            <h4><code>acdd-cas</code> Stream Store, Kernel Sandbox &amp; Headless <code>acdd-gw</code></h4>
-            <p>
-              Lock-free BLAKE3+Zstd chunked CAS with pre-hash secret scrubbing, Landlock/Seatbelt <code>exec --oneshot</code>, L4 <code>Noise_IK</code> switchboard with OS Keyring &amp; <code>socketpair</code> identity, zero-SQLite <code>/metrics</code> + OTLP, warm <code>acdd-code --gw</code>, 3-tier <code>mem://*</code> bus, and HMAC webhooks.
-            </p>
-          </article>
-
-          <article class="planned-card">
-            <h4>Zero-SQLite <code>acdd-ui</code> Operator Plane</h4>
-            <p>
-              Client-only <code>ratatui</code> TUI, Web Live Gate Board, 3-view Canvas Architecture Map &amp; Task Diff Viewer, Linux Wayland <code>ksni</code> Tray with peer attestation prompts, 60s QR pairing, and Mobile PWA with VAPID Web Push.
-            </p>
-          </article>
-        </div>
+        <article class="planned-card">
+          <h4>Beyond — Zero-SQLite <code>acdd-ui</code> Operator Plane</h4>
+          <p>
+            Client-only operator surfaces reading confined JSON snapshots, CAS streams, and IPC without linking SQLite: <code>ratatui</code> TUI, offline Web Live Gate Board, 3-view Canvas Architecture Map, Task Diff Viewer &amp; Span Waterfall, Linux Wayland <code>ksni</code> Tray with peer attestation dialogs, 60s QR pairing, and Mobile PWA with VAPID Web Push.
+          </p>
+        </article>
       </div>
     </div>
 
     <div class="future-strip">
-      <span class="future-strip-label">Beyond v{{ config.extra.next_minor }} (Upcoming Backlog)</span>
+      <span class="future-strip-label">Future Backlog</span>
       <div class="future-items">
         <span>PostgreSQL <code>StateBackend</code> &amp; <code>LISTEN/NOTIFY</code></span>
+        <span>Windows native parity</span>
         <span>Lua/QML &amp; OpenAPI/SQL/Glossary linking</span>
         <span>Incident ledger &amp; CI PR SARIF gatekeeper</span>
         <span>L7 egress proxy &amp; <code>libkrun</code> MicroVM sandbox</span>

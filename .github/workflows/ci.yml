@@ -3,9 +3,15 @@ name: CI
 on:
   pull_request:
     branches: [main, dev]
+    paths-ignore:
+      - 'website/**'
+      - '.github/workflows/pages.yml'
   push:
     branches: [main, dev]
     tags: ['v*']
+    paths-ignore:
+      - 'website/**'
+      - '.github/workflows/pages.yml'
   workflow_dispatch:
     inputs:
       publish_nightly:
