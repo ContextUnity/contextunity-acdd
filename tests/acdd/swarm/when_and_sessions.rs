@@ -3,8 +3,8 @@ use acdd_core::config::load_adapter;
 use acdd_core::contracts::ids::{RunId, WorkerId};
 use acdd_core::fs::temp::ScopedTempDir;
 use acdd_core::ports::CompositeDomainProvider;
+use acdd_core::spec::InvariantsState;
 use acdd_core::{AgentReuseMode, AgentReusePolicy};
-use acdd_spec::InvariantsState;
 use acdd_state::context::render_claim_prompt_markdown;
 use acdd_state::harness::RunHarness;
 use acdd_state::runner::waves::{

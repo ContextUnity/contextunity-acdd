@@ -7,10 +7,10 @@ use super::parse::{
 use super::types::{
     default_task_tags, ArchiveRenderInput, SpecCoreFrontmatter, SpecStatus, TaskSpec,
 };
-use crate::frontmatter::split_frontmatter_required;
-use acdd_core::config::SpecConfig;
-use acdd_core::contracts::ids::{RunId, RunName, TaskRef};
-use acdd_core::errors::{AcddError, ErrorCode};
+use crate::config::SpecConfig;
+use crate::contracts::ids::{RunId, RunName, TaskRef};
+use crate::errors::{AcddError, ErrorCode};
+use crate::spec::frontmatter::split_frontmatter_required;
 use std::collections::BTreeMap;
 
 /// Materialize an ephemeral `--goal` specification document with optional `### task: goal` emission.
@@ -161,7 +161,7 @@ pub fn render_archive_markdown_with_collections(
         })?;
 
     let task_token =
-        crate::schema::resolve_spec_schema(parsed.spec.as_deref(), owning_col, collections) // allow-discard: fall back to default "task" item token
+        crate::spec::schema::resolve_spec_schema(parsed.spec.as_deref(), owning_col, collections) // allow-discard: fall back to default "task" item token
             .ok()
             .and_then(|s| s.items.get("tasks").and_then(|t| t.item.clone()))
             .unwrap_or_else(|| "task".to_owned());
@@ -204,7 +204,7 @@ pub fn render_archive_markdown_with_collections(
     let body_trimmed = new_body.trim_start_matches('\n');
     let rendered = format!("---\n{new_fm_yaml}---\n\n{body_trimmed}");
     parse_spec_with_collections(&rendered, owning_col, collections)?;
-    let digest = acdd_core::format::hash::sha256_hex(rendered.as_bytes());
+    let digest = crate::format::hash::sha256_hex(rendered.as_bytes());
     Ok((rendered, digest))
 }
 

@@ -11,14 +11,14 @@ use acdd_core::ports::{
     DomainCheckReq, DomainContextReq, DomainProvider, DomainToolOutput, DomainToolReq,
     FreshnessObservation,
 };
-use acdd_core::subsystems::SubsystemId;
-use acdd_spec::deltas::{DeltaSpecView, SpecDelta};
-use acdd_spec::discovery::workspace::{collect_workspace_specs, CollectedWorkspaceSpec};
-use acdd_spec::schema::resolve_spec_schema;
-use acdd_spec::{
+use acdd_core::spec::deltas::{DeltaSpecView, SpecDelta};
+use acdd_core::spec::discovery::workspace::{collect_workspace_specs, CollectedWorkspaceSpec};
+use acdd_core::spec::schema::resolve_spec_schema;
+use acdd_core::spec::{
     effective_spec_collections, is_safe_path_segment_id, verify_spec_deltas, SpecDocument,
     SpecStatus,
 };
+use acdd_core::subsystems::SubsystemId;
 use anyhow::Result;
 use serde::Deserialize;
 use serde_json::Value;
@@ -327,7 +327,7 @@ fn select_delta_sources<'a>(
             .any(|(k, cfg)| k == sel || cfg.effective_builtin_base(Some(k)) == Some(sel));
         for (item, view) in scanned.iter().zip(views.iter()) {
             let exact_match = item.doc.id == sel || item.rel_path == sel;
-            let matches_col = acdd_spec::schema::spec_matches_selector(
+            let matches_col = acdd_core::spec::schema::spec_matches_selector(
                 item.doc.spec.as_deref(),
                 item.collection_key.as_deref(),
                 sel,

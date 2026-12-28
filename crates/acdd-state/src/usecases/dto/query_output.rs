@@ -4,8 +4,8 @@ use crate::types::{
 };
 use crate::workflow::GateDispatchInfo;
 use acdd_core::contracts::ids::{CommitOid, RunId};
-use acdd_spec::SpecStatus;
-use acdd_spec::{RoadmapResp, ValidateResp};
+use acdd_core::spec::SpecStatus;
+use acdd_core::spec::{RoadmapResp, ValidateResp};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

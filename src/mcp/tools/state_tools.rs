@@ -6,8 +6,8 @@ use crate::format::{OperationKind, OutputFormat};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::format::json::estimate_json_bytes;
 use acdd_core::response::ResponsePolicy;
+use acdd_core::spec::SubtaskStatus;
 use acdd_core::subsystems::ToolId;
-use acdd_spec::SubtaskStatus;
 use acdd_state::types::{BlackboardStatus, BlackboardTopic, RunStatus};
 use acdd_state::usecases::{
     BlackboardPostReq, BlackboardReadReq, BlackboardWaitQueryReq, ClaimReq, ClearReq, ContextReq,

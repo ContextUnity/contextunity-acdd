@@ -11,9 +11,9 @@ use crate::workflow::ResolvedWorkflow;
 use acdd_core::config::{Adapter, SpecConfig, ACDD_CONFIG_FILE, ACDD_DIR};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::confined_io::checked_child;
-use acdd_spec::discovery::collections::parse_spec_at_relpath;
-use acdd_spec::discovery::workspace::{collect_workspace_specs, WorkspaceSpecScan};
-use acdd_spec::{SpecDocument, SpecStatus};
+use acdd_core::spec::discovery::collections::parse_spec_at_relpath;
+use acdd_core::spec::discovery::workspace::{collect_workspace_specs, WorkspaceSpecScan};
+use acdd_core::spec::{SpecDocument, SpecStatus};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -233,7 +233,7 @@ fn derive_spec_planning_scope(
         }
     };
 
-    for col in acdd_spec::effective_spec_collections(&checkout.spec_collections).values() {
+    for col in acdd_core::spec::effective_spec_collections(&checkout.spec_collections).values() {
         for raw in col.patterns() {
             push_entry(raw, false);
         }

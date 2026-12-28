@@ -6,7 +6,7 @@ use crate::cli::state_input::{
 };
 use acdd_core::contracts::ids::{SubtaskRef, TaskRef, WorkerId};
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_spec::SubtaskStatus;
+use acdd_core::spec::SubtaskStatus;
 use acdd_state::types::{BlackboardStatus, RejectionFindings, SubmitAction};
 use acdd_state::usecases::{
     BlackboardPostReq, BlackboardReadReq, BlackboardWaitQueryReq, ClaimReq, ExtendScopeReq,

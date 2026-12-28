@@ -3,7 +3,7 @@ pub mod links;
 use crate::models::DocSection;
 
 use acdd_core::path_policy::normalize_rel_path;
-use acdd_spec::frontmatter::split_frontmatter;
+use acdd_core::spec::frontmatter::split_frontmatter;
 use anyhow::Result;
 use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
 use serde::Deserialize;

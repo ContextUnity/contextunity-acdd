@@ -7,8 +7,8 @@ use acdd_core::ports::{
     DomainCapabilities, DomainCheckOutcome, DomainCheckReq, DomainContextReq, DomainProvider,
 };
 use acdd_core::response::{pack_knapsack_indices, KnapsackItem};
-use acdd_spec::spec::TaskSpec;
-use acdd_spec::{InvariantsState, SpecDocument, SpecStatus};
+use acdd_core::spec::document::TaskSpec;
+use acdd_core::spec::{InvariantsState, SpecDocument, SpecStatus};
 use acdd_state::context::{ClaimContextRequest, GateContextAssembler};
 use acdd_state::types::{
     GateNodeRecord, IsolationMode, NodeKind, NodeStatus, RunRecord, RunStatus,

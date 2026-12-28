@@ -783,7 +783,7 @@ fn seam_roadmap_query_waves_live_dependency_sync_and_reverse_blockers() {
     .unwrap();
     let linked_source = "---\nid: MAIN-001\ntitle: Main\nstatus: planned\nrepositories: [{name: ext, path: ../ext-sec}]\ndepends_on: ['ext/EXT-010:T-01']\n---\n### task: T-01\n```yaml\ntask_ref: T-01\ndepends_on: ['ext/EXT-010:T-01']\nscope: [src/m/**]\nacceptance_criteria: [ok]\n```\n";
     fs::write(lw_main.join("docs/milestones/MAIN-001.md"), linked_source).unwrap();
-    let linked_doc = acdd_spec::parse_spec(linked_source).unwrap();
+    let linked_doc = acdd_core::spec::parse_spec(linked_source).unwrap();
     let issues = acdd_state::usecases::overlay::validate_spec_dependencies(
         &lw_main,
         &acdd_core::config::load_adapter(&lw_main, None).unwrap(),
@@ -830,7 +830,7 @@ fn seam_roadmap_query_waves_live_dependency_sync_and_reverse_blockers() {
     git_commit_all(&lw_ext_pri, "change archive after closure");
     for (task, expected_ok) in [("T-01", true), ("T-02", false), ("missing", false)] {
         let source = linked_source.replace("EXT-010:T-01", &format!("EXT-011:{task}"));
-        let doc = acdd_spec::parse_spec(&source).unwrap();
+        let doc = acdd_core::spec::parse_spec(&source).unwrap();
         let issues = acdd_state::usecases::overlay::validate_spec_dependencies(
             &lw_main,
             &acdd_core::config::load_adapter(&lw_main, None).unwrap(),

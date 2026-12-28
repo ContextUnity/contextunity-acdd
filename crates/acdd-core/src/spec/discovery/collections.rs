@@ -1,8 +1,8 @@
 //! Collection selection and spec-path ownership matching.
 
-use crate::spec::{parse_spec_with_collections, SpecDocument};
-use acdd_core::config::SpecConfig;
-use acdd_core::errors::AcddError;
+use crate::config::SpecConfig;
+use crate::errors::AcddError;
+use crate::spec::document::{parse_spec_with_collections, SpecDocument};
 use std::collections::BTreeMap;
 
 /// Return configured spec collections or the default `milestones` + `plans` map.
@@ -10,7 +10,7 @@ pub fn effective_spec_collections(
     specs: &BTreeMap<String, SpecConfig>,
 ) -> BTreeMap<String, SpecConfig> {
     if specs.is_empty() {
-        acdd_core::config::default_specs()
+        crate::config::default_specs()
     } else {
         specs.clone()
     }

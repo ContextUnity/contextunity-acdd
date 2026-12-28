@@ -651,7 +651,7 @@ gates:
 #[test]
 fn validate_tasks_when_item_true_false_and_first_nonempty_matrix() {
     use acdd_core::ports::CompositeDomainProvider;
-    use acdd_spec::types::ValidateReq;
+    use acdd_core::spec::types::ValidateReq;
     use acdd_state::usecases::dto::{ClearReq, StartReq, StateCommand, StateCommandOutput};
     use acdd_state::usecases::{StateEngine, StateQuery, StateQueryEngine, StateQueryOutput};
     use std::sync::Arc;

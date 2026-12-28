@@ -64,8 +64,8 @@ pub(crate) fn coordinator_mentions(agent: &str, container_node_id: Option<&str>)
     out
 }
 
-/// Convert a parsed [`acdd_spec::SpecDocument`] into JSON for `spec.*` `swarm.over` / `when:` lookups.
-pub(crate) fn spec_to_json(spec: &acdd_spec::SpecDocument) -> Value {
+/// Convert a parsed [`acdd_core::spec::SpecDocument`] into JSON for `spec.*` `swarm.over` / `when:` lookups.
+pub(crate) fn spec_to_json(spec: &acdd_core::spec::SpecDocument) -> Value {
     let tasks: Map<String, Value> = spec
         .tasks
         .iter()

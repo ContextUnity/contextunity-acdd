@@ -7,6 +7,7 @@ Read [root instructions](../../AGENTS.md), [source router](../../src/AGENTS.md),
 - Enforce `INV-CORE-LEAF`: keep `crates/acdd-core` a strict leaf crate. Add zero workspace or heavy runtime dependencies (`acdd-index`, `acdd-state`, `rusqlite`, `tree-sitter`, `chrono`, `rayon`, `zstd`, `hashbrown`, `clap`, `rmcp`, `tokio`).
 - Route shared workspace primitives through their single owners here:
   - `config/`, `path_policy`, `ports`, `contracts/{ids,model,schema,swarm}`, `response`, `fs`, `platform/{lock,sys,telemetry,failpoint}`, and `format`.
+  - `spec/`: canonical frontmatter extraction (`frontmatter`), `SpecDocument` parsing/rendering (`spec`), drafting (`draft`), confined workspace/archive discovery (`discovery`), static dependency validation (`deps`, `validate`), static roadmap DAG (`roadmap/`), and narrowed runtime overlay role ports (`overlay`: `SpecNumberSource`, `DepRuntimeLookup`, `RoadmapRuntimeReader`, and composite `SpecRuntimeOverlay`). `acdd-index` enters `spec/` exclusively through `src/spec/frontmatter.rs` (`ARCH-INDEX-SPEC-ENTRY`).
   - `errors`: sole `AcddError` + `ErrorCode`.
   - `file_roles`: sole file-role classifier (test, bench, archive, generated, documentation).
   - `subsystems`: `SubsystemId`, `SubsystemPreset`.

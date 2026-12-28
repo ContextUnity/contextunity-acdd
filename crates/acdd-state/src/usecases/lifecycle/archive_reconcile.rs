@@ -9,7 +9,7 @@ use acdd_core::contracts::ids::{CommitOid, RunName};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::confined_io::checked_child;
 use acdd_core::git::{git_common_dir, git_stdout, read_git_blob_utf8};
-use acdd_spec::{parse_spec_with_collections, SpecDocument, SpecStatus};
+use acdd_core::spec::{parse_spec_with_collections, SpecDocument, SpecStatus};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -183,7 +183,7 @@ pub(crate) fn reconcile_restored_runs_with_archives(
     spec_collection_paths: &[String],
     spec_collections: &BTreeMap<String, SpecConfig>,
 ) -> Result<Vec<RunTombstoneRecord>, AcddError> {
-    let effective_collections = acdd_spec::effective_spec_collections(spec_collections);
+    let effective_collections = acdd_core::spec::effective_spec_collections(spec_collections);
     let mut tombstones = Vec::new();
     for row in active_runs {
         if row.is_ephemeral {

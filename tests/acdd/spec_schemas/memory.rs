@@ -387,8 +387,8 @@ fn reusable_spec_examples_validate_cleanly() {
 
     // Strict declarative `retrospective.yaml` parsing + negative matrix.
     let repo_adapter = load_adapter(&manifest_dir, None).unwrap();
-    let repo_cols = acdd_spec::effective_spec_collections(&repo_adapter.specs);
-    let (_, parsed_retro) = acdd_spec::discovery::collections::parse_spec_at_relpath(
+    let repo_cols = acdd_core::spec::effective_spec_collections(&repo_adapter.specs);
+    let (_, parsed_retro) = acdd_core::spec::discovery::collections::parse_spec_at_relpath(
         VALID_RETRO,
         "docs/memories/.retro/code/AC-006.md",
         &repo_cols,
@@ -404,7 +404,7 @@ fn reusable_spec_examples_validate_cleanly() {
         "---\nid: RETRO-004\ntitle: Bad\nspec: retrospectives\nstatus: active\nworkflow: code\nrun_id: r1\noutcome: completed\n---\n\n### problem: p1\n```yaml\ndomain: tests\nstage: review\ncount: 1\nsummary: bad\nbloat: nope\n```\n",
     ] {
         assert!(
-            acdd_spec::discovery::collections::parse_spec_at_relpath(
+            acdd_core::spec::discovery::collections::parse_spec_at_relpath(
                 bad_retro,
                 "docs/memories/.retro/code/bad.md",
                 &repo_cols,
@@ -427,21 +427,21 @@ fn reusable_spec_examples_validate_cleanly() {
             ..Default::default()
         },
     );
-    let drafted = acdd_spec::draft::draft_spec(
+    let drafted = acdd_core::spec::draft::draft_spec(
         tmp.path(),
         &cols,
-        &acdd_spec::DraftReq {
+        &acdd_core::spec::DraftReq {
             spec: "memories".to_owned(),
             slug: "auth-rule".to_owned(),
             prefix: None,
             title: Some("Auth Rule".to_owned()),
             workflow: None,
         },
-        &acdd_spec::overlay::NoopRuntimeOverlay,
+        &acdd_core::spec::overlay::NoopRuntimeOverlay,
     )
     .expect("draft_spec memories must honor minItems: 1 on evidence");
     let drafted_raw = fs::read_to_string(tmp.path().join(&drafted.spec_path)).unwrap();
-    let (_, parsed_mem) = acdd_spec::discovery::collections::parse_spec_at_relpath(
+    let (_, parsed_mem) = acdd_core::spec::discovery::collections::parse_spec_at_relpath(
         &drafted_raw,
         &drafted.spec_path,
         &cols,
@@ -474,17 +474,17 @@ fn reusable_spec_examples_validate_cleanly() {
             ..Default::default()
         },
     );
-    let drafted_bounds = acdd_spec::draft::draft_spec(
+    let drafted_bounds = acdd_core::spec::draft::draft_spec(
         tmp.path(),
         &cols,
-        &acdd_spec::DraftReq {
+        &acdd_core::spec::DraftReq {
             spec: "bounds".to_owned(),
             slug: "large-minimum".to_owned(),
             prefix: None,
             title: None,
             workflow: None,
         },
-        &acdd_spec::overlay::NoopRuntimeOverlay,
+        &acdd_core::spec::overlay::NoopRuntimeOverlay,
     )
     .expect("draft_spec must render a representable large minimum");
     let bounds_raw = fs::read_to_string(tmp.path().join(&drafted_bounds.spec_path)).unwrap();
@@ -492,7 +492,7 @@ fn reusable_spec_examples_validate_cleanly() {
         let line = format!("{key}: {rendered}\n");
         assert!(bounds_raw.contains(&line), "{line:?} in:\n{bounds_raw}");
     }
-    acdd_spec::discovery::collections::parse_spec_at_relpath(
+    acdd_core::spec::discovery::collections::parse_spec_at_relpath(
         &bounds_raw,
         &drafted_bounds.spec_path,
         &cols,
@@ -507,13 +507,13 @@ fn reusable_spec_examples_validate_cleanly() {
         (Some("memory"), Some("milestones"), "milestones", false),
     ] {
         assert_eq!(
-            acdd_spec::schema::spec_matches_selector(doc_spec, dir_col, selector, &cols),
+            acdd_core::spec::schema::spec_matches_selector(doc_spec, dir_col, selector, &cols),
             expected
         );
     }
 
     let prose_doc = "---\nid: AC-001\ntitle: Prose Heading\nspec: contract\nstatus: planned\n---\n\n### Example: Adding a rule\n\n```yaml\nfoo: bar\n```\n";
-    assert_eq!(acdd_spec::parse_spec(prose_doc).unwrap().id, "AC-001");
+    assert_eq!(acdd_core::spec::parse_spec(prose_doc).unwrap().id, "AC-001");
 }
 
 #[test]
@@ -564,8 +564,9 @@ fn retrospective_ignore_and_diff_aware_memory_ranking_matrix() {
 
     // (a) SpecConfig.ignore isolates memories from .retro/ and .retro/ from .processed/ + archive/.
     let adapter = load_adapter(root, None).unwrap();
-    let effective_cols = acdd_spec::effective_spec_collections(&adapter.specs);
-    let scan = acdd_spec::discovery::workspace::collect_workspace_specs(root, &effective_cols);
+    let effective_cols = acdd_core::spec::effective_spec_collections(&adapter.specs);
+    let scan =
+        acdd_core::spec::discovery::workspace::collect_workspace_specs(root, &effective_cols);
     assert!(
         scan.errors.is_empty(),
         "ignore must skip archive/.processed: {:?}",

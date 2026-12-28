@@ -11,12 +11,12 @@ mod waves;
 use self::discovery::discover_specs_across_worktrees;
 use self::graph::build_dependency_graph;
 use self::render::{assemble_roadmap_output, resolve_spec_id_selector};
-use crate::discovery::collections::effective_spec_collections;
-use crate::overlay::SpecRuntimeOverlay;
-use crate::types::{RoadmapReq, RoadmapResp};
-use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::fs::workspace_paths::canonical_root;
-use acdd_core::git::list_owned_worktrees_info;
+use crate::errors::{AcddError, ErrorCode};
+use crate::fs::workspace_paths::canonical_root;
+use crate::git::list_owned_worktrees_info;
+use crate::spec::discovery::collections::effective_spec_collections;
+use crate::spec::overlay::SpecRuntimeOverlay;
+use crate::spec::types::{RoadmapReq, RoadmapResp};
 use std::path::PathBuf;
 
 pub use self::render::group_roadmap_resp;
@@ -58,7 +58,7 @@ pub fn build_roadmap(
     req: RoadmapReq,
 ) -> Result<RoadmapResp, AcddError> {
     validate_roadmap_req(&req)?;
-    let primary = acdd_core::git::primary_worktree_root(config.workspace_root)
+    let primary = crate::git::primary_worktree_root(config.workspace_root)
         .unwrap_or_else(|| config.workspace_root.to_path_buf());
     let current_root =
         canonical_root(config.worktree).unwrap_or_else(|_| config.worktree.to_path_buf()); // allow-discard: fall back to raw path
@@ -82,7 +82,7 @@ pub fn build_roadmap(
     let mut req = req;
     if let Some(ref query) = req.spec_id {
         if let Some(resolved) = resolve_spec_id_selector(&discovered, query.as_str()) {
-            req.spec_id = Some(acdd_core::contracts::ids::SpecId::new(resolved)?);
+            req.spec_id = Some(crate::contracts::ids::SpecId::new(resolved)?);
         }
     }
 

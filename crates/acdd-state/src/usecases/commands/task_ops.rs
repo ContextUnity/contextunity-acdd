@@ -38,8 +38,8 @@ use acdd_core::fs::confined_dirs::{check_ancestors_no_symlinks, check_git_entry_
 use acdd_core::path_policy::WorkspacePathPolicy;
 use acdd_core::platform::lock::FileLockGuard;
 use acdd_core::ports::{CompositeDomainProvider, DomainToolReq};
+use acdd_core::spec::SubtaskStatus;
 use acdd_core::subsystems::SubsystemId;
-use acdd_spec::SubtaskStatus;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 

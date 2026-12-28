@@ -3,9 +3,9 @@
 use acdd_core::contracts::ids::{RunId, RunName};
 use acdd_core::contracts::schema::SchemaDef;
 use acdd_core::errors::ErrorCode;
-use acdd_spec::schema::{builtin_contract_schema, builtin_spec_schema};
-use acdd_spec::spec::parse_spec_with_schema;
-use acdd_spec::{materialize_ephemeral_goal_spec_with_options, parse_spec, SpecStatus};
+use acdd_core::spec::document::parse_spec_with_schema;
+use acdd_core::spec::schema::{builtin_contract_schema, builtin_spec_schema};
+use acdd_core::spec::{materialize_ephemeral_goal_spec_with_options, parse_spec, SpecStatus};
 use serde_json::json;
 
 #[test]

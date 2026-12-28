@@ -35,7 +35,7 @@ use acdd_core::contracts::ids::{CommitOid, NodeCursor, TreeOid};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::confined_io::checked_child;
 use acdd_core::ports::{BudgetTestFacts, CompositeDomainProvider};
-use acdd_spec::Receipt;
+use acdd_core::spec::Receipt;
 use serde_json::json;
 use std::path::Path;
 

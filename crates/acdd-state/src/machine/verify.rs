@@ -580,7 +580,7 @@ mod tests {
     use acdd_core::contracts::ids::{
         GateId, NodeCursor, RunId, RunName, TaskRef, TreeOid, WorkerId,
     };
-    use acdd_spec::InvariantsState;
+    use acdd_core::spec::InvariantsState;
     use serde_json::json;
     use std::collections::{BTreeMap, BTreeSet};
 

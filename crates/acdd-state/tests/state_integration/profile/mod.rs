@@ -7,8 +7,8 @@ pub(super) use acdd_core::ports::{
     CheckCapability, CompositeDomainProvider, ContextCapability, ContextScopeMode,
     DomainCapabilities,
 };
+pub(super) use acdd_core::spec::materialize_ephemeral_goal_spec_with_options;
 pub(super) use acdd_core::subsystems::SubsystemRegistry;
-pub(super) use acdd_spec::materialize_ephemeral_goal_spec_with_options;
 pub(super) use acdd_state::harness::RunHarness;
 pub(super) use acdd_state::machine::claim::admit_claim;
 pub(super) use acdd_state::machine::{

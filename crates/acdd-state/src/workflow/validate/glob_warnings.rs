@@ -20,7 +20,7 @@ fn collect_referenced_spec_lenses(
             .chain(gate.context.iter().map(ContextEntry::as_str))
         {
             if let Some(name) = entry.strip_prefix("specs.") {
-                let cols = acdd_spec::matching_spec_collections(spec_collections, name);
+                let cols = acdd_core::spec::matching_spec_collections(spec_collections, name);
                 if !cols.is_empty() {
                     out.entry(entry.to_owned()).or_insert_with(|| {
                         cols.into_iter()

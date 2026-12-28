@@ -1,8 +1,8 @@
 //! Topological wave layering, Tarjan SCC cycle extraction, unblocks counting, and scope-overlap analysis.
 
 use super::types::{SpecInfo, SpecWavesOutput};
-use crate::types::{RoadmapSpecEntry, RoadmapTaskEntry};
-use acdd_core::path_policy::scopes_overlap;
+use crate::path_policy::scopes_overlap;
+use crate::spec::types::{RoadmapSpecEntry, RoadmapTaskEntry};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 type KahnWavesResult = (
@@ -358,12 +358,12 @@ mod roadmap_graph_tests {
                 )
             })
             .collect::<String>();
-        let doc = crate::spec::parse_spec(&format!(
+        let doc = crate::spec::document::parse_spec(&format!(
             "---\nid: {id}\ntitle: {id}\nstatus: planned\n---\n{tasks}"
         ))
         .unwrap();
         SpecInfo {
-            spec_id: acdd_core::contracts::ids::SpecId::new(id).unwrap(),
+            spec_id: crate::contracts::ids::SpecId::new(id).unwrap(),
             effective_spec: "milestones".to_owned(),
             roadmap_visible: true,
             path: format!("docs/milestones/{id}.md"),

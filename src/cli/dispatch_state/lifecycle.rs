@@ -91,13 +91,14 @@ pub(super) fn dispatch(
             } else {
                 let primary = acdd_core::git::primary_worktree_root(root)
                     .unwrap_or_else(|| root.to_path_buf());
-                let cols =
-                    acdd_spec::effective_spec_collections(&state_ctx.services.adapter().specs);
-                let resp = acdd_spec::draft_spec(
+                let cols = acdd_core::spec::effective_spec_collections(
+                    &state_ctx.services.adapter().specs,
+                );
+                let resp = acdd_core::spec::draft_spec(
                     &primary,
                     &cols,
                     &req,
-                    &acdd_spec::overlay::NoopRuntimeOverlay,
+                    &acdd_core::spec::overlay::NoopRuntimeOverlay,
                 )?;
                 let wrapped = StateCommandOutput::Draft(resp);
                 render_cli_state_output(
@@ -352,7 +353,7 @@ fn execute_roadmap_query(
     state_ctx: &CliStateOpts<'_>,
     root: &Path,
     req: RoadmapReq,
-) -> Result<acdd_spec::types::RoadmapResp> {
+) -> Result<acdd_core::spec::types::RoadmapResp> {
     if state_ctx.subsystem_enabled(acdd_core::subsystems::SubsystemId::State) {
         match state_ctx
             .services
@@ -372,15 +373,15 @@ fn execute_roadmap_query(
             .iter()
             .map(|lw| (lw.name.clone(), lw.path.clone()))
             .collect();
-        let cfg = acdd_spec::roadmap::RoadmapConfig {
+        let cfg = acdd_core::spec::roadmap::RoadmapConfig {
             workspace_root: &primary,
             worktree: root,
             spec_collections: &state_ctx.services.adapter().specs,
             linked_workspaces: &linked,
         };
-        Ok(acdd_spec::roadmap::build_roadmap(
+        Ok(acdd_core::spec::roadmap::build_roadmap(
             &cfg,
-            &acdd_spec::overlay::NoopRuntimeOverlay,
+            &acdd_core::spec::overlay::NoopRuntimeOverlay,
             req,
         )?)
     }

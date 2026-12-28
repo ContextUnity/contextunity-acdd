@@ -21,8 +21,8 @@ use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::format::hash::sha256_hex;
 use acdd_core::fs::confined_io::checked_child;
 use acdd_core::git::read_git_blob_utf8;
-use acdd_spec::parse_spec_with_collections;
-use acdd_spec::{
+use acdd_core::spec::parse_spec_with_collections;
+use acdd_core::spec::{
     render_archive_markdown_with_collections, ArchiveTaskUpdate, SpecDocument, SpecStatus,
 };
 use std::collections::BTreeMap;
@@ -44,7 +44,7 @@ fn load_and_validate_existing_archive(
     snapshot: &RunGraphSnapshot,
     spec_rel: &str,
     archive_abs: &Path,
-) -> Result<(acdd_spec::SpecDocument, String, String), AcddError> {
+) -> Result<(acdd_core::spec::SpecDocument, String, String), AcddError> {
     let existing_archive_bytes = fs::read(archive_abs).map_err(|err| {
         AcddError::new(
             ErrorCode::ExternalGitDrift,
@@ -182,7 +182,7 @@ fn verify_uncommitted_archive_digest(
     pf: &SubmitPreflight<'_>,
     spec_rel: &str,
     collections: &std::collections::BTreeMap<String, SpecConfig>,
-    render_input: &acdd_spec::ArchiveRenderInput,
+    render_input: &acdd_core::spec::ArchiveRenderInput,
     archive_abs: &Path,
     (existing_digest, receipts_empty): (&str, bool),
 ) -> Result<(), AcddError> {
@@ -295,7 +295,7 @@ pub(super) fn probe_interrupted_archive(
         return Ok(None);
     }
 
-    let collections = acdd_spec::effective_spec_collections(&config.spec_collections);
+    let collections = acdd_core::spec::effective_spec_collections(&config.spec_collections);
     let (existing_doc, existing_str, existing_digest) =
         load_and_validate_existing_archive(&collections, snapshot, spec_rel, &archive_abs)?;
     let Some(ref closure) = existing_doc.closure else {
@@ -586,7 +586,7 @@ pub(super) fn finalize_with_prune(
         archive_path.as_deref(),
         closed_commit.as_ref(),
     );
-    let collections = acdd_spec::effective_spec_collections(&config.spec_collections);
+    let collections = acdd_core::spec::effective_spec_collections(&config.spec_collections);
     let spec_doc = load_spec_for_tombstone(
         primary,
         target_worktree,

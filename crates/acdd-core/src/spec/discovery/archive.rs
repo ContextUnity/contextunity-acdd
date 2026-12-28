@@ -2,14 +2,14 @@
 
 use super::confined::read_confined_utf8;
 use super::repos::is_git_repo;
-use crate::schema::resolve_spec_schema;
-use crate::spec::{parse_spec_for_roadmap, SpecDocument, SpecStatus};
-use acdd_core::config::SpecConfig;
-use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::fs::confined_io::checked_child;
-use acdd_core::git::{
+use crate::config::SpecConfig;
+use crate::errors::{AcddError, ErrorCode};
+use crate::fs::confined_io::checked_child;
+use crate::git::{
     list_git_tree_entries_multi, read_git_blobs_utf8_batch, resolve_git_tree_oid, GitTreeEntry,
 };
+use crate::spec::document::{parse_spec_for_roadmap, SpecDocument, SpecStatus};
+use crate::spec::schema::resolve_spec_schema;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};

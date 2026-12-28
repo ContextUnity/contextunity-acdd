@@ -1,14 +1,14 @@
 //! Pure workspace, adapter, and specification validation over [`SpecRuntimeOverlay`].
 
-use crate::deps::validate_spec_dependencies;
-use crate::discovery::collections::effective_spec_collections;
-use crate::discovery::workspace::collect_workspace_specs;
-use crate::overlay::{RuntimeTaskStatus, SpecRuntimeOverlay};
-use crate::spec::{SpecDocument, SpecStatus};
-use crate::types::{ValidateDiagnostic, ValidateResp, ValidateSummary};
-use acdd_core::config::{load_adapter_report, Adapter, SpecConfig, ACDD_CONFIG_FILE};
-use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::path_policy::is_valid_scope_glob;
+use crate::config::{load_adapter_report, Adapter, SpecConfig, ACDD_CONFIG_FILE};
+use crate::errors::{AcddError, ErrorCode};
+use crate::path_policy::is_valid_scope_glob;
+use crate::spec::deps::validate_spec_dependencies;
+use crate::spec::discovery::collections::effective_spec_collections;
+use crate::spec::discovery::workspace::collect_workspace_specs;
+use crate::spec::document::{SpecDocument, SpecStatus};
+use crate::spec::overlay::{DepRuntimeLookup, RuntimeTaskStatus};
+use crate::spec::types::{ValidateDiagnostic, ValidateResp, ValidateSummary};
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -153,7 +153,7 @@ pub struct SpecCheckCtx<'a> {
     /// Loaded workspace adapter.
     pub adapter: &'a Adapter,
     /// Runtime overlay for dependency and status reconciliation.
-    pub overlay: &'a dyn SpecRuntimeOverlay,
+    pub overlay: &'a dyn DepRuntimeLookup,
     /// All active spec documents of the workspace.
     pub active_docs: &'a [SpecDocument],
 }
@@ -345,7 +345,7 @@ fn validate_spec_id_against_collection(
 
 fn validate_planned_spec_task_statuses(
     root: &Path,
-    overlay: &dyn SpecRuntimeOverlay,
+    overlay: &dyn DepRuntimeLookup,
     rel_path: &str,
     spec: &SpecDocument,
     diagnostics: &mut Vec<ValidateDiagnostic>,

@@ -20,15 +20,15 @@ use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::confined_io::checked_child;
 use acdd_core::path_policy::is_valid_scope_glob;
 use acdd_core::ports::{is_rel_under_dirs, CompositeDomainProvider, ConfigScope, ConfigValidation};
-use acdd_core::subsystems::SubsystemId;
-use acdd_spec::discovery::collections::match_spec_collection;
-use acdd_spec::discovery::confined::read_confined_utf8;
-use acdd_spec::overlay::{NoopRuntimeOverlay, SpecRuntimeOverlay};
-use acdd_spec::validate::{
+use acdd_core::spec::discovery::collections::match_spec_collection;
+use acdd_core::spec::discovery::confined::read_confined_utf8;
+use acdd_core::spec::overlay::{DepRuntimeLookup, NoopRuntimeOverlay};
+use acdd_core::spec::validate::{
     build_resp, fail, fail_state_err, load_strict_adapter, pass, scan_collection_specs,
     validate_spec_static_checks, ScannedSpec, SpecCheckCtx,
 };
-use acdd_spec::{parse_spec_with_collections, SpecDocument, SpecStatus};
+use acdd_core::spec::{parse_spec_with_collections, SpecDocument, SpecStatus};
+use acdd_core::subsystems::SubsystemId;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -103,7 +103,7 @@ pub fn validate_workspace(
         "embedded:code".to_owned()
     };
 
-    let effective_specs = acdd_spec::effective_spec_collections(&adapter.specs);
+    let effective_specs = acdd_core::spec::effective_spec_collections(&adapter.specs);
     let active_profile = if require_bound || has_workspace_workflow || explicit_profile.is_some() {
         match resolve_optional_workflow_ref_with_dirs(
             explicit_profile,
@@ -155,7 +155,7 @@ pub fn validate_workspace(
 
     let noop = NoopRuntimeOverlay;
     let state_overlay;
-    let overlay: &dyn SpecRuntimeOverlay = if require_bound {
+    let overlay: &dyn DepRuntimeLookup = if require_bound {
         let state_db_override = resolve_validation_state_db(root, explicit_config)?;
         state_overlay =
             StateRuntimeOverlay::for_validation(root, &adapter, None, state_db_override.as_deref());
@@ -417,7 +417,7 @@ fn validate_single_spec_doc(
     let active_docs = active_docs_with(scanned_specs, rel_display, &doc);
     let noop = NoopRuntimeOverlay;
     let state_overlay;
-    let overlay: &dyn SpecRuntimeOverlay = if state_enabled {
+    let overlay: &dyn DepRuntimeLookup = if state_enabled {
         let state_db_override = resolve_validation_state_db(root, explicit_config)?;
         state_overlay =
             StateRuntimeOverlay::for_validation(root, adapter, None, state_db_override.as_deref());
@@ -472,7 +472,7 @@ pub fn validate_spec_for_run(
 
     let source = &config.worktree;
     let adapter = Adapter {
-        specs: acdd_spec::effective_spec_collections(&config.spec_collections),
+        specs: acdd_core::spec::effective_spec_collections(&config.spec_collections),
         workflows_dirs: config.workflows_dirs.clone(),
         modules: config.modules.clone(),
         linked_workspaces: config
@@ -582,7 +582,7 @@ fn validate_profile_doc(
             return;
         }
     };
-    let effective_specs = acdd_spec::effective_spec_collections(&adapter.specs);
+    let effective_specs = acdd_core::spec::effective_spec_collections(&adapter.specs);
     let opts = WorkflowValidationOptions {
         domain_providers: Some(providers),
         acdd_modules: Some(&adapter.modules),
@@ -633,7 +633,8 @@ fn validate_parsed_spec(
             Ok(p) => {
                 let effective_mods =
                     effective_modules_for_profile(&ctx.adapter.modules, &p.modules);
-                let effective_specs = acdd_spec::effective_spec_collections(&ctx.adapter.specs);
+                let effective_specs =
+                    acdd_core::spec::effective_spec_collections(&ctx.adapter.specs);
                 let opts = WorkflowValidationOptions {
                     domain_providers: Some(providers),
                     acdd_modules: Some(&effective_mods),

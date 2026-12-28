@@ -1,9 +1,9 @@
 //! Git repository detection and linked workspace/repository resolution.
 
-use crate::spec::SpecDocument;
-use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::fs::workspace_paths::canonical_root;
-use acdd_core::git::git_common_dir;
+use crate::errors::{AcddError, ErrorCode};
+use crate::fs::workspace_paths::canonical_root;
+use crate::git::git_common_dir;
+use crate::spec::document::SpecDocument;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -44,7 +44,7 @@ pub fn resolve_spec_repositories(
     primary_root: &Path,
     spec_doc: &SpecDocument,
 ) -> BTreeMap<String, PathBuf> {
-    let base = acdd_core::git::primary_worktree_root(primary_root)
+    let base = crate::git::primary_worktree_root(primary_root)
         .filter(|primary| {
             primary != primary_root && {
                 let rels: Vec<&Path> = spec_doc

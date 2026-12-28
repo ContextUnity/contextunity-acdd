@@ -38,8 +38,8 @@ use acdd_core::fs::atomic::atomic_write;
 use acdd_core::fs::confined_io::checked_child;
 use acdd_core::fs::workspace_paths::is_normalized_relative;
 use acdd_core::path_policy::{has_json_extension, WorkspacePathPolicy};
+use acdd_core::spec::{is_safe_path_segment_id, render_archive_markdown_with_collections};
 use acdd_core::subsystems::SubsystemId;
-use acdd_spec::{is_safe_path_segment_id, render_archive_markdown_with_collections};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -135,7 +135,7 @@ fn persist_archive_or_scoped_commit(
             now_utc,
             req.summary.as_deref(),
         );
-        let collections = acdd_spec::effective_spec_collections(&config.spec_collections);
+        let collections = acdd_core::spec::effective_spec_collections(&config.spec_collections);
         let owning = owning_collection_for(
             &collections,
             snapshot.run.collection.as_deref(),

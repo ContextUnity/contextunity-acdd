@@ -8,14 +8,14 @@ use super::waves::{
     apply_spec_overlaps, apply_task_overlaps, compute_spec_waves, compute_task_waves,
     compute_unblocks_counts,
 };
-use crate::deps::ParsedDepSyntax;
-use crate::overlay::{RuntimeActiveRun, SpecRuntimeOverlay};
-use crate::spec::{SpecDocument, SpecStatus};
-use crate::types::{
+use crate::errors::AcddError;
+use crate::spec::deps::ParsedDepSyntax;
+use crate::spec::document::{SpecDocument, SpecStatus};
+use crate::spec::overlay::{RoadmapRuntimeReader, RuntimeActiveRun};
+use crate::spec::types::{
     RoadmapBadge, RoadmapDepEntry, RoadmapGroup, RoadmapReq, RoadmapResp, RoadmapSpecEntry,
     RoadmapTaskEntry, RoadmapWave,
 };
-use acdd_core::errors::AcddError;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -45,7 +45,7 @@ pub(super) fn resolve_spec_id_selector(
 pub(super) fn assemble_roadmap_output(
     discovered: &DiscoveredWorkspace,
     graph: &DependencyGraphData,
-    overlay: &dyn SpecRuntimeOverlay,
+    overlay: &dyn RoadmapRuntimeReader,
     active_runs_by_spec: &ActiveRunMap,
     req: &RoadmapReq,
 ) -> Result<RoadmapResp, AcddError> {
@@ -685,7 +685,7 @@ fn build_active_task_entries(
     info: &SpecInfo,
     run: &RuntimeActiveRun,
     projection: &DependencyGraphData,
-    overlay: &dyn SpecRuntimeOverlay,
+    overlay: &dyn RoadmapRuntimeReader,
     owned_worktrees: &[PathBuf],
 ) -> Result<Vec<RoadmapTaskEntry>, AcddError> {
     let projected_tasks = overlay.project_active_run_tasks(&run.run_id, owned_worktrees)?;
@@ -723,7 +723,7 @@ fn build_active_task_entries(
                 }
             }
         }
-        let task_ref_id = acdd_core::contracts::ids::TaskRef::new(t_ref)?;
+        let task_ref_id = crate::contracts::ids::TaskRef::new(t_ref)?;
         out.push(RoadmapTaskEntry {
             task_ref: t_ref.clone(),
             target: disk_task.map(|t| t.target.clone()).unwrap_or_default(),
@@ -787,7 +787,7 @@ fn build_task_entries(
     info: &SpecInfo,
     active_run: Option<&RuntimeActiveRun>,
     projection: &DependencyGraphData,
-    overlay: &dyn SpecRuntimeOverlay,
+    overlay: &dyn RoadmapRuntimeReader,
     owned_worktrees: &[PathBuf],
 ) -> Result<Vec<RoadmapTaskEntry>, AcddError> {
     if let Some(run) = active_run {

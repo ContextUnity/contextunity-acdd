@@ -4,7 +4,7 @@ use acdd_core::config::schema::AdapterFile;
 use acdd_core::contracts::ids::WorkerId;
 use acdd_core::errors::ErrorCode;
 use acdd_core::path_policy::WorkspacePathPolicy;
-use acdd_spec::parse_spec;
+use acdd_core::spec::parse_spec;
 use acdd_state::harness::RunHarness;
 use acdd_state::types::SubmitAction;
 use acdd_state::usecases::dto::{ClaimReq, ExtendScopeReq, StartReq, SubmitReq};

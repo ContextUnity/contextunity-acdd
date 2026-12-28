@@ -1,4 +1,4 @@
-//! Read-only roadmap builder delegating graph discovery and rendering to `acdd-spec`
+//! Read-only roadmap builder delegating graph discovery and rendering to `acdd_core::spec`
 //! over [`crate::usecases::overlay::StateRuntimeOverlay`].
 
 use crate::store::traits::StateReader;
@@ -6,7 +6,7 @@ use crate::usecases::config::StateEngineConfig;
 use crate::usecases::dto::{RoadmapReq, RoadmapResp};
 use crate::usecases::overlay::StateRuntimeOverlay;
 use acdd_core::errors::AcddError;
-use acdd_spec::roadmap::RoadmapConfig;
+use acdd_core::spec::roadmap::RoadmapConfig;
 
 /// Execute `StateQuery::Roadmap` strictly over `dyn StateReader` without creating `state.sqlite`.
 pub(crate) fn handle_roadmap(
@@ -21,5 +21,5 @@ pub(crate) fn handle_roadmap(
         spec_collections: &config.spec_collections,
         linked_workspaces: &config.linked_workspaces,
     };
-    acdd_spec::roadmap::build_roadmap(&rm_cfg, &overlay, req)
+    acdd_core::spec::roadmap::build_roadmap(&rm_cfg, &overlay, req)
 }

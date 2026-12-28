@@ -1,7 +1,7 @@
 use super::helpers::*;
 use acdd_core::contracts::ids::NodeCursor;
 use acdd_core::errors::ErrorCode;
-use acdd_spec::SubtaskStatus;
+use acdd_core::spec::SubtaskStatus;
 use acdd_state::machine::graph::is_post_task_root_node;
 use acdd_state::machine::schedule::{compute_schedule_with_specs, task_dependencies_satisfied};
 use acdd_state::types::{IsolationMode, NodeKind, NodeStatus, TaskDependencyRecord};
@@ -213,7 +213,7 @@ fn cascade_reopened_fixture() -> Fixture {
     complete_t1_with_t2_in_progress(&mut snap);
     let cascade_plan = reopen_t1(&snap, &obs, true, Some("fix T1")).unwrap();
     apply_plan_in_memory(&mut snap, &cascade_plan);
-    let shared_entry = acdd_spec::ExtendedScopeEntry {
+    let shared_entry = acdd_core::spec::ExtendedScopeEntry {
         path: "src/t2.rs".to_owned(),
         reason: "overlap check".to_owned(),
     };
@@ -222,10 +222,12 @@ fn cascade_reopened_fixture() -> Fixture {
         .push(shared_entry);
     let t2_task = find_node_mut(&mut snap, "task:T2");
     t2_task.claim_revision = 1;
-    t2_task.extended_scope.push(acdd_spec::ExtendedScopeEntry {
-        path: "src/t2.rs".to_owned(),
-        reason: "downstream prior claim".to_owned(),
-    });
+    t2_task
+        .extended_scope
+        .push(acdd_core::spec::ExtendedScopeEntry {
+            path: "src/t2.rs".to_owned(),
+            reason: "downstream prior claim".to_owned(),
+        });
     (profile, snap, obs)
 }
 

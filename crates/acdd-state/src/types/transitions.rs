@@ -6,7 +6,7 @@ use super::enums::{
 use super::records::{BlackboardRecord, GateArtifactRecord, RunGraphSnapshot, SubtaskRecord};
 use acdd_core::contracts::ids::{CommitOid, RunId, TaskRef, TreeOid, WorkerId};
 use acdd_core::platform::telemetry::SpanId;
-use acdd_spec::{ExtendedScopeEntry, InvariantsState};
+use acdd_core::spec::{ExtendedScopeEntry, InvariantsState};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 

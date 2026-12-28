@@ -27,8 +27,8 @@ use acdd_core::fs::atomic::atomic_write;
 use acdd_core::fs::confined_io::checked_child;
 use acdd_core::platform::telemetry::TraceId;
 use acdd_core::ports::CompositeDomainProvider;
-use acdd_spec::discovery::collections::parse_spec_at_relpath;
-use acdd_spec::{materialize_ephemeral_goal_spec_with_options, parse_spec};
+use acdd_core::spec::discovery::collections::parse_spec_at_relpath;
+use acdd_core::spec::{materialize_ephemeral_goal_spec_with_options, parse_spec};
 use chrono::Utc;
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -184,7 +184,7 @@ fn start_holding_repo_lock(
         &prepared.run_id,
         &checkout,
     )?;
-    let spec_cols = acdd_spec::effective_spec_collections(&checkout.spec_collections);
+    let spec_cols = acdd_core::spec::effective_spec_collections(&checkout.spec_collections);
     let machine_profile = to_machine_profile(&prepared.resolved_profile, Some(&spec_cols))?;
     let spec_json = crate::machine::swarm::spec_to_json(&prepared.spec_doc);
     let swarm_ctx = crate::machine::swarm::SwarmEvalContext {
@@ -349,7 +349,7 @@ struct PreparedStartSpec {
     collection: Option<String>,
     spec_path_rel: Option<String>,
     is_ephemeral: bool,
-    spec_doc: acdd_spec::SpecDocument,
+    spec_doc: acdd_core::spec::SpecDocument,
     attached_specs: Vec<AttachedSpecRecord>,
     resolved_profile: ResolvedWorkflow,
     materialized_spec_path: Option<String>,
@@ -362,7 +362,8 @@ fn prepare_start_spec(
     req: &StartReq,
 ) -> Result<PreparedStartSpec, AcddError> {
     if !requested_specs.is_empty() {
-        let collections = acdd_spec::effective_spec_collections(&ctx.checkout.spec_collections);
+        let collections =
+            acdd_core::spec::effective_spec_collections(&ctx.checkout.spec_collections);
         let parsed_specs = parse_attached_specs(
             ctx.source,
             ctx.checkout,
@@ -728,7 +729,7 @@ fn resolve_managed_checkout_workflow(
         source_profile.git.isolation,
         source_profile.git.worktrees,
     );
-    let dest_spec_cols = acdd_spec::effective_spec_collections(&destination.spec_collections);
+    let dest_spec_cols = acdd_core::spec::effective_spec_collections(&destination.spec_collections);
     if to_machine_profile(&dest_profile, Some(&dest_spec_cols))?.profile_json != source_profile_json
     {
         return Err(AcddError::new(
@@ -748,7 +749,8 @@ fn verify_managed_spec_bindings(
     graph: &RunGraphSnapshot,
     source_spec: &MachineSpecInput,
 ) -> Result<(), AcddError> {
-    let dest_collections = acdd_spec::effective_spec_collections(&destination.spec_collections);
+    let dest_collections =
+        acdd_core::spec::effective_spec_collections(&destination.spec_collections);
     let primary_rel = graph.run.spec_path.as_deref().unwrap_or_default();
     let (_, dest_doc) = parse_spec_at_relpath(
         &read_confined_utf8(worktree, primary_rel)?,

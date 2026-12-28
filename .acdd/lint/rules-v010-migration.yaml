@@ -5,21 +5,21 @@
 # owned rules from `warn` to `error` once its slice reaches 0 violations.
 rules:
   # =========================================================================
-  # 1. Foundation & Pure Core (`acdd-core`, `acdd-spec`, `acdd-lint`) -> CORE-001
+  # 1. Foundation & Pure Core (`acdd-core`, `acdd-lint`) -> CORE-001
   # =========================================================================
 
   - id: ARCH-V010-FOUNDATION-NO-ANYHOW
     severity: warn
     kind: forbid_dependency
     from:
-      zones: [core, spec, lint, state]
+      zones: [core, lint, state]
       exclude_paths:
         - "**/tests.rs"
         - "**/tests/**"
         - "**/harness.rs"
     to:
       external_symbols: ["anyhow"]
-    message: "[v0.10 ratchet -> CORE-001/STATE-001] Foundational crates (acdd-core, acdd-spec, acdd-lint, acdd-state) should propagate typed AcddError/GitError/io::Error instead of anyhow"
+    message: "[v0.10 ratchet -> CORE-001/STATE-001] Foundational crates (acdd-core, acdd-lint, acdd-state) should propagate typed AcddError/GitError/io::Error instead of anyhow"
     fix: "Return typed Result<T, AcddError> / GitError / std::io::Result and remove anyhow from core/state."
     examples:
       fail:
@@ -41,7 +41,7 @@ rules:
     severity: warn
     kind: ast_pattern
     from:
-      zones: [core, spec, lint, state, host_mcp]
+      zones: [core, lint, state, host_mcp]
       exclude_paths:
         - "**/tests.rs"
         - "**/tests/**"
@@ -77,7 +77,7 @@ rules:
     severity: warn
     kind: ast_pattern
     from:
-      zones: [core, spec, host_cli, host_mcp, host_state_bridge]
+      zones: [core, host_cli, host_mcp, host_state_bridge]
       exclude_paths:
         - "**/tests.rs"
         - "**/tests/**"
@@ -111,7 +111,7 @@ rules:
     severity: warn
     kind: ast_pattern
     from:
-      zones: [core, spec, lint, index, state]
+      zones: [core, lint, index, state]
       exclude_paths:
         - "crates/acdd-core/src/contracts/ids.rs"
         - "**/tests.rs"

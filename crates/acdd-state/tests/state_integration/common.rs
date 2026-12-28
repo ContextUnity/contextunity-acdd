@@ -11,8 +11,10 @@ use acdd_core::ports::{
     DomainProvider, DomainToolDef, DomainToolOutput, DomainToolReq,
 };
 use acdd_core::response::ResponsePolicy;
+use acdd_core::spec::{
+    materialize_ephemeral_goal_spec_with_options, InvariantsState, SubtaskStatus,
+};
 use acdd_core::subsystems::{SubsystemId, SubsystemRegistry};
-use acdd_spec::{materialize_ephemeral_goal_spec_with_options, InvariantsState, SubtaskStatus};
 use acdd_state::context::ClaimResp;
 use acdd_state::git_ops::commit::current_head_commit;
 use acdd_state::types::{

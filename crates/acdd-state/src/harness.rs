@@ -21,8 +21,8 @@ use acdd_core::contracts::ids::{
 use acdd_core::contracts::schema::SchemaDef;
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::temp::ScopedTempDir;
+use acdd_core::spec::{InvariantsState, SubtaskStatus};
 use acdd_core::{SwarmDef, WithSource};
-use acdd_spec::{InvariantsState, SubtaskStatus};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 

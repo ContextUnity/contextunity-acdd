@@ -4,7 +4,7 @@ pub(super) use acdd_core::contracts::ids::{
 };
 pub(super) use acdd_core::errors::ErrorCode;
 pub(super) use acdd_core::ports::DomainToolOutput;
-pub(super) use acdd_spec::SubtaskStatus;
+pub(super) use acdd_core::spec::SubtaskStatus;
 pub(super) use acdd_state::harness::RunHarness;
 pub(super) use acdd_state::store::traits::{StateBackend, StateReader};
 pub(super) use acdd_state::types::{

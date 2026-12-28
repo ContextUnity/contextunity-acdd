@@ -1,4 +1,4 @@
-//! Runtime run-ID resolution and active-run context selection over `acdd_spec::deps::parse_dep_syntax`.
+//! Runtime run-ID resolution and active-run context selection over `acdd_core::spec::deps::parse_dep_syntax`.
 
 use super::snapshot::find_latest_matching_tombstone;
 use crate::machine::MachineTaskDep;
@@ -11,8 +11,8 @@ use acdd_core::config::{resolve_effective_state_db_path, resolve_state_db_path, 
 use acdd_core::contracts::ids::{RunId, TaskRef};
 use acdd_core::errors::AcddError;
 use acdd_core::fs::workspace_paths::canonical_root;
-use acdd_spec::deps::{parse_dep_syntax, ParsedDepSyntax};
-use acdd_spec::discovery::repos::resolve_linked_workspace_root;
+use acdd_core::spec::deps::{parse_dep_syntax, ParsedDepSyntax};
+use acdd_core::spec::discovery::repos::resolve_linked_workspace_root;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -136,7 +136,7 @@ pub(super) fn resolve_observation_context(
         return Ok((
             checkout,
             db_path,
-            acdd_spec::effective_spec_collections(&config.spec_collections),
+            acdd_core::spec::effective_spec_collections(&config.spec_collections),
         ));
     }
     let known_primary = owned

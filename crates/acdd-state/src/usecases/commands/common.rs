@@ -7,7 +7,7 @@ use crate::usecases::deps::{parse_task_dependency_with_db, resolve_spec_reposito
 use acdd_core::config::WORKTREES_DIR;
 use acdd_core::contracts::ids::{RunId, RunName};
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_spec::SpecDocument;
+use acdd_core::spec::SpecDocument;
 use std::path::Path;
 
 pub(super) fn ensure_no_managed_worktree_collision(

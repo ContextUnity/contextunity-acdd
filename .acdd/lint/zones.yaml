@@ -13,9 +13,6 @@ zones:
     - "crates/acdd-core/src/contracts/schema.rs"
     - "crates/acdd-core/src/subsystems.rs"
     - "crates/acdd-core/src/config/schema.rs"
-  spec:
-    - "crates/acdd-spec/src/**"
-    - "crates/acdd-core/src/spec/**"
   lint:
     - "crates/acdd-lint/src/**"
     - "crates/acdd-code/src/lint_contract/**"

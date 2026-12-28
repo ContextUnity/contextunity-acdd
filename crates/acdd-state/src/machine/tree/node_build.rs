@@ -4,7 +4,7 @@ use crate::types::{
     GateNodeRecord, IsolationMode, NodeKind, NodeStatus, SubtaskRecord, TaskDependencyRecord,
 };
 use acdd_core::contracts::ids::{CommitOid, RunId, TaskRef};
-use acdd_spec::{ExtendedScopeEntry, InvariantsState};
+use acdd_core::spec::{ExtendedScopeEntry, InvariantsState};
 use serde_json::Value;
 use std::collections::BTreeSet;
 

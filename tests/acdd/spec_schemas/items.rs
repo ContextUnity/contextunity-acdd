@@ -12,10 +12,10 @@ use acdd_core::path_policy::WorkspacePathPolicy;
 use acdd_core::ports::{
     DomainCheckOutcome, DomainCheckReq, DomainContextReq, FreshnessObservation,
 };
-use acdd_spec::deps::validate_spec_dependencies;
-use acdd_spec::discovery::collections::parse_spec_at_relpath;
-use acdd_spec::overlay::NoopRuntimeOverlay;
-use acdd_spec::{
+use acdd_core::spec::deps::validate_spec_dependencies;
+use acdd_core::spec::discovery::collections::parse_spec_at_relpath;
+use acdd_core::spec::overlay::NoopRuntimeOverlay;
+use acdd_core::spec::{
     effective_spec_collections, parse_spec_with_collections,
     render_archive_markdown_with_collections, ArchiveRenderInput, ClosureSummary, ReceiptRollup,
     SpecStatus,

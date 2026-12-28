@@ -13,7 +13,7 @@ use crate::workflow::when::{WhenEvalContext, WhenExpr};
 use acdd_core::contracts::ids::{GateId, NodeCursor, RunId, TaskRef};
 use acdd_core::contracts::swarm::SwarmDef;
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_spec::InvariantsState;
+use acdd_core::spec::InvariantsState;
 use serde_json::{Map, Value};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};

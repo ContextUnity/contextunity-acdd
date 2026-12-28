@@ -1,6 +1,6 @@
 //! Pure `spec_deltas` schema, validation, and deterministic target Spec verification.
 
-use acdd_core::errors::{AcddError, ErrorCode};
+use crate::errors::{AcddError, ErrorCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};

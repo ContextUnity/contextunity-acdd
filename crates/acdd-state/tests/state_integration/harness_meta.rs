@@ -5,7 +5,7 @@ use acdd_core::contracts::ids::{
     CommitOid, RunId, RunName, SubtaskRef, TaskRef, TreeOid, WorkerId,
 };
 use acdd_core::errors::ErrorCode;
-use acdd_spec::SubtaskStatus;
+use acdd_core::spec::SubtaskStatus;
 use acdd_state::harness::RunHarness;
 use acdd_state::store::sqlite::schema::{CURRENT_SCHEMA_VERSION, DOMAIN_TABLES};
 use acdd_state::store::traits::{StateBackend, StateReader};

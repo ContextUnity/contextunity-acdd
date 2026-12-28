@@ -34,32 +34,28 @@ The workspace is structured as **five library crates** plus **one root host bina
                                        │                      │
                                        └────┬────────┬────────┘
                                             ▼        ▼
-                                      crates/acdd-spec (frontmatter, spec parsing,
-                                            │           draft, validate, roadmap)
-                                            ▼
                                       crates/acdd-core
                          (config, ids, errors, path_policy, schema, ports,
-                          fs, git, lock, response, subsystems, telemetry)
+                          fs, git, lock, response, spec, subsystems, telemetry)
 ```
 
-- **`crates/acdd-core`**: Strict leaf crate containing decoded identifier newtypes (`ids`), canonical `ErrorCode` / `AcddError` (`errors`), normalized `WorkspacePathPolicy` predicates (`path_policy`), self-contained `SchemaDef` (`schema`), `DomainProvider` SPI (`ports`), workspace `Adapter` configuration (`config`), subsystem toggles (`subsystems`), response budgets (`response`), confined filesystem/lock/Git wrappers (`fs`, `lock`, `git`), pure-Rust walking and Markdown link parsing (`ignore`, `walkdir`, `pulldown-cmark`) plus confined CoW reflink primitives (`rustix`, `libc`), Linux cgroup memory calculation (`sys`), and telemetry wire DTOs (`telemetry`).
+- **`crates/acdd-core`**: Strict leaf crate containing decoded identifier newtypes (`ids`), canonical `ErrorCode` / `AcddError` (`errors`), normalized `WorkspacePathPolicy` predicates (`path_policy`), self-contained `SchemaDef` (`schema`), `DomainProvider` SPI (`ports`), workspace `Adapter` configuration (`config`), subsystem toggles (`subsystems`), response budgets (`response`), confined filesystem/lock/Git wrappers (`fs`, `lock`, `git`), pure-Rust walking and Markdown link parsing (`ignore`, `walkdir`, `pulldown-cmark`) plus confined CoW reflink primitives (`rustix`, `libc`), Linux cgroup memory calculation (`sys`), telemetry wire DTOs (`telemetry`), and canonical specification tooling (`spec/`: frontmatter, `SpecDocument`, drafting, discovery, static deps/validation, roadmap DAG, and narrowed runtime overlay role ports in [`overlay.rs`](../../crates/acdd-core/src/spec/overlay.rs)).
 - **`crates/acdd-cas` / `crates/acdd-gw` / `crates/acdd-ui`**: Scaffolded sibling organ crates (ADR 0018/0019). `acdd-gw` and `acdd-ui` declare zero `rusqlite` or SQL dependencies, and `acdd-ui` uses pure-Rust Web Push without OpenSSL linkage.
 - **`crates/acdd-lint`**: Depends strictly on `acdd-core` plus `serde`, `serde_json`, `serde_yaml`, and `schemars`, forbids `unsafe` code, and owns lint contracts and configuration: rule, selector, settings, allow-file, `.acdd/lint` loading, `acdd-rule` block validation, and the rule-entry position scanner (`INV-LINT-CONTRACT-CRATE`, [ADR 0016](0016-subsystem-boundaries-lint-contract-crate-and-compile-time-features.md)). `acdd-core` and `acdd-state` never depend on it.
-- **`crates/acdd-spec`**: Depends strictly on `acdd-core` plus serialization/schema crates (`serde`, `serde_json`, `serde_yaml`, `schemars`). Owns canonical YAML frontmatter extraction (`frontmatter`), specification document parsing/rendering (`spec`), specification drafting (`draft`), confined workspace/archive discovery (`discovery`), static dependency resolution/validation (`deps`, `validate`), static roadmap DAG construction (`roadmap/`), and the [`SpecRuntimeOverlay`](../../crates/acdd-spec/src/overlay.rs) seam (`overlay`) decoupling pure spec behavior from SQLite runtime state.
-- **`crates/acdd-index`**: Depends on `acdd-core`, `acdd-lint`, and `acdd-spec::frontmatter` (`crates/acdd-spec/src/frontmatter.rs`). Owns Tree-sitter extraction and structural AST search (`ast`), language profiles and declarative framework manifests (`languages`), cross-file linking (`linker`), documentation section/invariant extraction and link checking (`docs/{mod,links}.rs`), Merkle commitment sealing (`commitments`), compact graph/fact encoding (`models`, `typed_facts`, `interner`), cold/delta indexing pipeline (`pipeline` exposing `CodeMapStore`), layered file reader (`reader`), and `code-map.sqlite` storage (`db` confining all `rusqlite` usage behind `CodeMapReader`, `LockedCodeMapSession`, and `IndexError`).
-- **`crates/acdd-state`**: Depends on `acdd-core` and `acdd-spec`. Owns `WorkflowDef` (`version: 2`), the pure state-transition core (`machine/`), application use cases (`usecases/`, supplying SQLite `StateRuntimeOverlay`, worktree resolution, and trace retention), budgeted `ClaimResp` assembly (`context`), Git snapshot/commit/integration operations (`git_ops/`), wave/runner execution (`runner/`), `StateBackend` persistence (`store/`), and `RunHarness` (`harness`).
-- **`src/` (`contextunity-acdd`)**: Host crate wiring `acdd-core`, `acdd-spec`, `acdd-index`, and `acdd-state` without direct `rusqlite`, `tree-sitter`, or `pulldown-cmark` dependencies. Owns `src/state_bridge/` (`WorkspaceServices` facade, `CodeDomainProvider`, `DocsDomainProvider`, `SpecDomainProvider`), `src/engine/` (`guide`, `init`), `src/format/` (pure Markdown/JSON presentation), `src/telemetry.rs`, `src/cli/`, and `src/mcp/`.
+- **`crates/acdd-index`**: Depends on `acdd-core`, `acdd-lint`, and `acdd_core::spec::frontmatter` (`crates/acdd-core/src/spec/frontmatter.rs`). Owns Tree-sitter extraction and structural AST search (`ast`), language profiles and declarative framework manifests (`languages`), cross-file linking (`linker`), documentation section/invariant extraction and link checking (`docs/{mod,links}.rs`), Merkle commitment sealing (`commitments`), compact graph/fact encoding (`models`, `typed_facts`, `interner`), cold/delta indexing pipeline (`pipeline` exposing `CodeMapStore`), layered file reader (`reader`), and `code-map.sqlite` storage (`db` confining all `rusqlite` usage behind `CodeMapReader`, `LockedCodeMapSession`, and `IndexError`).
+- **`crates/acdd-state`**: Depends on `acdd-core`. Owns `WorkflowDef` (`version: 2`), the pure state-transition core (`machine/`), application use cases (`usecases/`, supplying SQLite `StateRuntimeOverlay`, worktree resolution, and trace retention), budgeted `ClaimResp` assembly (`context`), Git snapshot/commit/integration operations (`git_ops/`), wave/runner execution (`runner/`), `StateBackend` persistence (`store/`), and `RunHarness` (`harness`).
+- **`src/` (`contextunity-acdd`)**: Host crate wiring `acdd-core`, `acdd-index`, and `acdd-state` without direct `rusqlite`, `tree-sitter`, or `pulldown-cmark` dependencies. Owns `src/state_bridge/` (`WorkspaceServices` facade, `CodeDomainProvider`, `DocsDomainProvider`, `SpecDomainProvider`), `src/engine/` (`guide`, `init`), `src/format/` (pure Markdown/JSON presentation), `src/telemetry.rs`, `src/cli/`, and `src/mcp/`.
 
 ### Core Leaf Isolation
 
 > [!IMPORTANT]
-> Invariant: `crates/acdd-core` is a strict leaf crate, `crates/acdd-spec` depends only on `crates/acdd-core` and pure serialization/schema crates, `crates/acdd-state` remains isolated from `crates/acdd-index` and host `src/`, and host `src/` remains free of `rusqlite`, `tree-sitter`, and `pulldown-cmark`.
-> - INV-CORE-LEAF: `crates/acdd-core` never depends on `acdd-spec`, `acdd-lint`, `acdd-index`, `acdd-state`, `rusqlite`, `tree-sitter`, `zstd`, `rayon`, `hashbrown`, `clap`, `rmcp`, or `tokio`. [`filter_subsystem_tools`](../../crates/acdd-core/src/subsystems.rs)
-> - INV-SPEC-CRATE-BOUNDARY: `crates/acdd-spec` depends strictly on `acdd-core` and `serde`/`serde_json`/`serde_yaml`/`schemars` without SQLite, index, state, regex, walkdir, or async runtimes; `crates/acdd-index` enters `crates/acdd-spec` exclusively through `crates/acdd-spec/src/frontmatter.rs`. [`SpecRuntimeOverlay`](../../crates/acdd-spec/src/overlay.rs)
-> - INV-STATE-NO-INDEX: `crates/acdd-state` depends only on `acdd-core` and `acdd-spec`, never on `acdd-index`, `acdd-lint`, `src/`, `tree-sitter`, `clap`, `rmcp`, or `tokio`. [`execute_on_dyn`](../../crates/acdd-state/src/usecases/mod.rs)
+> Invariant: `crates/acdd-core` (including `src/spec/`) is a strict leaf crate, `crates/acdd-state` remains isolated from `crates/acdd-index` and host `src/`, and host `src/` remains free of `rusqlite`, `tree-sitter`, and `pulldown-cmark`.
+> - INV-CORE-LEAF: `crates/acdd-core` (including `src/spec/`) never depends on `acdd-lint`, `acdd-index`, `acdd-state`, `rusqlite`, `tree-sitter`, `zstd`, `rayon`, `hashbrown`, `clap`, `rmcp`, or `tokio`. [`filter_subsystem_tools`](../../crates/acdd-core/src/subsystems.rs)
+> - INV-SPEC-CRATE-BOUNDARY: `crates/acdd-core/src/spec/**` stays free of `acdd-index`, `acdd-state`, SQLite, regex, `walkdir`, `ignore`, `pulldown-cmark`, or async runtimes; `crates/acdd-index` enters `crates/acdd-core/src/spec/` exclusively through `crates/acdd-core/src/spec/frontmatter.rs`. [`SpecRuntimeOverlay`](../../crates/acdd-core/src/spec/overlay.rs)
+> - INV-STATE-NO-INDEX: `crates/acdd-state` depends only on `acdd-core`, never on `acdd-index`, `acdd-lint`, `src/`, `tree-sitter`, `clap`, `rmcp`, or `tokio`. [`execute_on_dyn`](../../crates/acdd-state/src/usecases/mod.rs)
 > - INV-STATE-BRIDGE-BOUNDARY: `src/state_bridge/` is imported by `src/cli/` and `src/mcp/`, and never by `src/engine/` or any workspace library crate (`crates/*`); proxy re-export modules (`src/core/*`, `src/db/*`) are banned. [`build_domain_providers`](../../src/state_bridge/services.rs)
 > - INV-HOST-SQLITE-CONFINED: Production code in `src/` never imports `rusqlite` or opens `SqliteStateReader` directly; code-map access goes through [`CodeMapReader`](../../crates/acdd-index/src/db/facade/codemap.rs) / `CodeMapStore`, and state/trace access goes through `acdd-state::usecases`.
-> - INV-HOST-PARSER-FREE: Production code in `src/` never depends on `tree-sitter` or `pulldown-cmark`; AST matching and Markdown link verification live in `crates/acdd-index`. [`PreparedAstMatcher`](../../crates/acdd-index/src/ast/search/mod.rs) [`collect_link_errors`](../../crates/acdd-index/src/docs/links.rs)
+> - INV-HOST-PARSER-FREE: Production code in `src/` never depends on `tree-sitter` or `pulldown-cmark`; AST matching and Markdown link verification live in `crates/acdd-index`. [`PreparedAstMatcher`](../../crates/acdd-index/src/ast/search/mod.rs) [`collect_link_errors`](../../crates/acdd-core/src/markdown.rs)
 > - INV-WORKSPACE-SERVICES-SINGLE-OWNER: [`WorkspaceServices`](../../src/state_bridge/services.rs) is the single host composition root for adapter loading, path confinement, `CodeMapReader` lifecycle, `DomainProvider` assembly, and `acdd-state` dispatch across CLI and MCP.
 
 ```acdd-rule
@@ -70,8 +66,8 @@ kind: forbid_dependency
 from:
   zones: [core]
 to:
-  zones: [spec, lint, index, state, host_format, host_engine, host_state_bridge, host_telemetry, host_cli, host_mcp]
-  external_symbols: ["acdd_spec", "acdd_lint", "acdd_index", "acdd_state", "rusqlite", "tree_sitter", "tokio", "rmcp", "clap", "rayon", "zstd", "hashbrown", "petgraph", "chrono"]
+  zones: [lint, index, state, host_format, host_engine, host_state_bridge, host_telemetry, host_cli, host_mcp]
+  external_symbols: ["acdd_lint", "acdd_index", "acdd_state", "rusqlite", "tree_sitter", "tokio", "rmcp", "clap", "rayon", "zstd", "hashbrown", "petgraph", "chrono"]
 include_tests: true
 ```
 
@@ -79,12 +75,12 @@ include_tests: true
 id: INV-SPEC-CRATE-BOUNDARY
 invariant: INV-SPEC-CRATE-BOUNDARY
 severity: error
-kind: allow_only_dependencies
+kind: forbid_dependency
 from:
-  zones: [spec]
+  paths: ["crates/acdd-core/src/spec/**"]
 to:
-  zones: [core]
-forbid_external_symbols: ["acdd_index", "acdd_state", "rusqlite", "tree_sitter", "zstd", "rayon", "hashbrown", "petgraph", "pulldown_cmark", "walkdir", "ignore", "clap", "rmcp", "tokio", "libc", "regex"]
+  zones: [lint, index, state, host_format, host_engine, host_state_bridge, host_telemetry, host_cli, host_mcp]
+  external_symbols: ["acdd_index", "acdd_state", "rusqlite", "tree_sitter", "zstd", "rayon", "hashbrown", "petgraph", "pulldown_cmark", "walkdir", "ignore", "clap", "rmcp", "tokio", "libc", "regex"]
 include_tests: true
 ```
 
@@ -96,7 +92,7 @@ kind: allow_only_dependencies
 from:
   zones: [state]
 to:
-  zones: [core, spec]
+  zones: [core]
 forbid_external_symbols: ["acdd_index", "acdd_lint", "tree_sitter", "tokio", "rmcp", "clap", "rayon", "zstd", "hashbrown", "petgraph"]
 ```
 
@@ -106,7 +102,7 @@ invariant: INV-STATE-BRIDGE-BOUNDARY
 severity: error
 kind: forbid_dependency
 from:
-  zones: [core, lint, spec, index, state, host_engine, host_format]
+  zones: [core, lint, index, state, host_engine, host_format]
 to:
   zones: [host_state_bridge]
 ```

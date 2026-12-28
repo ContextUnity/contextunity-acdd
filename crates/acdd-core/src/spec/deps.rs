@@ -1,15 +1,15 @@
 //! Static dependency syntax parsing, target resolution, and cycle validation (`INV-SINGLE-OWNER`).
 
-use crate::discovery::archive::{collect_archived_specs, is_completed_archive_doc};
-use crate::discovery::repos::{resolve_linked_workspace_root, resolve_spec_repositories};
-use crate::discovery::workspace::collect_workspace_specs;
-use crate::overlay::{RuntimeDepResolution, SpecRuntimeOverlay};
-use crate::spec::{is_safe_path_segment_id, SpecDocument, SpecStatus};
-use acdd_core::config::load_checkout_adapter;
-use acdd_core::config::{Adapter, SpecConfig};
-use acdd_core::contracts::ids::{SpecId, TaskRef};
-use acdd_core::errors::{AcddError, ErrorCode, DIAG_ITEM_DEPENDENCY_UNKNOWN};
-use acdd_core::fs::workspace_paths::canonical_root;
+use crate::config::load_checkout_adapter;
+use crate::config::{Adapter, SpecConfig};
+use crate::contracts::ids::{SpecId, TaskRef};
+use crate::errors::{AcddError, ErrorCode, DIAG_ITEM_DEPENDENCY_UNKNOWN};
+use crate::fs::workspace_paths::canonical_root;
+use crate::spec::discovery::archive::{collect_archived_specs, is_completed_archive_doc};
+use crate::spec::discovery::repos::{resolve_linked_workspace_root, resolve_spec_repositories};
+use crate::spec::discovery::workspace::collect_workspace_specs;
+use crate::spec::document::{is_safe_path_segment_id, SpecDocument, SpecStatus};
+use crate::spec::overlay::{DepRuntimeLookup, RuntimeDepResolution};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 
@@ -159,9 +159,9 @@ pub enum DepTargetResolution {
     /// Matched an active `Run` supplied by [`SpecRuntimeOverlay`].
     ActiveRun {
         /// Active run ID.
-        run_id: acdd_core::contracts::ids::RunId,
+        run_id: crate::contracts::ids::RunId,
         /// Bound spec ID if present.
-        spec_id: Option<acdd_core::contracts::ids::SpecId>,
+        spec_id: Option<crate::contracts::ids::SpecId>,
         /// Whether the requested task exists on the active run.
         task_exists: bool,
         /// Whether the requested task is completed.
@@ -225,7 +225,7 @@ pub struct DepScope<'a> {
 /// Resolve an external `depends_on` target across [`SpecRuntimeOverlay`], active specs, and archives.
 pub fn resolve_dep_target(
     scope: DepScope<'_>,
-    overlay: &dyn SpecRuntimeOverlay,
+    overlay: &dyn DepRuntimeLookup,
     run_sel: &str,
     task_sel: Option<&str>,
     dep_label: &str,
@@ -320,7 +320,7 @@ fn resolve_archived_dep(
     }
 
     let mut scratch_warnings = Vec::new();
-    if let Some(found) = crate::discovery::archive::visit_archived_specs(
+    if let Some(found) = crate::spec::discovery::archive::visit_archived_specs(
         scope.ws_path,
         scope.collections,
         false,
@@ -331,8 +331,14 @@ fn resolve_archived_dep(
                 .collections
                 .get_key_value(col_name)
                 .map(|(k, v)| (k.as_str(), v));
-            let parsed =
-                crate::spec::parse_spec_with_collections(raw, owning, scope.collections).ok()?; // allow-discard: unparseable archive entry is recorded via scratch_warnings
+            let parsed = match crate::spec::document::parse_spec_with_collections(
+                raw,
+                owning,
+                scope.collections,
+            ) {
+                Ok(parsed) => parsed,
+                Err(_) => return None,
+            };
             if parsed.id != run_sel {
                 return None;
             }
@@ -407,7 +413,7 @@ struct ValidationWorkspace {
 /// Resolves external `depends_on` references of one spec, loading each target workspace once.
 struct ExternalDepResolver<'a> {
     adapter: &'a Adapter,
-    overlay: &'a dyn SpecRuntimeOverlay,
+    overlay: &'a dyn DepRuntimeLookup,
     doc: &'a SpecDocument,
     active_specs: &'a [SpecDocument],
     linked_workspaces: BTreeMap<String, PathBuf>,
@@ -421,12 +427,12 @@ impl<'a> ExternalDepResolver<'a> {
     fn new(
         root: &Path,
         adapter: &'a Adapter,
-        overlay: &'a dyn SpecRuntimeOverlay,
+        overlay: &'a dyn DepRuntimeLookup,
         doc: &'a SpecDocument,
         active_specs: &'a [SpecDocument],
     ) -> Self {
         let local_checkout = canonical_root(root).unwrap_or_else(|_| root.to_path_buf()); // allow-discard: fall back to raw path if canonicalization fails
-        let local_primary = acdd_core::git::primary_worktree_root(&local_checkout)
+        let local_primary = crate::git::primary_worktree_root(&local_checkout)
             .unwrap_or_else(|| local_checkout.clone());
         Self {
             adapter,
@@ -473,8 +479,7 @@ impl<'a> ExternalDepResolver<'a> {
         };
         let (archives, _) = collect_archived_specs(&ws_path, &collections, false, None)?;
         let checkout_scoped = !alias.is_empty()
-            && acdd_core::git::primary_worktree_root(&ws_path).as_deref()
-                == Some(&self.local_primary);
+            && crate::git::primary_worktree_root(&ws_path).as_deref() == Some(&self.local_primary);
         Ok(ValidationWorkspace {
             path: ws_path,
             collections,
@@ -699,7 +704,7 @@ fn local_dag_has_cycle(adj: &BTreeMap<&str, Vec<&str>>) -> bool {
 pub fn validate_spec_dependencies(
     root: &Path,
     adapter: &Adapter,
-    overlay: &dyn SpecRuntimeOverlay,
+    overlay: &dyn DepRuntimeLookup,
     doc: &SpecDocument,
     active_specs: &[SpecDocument],
 ) -> Vec<DepValidationIssue> {
@@ -771,7 +776,7 @@ pub fn validate_spec_dependencies(
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct DepGraphNode {
     ws_root: PathBuf,
-    spec_id: acdd_core::contracts::ids::SpecId,
+    spec_id: crate::contracts::ids::SpecId,
     task_ref: Option<String>,
 }
 
@@ -821,19 +826,19 @@ fn parse_dep_node(
         }
         Some(DepGraphNode {
             ws_root: target_ws,
-            spec_id: acdd_core::contracts::ids::SpecId::new(s).ok()?,
+            spec_id: crate::contracts::ids::SpecId::new(s).ok()?,
             task_ref: Some(t.to_owned()),
         })
     } else if allow_bare && default_spec.item_status(target_str).is_some() {
         Some(DepGraphNode {
             ws_root: target_ws,
-            spec_id: acdd_core::contracts::ids::SpecId::new(&default_spec.id).ok()?,
+            spec_id: crate::contracts::ids::SpecId::new(&default_spec.id).ok()?,
             task_ref: Some(target_str.to_owned()),
         })
     } else {
         Some(DepGraphNode {
             ws_root: target_ws,
-            spec_id: acdd_core::contracts::ids::SpecId::new(target_str).ok()?,
+            spec_id: crate::contracts::ids::SpecId::new(target_str).ok()?,
             task_ref: None,
         })
     }
@@ -973,7 +978,7 @@ fn has_cross_spec_cycle(
         neighbors
     }
 
-    let Ok(doc_spec_id) = acdd_core::contracts::ids::SpecId::new(&doc.id) else {
+    let Ok(doc_spec_id) = crate::contracts::ids::SpecId::new(&doc.id) else {
         return false;
     };
     let mut seeds = vec![DepGraphNode {

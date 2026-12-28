@@ -5,20 +5,20 @@ use super::types::{
     source_label, ActiveRunMap, CheckoutSpecs, DependencyGraphData, DiscoveredWorkspace,
     LinkedWsCache, RoadmapConfig, SpecInfo,
 };
-use crate::deps::{
+use crate::config::load_checkout_adapter;
+use crate::config::SpecConfig;
+use crate::contracts::ids::{RunId, TaskRef};
+use crate::errors::AcddError;
+use crate::fs::workspace_paths::canonical_root;
+use crate::spec::deps::{
     parse_dep_syntax, resolve_dep_target, DepScope, DepTargetResolution, ParsedDepSyntax,
 };
-use crate::discovery::archive::collect_archived_specs;
-use crate::discovery::collections::effective_spec_collections;
-use crate::discovery::repos::{resolve_linked_workspace_root, resolve_spec_repositories};
-use crate::overlay::{RuntimeActiveRun, SpecRuntimeOverlay};
-use crate::spec::{SpecDocument, SpecStatus};
-use crate::types::RoadmapDepEntry;
-use acdd_core::config::load_checkout_adapter;
-use acdd_core::config::SpecConfig;
-use acdd_core::contracts::ids::{RunId, TaskRef};
-use acdd_core::errors::AcddError;
-use acdd_core::fs::workspace_paths::canonical_root;
+use crate::spec::discovery::archive::collect_archived_specs;
+use crate::spec::discovery::collections::effective_spec_collections;
+use crate::spec::discovery::repos::{resolve_linked_workspace_root, resolve_spec_repositories};
+use crate::spec::document::{SpecDocument, SpecStatus};
+use crate::spec::overlay::{RuntimeActiveRun, SpecRuntimeOverlay};
+use crate::spec::types::RoadmapDepEntry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -317,7 +317,7 @@ fn record_external_active_dep(
     root: &Path,
     source_run: &RunId,
     source_spec: &str,
-    dep: &crate::overlay::RuntimeActiveExternalDep,
+    dep: &crate::spec::overlay::RuntimeActiveExternalDep,
     snapshots: &BTreeMap<&RunId, (&String, &RuntimeActiveRun)>,
     graph: &mut DependencyGraphData,
 ) {

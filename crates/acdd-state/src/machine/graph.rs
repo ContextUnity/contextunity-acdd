@@ -14,7 +14,7 @@ use crate::workflow::when::WhenExpr;
 use acdd_core::contracts::ids::{NodeCursor, TaskRef};
 use acdd_core::contracts::swarm::WithSource;
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_spec::InvariantsState;
+use acdd_core::spec::InvariantsState;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 

@@ -9,9 +9,9 @@ use acdd_core::contracts::ids::NodeCursor;
 use acdd_core::contracts::schema::{AdditionalPropertiesDef, SchemaDef};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::format::json::estimate_json_bytes;
+use acdd_core::spec::document::TaskSpec;
+use acdd_core::spec::{SpecDocument, Subtask};
 use acdd_core::{pack_knapsack_indices, KnapsackItem};
-use acdd_spec::spec::TaskSpec;
-use acdd_spec::{SpecDocument, Subtask};
 use serde_json::{json, Map, Value};
 
 /// Maximum blackboard messages included in Tier 5 (`ADR-0006`).

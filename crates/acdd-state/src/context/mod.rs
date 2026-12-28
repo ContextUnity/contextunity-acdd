@@ -26,8 +26,8 @@ use acdd_core::errors::AcddError;
 use acdd_core::format::json::estimate_json_bytes;
 use acdd_core::fs::path_identity::canonicalize_macos_var;
 use acdd_core::ports::{CompositeDomainProvider, DomainTaskScope};
+use acdd_core::spec::{Subtask, SubtaskStatus};
 use acdd_core::subsystems::SubsystemId;
-use acdd_spec::{Subtask, SubtaskStatus};
 
 /// Single authoritative context builder shared by `claim`, `show`, and `run`.
 pub struct GateContextAssembler;

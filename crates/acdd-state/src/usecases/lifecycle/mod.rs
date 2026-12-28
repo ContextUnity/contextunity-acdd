@@ -10,7 +10,7 @@ mod runs;
 mod specs;
 mod workspace;
 
-pub use acdd_spec::{next_spec_id_for_prefix, read_confined_utf8};
+pub use acdd_core::spec::{next_spec_id_for_prefix, read_confined_utf8};
 pub(crate) use archive_reconcile::reconcile_restored_runs_with_archives;
 pub(super) use cleanup::cleanup_tombstone;
 pub(crate) use cleanup::{

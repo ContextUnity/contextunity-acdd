@@ -8,7 +8,7 @@ use acdd_core::contracts::ids::{
     CommitOid, RunId, RunName, SubtaskRef, TaskRef, TreeOid, WorkerId,
 };
 use acdd_core::platform::telemetry::{SpanId, TraceId};
-use acdd_spec::{ExtendedScopeEntry, InvariantsState, SubtaskStatus};
+use acdd_core::spec::{ExtendedScopeEntry, InvariantsState, SubtaskStatus};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

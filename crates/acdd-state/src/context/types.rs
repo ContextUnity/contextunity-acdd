@@ -9,7 +9,7 @@ use crate::workflow::{GateDef, ResolvedWorkflow};
 use acdd_core::contracts::ids::{NodeCursor, RunId, TreeOid, WorkerId};
 use acdd_core::path_policy::WorkspacePathPolicy;
 use acdd_core::ports::DomainTaskScope;
-use acdd_spec::{Receipt, SpecDocument, Subtask};
+use acdd_core::spec::{Receipt, SpecDocument, Subtask};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};

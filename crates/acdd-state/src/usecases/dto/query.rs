@@ -1,8 +1,8 @@
 use crate::types::{ArtifactKind, BlackboardStatus, BlackboardTopic, RunStatus};
 use acdd_core::contracts::ids::WorkerId;
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_spec::types::ValidateReq;
-use acdd_spec::RoadmapReq;
+use acdd_core::spec::types::ValidateReq;
+use acdd_core::spec::RoadmapReq;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 

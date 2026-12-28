@@ -32,7 +32,7 @@ use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::path_identity::canonicalize_macos_var;
 use acdd_core::fs::temp::ScopedTempDir;
 use acdd_core::ports::CompositeDomainProvider;
-use acdd_spec::SpecStatus;
+use acdd_core::spec::SpecStatus;
 use std::path::Path;
 
 mod readonly;

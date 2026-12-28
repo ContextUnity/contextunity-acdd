@@ -16,7 +16,7 @@ use crate::types::{
 };
 use acdd_core::contracts::ids::TaskRef;
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_spec::{InvariantsState, SubtaskStatus};
+use acdd_core::spec::{InvariantsState, SubtaskStatus};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct SyncPlanBuilder<'a> {

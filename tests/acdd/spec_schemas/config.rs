@@ -9,8 +9,8 @@ use acdd_core::config::{
 use acdd_core::errors::ErrorCode;
 use acdd_core::format::hash::sha256_hex;
 use acdd_core::fs::temp::ScopedTempDir;
+use acdd_core::spec::effective_spec_collections;
 use acdd_index::docs::extract_with_details_with_zones;
-use acdd_spec::effective_spec_collections;
 use acdd_state::validate::{validate_document, validate_workspace};
 use acdd_state::workflow::schema::parse_workflow;
 use contextunity_acdd::state_bridge::build_domain_providers;

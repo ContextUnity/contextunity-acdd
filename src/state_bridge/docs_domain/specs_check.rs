@@ -55,7 +55,7 @@ pub(super) fn resolve_target_spec_collections<'a>(
     let mut resolved = Vec::new();
     let mut seen = BTreeSet::new();
     for sel in selectors {
-        let matches = acdd_spec::matching_spec_collections(effective_cols, sel);
+        let matches = acdd_core::spec::matching_spec_collections(effective_cols, sel);
         if matches.is_empty() {
             return Err(AcddError::new(
                 ErrorCode::SpecSchemaInvalid,
@@ -106,20 +106,23 @@ pub(super) fn check_required_specs(
                     continue;
                 }
             };
-        let owning_col_key = acdd_spec::match_spec_collection(effective_cols, &norm);
+        let owning_col_key = acdd_core::spec::match_spec_collection(effective_cols, &norm);
         let owning_col = owning_col_key
             .as_deref()
             .and_then(|k| effective_cols.get(k).map(|cfg| (k, cfg)));
-        let doc_spec =
-            match acdd_spec::parse_spec_with_collections(&content, owning_col, effective_cols) {
-                Ok(d) => d.spec,
-                Err(err) => {
-                    parse_errors.push(format!("{norm}: {err}"));
-                    continue;
-                }
-            };
+        let doc_spec = match acdd_core::spec::parse_spec_with_collections(
+            &content,
+            owning_col,
+            effective_cols,
+        ) {
+            Ok(d) => d.spec,
+            Err(err) => {
+                parse_errors.push(format!("{norm}: {err}"));
+                continue;
+            }
+        };
         if target_cols.iter().any(|(k, _)| {
-            acdd_spec::schema::spec_matches_selector(
+            acdd_core::spec::schema::spec_matches_selector(
                 doc_spec.as_deref(),
                 owning_col_key.as_deref(),
                 k.as_str(),

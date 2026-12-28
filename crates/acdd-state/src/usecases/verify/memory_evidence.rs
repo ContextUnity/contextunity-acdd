@@ -31,7 +31,7 @@ pub(super) fn verify_memory_spec_evidence(
     {
         return Ok(());
     }
-    let collections = acdd_spec::effective_spec_collections(&config.spec_collections);
+    let collections = acdd_core::spec::effective_spec_collections(&config.spec_collections);
     let (cited, mut held) = collect_new_spec_citations(check_req, &collections);
     if !cited.is_empty() {
         let (known_ids, specs_by_id) =
@@ -86,7 +86,7 @@ fn collect_new_spec_citations(
         let baseline: std::collections::BTreeSet<_> = baseline_blob
             .and_then(|raw| {
                 // allow-discard: malformed baseline spec treats current citations as new
-                acdd_spec::extract_declared_citations(&raw, owning_col, collections).ok()
+                acdd_core::spec::extract_declared_citations(&raw, owning_col, collections).ok()
             })
             .into_iter()
             .flatten()
@@ -111,7 +111,7 @@ fn read_spec_declared_citations(
     owning_col: Option<(&str, &acdd_core::config::SpecConfig)>,
     collections: &SpecCollections,
     default_ignore: &acdd_core::config::SpecConfig,
-) -> Option<Vec<acdd_spec::DeclaredCitation>> {
+) -> Option<Vec<acdd_core::spec::DeclaredCitation>> {
     if !rel.ends_with(".md") {
         return None;
     }
@@ -127,7 +127,7 @@ fn read_spec_declared_citations(
     let content =
         acdd_core::fs::confined_io::read_confined_utf8(worktree, std::path::Path::new(rel)).ok()?; // allow-discard: deleted or non-UTF8 files are not specs
                                                                                                    // allow-discard: non-spec or schema-invalid markdown files are handled by docs.specs
-    acdd_spec::extract_declared_citations(&content, owning_col, collections).ok()
+    acdd_core::spec::extract_declared_citations(&content, owning_col, collections).ok()
 }
 
 /// Lazily load blackboard IDs and workspace spec items only when `cited` contains them.
@@ -149,7 +149,7 @@ pub(super) fn preload_citation_sources(
         std::collections::HashSet::new()
     };
     let specs_by_id = if needs_specs {
-        let collections = acdd_spec::effective_spec_collections(&config.spec_collections);
+        let collections = acdd_core::spec::effective_spec_collections(&config.spec_collections);
         preload_workspace_spec_items(&check_req.workspace_root, &check_req.worktree, &collections)
     } else {
         std::collections::BTreeMap::new()
@@ -214,7 +214,7 @@ fn preload_workspace_spec_items(
     let mut specs_by_id: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
         std::collections::BTreeMap::new();
     let active_scan =
-        acdd_spec::discovery::workspace::collect_workspace_specs(worktree, collections);
+        acdd_core::spec::discovery::workspace::collect_workspace_specs(worktree, collections);
     for item in active_scan.specs {
         let entry = specs_by_id.entry(item.doc.id.clone()).or_default();
         entry.extend(item.doc.all_item_refs().into_iter().map(str::to_owned));
@@ -222,7 +222,7 @@ fn preload_workspace_spec_items(
     let ignored = acdd_core::git::collect_gitignored_untracked_files(workspace_root);
     if !ignored.is_empty() {
         let primary_scan =
-            acdd_spec::discovery::workspace::collect_workspace_specs_including_gitignored(
+            acdd_core::spec::discovery::workspace::collect_workspace_specs_including_gitignored(
                 workspace_root,
                 collections,
             );
@@ -235,7 +235,7 @@ fn preload_workspace_spec_items(
     }
     if let Ok((archived, _)) =
         // allow-discard: archive scan is best-effort enrichment for spec citation checks
-        acdd_spec::discovery::archive::collect_archived_specs(
+        acdd_core::spec::discovery::archive::collect_archived_specs(
             worktree,
             collections,
             false,

@@ -199,7 +199,7 @@ impl InvariantFilter<'_> {
     fn is_eligible(&self, rel_path: &str) -> bool {
         !is_archived_doc_rel(self.roles, rel_path)
             && any_glob_matches(self.docs_globs, rel_path)
-            && acdd_spec::match_spec_collection(self.effective_cols, rel_path).is_none()
+            && acdd_core::spec::match_spec_collection(self.effective_cols, rel_path).is_none()
     }
 }
 

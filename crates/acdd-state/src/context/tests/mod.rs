@@ -20,8 +20,8 @@ pub(super) use acdd_core::ports::{
     DomainActionResult, DomainCapabilities, DomainCheckOutcome, DomainCheckReq, DomainContextReq,
     DomainProvider,
 };
-pub(super) use acdd_spec::spec::TaskSpec;
-pub(super) use acdd_spec::{InvariantsState, Receipt, SpecDocument, SpecStatus};
+pub(super) use acdd_core::spec::document::TaskSpec;
+pub(super) use acdd_core::spec::{InvariantsState, Receipt, SpecDocument, SpecStatus};
 pub(super) use serde_json::{json, Value};
 pub(super) use std::collections::BTreeMap;
 pub(super) use std::path::PathBuf;

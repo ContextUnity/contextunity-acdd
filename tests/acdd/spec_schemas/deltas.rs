@@ -6,8 +6,8 @@ use acdd_core::errors::ErrorCode;
 use acdd_core::fs::temp::ScopedTempDir;
 use acdd_core::path_policy::WorkspacePathPolicy;
 use acdd_core::ports::{DomainCheckOutcome, DomainCheckReq, FreshnessObservation};
+use acdd_core::spec::{parse_spec, parse_spec_with_collections, verify_spec_deltas};
 use acdd_core::subsystems::SubsystemRegistry;
-use acdd_spec::{parse_spec, parse_spec_with_collections, verify_spec_deltas};
 use acdd_state::usecases::dto::{ClaimReq, StartReq, SubmitReq, VerifyReq};
 use acdd_state::usecases::{StateCommand, StateCommandOutput, StateEngine};
 use acdd_state::workflow::{
@@ -332,11 +332,11 @@ spec_deltas:
     .unwrap();
     assert_eq!(empty_api.items.get("endpoints"), Some(&Vec::new()));
     assert_eq!(
-        acdd_spec::deltas::DeltaSpecView::delta_named_entries(&empty_api, "endpoints"),
+        acdd_core::spec::deltas::DeltaSpecView::delta_named_entries(&empty_api, "endpoints"),
         Some(Vec::new())
     );
     assert_eq!(
-        acdd_spec::deltas::DeltaSpecView::delta_named_entries(&empty_api, "undeclared"),
+        acdd_core::spec::deltas::DeltaSpecView::delta_named_entries(&empty_api, "undeclared"),
         None
     );
 }

@@ -129,7 +129,7 @@ impl DocFlow {
             true,
         )
         .unwrap();
-        let parsed = acdd_spec::parse_spec(&goal_md).unwrap();
+        let parsed = acdd_core::spec::parse_spec(&goal_md).unwrap();
         assert_eq!(parsed.tasks.len(), 1);
         let t_ref = parsed.tasks[0].task_ref.clone();
 

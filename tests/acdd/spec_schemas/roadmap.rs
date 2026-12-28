@@ -2,9 +2,9 @@
 
 use acdd_core::config::load_adapter;
 use acdd_core::fs::temp::ScopedTempDir;
-use acdd_spec::overlay::NoopRuntimeOverlay;
-use acdd_spec::roadmap::{build_roadmap, RoadmapConfig};
-use acdd_spec::types::RoadmapReq;
+use acdd_core::spec::overlay::NoopRuntimeOverlay;
+use acdd_core::spec::roadmap::{build_roadmap, RoadmapConfig};
+use acdd_core::spec::types::RoadmapReq;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;

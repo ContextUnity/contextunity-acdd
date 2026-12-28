@@ -4,7 +4,7 @@ mod parse;
 mod render;
 mod types;
 
-pub use crate::deltas::is_safe_path_segment_id;
+pub use crate::spec::deltas::is_safe_path_segment_id;
 pub(crate) use parse::parse_spec_for_roadmap;
 pub use parse::{
     extract_declared_citations, parse_spec, parse_spec_with_collections, parse_spec_with_schema,
@@ -19,11 +19,11 @@ pub use types::*;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{ExtendedScopeEntry, InvariantsState, SubtaskStatus};
-    use acdd_core::contracts::ids::{
+    use crate::contracts::ids::{
         CommitOid, GateId, NodeCursor, RunId, RunName, SubtaskRef, TaskRef, TreeOid, WorkerId,
     };
-    use acdd_core::errors::ErrorCode;
+    use crate::errors::ErrorCode;
+    use crate::spec::types::{ExtendedScopeEntry, InvariantsState, SubtaskStatus};
     use std::collections::BTreeMap;
 
     fn oid_40(ch: char) -> String {
@@ -87,7 +87,7 @@ status: planned
         assert_eq!(doc.tasks[1].contract_revision, 2);
         assert_eq!(
             doc.digest,
-            acdd_core::format::hash::sha256_hex(valid_spec.as_bytes())
+            crate::format::hash::sha256_hex(valid_spec.as_bytes())
         );
 
         let bad_cases: &[(&str, &str)] = &[
@@ -265,7 +265,7 @@ status: planned
         assert_eq!(digest_1, digest_2);
         assert_eq!(
             digest_1,
-            acdd_core::format::hash::sha256_hex(rendered_1.as_bytes())
+            crate::format::hash::sha256_hex(rendered_1.as_bytes())
         );
 
         let archived = parse_spec(&rendered_1).unwrap();

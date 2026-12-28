@@ -22,7 +22,7 @@ use crate::types::{
 };
 use acdd_core::contracts::ids::TaskRef;
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_spec::InvariantsState;
+use acdd_core::spec::InvariantsState;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 

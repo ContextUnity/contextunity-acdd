@@ -1,6 +1,6 @@
 //! Markdown presentation for `StateQuery::Roadmap` (`RoadmapResp`).
 
-use acdd_spec::types::{RoadmapBadge, RoadmapGroup};
+use acdd_core::spec::types::{RoadmapBadge, RoadmapGroup};
 use acdd_state::usecases::{
     RoadmapDepEntry, RoadmapResp, RoadmapSpecEntry, RoadmapTaskEntry, RoadmapWave,
 };
@@ -106,7 +106,7 @@ fn render_overview(resp: &RoadmapResp, options: &RoadmapRenderOptions) -> String
         && !resp.groups.is_empty()
         && (opt_axis.is_none() || effective_axis == resp_axis);
     let regrouped: Vec<RoadmapGroup> = if use_groups && !reuse_resp_groups {
-        acdd_spec::roadmap::group_roadmap_resp(resp, effective_axis.unwrap_or("group"))
+        acdd_core::spec::roadmap::group_roadmap_resp(resp, effective_axis.unwrap_or("group"))
     } else {
         Vec::new()
     };

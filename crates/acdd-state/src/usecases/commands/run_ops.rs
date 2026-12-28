@@ -30,7 +30,7 @@ use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::atomic::atomic_write;
 use acdd_core::fs::confined_io::checked_child;
 use acdd_core::ports::CompositeDomainProvider;
-use acdd_spec::discovery::collections::parse_spec_at_relpath;
+use acdd_core::spec::discovery::collections::parse_spec_at_relpath;
 use serde_json::json;
 use std::path::Path;
 
@@ -42,10 +42,10 @@ pub(crate) fn handle_draft_dyn(
     req: DraftReq,
 ) -> Result<DraftResp, AcddError> {
     ensure_state_enabled(config)?;
-    let collections = acdd_spec::effective_spec_collections(&config.spec_collections);
+    let collections = acdd_core::spec::effective_spec_collections(&config.spec_collections);
     let primary = primary_workspace_root(config);
     let overlay = crate::usecases::overlay::BackendDraftOverlay(backend);
-    acdd_spec::draft_spec(&primary, &collections, &req, &overlay)
+    acdd_core::spec::draft_spec(&primary, &collections, &req, &overlay)
 }
 
 pub(crate) fn handle_sync_dyn(
@@ -97,7 +97,7 @@ fn sync_holding_repo_lock(
     };
     let raw_spec = read_confined_utf8(&source, &spec_rel)?;
     let checkout = checkout_config(config, primary, &source, source_override)?;
-    let collections = acdd_spec::effective_spec_collections(&checkout.spec_collections);
+    let collections = acdd_core::spec::effective_spec_collections(&checkout.spec_collections);
     let (_, doc) = parse_spec_at_relpath(&raw_spec, &spec_rel, &collections)?;
 
     let (new_machine_profile, new_profile_pair_owned, rebound_resolved) = if req.rebind_workflow {

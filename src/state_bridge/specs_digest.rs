@@ -94,7 +94,7 @@ pub(super) fn compute_specs_digest(
             record_file(&rel_str);
         }
     }
-    let effective_cols = acdd_spec::effective_spec_collections(&adapter.specs);
+    let effective_cols = acdd_core::spec::effective_spec_collections(&adapter.specs);
     let col_dirs: Vec<(&SpecConfig, PathBuf)> = effective_cols
         .values()
         .flat_map(|col| {

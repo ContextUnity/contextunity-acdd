@@ -726,7 +726,7 @@ fn validate_named_spec_ref<'a>(
             ),
         ));
     }
-    let matched = acdd_spec::matching_spec_collections(effective_specs, name);
+    let matched = acdd_core::spec::matching_spec_collections(effective_specs, name);
     if matched.is_empty() {
         let available: Vec<&str> = effective_specs.keys().map(String::as_str).collect();
         return Err(AcddError::new(
@@ -779,7 +779,7 @@ fn validate_gate_context_entry(
     let providers = opts.domain_providers.unwrap_or(&empty_providers);
     let empty_specs = BTreeMap::new();
     let effective_specs =
-        acdd_spec::effective_spec_collections(opts.spec_collections.unwrap_or(&empty_specs));
+        acdd_core::spec::effective_spec_collections(opts.spec_collections.unwrap_or(&empty_specs));
 
     let ctx_ref = ContextRef::parse(lens)?;
     match &ctx_ref {
@@ -851,7 +851,7 @@ fn validate_gate_scope(
     }
     let empty_specs = BTreeMap::new();
     let effective_specs =
-        acdd_spec::effective_spec_collections(opts.spec_collections.unwrap_or(&empty_specs));
+        acdd_core::spec::effective_spec_collections(opts.spec_collections.unwrap_or(&empty_specs));
     let mut expanded_scope = Vec::new();
     for pat in &gate.scope {
         reject_legacy_lens_or_scope(pat, ctx, "scope:")?;

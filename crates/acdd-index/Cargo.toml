@@ -12,7 +12,6 @@ workspace = true
 [dependencies]
 acdd-core = { workspace = true }
 acdd-lint = { workspace = true, optional = true }
-acdd-spec = { workspace = true }
 rusqlite = { workspace = true }
 tree-sitter = { workspace = true }
 serde = { workspace = true }

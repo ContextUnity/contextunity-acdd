@@ -69,7 +69,6 @@ version = "0.9.5"
 dependencies = [
  "acdd-core",
  "acdd-lint",
- "acdd-spec",
  "anyhow",
  "cc",
  "hashbrown 0.14.5",
@@ -122,22 +121,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "acdd-spec"
-version = "0.9.5"
-dependencies = [
- "acdd-core",
- "schemars",
- "serde",
- "serde_json",
- "serde_yaml",
-]
-
-[[package]]
 name = "acdd-state"
 version = "0.9.5"
 dependencies = [
  "acdd-core",
- "acdd-spec",
  "acdd-state",
  "anyhow",
  "chrono",
@@ -1124,7 +1111,6 @@ dependencies = [
  "acdd-core",
  "acdd-index",
  "acdd-lint",
- "acdd-spec",
  "acdd-state",
  "agent-client-protocol",
  "anyhow",

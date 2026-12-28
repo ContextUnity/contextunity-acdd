@@ -14,7 +14,7 @@ use crate::types::{
 use crate::workflow::when::WhenExpr;
 use acdd_core::contracts::ids::TaskRef;
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_spec::InvariantsState;
+use acdd_core::spec::InvariantsState;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Accumulates deduplicated node patches keyed by `node_id` plus CAS `watch_ids`.

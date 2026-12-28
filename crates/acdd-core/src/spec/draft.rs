@@ -1,14 +1,14 @@
 //! Specification drafting and slug sanitization (`draft_spec`).
 
-use crate::discovery::collections::effective_spec_collections;
-use crate::discovery::spec_id::next_spec_id_for_prefix;
-use crate::overlay::SpecRuntimeOverlay;
-use crate::schema::{resolve_spec_schema, SpecItemSchemaDef};
-use crate::spec::parse_spec_with_collections;
-use crate::types::{DraftReq, DraftResp};
-use acdd_core::config::SpecConfig;
-use acdd_core::contracts::schema::SchemaDef;
-use acdd_core::errors::{AcddError, ErrorCode};
+use crate::config::SpecConfig;
+use crate::contracts::schema::SchemaDef;
+use crate::errors::{AcddError, ErrorCode};
+use crate::spec::discovery::collections::effective_spec_collections;
+use crate::spec::discovery::spec_id::next_spec_id_for_prefix;
+use crate::spec::document::parse_spec_with_collections;
+use crate::spec::overlay::SpecNumberSource;
+use crate::spec::schema::{resolve_spec_schema, SpecItemSchemaDef};
+use crate::spec::types::{DraftReq, DraftResp};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -40,7 +40,7 @@ pub fn draft_spec(
     primary: &Path,
     configured_specs: &BTreeMap<String, SpecConfig>,
     req: &DraftReq,
-    overlay: &dyn SpecRuntimeOverlay,
+    overlay: &dyn SpecNumberSource,
 ) -> Result<DraftResp, AcddError> {
     let collections = effective_spec_collections(configured_specs);
     let col = collections.get(&req.spec).ok_or_else(|| {
@@ -136,18 +136,18 @@ pub fn draft_spec(
 
     parse_spec_with_collections(&rendered, Some((req.spec.as_str(), col)), &collections)?;
 
-    acdd_core::fs::atomic::write_new_confined(primary, Path::new(&spec_rel), rendered.as_bytes())
+    crate::fs::atomic::write_new_confined(primary, Path::new(&spec_rel), rendered.as_bytes())
         .map_err(|err| {
-        let message = if err.kind() == std::io::ErrorKind::AlreadyExists {
-            format!("draft target '{spec_rel}' already exists")
-        } else {
-            format!("failed to write drafted spec '{spec_rel}': {err}")
-        };
-        AcddError::new(ErrorCode::SpecSchemaInvalid, message)
-    })?;
+            let message = if err.kind() == std::io::ErrorKind::AlreadyExists {
+                format!("draft target '{spec_rel}' already exists")
+            } else {
+                format!("failed to write drafted spec '{spec_rel}': {err}")
+            };
+            AcddError::new(ErrorCode::SpecSchemaInvalid, message)
+        })?;
 
     Ok(DraftResp {
-        spec_id: acdd_core::contracts::ids::SpecId::new(spec_id)?,
+        spec_id: crate::contracts::ids::SpecId::new(spec_id)?,
         spec_path: spec_rel,
         spec: req.spec.clone(),
     })

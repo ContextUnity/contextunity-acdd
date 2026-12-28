@@ -76,7 +76,7 @@ pub fn load_active_run_graph(
         .load_run_graph(&run.run_id)?
         .ok_or_else(|| AcddError::new(ErrorCode::RunSelectorAmbiguous, "run graph missing"))?;
     let profile = parse_profile_from_run(&snapshot.run)?;
-    let spec_cols = acdd_spec::effective_spec_collections(&config.spec_collections);
+    let spec_cols = acdd_core::spec::effective_spec_collections(&config.spec_collections);
     let machine_profile = to_machine_profile(&profile, Some(&spec_cols))?;
     Ok(LoadedRunGraph {
         snapshot,

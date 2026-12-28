@@ -1,10 +1,10 @@
 //! Collision-free sequential spec ID allocation.
 
 use super::confined::read_confined_utf8;
-use crate::schema::{resolve_spec_schema, SpecSchemaDef};
-use crate::spec::{extract_spec_number, format_next_spec_id, parse_spec_with_schema};
-use acdd_core::config::SpecConfig;
-use acdd_core::errors::{AcddError, ErrorCode};
+use crate::config::SpecConfig;
+use crate::errors::{AcddError, ErrorCode};
+use crate::spec::document::{extract_spec_number, format_next_spec_id, parse_spec_with_schema};
+use crate::spec::schema::{resolve_spec_schema, SpecSchemaDef};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};

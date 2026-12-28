@@ -14,8 +14,8 @@ use acdd_core::contracts::ids::{
 use acdd_core::contracts::schema::SchemaDef;
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::platform::telemetry::{SpanId, TraceId};
+use acdd_core::spec::{effective_spec_collections, ExtendedScopeEntry, SubtaskStatus};
 use acdd_core::{GateMode, SwarmDef};
-use acdd_spec::{effective_spec_collections, ExtendedScopeEntry, SubtaskStatus};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -757,7 +757,7 @@ fn resolve_scope_entry(
     gate_id: &str,
 ) -> Result<Vec<String>, AcddError> {
     if let Some(name) = entry.strip_prefix("specs.") {
-        let cols = acdd_spec::matching_spec_collections(spec_collections, name);
+        let cols = acdd_core::spec::matching_spec_collections(spec_collections, name);
         if cols.is_empty() {
             return Err(AcddError::new(
                 ErrorCode::WorkflowSchemaInvalid,

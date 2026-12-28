@@ -235,7 +235,7 @@ pub(crate) fn validate_shard_subtasks_complete<'a>(
     for sub in subtasks {
         if !matches!(
             sub.status,
-            acdd_spec::SubtaskStatus::Completed | acdd_spec::SubtaskStatus::Cancelled
+            acdd_core::spec::SubtaskStatus::Completed | acdd_core::spec::SubtaskStatus::Cancelled
         ) {
             return Err(AcddError::new(
                 ErrorCode::GateVerificationFailed,

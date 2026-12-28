@@ -5,7 +5,7 @@ use crate::types::{
 };
 use acdd_core::errors::AcddError;
 use acdd_core::format::json::canonical_json_string;
-use acdd_spec::ClosureSummary;
+use acdd_core::spec::ClosureSummary;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 

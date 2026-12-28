@@ -1,7 +1,6 @@
 [workspace]
 members = [
     "crates/acdd-core",
-    "crates/acdd-spec",
     "crates/acdd-lint",
     "crates/acdd-index",
     "crates/acdd-state",
@@ -20,7 +19,6 @@ repository = "https://github.com/ContextUnity/contextunity-acdd"
 
 [workspace.dependencies]
 acdd-core = { path = "crates/acdd-core" }
-acdd-spec = { path = "crates/acdd-spec" }
 acdd-lint = { path = "crates/acdd-lint" }
 acdd-index = { path = "crates/acdd-index", default-features = false }
 acdd-state = { path = "crates/acdd-state" }
@@ -147,7 +145,6 @@ failpoints = ["acdd-core/failpoints", "acdd-state/failpoints"]
 
 [dependencies]
 acdd-core = { workspace = true }
-acdd-spec = { workspace = true }
 acdd-lint = { workspace = true, optional = true }
 acdd-index = { workspace = true }
 acdd-state = { workspace = true }

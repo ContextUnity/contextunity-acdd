@@ -1,8 +1,8 @@
 //! Declarative Spec schema definitions and embedded built-in `contract` / `memory` bases.
 
-use acdd_core::config::SpecConfig;
-use acdd_core::contracts::schema::SchemaDef;
-use acdd_core::errors::{AcddError, ErrorCode};
+use crate::config::SpecConfig;
+use crate::contracts::schema::SchemaDef;
+use crate::errors::{AcddError, ErrorCode};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::OnceLock;

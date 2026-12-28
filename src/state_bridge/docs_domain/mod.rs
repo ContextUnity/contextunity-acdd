@@ -141,7 +141,7 @@ impl DocsDomainProvider {
         let parsed = parse_docs_specs_params(params)?;
         let worktree_adapter =
             resolve_worktree_config(&self.root, &req.worktree, &self.config, &self.lint)?.adapter;
-        let effective_cols = acdd_spec::effective_spec_collections(&worktree_adapter.specs);
+        let effective_cols = acdd_core::spec::effective_spec_collections(&worktree_adapter.specs);
         let target_cols = resolve_target_spec_collections(&parsed, &effective_cols)?;
         let live_digest = compute_specs_digest(
             &req.worktree,
@@ -151,22 +151,22 @@ impl DocsDomainProvider {
             "__docs_specs_meta__",
         );
         let mut diagnostics = Vec::new();
-        let (scanned, _scan_failed) = acdd_spec::validate::scan_collection_specs(
+        let (scanned, _scan_failed) = acdd_core::spec::validate::scan_collection_specs(
             &req.worktree,
             &worktree_adapter,
             &mut diagnostics,
         );
-        let active_docs: Vec<acdd_spec::SpecDocument> =
+        let active_docs: Vec<acdd_core::spec::SpecDocument> =
             scanned.iter().map(|s| s.doc.clone()).collect();
         let mut warnings = Vec::new();
-        let ctx = acdd_spec::validate::SpecCheckCtx {
+        let ctx = acdd_core::spec::validate::SpecCheckCtx {
             root: &req.worktree,
             adapter: &worktree_adapter,
-            overlay: &acdd_spec::overlay::NoopRuntimeOverlay,
+            overlay: &acdd_core::spec::overlay::NoopRuntimeOverlay,
             active_docs: &active_docs,
         };
         for item in &scanned {
-            acdd_spec::validate::validate_spec_static_checks(
+            acdd_core::spec::validate::validate_spec_static_checks(
                 &ctx,
                 item.col.as_ref(),
                 &item.rel_path,
@@ -330,7 +330,7 @@ impl DocsDomainProvider {
             adapter: worktree_adapter,
             lint,
         } = resolve_worktree_config(&self.root, &req.worktree, &self.config, &self.lint)?;
-        let effective_cols = acdd_spec::effective_spec_collections(&worktree_adapter.specs);
+        let effective_cols = acdd_core::spec::effective_spec_collections(&worktree_adapter.specs);
         let default_docs_globs = [
             "docs/**".to_owned(),
             "AGENTS.md".to_owned(),
@@ -589,7 +589,8 @@ impl DomainProvider for DocsDomainProvider {
                 let worktree_adapter =
                     resolve_worktree_config(&self.root, &req.worktree, &self.config, &self.lint)?
                         .adapter;
-                let effective_cols = acdd_spec::effective_spec_collections(&worktree_adapter.specs);
+                let effective_cols =
+                    acdd_core::spec::effective_spec_collections(&worktree_adapter.specs);
                 resolve_target_spec_collections(&parsed, &effective_cols)?;
                 let digest = compute_specs_digest(
                     &req.worktree,

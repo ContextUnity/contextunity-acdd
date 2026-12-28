@@ -4,18 +4,18 @@ use super::types::{
     default_contract_revision, RepoEntry, SpecCoreFrontmatter, SpecDocument, SpecItem, SpecStatus,
     Subtask, TaskCoreYaml, TaskSpec, CORE_ITEM_FIELDS, CORE_SPEC_FIELDS,
 };
-use crate::deltas::{is_safe_path_segment_id, validate_spec_deltas};
-use crate::frontmatter::split_frontmatter_required;
-use crate::schema::{
+use crate::config::SpecConfig;
+use crate::contracts::ids::TaskRef;
+use crate::contracts::schema::suggest_similar_key;
+use crate::errors::{AcddError, ErrorCode, DIAG_SPEC_ITEM_UNKNOWN};
+use crate::markdown::{parse_atx_heading, FenceLine, FenceTracker};
+use crate::spec::deltas::{is_safe_path_segment_id, validate_spec_deltas};
+use crate::spec::frontmatter::split_frontmatter_required;
+use crate::spec::schema::{
     builtin_contract_schema, builtin_spec_schema, resolve_spec_schema, SpecItemSchemaDef,
     SpecSchemaDef,
 };
-use crate::types::ExtendedScopeEntry;
-use acdd_core::config::SpecConfig;
-use acdd_core::contracts::ids::TaskRef;
-use acdd_core::contracts::schema::suggest_similar_key;
-use acdd_core::errors::{AcddError, ErrorCode, DIAG_SPEC_ITEM_UNKNOWN};
-use acdd_core::markdown::{parse_atx_heading, FenceLine, FenceTracker};
+use crate::spec::types::ExtendedScopeEntry;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -230,7 +230,7 @@ fn parse_step1_items(
         }
         if strict_dep_syntax {
             for dep in &item_core.depends_on {
-                crate::deps::parse_dep_syntax(dep, &BTreeSet::new())?;
+                crate::spec::deps::parse_dep_syntax(dep, &BTreeSet::new())?;
             }
         }
 
@@ -397,7 +397,7 @@ fn parse_spec_inner(
     collections: &BTreeMap<String, SpecConfig>,
     strict_dep_syntax: bool,
 ) -> Result<SpecDocument, AcddError> {
-    let digest = acdd_core::format::hash::sha256_hex(raw.as_bytes());
+    let digest = crate::format::hash::sha256_hex(raw.as_bytes());
     let SpecParsePrelude {
         fm,
         extra,
@@ -508,7 +508,7 @@ fn validate_core_frontmatter(
     validate_spec_deltas(&fm.spec_deltas)?;
     if strict_dep_syntax {
         for dep in &fm.depends_on {
-            crate::deps::parse_dep_syntax(dep, &BTreeSet::new())?;
+            crate::spec::deps::parse_dep_syntax(dep, &BTreeSet::new())?;
         }
     }
     Ok(())

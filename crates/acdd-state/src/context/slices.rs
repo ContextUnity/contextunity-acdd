@@ -4,8 +4,8 @@ use crate::types::{ArtifactKind, GateNodeRecord, NodeKind, NodeStatus, RunGraphS
 use crate::usecases::config::StateEngineConfig;
 use crate::usecases::lifecycle::{primary_workspace_root, read_confined_utf8};
 use acdd_core::config::ACDD_DIR;
-use acdd_spec::discovery::collections::{effective_spec_collections, parse_spec_at_relpath};
-use acdd_spec::{Receipt, SpecDocument};
+use acdd_core::spec::discovery::collections::{effective_spec_collections, parse_spec_at_relpath};
+use acdd_core::spec::{Receipt, SpecDocument};
 
 /// Checkout that owns `run`'s spec (INV-RUN-SCOPED-SPEC-SSOT): the run worktree of a
 /// non-ephemeral run while it exists on disk, otherwise the primary checkout.

@@ -39,7 +39,7 @@ type SpecTasksSwarm<'a> = (&'a GateDef, &'a SwarmDef<GateDef>, BTreeSet<String>)
 
 /// Fail closed unless each task of `spec` matches exactly one `swarm:` block of `profile` (or none exist).
 pub(crate) fn validate_task_swarm_matches(
-    spec: &acdd_spec::SpecDocument,
+    spec: &acdd_core::spec::SpecDocument,
     profile: &ResolvedWorkflow,
 ) -> Result<(), AcddError> {
     let mut known_gates = BTreeSet::new();

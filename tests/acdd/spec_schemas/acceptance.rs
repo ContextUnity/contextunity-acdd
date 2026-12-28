@@ -3,9 +3,9 @@
 use acdd_core::contracts::ids::WorkerId;
 use acdd_core::fs::temp::ScopedTempDir;
 use acdd_core::response::Detail;
-use acdd_spec::overlay::NoopRuntimeOverlay;
-use acdd_spec::roadmap::{build_roadmap, RoadmapConfig};
-use acdd_spec::types::RoadmapReq;
+use acdd_core::spec::overlay::NoopRuntimeOverlay;
+use acdd_core::spec::roadmap::{build_roadmap, RoadmapConfig};
+use acdd_core::spec::types::RoadmapReq;
 use acdd_state::types::BlackboardTopic;
 use acdd_state::usecases::dto::{BlackboardPostReq, ClaimReq, StartReq, VerifyReq};
 use acdd_state::usecases::{StateCommand, StateCommandOutput, StateEngine};

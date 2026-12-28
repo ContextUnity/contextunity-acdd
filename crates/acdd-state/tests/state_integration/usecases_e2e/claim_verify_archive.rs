@@ -683,7 +683,7 @@ fn seam_git_e2e_handoff_integration_pre_verify_drift_reopen_and_archive_landing(
     )
     .contains("id: AC-020"));
 
-    let pre_land_doc = acdd_spec::parse_spec("---\nid: AC-021\ntitle: Dependent Before Landing\nstatus: planned\ndepends_on: [\"AC-020:t1\"]\n---\n### task: t1\n```yaml\ntarget: consume AC-020\nscope: [src/]\n```\n").unwrap();
+    let pre_land_doc = acdd_core::spec::parse_spec("---\nid: AC-021\ntitle: Dependent Before Landing\nstatus: planned\ndepends_on: [\"AC-020:t1\"]\n---\n### task: t1\n```yaml\ntarget: consume AC-020\nscope: [src/]\n```\n").unwrap();
     acdd_state::usecases::deps::verify_run_level_depends_on(cfg, &reader_for(cfg), &pre_land_doc)
         .expect("closed_commit archive satisfies depends_on before landing");
     git_ok(repo, &["merge", "--ff-only", "refs/heads/run/AC-020"]);

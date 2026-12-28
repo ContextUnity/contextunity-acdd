@@ -8,8 +8,8 @@ use acdd_core::ports::{
     DomainCapabilities,
 };
 use acdd_core::response::ResponsePolicy;
+use acdd_core::spec::parse_spec;
 use acdd_core::subsystems::SubsystemRegistry;
-use acdd_spec::parse_spec;
 use acdd_state::harness::RunHarness;
 use acdd_state::machine::{evaluate_transition, ExtendScopeInput, TransitionInput};
 use acdd_state::store::traits::exec_tx_with;
@@ -147,7 +147,7 @@ fn acdd_yaml_with_specs(limits: &str) -> String {
     )
 }
 
-fn legacy_consumer_doc() -> acdd_spec::SpecDocument {
+fn legacy_consumer_doc() -> acdd_core::spec::SpecDocument {
     parse_spec(
         "---\nid: AC-091\ntitle: Consumer\nstatus: planned\ndepends_on: [\"AC-090:t1\"]\n---\n### task: t1\n```yaml\ntarget: x\nscope: [src/]\n```\n",
     )

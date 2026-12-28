@@ -1,4 +1,4 @@
-//! Single-pass runtime dependency snapshot preloading backed by `acdd_spec::discovery`.
+//! Single-pass runtime dependency snapshot preloading backed by `acdd_core::spec::discovery`.
 
 use crate::store::traits::StateReader;
 use crate::types::{NodeStatus, RunRecord, RunTombstoneRecord, TerminalStatus};
@@ -7,11 +7,11 @@ use acdd_core::config::SpecConfig;
 use acdd_core::contracts::ids::{CommitOid, RunId};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::git::read_git_blobs_at_paths_batch;
-use acdd_spec::discovery::archive::collect_archived_specs;
-use acdd_spec::discovery::collections::parse_spec_at_relpath;
-use acdd_spec::discovery::confined::read_confined_utf8;
-use acdd_spec::discovery::repos::is_git_repo;
-use acdd_spec::SpecDocument;
+use acdd_core::spec::discovery::archive::collect_archived_specs;
+use acdd_core::spec::discovery::collections::parse_spec_at_relpath;
+use acdd_core::spec::discovery::confined::read_confined_utf8;
+use acdd_core::spec::discovery::repos::is_git_repo;
+use acdd_core::spec::SpecDocument;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 

@@ -1,9 +1,9 @@
 //! Read-only runtime overlay boundary (`SpecRuntimeOverlay`) decoupling static spec operations from SQLite state.
 
-use crate::types::{RoadmapActiveGateEntry, RoadmapDepEntry};
-use acdd_core::config::SpecConfig;
-use acdd_core::contracts::ids::{RunId, TaskRef};
-use acdd_core::errors::AcddError;
+use crate::config::SpecConfig;
+use crate::contracts::ids::{RunId, TaskRef};
+use crate::errors::AcddError;
+use crate::spec::types::{RoadmapActiveGateEntry, RoadmapDepEntry};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -28,7 +28,7 @@ pub enum RuntimeDepResolution {
         /// Matched active run ID.
         run_id: RunId,
         /// Optional specification ID bound to the active run.
-        spec_id: Option<acdd_core::contracts::ids::SpecId>,
+        spec_id: Option<crate::contracts::ids::SpecId>,
         /// Whether the requested `task_ref` exists on the run graph.
         task_exists: bool,
         /// Whether the requested `task_ref` is completed (`false` for run-level deps).
@@ -79,7 +79,7 @@ pub struct RuntimeActiveExternalDep {
     pub satisfied: bool,
 }
 
-/// Projected active `Run` summary consumed by `acdd-spec` roadmap discovery, graph building, and rendering.
+/// Projected active `Run` summary consumed by `acdd_core::spec` roadmap discovery, graph building, and rendering.
 ///
 /// External dependency evaluation and per-task drill-down rows are resolved lazily via
 /// [`SpecRuntimeOverlay::active_run_external_deps`] and [`SpecRuntimeOverlay::project_active_run_tasks`].
@@ -88,7 +88,7 @@ pub struct RuntimeActiveRun {
     /// Active run ID.
     pub run_id: RunId,
     /// Bound specification document ID, if any.
-    pub spec_id: Option<acdd_core::contracts::ids::SpecId>,
+    pub spec_id: Option<crate::contracts::ids::SpecId>,
     /// Bound specification file relative path, if any.
     pub spec_path: Option<String>,
     /// Canonical or raw worktree path recorded on the run, if any.
@@ -109,13 +109,16 @@ pub struct RuntimeActiveRun {
     pub has_external_deps: bool,
 }
 
-/// Read-only runtime state overlay supplied by `acdd-state` (or [`NoopRuntimeOverlay`] for stateless spec mode).
-pub trait SpecRuntimeOverlay {
+/// Supplies the highest sequential spec number recorded in runtime state.
+pub trait SpecNumberSource {
     /// Highest sequential spec number recorded in runtime state for `(collection, prefix)`.
     fn max_spec_number(&self, _collection: &str, _prefix: &str) -> Result<Option<u32>, AcddError> {
         Ok(None)
     }
+}
 
+/// Read-only dependency and task-status lookup over runtime state.
+pub trait DepRuntimeLookup {
     /// Return task execution statuses for an active `Run` matching `(rel_path, spec_id)` at `root`.
     fn active_task_statuses_for_spec(
         &self,
@@ -149,7 +152,10 @@ pub trait SpecRuntimeOverlay {
     ) -> Result<Option<RuntimeDepResolution>, AcddError> {
         Ok(None)
     }
+}
 
+/// Read-only active-run summary and projection reader for roadmap DAG construction.
+pub trait RoadmapRuntimeReader {
     /// Load lightweight active-run summaries keyed by `spec_id` strictly from runtime state without touching worktree configs or spec files.
     fn load_roadmap_active_runs(
         &self,
@@ -176,8 +182,16 @@ pub trait SpecRuntimeOverlay {
     }
 }
 
-/// Stateless no-op [`SpecRuntimeOverlay`] returning empty active-run and tombstone state.
+/// Composite read-only runtime state overlay for roadmap DAG builders that require both
+/// dependency resolution and active-run projection.
+pub trait SpecRuntimeOverlay: DepRuntimeLookup + RoadmapRuntimeReader {}
+
+impl<T: DepRuntimeLookup + RoadmapRuntimeReader + ?Sized> SpecRuntimeOverlay for T {}
+
+/// Stateless no-op overlay returning empty active-run, spec-number, and tombstone state.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct NoopRuntimeOverlay;
 
-impl SpecRuntimeOverlay for NoopRuntimeOverlay {}
+impl SpecNumberSource for NoopRuntimeOverlay {}
+impl DepRuntimeLookup for NoopRuntimeOverlay {}
+impl RoadmapRuntimeReader for NoopRuntimeOverlay {}

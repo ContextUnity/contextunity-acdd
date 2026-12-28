@@ -19,16 +19,16 @@ use acdd_core::contracts::ids::{CommitOid, RunId, TaskRef};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::workspace_paths::canonical_root;
 use acdd_core::git::{list_owned_worktrees, read_git_blob_utf8};
-use acdd_spec::deps::{
+use acdd_core::spec::deps::{
     parse_dep_syntax, resolve_dep_target, DepScope, DepTargetResolution, ParsedDepSyntax,
 };
-use acdd_spec::discovery::collections::parse_spec_at_relpath;
-use acdd_spec::discovery::confined::read_confined_utf8;
-use acdd_spec::discovery::repos::{
+use acdd_core::spec::discovery::collections::parse_spec_at_relpath;
+use acdd_core::spec::discovery::confined::read_confined_utf8;
+use acdd_core::spec::discovery::repos::{
     is_git_repo, resolve_linked_workspace_root, resolve_spec_repositories,
 };
-use acdd_spec::overlay::{RuntimeDepResolution, SpecRuntimeOverlay};
-use acdd_spec::{SpecDocument, SpecStatus};
+use acdd_core::spec::overlay::{DepRuntimeLookup, RuntimeDepResolution};
+use acdd_core::spec::{SpecDocument, SpecStatus};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -365,7 +365,7 @@ struct ReaderRuntimeOverlay<'a> {
     preloaded: Option<&'a PreloadedDepContext<'a>>,
 }
 
-impl SpecRuntimeOverlay for ReaderRuntimeOverlay<'_> {
+impl DepRuntimeLookup for ReaderRuntimeOverlay<'_> {
     fn resolve_active_run_dep(
         &self,
         _ws_path: &Path,
@@ -462,7 +462,7 @@ fn resolve_dep_workspace_target(
     let Some(ws_alias) = ws_alias_opt else {
         return Ok((
             config.worktree.clone(),
-            acdd_spec::effective_spec_collections(&config.spec_collections),
+            acdd_core::spec::effective_spec_collections(&config.spec_collections),
             None,
         ));
     };
@@ -471,7 +471,7 @@ fn resolve_dep_workspace_target(
     if same_repository(primary, &canon) {
         // allow-discard: fall back to loading checkout adapter
         let collections = if canonical_root(source).ok().as_ref() == Some(&canon) {
-            acdd_spec::effective_spec_collections(&config.spec_collections)
+            acdd_core::spec::effective_spec_collections(&config.spec_collections)
         } else {
             load_checkout_adapter(&canon)?.specs
         };

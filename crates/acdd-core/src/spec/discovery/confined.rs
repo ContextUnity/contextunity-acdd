@@ -1,7 +1,7 @@
 //! Confined UTF-8 reads for spec discovery.
 
-use acdd_core::errors::{AcddError, ErrorCode, DIAG_SPEC_CONFINEMENT};
-use acdd_core::fs::confined_io::{is_symlink_error, open_confined};
+use crate::errors::{AcddError, ErrorCode, DIAG_SPEC_CONFINEMENT};
+use crate::fs::confined_io::{is_symlink_error, open_confined};
 use std::fs::OpenOptions;
 use std::io::Read;
 use std::path::Path;

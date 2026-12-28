@@ -12,6 +12,7 @@ pub mod path_policy;
 pub mod platform;
 pub mod ports;
 pub mod response;
+pub mod spec;
 pub mod subsystems;
 
 pub use contracts::swarm::{

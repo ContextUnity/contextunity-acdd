@@ -1,15 +1,15 @@
 //! Active (non-archive) workspace spec scanning.
 
 use super::confined::read_confined_utf8;
-use crate::schema::resolve_spec_schema;
-use crate::spec::{parse_spec_for_roadmap, parse_spec_with_collections, SpecDocument};
-use acdd_core::config::SpecConfig;
-use acdd_core::errors::{
+use crate::config::SpecConfig;
+use crate::errors::{
     AcddError, ErrorCode, DIAG_ITEM_DEPENDENCY_UNKNOWN, DIAG_SPEC_CONFINEMENT,
     DIAG_SPEC_FIELD_UNKNOWN, DIAG_SPEC_ITEM_UNKNOWN,
 };
-use acdd_core::format::hash::sha256_bytes;
-use acdd_core::path_policy::should_skip_walk_dir;
+use crate::format::hash::sha256_bytes;
+use crate::path_policy::should_skip_walk_dir;
+use crate::spec::document::{parse_spec_for_roadmap, parse_spec_with_collections, SpecDocument};
+use crate::spec::schema::resolve_spec_schema;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
@@ -275,13 +275,13 @@ fn collect_workspace_specs_cached_inner(
     let mut found = BTreeMap::new();
     let mut errors = Vec::new();
     let collections_bytes = serde_json::to_vec(collections).unwrap_or_default();
-    let ignored_names = acdd_core::config::load_checkout_adapter(root)
+    let ignored_names = crate::config::load_checkout_adapter(root)
         .map(|adapter| adapter.ignored_names)
         .unwrap_or_default();
     let gitignored = if include_gitignored {
         BTreeSet::new()
     } else {
-        acdd_core::git::collect_gitignored_paths(root)
+        crate::git::collect_gitignored_paths(root)
     };
     for (col_name, col) in collections {
         if let Err(err) = resolve_spec_schema(None, Some((col_name, col)), collections) {

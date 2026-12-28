@@ -65,7 +65,7 @@ fn spec_item_headings_follow_shared_fence_and_heading_structure() {
         (task("#### task: deep", "deep"), vec![]),
     ] {
         let raw = format!("---\nid: AC-001\ntitle: Fences\nstatus: planned\n---\n\n{body}");
-        let doc = acdd_spec::parse_spec(&raw).unwrap_or_else(|err| panic!("{body:?}: {err}"));
+        let doc = acdd_core::spec::parse_spec(&raw).unwrap_or_else(|err| panic!("{body:?}: {err}"));
         let refs: Vec<_> = doc.tasks.iter().map(|t| t.task_ref.as_str()).collect();
         assert_eq!(refs, expected, "{body:?}");
     }

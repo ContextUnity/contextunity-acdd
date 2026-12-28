@@ -6,8 +6,9 @@ use acdd_core::contracts::ids::DocId;
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::walk::{nested_files_ignoring, WalkOptions};
 use acdd_core::path_policy::{expand_glob_braces, glob_matches, normalize_rel_path};
+use acdd_core::spec::schema::resolve_spec_schema;
+use acdd_core::spec::SpecStatus;
 use acdd_index::db::reader::SymbolSelector;
-use acdd_spec::SpecStatus;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -74,7 +75,7 @@ pub(super) fn scalar_json_preview(val: &Value) -> Option<String> {
 
 pub(super) fn summarize_spec_item_fields(
     fields: &BTreeMap<String, Value>,
-    item_schema: Option<&acdd_spec::schema::SpecItemSchemaDef>,
+    item_schema: Option<&acdd_core::spec::schema::SpecItemSchemaDef>,
     fallback_title: &str,
 ) -> String {
     let mut pairs: Vec<(&str, String)> = Vec::new();
@@ -214,8 +215,8 @@ pub(super) fn collect_spec_collection_entries(
     worktree_adapter: &Adapter,
     name: &str,
 ) -> Result<Vec<SpecCollectionEntry>, AcddError> {
-    let effective_cols = acdd_spec::effective_spec_collections(&worktree_adapter.specs);
-    if acdd_spec::matching_spec_collections(&effective_cols, name).is_empty() {
+    let effective_cols = acdd_core::spec::effective_spec_collections(&worktree_adapter.specs);
+    if acdd_core::spec::matching_spec_collections(&effective_cols, name).is_empty() {
         return Err(AcddError::new(
             ErrorCode::WorkflowSchemaInvalid,
             format!("unknown spec collection 'specs.{name}'"),
@@ -230,15 +231,16 @@ pub(super) fn collect_spec_collection_entries(
         else {
             continue;
         };
-        let owning_col_key = acdd_spec::match_spec_collection(&effective_cols, &rel);
+        let owning_col_key = acdd_core::spec::match_spec_collection(&effective_cols, &rel);
         let owning_col = owning_col_key
             .as_deref()
             .and_then(|k| effective_cols.get(k).map(|cfg| (k, cfg)));
-        let Ok(doc) = acdd_spec::parse_spec_with_collections(&text, owning_col, &effective_cols)
+        let Ok(doc) =
+            acdd_core::spec::parse_spec_with_collections(&text, owning_col, &effective_cols)
         else {
             continue;
         };
-        let belongs = acdd_spec::schema::spec_matches_selector(
+        let belongs = acdd_core::spec::schema::spec_matches_selector(
             doc.spec.as_deref(),
             owning_col_key.as_deref(),
             name,
@@ -309,7 +311,7 @@ fn is_global_scope_set(scopes: &[String]) -> bool {
 
 fn push_spec_document_entries(
     entries: &mut Vec<SpecCollectionEntry>,
-    doc: &acdd_spec::SpecDocument,
+    doc: &acdd_core::spec::SpecDocument,
     rel: &str,
     mut doc_scopes: Vec<String>,
     owning_col: Option<(&str, &SpecConfig)>,
@@ -346,9 +348,7 @@ fn push_spec_document_entries(
         });
         return;
     }
-    let resolved_schema =
-        acdd_spec::schema::resolve_spec_schema(doc.spec.as_deref(), owning_col, effective_cols) // allow-discard: optional schema for item enrichment
-            .ok();
+    let resolved_schema = resolve_spec_schema(doc.spec.as_deref(), owning_col, effective_cols).ok(); // allow-discard: optional schema for item enrichment
     for (item_col_key, items_vec) in &doc.items {
         let item_schema = resolved_schema
             .as_ref()

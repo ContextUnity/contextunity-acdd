@@ -14,7 +14,7 @@ use crate::types::{
 use crate::workflow::ResolvedWorkflow;
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::path_policy::{is_valid_scope_glob, normalize_rel_path, scopes_overlap};
-use acdd_spec::{ExtendedScopeEntry, SpecDocument};
+use acdd_core::spec::{ExtendedScopeEntry, SpecDocument};
 
 /// Scope enforcement mode for a gate or task node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

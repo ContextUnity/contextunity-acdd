@@ -7,8 +7,8 @@ use crate::types::{
 use crate::workflow::GateDispatchInfo;
 use acdd_core::contracts::ids::{CommitOid, NodeCursor, RunId};
 use acdd_core::ports::DomainToolOutput;
-use acdd_spec::DraftResp;
-use acdd_spec::Receipt;
+use acdd_core::spec::DraftResp;
+use acdd_core::spec::Receipt;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 

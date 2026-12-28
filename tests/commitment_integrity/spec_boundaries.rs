@@ -1,18 +1,18 @@
 use acdd_core::config::{SpecConfig, ACDD_DIR};
 use acdd_core::contracts::ids::RunId;
 use acdd_core::errors::AcddError;
-use acdd_spec::frontmatter::split_frontmatter;
-use acdd_spec::overlay::{
-    NoopRuntimeOverlay, RuntimeActiveExternalDep, RuntimeActiveRun, RuntimeActiveTask,
-    SpecRuntimeOverlay,
+use acdd_core::spec::frontmatter::split_frontmatter;
+use acdd_core::spec::overlay::{
+    DepRuntimeLookup, NoopRuntimeOverlay, RoadmapRuntimeReader, RuntimeActiveExternalDep,
+    RuntimeActiveRun, RuntimeActiveTask,
 };
-use acdd_spec::roadmap::{build_roadmap, RoadmapConfig};
-use acdd_spec::types::{DraftReq, RoadmapReq};
-use acdd_spec::validate::{
+use acdd_core::spec::roadmap::{build_roadmap, RoadmapConfig};
+use acdd_core::spec::types::{DraftReq, RoadmapReq};
+use acdd_core::spec::validate::{
     build_resp, load_strict_adapter, pass, scan_collection_specs, validate_spec_static_checks,
     SpecCheckCtx,
 };
-use acdd_spec::{draft_spec, SpecDocument};
+use acdd_core::spec::{draft_spec, SpecDocument};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -52,14 +52,13 @@ fn inv_spec_crate_boundary_and_workspace_deps_ssot() {
         .filter_map(toml::Value::as_str)
         .collect();
     assert!(
-        members.contains(&"crates/acdd-spec"),
-        "workspace.members must contain crates/acdd-spec"
+        !members.contains(&"crates/acdd-spec"),
+        "workspace.members must not contain retired crates/acdd-spec"
     );
 
     for rel in [
         "Cargo.toml",
         "crates/acdd-core/Cargo.toml",
-        "crates/acdd-spec/Cargo.toml",
         "crates/acdd-lint/Cargo.toml",
         "crates/acdd-index/Cargo.toml",
         "crates/acdd-state/Cargo.toml",
@@ -134,8 +133,36 @@ fn inv_spec_crate_boundary_and_workspace_deps_ssot() {
         );
     }
 
-    // 2. `crates/acdd-core` never depends on `acdd-spec`; `crates/acdd-spec` only depends on
-    //    `acdd-core` + `{serde, serde_json, serde_yaml, schemars}`.
+    // 2. `crates/acdd-spec` is retired and absorbed into `crates/acdd-core/src/spec/`.
+    assert!(
+        !manifest_dir.join("crates/acdd-spec").exists(),
+        "crates/acdd-spec must be deleted after absorption into crates/acdd-core/src/spec/"
+    );
+    assert!(
+        manifest_dir
+            .join("crates/acdd-core/src/spec/mod.rs")
+            .is_file(),
+        "crates/acdd-core/src/spec/mod.rs must exist after absorption"
+    );
+    assert!(
+        manifest_dir
+            .join("crates/acdd-core/src/spec/frontmatter.rs")
+            .is_file(),
+        "crates/acdd-core/src/spec/frontmatter.rs must exist as ARCH-INDEX-SPEC-ENTRY"
+    );
+    let core_src_entries = std::fs::read_dir(manifest_dir.join("crates/acdd-core/src"))
+        .expect("read crates/acdd-core/src")
+        .count();
+    assert_eq!(
+        core_src_entries, 15,
+        "crates/acdd-core/src/ must remain at exactly 15 entries (wide_directory ceiling)"
+    );
+    let core_lib = std::fs::read_to_string(manifest_dir.join("crates/acdd-core/src/lib.rs"))
+        .expect("read crates/acdd-core/src/lib.rs");
+    assert!(
+        core_lib.contains("pub mod spec;"),
+        "crates/acdd-core/src/lib.rs must export pub mod spec"
+    );
     let core_cargo = parsed_toml(&manifest_dir.join("crates/acdd-core/Cargo.toml"));
     let core_deps = core_cargo
         .get("dependencies")
@@ -179,45 +206,16 @@ fn inv_spec_crate_boundary_and_workspace_deps_ssot() {
         }
     }
 
-    let spec_cargo = parsed_toml(&manifest_dir.join("crates/acdd-spec/Cargo.toml"));
-    let allowed_spec_deps: BTreeSet<&str> =
-        ["acdd-core", "serde", "serde_json", "serde_yaml", "schemars"]
-            .into_iter()
-            .collect();
-    let deps = spec_cargo
-        .get("dependencies")
-        .and_then(toml::Value::as_table)
-        .expect("crates/acdd-spec/Cargo.toml [dependencies]");
-    for (dep_name, val) in deps {
-        assert!(
-            allowed_spec_deps.contains(dep_name.as_str()),
-            "crates/acdd-spec/Cargo.toml [dependencies] contains disallowed crate '{dep_name}'"
-        );
-        assert_eq!(
-            val.get("workspace").and_then(toml::Value::as_bool),
-            Some(true),
-            "crates/acdd-spec dependency '{dep_name}' must use workspace = true"
-        );
-    }
-    for section in ["dev-dependencies", "build-dependencies"] {
-        if let Some(table) = spec_cargo.get(section).and_then(toml::Value::as_table) {
-            for dep_name in table.keys() {
-                assert!(
-                    allowed_spec_deps.contains(dep_name.as_str()),
-                    "crates/acdd-spec/Cargo.toml [{section}] contains disallowed crate '{dep_name}'"
-                );
-            }
-        }
-    }
-
-    // 3. `crates/acdd-spec/src/**` source boundary: zero SQLite, index, state, regex, walkdir, or runtimes.
+    // 3. `crates/acdd-core/src/spec/**` source boundary: zero SQLite, index, state, regex, walkdir, or runtimes.
     let mut spec_rs = Vec::new();
-    collect_rs_files(&manifest_dir.join("crates/acdd-spec/src"), &mut spec_rs);
+    collect_rs_files(
+        &manifest_dir.join("crates/acdd-core/src/spec"),
+        &mut spec_rs,
+    );
     assert!(
         !spec_rs.is_empty(),
-        "expected .rs files in crates/acdd-spec/src"
+        "expected .rs files in crates/acdd-core/src/spec"
     );
-    assert!(!spec_rs.is_empty());
     let banned_in_spec = [
         "acdd_index",
         "acdd_state",
@@ -245,13 +243,13 @@ fn inv_spec_crate_boundary_and_workspace_deps_ssot() {
         for pat in banned_in_spec {
             assert!(
                 !code.contains(pat),
-                "{}: disallowed dependency token '{pat}' in crates/acdd-spec",
+                "{}: disallowed dependency token '{pat}' in crates/acdd-core/src/spec",
                 rel.display()
             );
         }
     }
 
-    // 4. `crates/acdd-index` may only enter `crates/acdd-spec` through `acdd_spec::frontmatter`
+    // 4. `crates/acdd-index` may only enter `crates/acdd-core/src/spec` through `acdd_core::spec::frontmatter`
     //    and `crates/acdd-index/src/docs/mod.rs` must not define a duplicate `fn split_frontmatter`.
     let mut index_rs = Vec::new();
     collect_rs_files(&manifest_dir.join("crates/acdd-index/src"), &mut index_rs);
@@ -263,10 +261,10 @@ fn inv_spec_crate_boundary_and_workspace_deps_ssot() {
         let code = std::fs::read_to_string(file).unwrap();
         let rel = file.strip_prefix(manifest_dir).unwrap_or(file);
         for line in code.lines() {
-            if line.contains("acdd_spec::") {
+            if line.contains("acdd_core::spec::") {
                 assert!(
-                    line.contains("acdd_spec::frontmatter::"),
-                    "{}: crates/acdd-index may only reference acdd_spec::frontmatter::*, found: {line}",
+                    line.contains("acdd_core::spec::frontmatter::"),
+                    "{}: crates/acdd-index may only reference acdd_core::spec::frontmatter::*, found: {line}",
                     rel.display()
                 );
             }
@@ -275,8 +273,8 @@ fn inv_spec_crate_boundary_and_workspace_deps_ssot() {
     let docs_rs =
         std::fs::read_to_string(manifest_dir.join("crates/acdd-index/src/docs/mod.rs")).unwrap();
     assert!(
-        docs_rs.contains("acdd_spec::frontmatter::split_frontmatter"),
-        "crates/acdd-index/src/docs/mod.rs must reuse acdd_spec::frontmatter::split_frontmatter"
+        docs_rs.contains("acdd_core::spec::frontmatter::split_frontmatter"),
+        "crates/acdd-index/src/docs/mod.rs must reuse acdd_core::spec::frontmatter::split_frontmatter"
     );
     assert!(
         !docs_rs.contains("fn split_frontmatter"),
@@ -417,7 +415,8 @@ fn noop_runtime_overlay_and_static_spec_seams_never_touch_sqlite() {
         ext_calls: Cell<usize>,
         task_calls: Cell<usize>,
     }
-    impl SpecRuntimeOverlay for LazyOverlay {
+    impl DepRuntimeLookup for LazyOverlay {}
+    impl RoadmapRuntimeReader for LazyOverlay {
         fn load_roadmap_active_runs(
             &self,
         ) -> Result<BTreeMap<String, Vec<RuntimeActiveRun>>, AcddError> {
@@ -567,10 +566,9 @@ fn inv_lint_contract_crate_dependency_fence() {
         }
     }
 
-    // No leaf, spec, or state crate depends on `acdd-lint`; only index and the host consume it.
+    // No leaf or state crate depends on `acdd-lint`; only index and the host consume it.
     for rel in [
         "crates/acdd-core/Cargo.toml",
-        "crates/acdd-spec/Cargo.toml",
         "crates/acdd-state/Cargo.toml",
     ] {
         let parsed = parsed_toml(&manifest_dir.join(rel));

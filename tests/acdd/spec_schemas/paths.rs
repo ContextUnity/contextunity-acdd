@@ -7,8 +7,8 @@ use acdd_core::errors::ErrorCode;
 use acdd_core::fs::temp::ScopedTempDir;
 use acdd_core::path_policy::WorkspacePathPolicy;
 use acdd_core::ports::DomainContextReq;
-use acdd_spec::spec::TaskSpec;
-use acdd_spec::{effective_spec_collections, InvariantsState, SpecDocument, SpecStatus};
+use acdd_core::spec::document::TaskSpec;
+use acdd_core::spec::{effective_spec_collections, InvariantsState, SpecDocument, SpecStatus};
 use acdd_state::context::{
     render_claim_prompt_markdown, ClaimContextRequest, GateContextAssembler,
 };
@@ -897,7 +897,7 @@ fn walk_policy_prunes_default_and_configured_ignores_in_spec_and_workflow_walks(
 
     let adapter = load_adapter(root, None).unwrap();
     let cols = effective_spec_collections(&adapter.specs);
-    let scan = acdd_spec::discovery::workspace::collect_workspace_specs(root, &cols);
+    let scan = acdd_core::spec::discovery::workspace::collect_workspace_specs(root, &cols);
     let error_paths: Vec<&str> = scan.errors.iter().map(|e| e.path.as_str()).collect();
     assert_eq!(error_paths, ["docs/milestones/keep/bad.md"]);
 

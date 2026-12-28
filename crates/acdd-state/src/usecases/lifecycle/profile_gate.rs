@@ -64,7 +64,7 @@ pub fn validate_profile_fail_closed(
     providers: &CompositeDomainProvider,
     require_bound_commands: bool,
 ) -> Result<(), AcddError> {
-    let spec_cols = acdd_spec::effective_spec_collections(&config.spec_collections);
+    let spec_cols = acdd_core::spec::effective_spec_collections(&config.spec_collections);
     let opts = WorkflowValidationOptions {
         domain_providers: Some(providers),
         acdd_modules: Some(&config.modules),

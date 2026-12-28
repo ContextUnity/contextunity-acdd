@@ -1,11 +1,11 @@
 //! Spec document model: statuses, receipts, subtasks, tasks, and the projected frontmatter shapes.
 
-use crate::deltas::{DeltaSpecView, SpecDelta};
-use crate::types::{ExtendedScopeEntry, InvariantsState, SubtaskStatus};
-use acdd_core::contracts::ids::{
+use crate::contracts::ids::{
     CommitOid, GateId, NodeCursor, RunId, SubtaskRef, TaskRef, TreeOid, WorkerId,
 };
-use acdd_core::errors::{AcddError, ErrorCode};
+use crate::errors::{AcddError, ErrorCode};
+use crate::spec::deltas::{DeltaSpecView, SpecDelta};
+use crate::spec::types::{ExtendedScopeEntry, InvariantsState, SubtaskStatus};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};

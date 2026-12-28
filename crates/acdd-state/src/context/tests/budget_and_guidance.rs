@@ -1,5 +1,5 @@
 use super::*;
-use acdd_spec::{Subtask, SubtaskStatus};
+use acdd_core::spec::{Subtask, SubtaskStatus};
 
 fn push_inline(req: &mut ClaimContextRequest, inline: String) {
     req.gate

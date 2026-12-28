@@ -1,4 +1,4 @@
-//! Runtime `SpecRuntimeOverlay` implementations bridging `StateReader` / `StateBackend` into `acdd-spec`.
+//! Runtime overlay implementations bridging `StateReader` / `StateBackend` into `acdd_core::spec`.
 
 use crate::context::slices::read_spec_readonly;
 use crate::machine::contention::claimed_unfinished_mutating_scopes;
@@ -23,11 +23,11 @@ use acdd_core::config::{resolve_effective_state_db_path, Adapter, SpecConfig};
 use acdd_core::contracts::ids::{RunId, TaskRef};
 use acdd_core::errors::AcddError;
 use acdd_core::fs::workspace_paths::canonical_root;
-use acdd_spec::overlay::{
-    RuntimeActiveExternalDep, RuntimeActiveRun, RuntimeActiveTask, RuntimeDepResolution,
-    RuntimeTaskStatus, SpecRuntimeOverlay,
+use acdd_core::spec::overlay::{
+    DepRuntimeLookup, RoadmapRuntimeReader, RuntimeActiveExternalDep, RuntimeActiveRun,
+    RuntimeActiveTask, RuntimeDepResolution, RuntimeTaskStatus, SpecNumberSource,
 };
-use acdd_spec::{RoadmapActiveGateEntry, RoadmapDepEntry, SpecStatus};
+use acdd_core::spec::{RoadmapActiveGateEntry, RoadmapDepEntry, SpecStatus};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -152,7 +152,7 @@ impl<'a> StateRuntimeOverlay<'a> {
     }
 }
 
-impl SpecRuntimeOverlay for StateRuntimeOverlay<'_> {
+impl DepRuntimeLookup for StateRuntimeOverlay<'_> {
     fn active_task_statuses_for_spec(
         &self,
         root: &Path,
@@ -241,7 +241,9 @@ impl SpecRuntimeOverlay for StateRuntimeOverlay<'_> {
             )
         })
     }
+}
 
+impl RoadmapRuntimeReader for StateRuntimeOverlay<'_> {
     fn load_roadmap_active_runs(
         &self,
     ) -> Result<BTreeMap<String, Vec<RuntimeActiveRun>>, AcddError> {
@@ -543,10 +545,10 @@ fn to_active_gate_entry(node: &GateNodeRecord) -> RoadmapActiveGateEntry {
     }
 }
 
-/// Runtime overlay supplying `StateBackend::max_spec_number` for `acdd_spec::draft_spec`.
+/// Runtime overlay supplying `StateBackend::max_spec_number` for `acdd_core::spec::draft_spec`.
 pub(crate) struct BackendDraftOverlay<'a>(pub(crate) &'a dyn StateBackend);
 
-impl SpecRuntimeOverlay for BackendDraftOverlay<'_> {
+impl SpecNumberSource for BackendDraftOverlay<'_> {
     fn max_spec_number(&self, collection: &str, prefix: &str) -> Result<Option<u32>, AcddError> {
         self.0.max_spec_number(collection, prefix)
     }
@@ -558,10 +560,10 @@ pub fn validate_spec_dependencies(
     adapter: &Adapter,
     local_reader: Option<&dyn StateReader>,
     state_db_override: Option<&Path>,
-    doc: &acdd_spec::SpecDocument,
-    active_specs: &[acdd_spec::SpecDocument],
-) -> Vec<acdd_spec::deps::DepValidationIssue> {
+    doc: &acdd_core::spec::SpecDocument,
+    active_specs: &[acdd_core::spec::SpecDocument],
+) -> Vec<acdd_core::spec::deps::DepValidationIssue> {
     let overlay =
         StateRuntimeOverlay::for_validation(root, adapter, local_reader, state_db_override);
-    acdd_spec::deps::validate_spec_dependencies(root, adapter, &overlay, doc, active_specs)
+    acdd_core::spec::deps::validate_spec_dependencies(root, adapter, &overlay, doc, active_specs)
 }

@@ -129,14 +129,14 @@ rules:
       exclude_paths:
         - "crates/acdd-core/src/fs/**"
         - "crates/acdd-index/src/scanner/**"
-        - "crates/acdd-spec/src/discovery.rs"
+        - "crates/acdd-core/src/spec/discovery/**"
         - "crates/acdd-state/src/workflow/validate/glob_warnings.rs"
         - "crates/*/build.rs"
       languages: ["rust"]
     ast_pattern:
       any_of: ["std::fs::read_dir($P)", "fs::read_dir($P)"]
       inside: "while let Some($DIR) = $STACK.pop() { $$$ }"
-    message: "Stack-driven recursive read_dir walkers belong to the canonical walk owners (scanner, and the pure should_skip_walk_dir walkers in acdd-spec discovery and acdd-state workflow glob warnings)"
+    message: "Stack-driven recursive read_dir walkers belong to the canonical walk owners (scanner, and the pure should_skip_walk_dir walkers in acdd-core::spec discovery and acdd-state workflow glob warnings)"
     fix: "Walk through acdd_index::scanner::workspace_files_ignoring, or apply acdd_core::path_policy::should_skip_walk_dir in a pure-crate walker."
     examples:
       fail:
@@ -148,7 +148,7 @@ rules:
           code: |
             pub fn good() { let _ = std::fs::read_dir("."); }
       skip:
-        - path: "crates/acdd-spec/src/discovery.rs"
+        - path: "crates/acdd-core/src/spec/discovery/workspace.rs"
           code: |
             pub fn owner() { let mut stack = vec![std::path::PathBuf::new()]; while let Some(dir) = stack.pop() { let _ = std::fs::read_dir(&dir); } }
 
@@ -213,16 +213,17 @@ rules:
             pub fn allowed(p: &std::path::Path) -> std::io::Result<std::path::PathBuf> { std::fs::canonicalize(p) }
 
   - id: ARCH-INDEX-SPEC-ENTRY
-    invariant: INV-SPEC-CRATE-BOUNDARY
+    invariant: INV-CORE-LEAF
     severity: error
     kind: boundary_entry
     from:
       zones: [index]
     to:
-      zones: [spec]
+      paths:
+        - "crates/acdd-core/src/spec/**"
     entrypoints:
-      - "crates/acdd-spec/src/frontmatter.rs"
-    message: "crates/acdd-index may only call crates/acdd-spec via crates/acdd-spec/src/frontmatter.rs"
+      - "crates/acdd-core/src/spec/frontmatter.rs"
+    message: "crates/acdd-index may only call crates/acdd-core/src/spec via crates/acdd-core/src/spec/frontmatter.rs"
 
   - id: ARCH-INDEX-DEPS
     severity: error
@@ -230,9 +231,9 @@ rules:
     from:
       zones: [index]
     to:
-      zones: [core, lint, spec]
+      zones: [core, lint]
     forbid_external_symbols: ["acdd_state", "tokio", "rmcp", "clap"]
-    message: "crates/acdd-index may only depend on crates/acdd-core, crates/acdd-lint, and crates/acdd-spec, and must remain free of state, async, CLI, and MCP runtimes"
+    message: "crates/acdd-index may only depend on crates/acdd-core and crates/acdd-lint, and must remain free of state, async, CLI, and MCP runtimes"
 
   - id: ARCH-INDEX-SQLITE-CONFINED
     severity: error
@@ -249,7 +250,9 @@ rules:
     severity: error
     kind: ast_pattern
     from:
-      zones: [index, spec, state, bridge_docs, bridge_spec]
+      zones: [index, state, bridge_docs, bridge_spec]
+      paths:
+        - "crates/acdd-core/src/spec/**"
       languages: ["rust"]
     ast_pattern:
       any_of: ["std::fs::read_to_string($P)", "fs::read_to_string($P)"]
@@ -264,6 +267,10 @@ rules:
           path: "crates/acdd-index/src/sample.rs"
           code: |
             pub fn bad() { let _ = fs::read_to_string("a"); }
+        - name: core_spec
+          path: "crates/acdd-core/src/spec/sample.rs"
+          code: |
+            pub fn bad() { let _ = std::fs::read_to_string("a"); }
       pass:
         - path: "crates/acdd-index/src/sample.rs"
           code: |
@@ -576,14 +583,14 @@ rules:
   - id: ARCH-ZONE-DAG-ACYCLIC
     severity: error
     kind: forbid_cycles
-    zones: [core, lint, spec, index, state, host_format, host_engine, host_state_bridge, host_telemetry, host_cli, host_mcp]
+    zones: [core, lint, index, state, host_format, host_engine, host_state_bridge, host_telemetry, host_cli, host_mcp]
     message: "Architectural workspace zones must remain an acyclic DAG"
 
   - id: ARCH-ACYCLIC-WORKSPACE-MODULES
     severity: error
     kind: forbid_cycles
     from:
-      zones: [core, lint, spec, index, state, host_format, host_engine, host_state_bridge, host_telemetry, host_cli, host_mcp]
+      zones: [core, lint, index, state, host_format, host_engine, host_state_bridge, host_telemetry, host_cli, host_mcp]
       paths: ["src/*.rs"]
     edge_kinds: [imports]
     message: "Workspace production module import graph must remain acyclic (including same-directory modules)"
@@ -699,7 +706,6 @@ rules:
     from:
       paths:
         - "crates/acdd-core/src/**"
-        - "crates/acdd-spec/src/**"
         - "crates/acdd-state/src/**"
         - "crates/acdd-index/src/**"
       exclude_paths:
@@ -1056,7 +1062,7 @@ rules:
     severity: warn
     kind: type_contract
     from:
-      zones: [core, spec, lint]
+      zones: [core, lint]
       node_kinds: [function, method]
       type_patterns:
         return_type:
@@ -1065,7 +1071,7 @@ rules:
           - "*Result<*, string>"
           - "*Box<dyn Error>*"
           - "*Box<dyn std::error::Error>*"
-    message: "Core/spec/lint functions should return typed AcddError rather than string or boxed trait-object errors"
+    message: "Core/lint functions should return typed AcddError rather than string or boxed trait-object errors"
     fix: "Return Result<T, AcddError> with an appropriate ErrorCode instead of String or Box<dyn Error>."
     examples:
       fail:
@@ -1093,7 +1099,6 @@ rules:
     from:
       zones:
         - core
-        - spec
         - lint
         - index
         - state
@@ -1125,7 +1130,7 @@ rules:
           code: |
             pub struct Item { pub run_id: String }
         - name: rust_raw_string_id_in_spec
-          path: "crates/acdd-spec/src/sample.rs"
+          path: "crates/acdd-core/src/spec/sample.rs"
           code: |
             pub struct Entry { pub run_id: Option<String> }
         - name: python_raw_str_id_in_core
@@ -1705,7 +1710,7 @@ rules:
       - "crates/acdd-index/src/models/compact_graph.rs"
       - "crates/acdd-index/src/typed_facts/bundle.rs"
     message: "rayon usage is confined to top-level parallel owners in crates/acdd-index/src (never inside ast/ or languages/ extraction workers)"
-    fix: "Keep parallelism in top-level acdd-index owners; run sequential iteration in ast/, languages/, core, spec, lint, state, and host layers."
+    fix: "Keep parallelism in top-level acdd-index owners; run sequential iteration in ast/, languages/, core, lint, state, and host layers."
     examples:
       fail:
         - name: host_cli

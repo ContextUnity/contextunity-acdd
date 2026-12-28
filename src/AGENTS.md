@@ -18,18 +18,17 @@ Read [root instructions](../AGENTS.md), [ADR 0001](../docs/adr/0001-crate-dag-an
                                    │                          │
                                    └──────────┬───────────────┘
                                               ▼
-                       crates/acdd-lint (via acdd-index)   crates/acdd-spec
+                       crates/acdd-lint (via acdd-index)
                                               │
                                               ▼
-                                      crates/acdd-core
+                                 crates/acdd-core (incl. spec/)
 ```
 
-- [`crates/acdd-core/AGENTS.md`](../crates/acdd-core/AGENTS.md): Leaf contracts (`config`, `errors` with canonical `AcddError`, `path_policy`, `ports`, `fs`, `git`, `lock`, `sys`, `format`, `subsystems` with `SubsystemPreset`, `telemetry`).
+- [`crates/acdd-core/AGENTS.md`](../crates/acdd-core/AGENTS.md): Leaf contracts (`config`, `errors` with canonical `AcddError`, `path_policy`, `ports`, `fs`, `git`, `lock`, `sys`, `format`, `subsystems` with `SubsystemPreset`, `telemetry`, and `spec/` covering `frontmatter`, `SpecDocument`, `draft`, `discovery`, static `deps`, `validate`, `roadmap/`, and narrowed `SpecRuntimeOverlay` role ports).
 - [`crates/acdd-lint/AGENTS.md`](../crates/acdd-lint/AGENTS.md): Lint contracts and configuration (rule, selector, settings, allow file, `.acdd/lint` loading, `acdd-rule` validation, position scanner). It depends only on `acdd-core`.
-- [`crates/acdd-spec/AGENTS.md`](../crates/acdd-spec/AGENTS.md): `frontmatter`, `SpecDocument`, `draft`, `discovery`, static `deps`, `validate`, `roadmap/`, and `SpecRuntimeOverlay` (`NoopRuntimeOverlay` for stateless callers).
 - [`crates/acdd-index/AGENTS.md`](../crates/acdd-index/AGENTS.md):
   - AST extraction and search (`ast/`), language profiles/manifests, and linker.
-  - `pipeline/` (`CodeMapStore`), `reader/` (`acdd_read_tool`), and `docs.rs` & `docs/links.rs` (`acdd-spec::frontmatter`).
+  - `pipeline/` (`CodeMapStore`), `reader/` (`acdd_read_tool`), and `docs.rs` & `docs/links.rs` (`acdd_core::spec::frontmatter`).
   - Merkle commitments and `db/` (`CodeMapReader`, `LockedCodeMapSession`, `IndexError`, `lint`, `reader`, `symbols`, `traversal`, `writer`, `analyze`).
 - [`crates/acdd-state/AGENTS.md`](../crates/acdd-state/AGENTS.md): `WorkflowDef` / `ResolvedWorkflow` (`v2`, `workflow/`), pure `machine/`, `validate`, `usecases/`, `store/`, `git_ops/`, `runner/`, `context/`, and `harness`.
 - `src/state_bridge`: Host `WorkspaceServices` composition root (`services.rs`).

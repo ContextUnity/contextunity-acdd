@@ -1,11 +1,11 @@
 //! Shared data structures for roadmap synthesis, discovery, graph resolution, and wave computation.
 
-use crate::deps::ParsedDepSyntax;
-use crate::overlay::RuntimeActiveRun;
-use crate::spec::SpecDocument;
-use crate::types::{RoadmapDepEntry, RoadmapWorktreeCopy};
-use acdd_core::config::SpecConfig;
-use acdd_core::contracts::ids::{RunId, TaskRef};
+use crate::config::SpecConfig;
+use crate::contracts::ids::{RunId, TaskRef};
+use crate::spec::deps::ParsedDepSyntax;
+use crate::spec::document::SpecDocument;
+use crate::spec::overlay::RuntimeActiveRun;
+use crate::spec::types::{RoadmapDepEntry, RoadmapWorktreeCopy};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -29,7 +29,7 @@ pub(super) type SpecWavesOutput = (Vec<(usize, Vec<String>)>, Vec<Vec<String>>);
 pub(super) type CommittedArchives = Vec<(String, String, SpecDocument)>;
 
 pub(super) struct SpecInfo {
-    pub(super) spec_id: acdd_core::contracts::ids::SpecId,
+    pub(super) spec_id: crate::contracts::ids::SpecId,
     pub(super) effective_spec: String,
     pub(super) roadmap_visible: bool,
     pub(super) path: String,
@@ -95,7 +95,7 @@ pub(super) fn checkout_matches_run(
     if std::fs::symlink_metadata(raw_path).is_ok_and(|m| m.file_type().is_symlink()) {
         return false;
     }
-    let Ok(wt_canon) = acdd_core::fs::workspace_paths::canonical_root(raw_path) else {
+    let Ok(wt_canon) = crate::fs::workspace_paths::canonical_root(raw_path) else {
         return false;
     };
     if wt_canon != target_wt {
@@ -119,7 +119,7 @@ impl DiscoveredWorkspace {
         if std::fs::symlink_metadata(raw_path).is_ok_and(|m| m.file_type().is_symlink()) {
             return None;
         }
-        let wt_canon = acdd_core::fs::workspace_paths::canonical_root(raw_path).ok()?; // allow-discard: missing worktree returns None
+        let wt_canon = crate::fs::workspace_paths::canonical_root(raw_path).ok()?; // allow-discard: missing worktree returns None
         checkout_matches_run(
             Some(raw_w),
             run.branch.as_deref(),
@@ -175,7 +175,7 @@ impl DiscoveredWorkspace {
 
     pub(super) fn entry_spec_info(
         &self,
-        entry: &crate::types::RoadmapSpecEntry,
+        entry: &crate::spec::types::RoadmapSpecEntry,
         active_runs_by_spec: &ActiveRunMap,
         include_archived: bool,
     ) -> Option<&SpecInfo> {
@@ -213,7 +213,7 @@ pub(super) struct DependencyGraphData {
     pub(super) active_spec_blocks: BTreeMap<RunId, BTreeSet<String>>,
     pub(super) task_blocks: BTreeMap<(String, String), BTreeSet<String>>,
     pub(super) active_task_blocks:
-        BTreeMap<(RunId, acdd_core::contracts::ids::TaskRef), BTreeSet<String>>,
+        BTreeMap<(RunId, crate::contracts::ids::TaskRef), BTreeSet<String>>,
     /// Unstarted checkout copies of a spec that is active only in another checkout.
     pub(super) scoped_planned: BTreeSet<(PathBuf, String)>,
     pub(super) scoped_spec_blocks: BTreeMap<(PathBuf, String), BTreeSet<String>>,

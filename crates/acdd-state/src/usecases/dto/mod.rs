@@ -9,8 +9,8 @@ pub use query_output::*;
 
 use crate::types::{BlackboardTopic, RejectionFindings, SubmitAction};
 use acdd_core::contracts::ids::{RunName, SubtaskRef, TaskRef, WorkerId};
-use acdd_spec::SubtaskStatus;
-pub use acdd_spec::{
+use acdd_core::spec::SubtaskStatus;
+pub use acdd_core::spec::{
     DraftReq, DraftResp, RoadmapDepEntry, RoadmapReq, RoadmapResp, RoadmapSpecEntry,
     RoadmapTaskEntry, RoadmapWave, ValidateDiagnostic, ValidateResp,
 };

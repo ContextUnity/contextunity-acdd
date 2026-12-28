@@ -4,19 +4,19 @@ use super::types::{
     checkout_matches_run, ActiveRunMap, CheckoutSpecs, CommittedArchives, DiscoveredCopy,
     DiscoveredWorkspace, SpecInfo,
 };
-use crate::discovery::archive::collect_archived_specs;
-use crate::discovery::collections::effective_spec_collections;
-use crate::discovery::workspace::{collect_workspace_specs_for_roadmap, CollectedWorkspaceSpec};
-use crate::spec::{SpecDocument, SpecStatus};
-use crate::types::RoadmapWorktreeCopy;
-use acdd_core::config::load_checkout_adapter;
-use acdd_core::config::{SpecConfig, ACDD_CONFIG_FILE};
-use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::format::hash::sha256_serde_json_hex;
-use acdd_core::fs::workspace_paths::canonical_root;
-use acdd_core::git::{
-    git_object_ids_at_paths_batch, git_paths_clean_against_head, OwnedWorktreeInfo,
+use crate::config::load_checkout_adapter;
+use crate::config::{SpecConfig, ACDD_CONFIG_FILE};
+use crate::errors::{AcddError, ErrorCode};
+use crate::format::hash::sha256_serde_json_hex;
+use crate::fs::workspace_paths::canonical_root;
+use crate::git::{git_object_ids_at_paths_batch, git_paths_clean_against_head, OwnedWorktreeInfo};
+use crate::spec::discovery::archive::collect_archived_specs;
+use crate::spec::discovery::collections::effective_spec_collections;
+use crate::spec::discovery::workspace::{
+    collect_workspace_specs_for_roadmap, CollectedWorkspaceSpec,
 };
+use crate::spec::document::{SpecDocument, SpecStatus};
+use crate::spec::types::RoadmapWorktreeCopy;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -270,7 +270,7 @@ fn resolve_spec_copies_and_divergence(
 ) -> (
     BTreeMap<String, SpecInfo>,
     BTreeMap<String, SpecInfo>,
-    BTreeMap<acdd_core::contracts::ids::RunId, SpecInfo>,
+    BTreeMap<crate::contracts::ids::RunId, SpecInfo>,
 ) {
     let mut specs_by_id = BTreeMap::new();
     let mut archived_by_id = BTreeMap::new();
@@ -311,7 +311,7 @@ fn resolve_spec_copies_and_divergence(
                 divergence_warnings,
             )
         };
-        let Ok(spec_id_typed) = acdd_core::contracts::ids::SpecId::new(&spec_id) else {
+        let Ok(spec_id_typed) = crate::contracts::ids::SpecId::new(&spec_id) else {
             continue;
         };
         let to_info = |chosen: DiscoveredCopy, source_worktree| SpecInfo {
@@ -572,7 +572,7 @@ pub(super) fn discover_specs_across_worktrees(
                     )
             })
             .map(|item| {
-                let collection_name = crate::discovery::collections::match_spec_collection(
+                let collection_name = crate::spec::discovery::collections::match_spec_collection(
                     collections,
                     &item.rel_path,
                 )
@@ -647,7 +647,7 @@ pub(super) fn scan_checkout_specs(
 ) -> Result<Vec<CollectedWorkspaceSpec>, AcddError> {
     let scan = collect_workspace_specs_for_roadmap(checkout, collections, parsed);
     for err in scan.errors {
-        if err.diag_code == acdd_core::errors::DIAG_SPEC_CONFINEMENT {
+        if err.diag_code == crate::errors::DIAG_SPEC_CONFINEMENT {
             return Err(AcddError::new(err.code, err.message));
         }
         let missing_optional_dir =
@@ -667,7 +667,7 @@ pub(super) fn checkout_specs_from(
     let mut files = Vec::with_capacity(specs.len());
     for item in specs {
         files.push((
-            crate::discovery::collections::match_spec_collection(collections, &item.rel_path)
+            crate::spec::discovery::collections::match_spec_collection(collections, &item.rel_path)
                 .unwrap_or_else(|| "specs".to_owned()),
             item.rel_path.clone(),
         ));
@@ -709,7 +709,7 @@ pub(super) fn materialize_checkout_spec(
     let (effective_spec, roadmap_visible) =
         resolve_effective_spec_meta(doc, &collection, &scoped.collections);
     Some(SpecInfo {
-        spec_id: acdd_core::contracts::ids::SpecId::new(&doc.id).ok()?,
+        spec_id: crate::contracts::ids::SpecId::new(&doc.id).ok()?,
         effective_spec,
         roadmap_visible,
         path,
@@ -730,7 +730,7 @@ fn resolve_effective_spec_meta(
     collections: &BTreeMap<String, SpecConfig>,
 ) -> (String, bool) {
     let owning_col = collections.get(collection).map(|cfg| (collection, cfg));
-    match crate::schema::resolve_spec_schema(doc.spec.as_deref(), owning_col, collections) {
+    match crate::spec::schema::resolve_spec_schema(doc.spec.as_deref(), owning_col, collections) {
         Ok(schema) => {
             let name = if owning_col.is_none() && doc.spec.is_none() {
                 collection.to_owned()

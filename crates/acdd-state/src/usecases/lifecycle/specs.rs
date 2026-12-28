@@ -6,7 +6,7 @@ use crate::workflow::ResolvedWorkflow;
 use acdd_core::config::SpecConfig;
 use acdd_core::contracts::ids::{NodeCursor, WorkerId};
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_spec::match_spec_collection;
+use acdd_core::spec::match_spec_collection;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -31,7 +31,7 @@ pub(crate) fn compute_archive_relpath(
     run_collection: Option<&str>,
     spec_relpath: &str,
 ) -> Result<String, AcddError> {
-    let collections = acdd_spec::effective_spec_collections(&config.spec_collections);
+    let collections = acdd_core::spec::effective_spec_collections(&config.spec_collections);
     let col_key = run_collection
         .map(str::to_owned)
         .or_else(|| match_spec_collection(&collections, spec_relpath));
