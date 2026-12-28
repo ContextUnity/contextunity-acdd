@@ -2,14 +2,14 @@ mod context;
 mod gates;
 mod lifecycle;
 
-pub(super) use context::CliStateOpts;
+pub(in crate::cli) use context::CliStateOpts;
 
-use super::args::Command;
+use super::commands::state::args::StateCommand as Command;
 use anyhow::Result;
 use serde_json::Value;
 use std::path::Path;
 
-pub(super) fn dispatch(
+pub(in crate::cli) fn dispatch(
     state_ctx: &CliStateOpts<'_>,
     explicit_workflow_ref: Option<String>,
     cli_workflow: Option<&Path>,

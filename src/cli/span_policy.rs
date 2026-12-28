@@ -1,6 +1,51 @@
 //! Trace-span persistence policy for CLI commands (`INV-READ-SURFACES-RESPONSE-ONLY`).
 
-use super::args::{Command, SwarmCommand};
+use super::commands::{Command, StateCommand, SwarmCommand};
+use acdd_core::subsystems::SubsystemId;
+use std::path::Path;
+
+pub(super) fn build_cli_span_guard(
+    root: &Path,
+    command: &Command,
+    state_db: Option<&Path>,
+    adapter: &acdd_core::config::Adapter,
+    title: &str,
+) -> crate::telemetry::SpanGuard {
+    let span_worktree = match command {
+        Command::State(
+            StateCommand::Claim { worktree, .. }
+            | StateCommand::Swarm {
+                command: SwarmCommand::Claim { worktree, .. },
+            }
+            | StateCommand::Verify { worktree, .. }
+            | StateCommand::Submit { worktree, .. }
+            | StateCommand::Tool { worktree, .. },
+        ) => worktree.as_deref().unwrap_or(root),
+        _ => root,
+    };
+    let span_ctx = (command.persists_run_span()
+        && adapter.modules.is_subsystem_enabled(SubsystemId::State))
+    .then(|| {
+        // allow-discard: tracing span context is optional
+        crate::state_bridge::resolve_worktree_span_context(root, span_worktree, state_db, adapter)
+            .ok()
+            .flatten()
+    })
+    .flatten();
+    let mut span = crate::telemetry::SpanGuard::from_worktree_context(
+        root,
+        span_ctx.as_ref(),
+        title,
+        adapter.retain_traces,
+    );
+    if span_ctx.is_some() {
+        // allow-discard: tracing retention db is optional
+        if let Ok(db) = acdd_state::usecases::deps::try_resolve_effective_state_db(root, state_db) {
+            span = span.with_state_db(db);
+        }
+    }
+    span
+}
 
 impl Command {
     /// Whether this invocation may append a span to the worktree's active run `traces.jsonl`.
@@ -17,22 +62,24 @@ impl Command {
 
     fn persists_run_span_with(&self, ambient_selector: bool) -> bool {
         let (read_only, run) = match self {
-            Self::Status { run }
-            | Self::Show { run, .. }
-            | Self::Context { run, .. }
-            | Self::Next { run, .. } => (true, run.as_deref()),
-            Self::Blackboard { action, run, .. } => {
-                (matches!(action.as_str(), "read" | "wait"), run.as_deref())
-            }
-            Self::Swarm {
-                command: SwarmCommand::Pulse { run, .. } | SwarmCommand::Wait { run, .. },
-            } => (true, run.as_deref()),
-            Self::Snapshot { action, run, .. } => {
-                (action.as_deref() == Some("list"), run.as_deref())
-            }
-            Self::List { .. }
-            | Self::Roadmap { .. }
-            | Self::Read { .. }
+            Self::State(state_cmd) => match state_cmd {
+                StateCommand::Status { run }
+                | StateCommand::Show { run, .. }
+                | StateCommand::Context { run, .. }
+                | StateCommand::Next { run, .. } => (true, run.as_deref()),
+                StateCommand::Blackboard { action, run, .. } => {
+                    (matches!(action.as_str(), "read" | "wait"), run.as_deref())
+                }
+                StateCommand::Swarm {
+                    command: SwarmCommand::Pulse { run, .. } | SwarmCommand::Wait { run, .. },
+                } => (true, run.as_deref()),
+                StateCommand::Snapshot { action, run, .. } => {
+                    (action.as_deref() == Some("list"), run.as_deref())
+                }
+                StateCommand::List { .. } | StateCommand::Roadmap { .. } => (true, None),
+                _ => (false, None),
+            },
+            Self::Read { .. }
             | Self::Build { .. }
             | Self::Scan { .. }
             | Self::Delta { .. }
@@ -52,7 +99,7 @@ impl Command {
 
 #[cfg(test)]
 mod tests {
-    use crate::cli::args::Cli;
+    use crate::cli::commands::Cli;
     use clap::Parser;
 
     #[test]

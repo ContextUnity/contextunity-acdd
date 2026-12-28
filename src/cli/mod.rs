@@ -1,4 +1,4 @@
-mod args;
+mod commands;
 mod ctx;
 mod dispatch_code;
 mod dispatch_state;
@@ -14,8 +14,8 @@ mod state_input;
 /// Fail-fast ACDD profile and spec validation.
 mod validate;
 
-use args::Cli;
-pub(crate) use args::{Command, DocsCommand, QueryCommand, SwarmCommand};
+use commands::{adjust_delta_positional_arg, present, Cli, Command, DocsCommand, StateCommand};
+use present::{command_root, exit_on_cli_error, non_empty_env_path, CliRunSources};
 
 use crate::{
     engine::{guide, init},
@@ -23,189 +23,23 @@ use crate::{
     state_bridge::InvocationSettings,
 };
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::subsystems::{PresentationKey, SubsystemId, ToolId};
+use acdd_core::subsystems::{PresentationKey, SubsystemId};
 use acdd_index::pipeline as writer;
 use anyhow::{bail, Result};
 use serde_json::Value;
 use std::io;
 use std::path::{Path, PathBuf};
 
-fn guide_title(mcp: bool) -> &'static str {
-    if mcp {
-        ToolId::AcddGuide.as_str()
-    } else {
-        "acdd guide"
-    }
-}
-
-fn command_presentation(command: &Command) -> (OperationKind, &'static str, Option<bool>) {
-    use PresentationKey as P;
-    use ToolId as T;
-    match command {
-        Command::Init { .. } => (OperationKind::General, P::Init.as_str(), None),
-        Command::Start { .. }
-        | Command::Draft { .. }
-        | Command::Status { .. }
-        | Command::List { .. }
-        | Command::Show { .. }
-        | Command::Next { .. }
-        | Command::Context { .. }
-        | Command::Roadmap { .. }
-        | Command::ExtendScope { .. }
-        | Command::Reopen { .. }
-        | Command::Sync { .. }
-        | Command::Subtask { .. }
-        | Command::Clear { .. }
-        | Command::Snapshot { .. }
-        | Command::Run { .. }
-        | Command::Tool { .. } => (OperationKind::Task, T::AcddState.as_str(), None),
-        Command::Claim { .. } => (OperationKind::Task, T::AcddClaim.as_str(), None),
-        Command::Verify { .. } => (OperationKind::Task, T::AcddVerify.as_str(), None),
-        Command::Submit { .. } => (OperationKind::Task, T::AcddSubmit.as_str(), None),
-        Command::Blackboard { .. } => (OperationKind::Task, T::AcddBlackboard.as_str(), None),
-        Command::Swarm { command } => match command {
-            SwarmCommand::Claim { .. } => (OperationKind::Task, P::Swarm.as_str(), None),
-            SwarmCommand::Pulse { .. } | SwarmCommand::Wait { .. } => {
-                (OperationKind::Task, P::Swarm.as_str(), Some(true))
-            }
-        },
-        Command::Read { .. } => (OperationKind::Navigation, T::AcddRead.as_str(), None),
-        Command::Guide { mcp, .. } => (OperationKind::Guide, guide_title(*mcp), None),
-        Command::Ast { .. } => (OperationKind::Navigation, T::AstGrepSearch.as_str(), None),
-        Command::Search(_) => (OperationKind::Navigation, T::AcddSearch.as_str(), None),
-        Command::Lint(_) => (OperationKind::Navigation, T::CodeMapLint.as_str(), None),
-        Command::Score(_) => (OperationKind::Navigation, T::CodeMapAnalyze.as_str(), None),
-        Command::Query {
-            command: QueryCommand::Sql { .. },
-        } => (OperationKind::Sql, T::CodeMapQuery.as_str(), None),
-        Command::Query { command } => match command {
-            QueryCommand::Run { .. } => (OperationKind::Navigation, T::CodeMapQuery.as_str(), None),
-            QueryCommand::Analyze { .. } => {
-                (OperationKind::Navigation, T::CodeMapAnalyze.as_str(), None)
-            }
-            QueryCommand::Overview { .. } => {
-                (OperationKind::Navigation, T::CodeMapOverview.as_str(), None)
-            }
-            QueryCommand::Inspect { .. } => (
-                OperationKind::Navigation,
-                T::CodeMapInspect.as_str(),
-                Some(false),
-            ),
-            QueryCommand::Search { .. } => (OperationKind::Navigation, P::Search.as_str(), None),
-            QueryCommand::Tests { .. } => (OperationKind::Navigation, P::Tests.as_str(), None),
-            QueryCommand::Impact { .. } => {
-                (OperationKind::Navigation, T::CodeMapImpact.as_str(), None)
-            }
-            QueryCommand::Explain { .. } => (
-                OperationKind::Navigation,
-                T::CodeMapExplain.as_str(),
-                Some(true),
-            ),
-            QueryCommand::Remove { .. } => {
-                (OperationKind::Navigation, P::ProveRemoval.as_str(), None)
-            }
-            QueryCommand::Sql { .. } => unreachable!(),
-        },
-        Command::Docs { command } => match command {
-            DocsCommand::Check => (OperationKind::General, "docs check", None),
-            DocsCommand::Search { .. } => (OperationKind::Navigation, P::SearchDocs.as_str(), None),
-            DocsCommand::Get { .. } => (OperationKind::Navigation, T::GetDoc.as_str(), None),
-        },
-        Command::Build { .. } => (OperationKind::General, "build result", None),
-        Command::Scan { .. } => (OperationKind::General, "scan result", None),
-        Command::Delta { .. } => (OperationKind::General, "delta result", None),
-        Command::Validate { .. } => (OperationKind::Task, "validate result", None),
-        Command::Reload => (OperationKind::General, "reload result", None),
-        Command::Hook(_) => (OperationKind::General, "hook result", None),
-        Command::Serve => (OperationKind::General, "server", None),
-        Command::Exec { .. } => (OperationKind::Task, P::Exec.as_str(), None),
-    }
-}
-
-fn command_discovery(command: &Command) -> Option<format::DiscoveryKind> {
-    match command {
-        Command::Ast { .. } => Some(format::DiscoveryKind::Ast),
-        Command::Search(_) => Some(format::DiscoveryKind::Search),
-        Command::Query { command } => match command {
-            QueryCommand::Overview { .. } => Some(format::DiscoveryKind::Overview),
-            QueryCommand::Inspect { .. } => Some(format::DiscoveryKind::Inspect),
-            QueryCommand::Run { operation, .. } if operation.trim() == "inspect" => {
-                Some(format::DiscoveryKind::Inspect)
-            }
-            QueryCommand::Search { .. } => Some(format::DiscoveryKind::Search),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-fn command_root(global: Option<&Path>, positional: Option<&Path>) -> Result<PathBuf> {
-    let global = global.map(acdd_core::fs::canonicalize_path).transpose()?;
-    let positional = positional
-        .map(acdd_core::fs::canonicalize_path)
-        .transpose()?;
-    if let (Some(global), Some(positional)) = (&global, &positional) {
-        if global != positional {
-            bail!(
-                "conflicting workspace roots: --root {} and positional {}",
-                global.display(),
-                positional.display()
-            );
-        }
-    }
-    Ok(positional
-        .or(global)
-        .unwrap_or(acdd_core::fs::canonicalize_path(&std::env::current_dir()?)?))
-}
-
-fn cli_command_line() -> String {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.is_empty() {
-        "serve".to_string()
-    } else {
-        args.join(" ")
-    }
-}
-
-fn write_output(output: &mut dyn io::Write, text: &str) -> Result<()> {
-    if let Err(e) = writeln!(output, "{text}") {
-        if e.kind() == io::ErrorKind::BrokenPipe {
-            return Ok(());
-        }
-        return Err(e.into());
-    }
-    Ok(())
-}
-
-#[derive(Default)]
-struct CliRunSources {
-    root_from_cli: bool,
-    run_from_cli: bool,
-    stdout_is_tty: bool,
-    env_workspace_root: Option<PathBuf>,
-    env_worktree: Option<PathBuf>,
-}
-
-fn non_empty_env_path(key: &str) -> Option<PathBuf> {
-    std::env::var_os(key)
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-}
-
-fn exit_on_cli_error(error: anyhow::Error) -> Result<()> {
-    if let Some(acdd_err) = AcddError::from_anyhow(&error) {
-        eprintln!("{error:#}");
-        std::process::exit(acdd_err.exit_code());
-    }
-    match crate::state_bridge::budget_exhaustion_hint(&error) {
-        Some(hint) => Err(anyhow::anyhow!("{hint}")),
-        None => Err(error),
-    }
-}
-
 /// Parses CLI arguments from the process environment and executes the selected command.
 pub async fn run_from_env() -> Result<()> {
     crate::state_bridge::compiled_subsystems().install_compiled();
+    if let Some(res) = commands::delegate::try_delegate_from_env() {
+        return match res {
+            Ok(0) => Ok(()),
+            Ok(code) => std::process::exit(code),
+            Err(err) => exit_on_cli_error(err),
+        };
+    }
     use clap::{parser::ValueSource, CommandFactory, FromArgMatches};
     let matches = Cli::command().get_matches();
     let root_from_cli = matches.value_source("root") == Some(ValueSource::CommandLine);
@@ -286,49 +120,35 @@ impl Cli {
                     .then(|| non_empty_env_path("ACDD_WORKTREE"))
                     .flatten()
             });
-        adjust_delta_positional_arg(effective_root.as_deref(), self.command.as_mut());
+        if let Some(Command::Delta {
+            ref mut workspace_root,
+            ref mut modified_files,
+            ..
+        }) = self.command
+        {
+            adjust_delta_positional_arg(effective_root.as_deref(), workspace_root, modified_files);
+        }
+        if let Some(Command::Delegate(ref delegate_cmd)) = self.command {
+            let code = commands::delegate::dispatch(delegate_cmd)?;
+            return Ok(Some(code));
+        }
         if let Some(Command::Exec {
             ref run,
             ref worker,
             ref command,
         }) = self.command
         {
-            let cwd = std::env::current_dir()?;
-            let explicit_cli_root = sources
-                .root_from_cli
-                .then_some(self.root.as_deref())
-                .flatten();
-            let target =
-                crate::state_bridge::resolve_exec_target(&crate::state_bridge::ExecResolveInput {
-                    explicit_cli_root,
-                    env_workspace_root: sources.env_workspace_root.as_deref(),
-                    env_worktree: sources.env_worktree.as_deref(),
-                    explicit_config: self.config.as_deref(),
-                    explicit_state_db: self.state_db.as_deref(),
-                    worker: worker.as_deref(),
-                    run_selector: run.as_deref(),
-                    run_from_cli: sources.run_from_cli,
-                    cwd: &cwd,
-                })?;
-            let Some((program, args)) = command.split_first() else {
-                bail!("exec requires a program and optional arguments after '--'");
-            };
-            let wt_str = target.worktree.to_string_lossy();
-            let run_env = target.run_id.as_ref().map(|r| r.as_str());
-            let code = acdd_core::platform::sys::run_inherited_in_dir(
-                program,
-                args,
-                &target.worktree,
-                &[
-                    ("ACDD_WORKSPACE_ROOT", Some(wt_str.as_ref())),
-                    ("ACDD_WORKTREE", Some(wt_str.as_ref())),
-                    ("ACDD_RUN", run_env),
-                ],
-            )
-            .map_err(|err| anyhow::anyhow!("failed to execute '{program}': {err}"))?;
-            return Ok(Some(code));
+            return Ok(Some(self.run_exec(
+                run.as_deref(),
+                worker.as_deref(),
+                command,
+                sources,
+            )?));
         }
-        if matches!(self.command.as_ref(), Some(Command::Snapshot { .. })) {
+        if matches!(
+            self.command.as_ref(),
+            Some(Command::State(StateCommand::Snapshot { .. }))
+        ) {
             if let Some(root) = effective_root.as_deref() {
                 acdd_core::fs::confined_dirs::check_git_entry_no_symlinks(root)
                     .map_err(|e| anyhow::anyhow!(e))?;
@@ -365,46 +185,8 @@ impl Cli {
         };
 
         // `init` and `guide init` must work even before `.acdd/workflows/default.yaml` exists.
-        if let Some(Command::Init {
-            force,
-            hooks,
-            mode,
-            dry_run,
-        }) = self.command.as_ref()
-        {
-            let (result, failed) = match hooks {
-                Some(target) => hooks::install_hooks(&root, *target, *mode, *dry_run),
-                None => (init::initialize(&root, *force)?, 0),
-            };
-            let formatted = match hooks {
-                Some(_) if OutputFormat::from(self.format) != OutputFormat::Json => {
-                    hooks::render_install(&result)
-                }
-                _ => format::render_for_operation(
-                    &result,
-                    OutputFormat::from(self.format),
-                    PresentationKey::Init.as_str(),
-                    None,
-                    OperationKind::General,
-                ),
-            };
-            writeln!(output, "{formatted}")?;
-            anyhow::ensure!(failed == 0, "{failed} hook config(s) could not be merged");
+        if self.run_pre_config_command(&root, output)? {
             return Ok(None);
-        }
-        if let Some(Command::Guide { topic, force, mcp }) = self.command.as_ref() {
-            if topic.trim() == "init" {
-                let result = guide::run(&root, topic, *force)?;
-                let formatted = format::render_for_operation(
-                    &result,
-                    OutputFormat::from(self.format),
-                    guide_title(*mcp),
-                    None,
-                    OperationKind::Guide,
-                );
-                writeln!(output, "{formatted}")?;
-                return Ok(None);
-            }
         }
 
         // `validate` handles potentially broken configs/workflows directly without ResolvedPaths pre-failing,
@@ -418,11 +200,11 @@ impl Cli {
             return Ok(None);
         }
         let workflow_at_root = match &self.command {
-            Some(Command::Start {
+            Some(Command::State(StateCommand::Start {
                 specs,
                 worktree_path: Some(_),
                 ..
-            }) if !specs.is_empty() => None,
+            })) if !specs.is_empty() => None,
             Some(Command::Hook(_)) => None,
             _ => self.workflow.as_deref(),
         };
@@ -438,6 +220,92 @@ impl Cli {
         )
         .await?;
         Ok(None)
+    }
+
+    fn run_pre_config_command(&self, root: &Path, output: &mut dyn io::Write) -> Result<bool> {
+        match self.command.as_ref() {
+            Some(Command::Init {
+                force,
+                hooks,
+                mode,
+                dry_run,
+            }) => {
+                let (result, failed) = match hooks {
+                    Some(target) => hooks::install_hooks(root, *target, *mode, *dry_run),
+                    None => (init::initialize(root, *force)?, 0),
+                };
+                let formatted = match hooks {
+                    Some(_) if OutputFormat::from(self.format) != OutputFormat::Json => {
+                        hooks::render_install(&result)
+                    }
+                    _ => format::render_for_operation(
+                        &result,
+                        OutputFormat::from(self.format),
+                        PresentationKey::Init.as_str(),
+                        None,
+                        OperationKind::General,
+                    ),
+                };
+                writeln!(output, "{formatted}")?;
+                anyhow::ensure!(failed == 0, "{failed} hook config(s) could not be merged");
+                Ok(true)
+            }
+            Some(Command::Guide { topic, force, mcp }) if topic.trim() == "init" => {
+                let result = guide::run(root, topic, *force)?;
+                let formatted = format::render_for_operation(
+                    &result,
+                    OutputFormat::from(self.format),
+                    present::guide_title(*mcp),
+                    None,
+                    OperationKind::Guide,
+                );
+                writeln!(output, "{formatted}")?;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    fn run_exec(
+        &self,
+        run: Option<&str>,
+        worker: Option<&str>,
+        command: &[String],
+        sources: &CliRunSources,
+    ) -> Result<i32> {
+        let cwd = std::env::current_dir()?;
+        let explicit_cli_root = sources
+            .root_from_cli
+            .then_some(self.root.as_deref())
+            .flatten();
+        let target =
+            crate::state_bridge::resolve_exec_target(&crate::state_bridge::ExecResolveInput {
+                explicit_cli_root,
+                env_workspace_root: sources.env_workspace_root.as_deref(),
+                env_worktree: sources.env_worktree.as_deref(),
+                explicit_config: self.config.as_deref(),
+                explicit_state_db: self.state_db.as_deref(),
+                worker,
+                run_selector: run,
+                run_from_cli: sources.run_from_cli,
+                cwd: &cwd,
+            })?;
+        let Some((program, args)) = command.split_first() else {
+            bail!("exec requires a program and optional arguments after '--'");
+        };
+        let wt_str = target.worktree.to_string_lossy();
+        let run_env = target.run_id.as_ref().map(|r| r.as_str());
+        acdd_core::platform::sys::run_inherited_in_dir(
+            program,
+            args,
+            &target.worktree,
+            &[
+                ("ACDD_WORKSPACE_ROOT", Some(wt_str.as_ref())),
+                ("ACDD_WORKTREE", Some(wt_str.as_ref())),
+                ("ACDD_RUN", run_env),
+            ],
+        )
+        .map_err(|err| anyhow::anyhow!("failed to execute '{program}': {err}"))
     }
 
     fn run_validate(
@@ -546,8 +414,8 @@ impl Cli {
             );
         }
 
-        let (operation, title, explain) = command_presentation(&command);
-        let discovery = command_discovery(&command);
+        let (operation, title, explain) = commands::command_presentation(&command);
+        let discovery = commands::command_discovery(&command);
         let paths::ResolvedPaths {
             adapter,
             lint,
@@ -572,7 +440,13 @@ impl Cli {
             };
             return hooks::run(&env, args, output);
         }
-        let mut span = build_cli_span_guard(&root, &command, state_db.as_deref(), &adapter, title);
+        let mut span = span_policy::build_cli_span_guard(
+            &root,
+            &command,
+            state_db.as_deref(),
+            &adapter,
+            title,
+        );
         let checkout_root = effective_root.map(std::path::absolute).transpose()?;
         let adapter_arc = std::sync::Arc::new(adapter);
         let adapter = adapter_arc.as_ref();
@@ -614,6 +488,7 @@ impl Cli {
                 Command::Init { .. }
                 | Command::Validate { .. }
                 | Command::Exec { .. }
+                | Command::Delegate(_)
                 | Command::Hook(_) => {
                     unreachable!("handled prior to run_selected")
                 }
@@ -665,7 +540,7 @@ impl Cli {
                 | Command::Score(_)
                 | Command::Query { .. }
                 | Command::Docs { .. }) => dispatch_code::dispatch(&code_ctx, cmd),
-                cmd => dispatch_state::dispatch(
+                Command::State(cmd) => commands::state::dispatch(
                     &state_ctx,
                     explicit_workflow_ref,
                     self.workflow.as_deref(),
@@ -675,7 +550,7 @@ impl Cli {
         })()
         .await;
 
-        let (mut result, pre_rendered) = match exec_result {
+        let (result, pre_rendered) = match exec_result {
             Ok(pair) => {
                 span.set_status("ok");
                 span.finish_async().await;
@@ -692,34 +567,6 @@ impl Cli {
             Some(crate::state_bridge::QueryMode::Sql) => OperationKind::Sql,
             _ => operation,
         };
-
-        if let Some(text) = pre_rendered {
-            if text.is_empty() && (title == "server" || is_live_edit_lint) {
-                return Ok(());
-            }
-            if adapter.debug {
-                crate::telemetry::log_cli(&root, &cli_command_line(), None, &result);
-            }
-            return write_output(output, &text);
-        }
-
-        if output_format == OutputFormat::Markdown
-            && (adapter.response.file_uris
-                || adapter.response.detail == acdd_core::response::Detail::Full)
-        {
-            format::attach_response_presentation_uris(
-                &root,
-                adapter,
-                &mut result,
-                title,
-                operation,
-                discovery,
-            );
-        }
-        let lint_errors = (title == ToolId::CodeMapLint.as_str())
-            .then(|| result.pointer("/summary/errors").and_then(Value::as_u64))
-            .flatten()
-            .filter(|&e| e > 0);
         let opts = format::PresentationOptions {
             output_format,
             operation,
@@ -727,114 +574,15 @@ impl Cli {
             explain,
             discovery,
         };
-        let formatted = format_cli_result(&root, adapter, result, opts)?;
-        write_output(output, &formatted)?;
-        if let Some(errors) = lint_errors {
-            bail!("lint found {errors} error(s)");
-        }
-        Ok(())
-    }
-}
-
-fn build_cli_span_guard(
-    root: &Path,
-    command: &Command,
-    state_db: Option<&Path>,
-    adapter: &acdd_core::config::Adapter,
-    title: &str,
-) -> crate::telemetry::SpanGuard {
-    let span_worktree = match command {
-        Command::Claim { worktree, .. }
-        | Command::Swarm {
-            command: SwarmCommand::Claim { worktree, .. },
-        }
-        | Command::Verify { worktree, .. }
-        | Command::Submit { worktree, .. }
-        | Command::Tool { worktree, .. } => worktree.as_deref().unwrap_or(root),
-        _ => root,
-    };
-    let span_ctx = (command.persists_run_span()
-        && adapter.modules.is_subsystem_enabled(SubsystemId::State))
-    .then(|| {
-        // allow-discard: tracing span context is optional
-        crate::state_bridge::resolve_worktree_span_context(root, span_worktree, state_db, adapter)
-            .ok()
-            .flatten()
-    })
-    .flatten();
-    let mut span = crate::telemetry::SpanGuard::from_worktree_context(
-        root,
-        span_ctx.as_ref(),
-        title,
-        adapter.retain_traces,
-    );
-    if span_ctx.is_some() {
-        // allow-discard: tracing retention db is optional
-        if let Ok(db) = acdd_state::usecases::deps::try_resolve_effective_state_db(root, state_db) {
-            span = span.with_state_db(db);
-        }
-    }
-    span
-}
-
-fn adjust_delta_positional_arg(effective_root: Option<&Path>, command: Option<&mut Command>) {
-    let Some(Command::Delta {
-        workspace_root,
-        modified_files,
-        ..
-    }) = command
-    else {
-        return;
-    };
-    let (Some(root_arg), Some(first)) = (effective_root, workspace_root.as_ref()) else {
-        return;
-    };
-    let is_explicit_dir = first == Path::new(".")
-        || first == Path::new("..")
-        || first.is_dir()
-        || root_arg.join(first).is_dir();
-    if first.is_relative() && !is_explicit_dir {
-        if let Some(file) = workspace_root.take() {
-            modified_files.insert(0, file);
-        }
-    }
-}
-
-fn format_cli_result(
-    root: &Path,
-    adapter: &acdd_core::config::Adapter,
-    mut result: Value,
-    opts: format::PresentationOptions<'_>,
-) -> Result<String> {
-    if opts.title == ToolId::AcddRead.as_str() {
-        let debug_snapshot = adapter.debug.then(|| result.clone());
-        let budget = adapter
-            .response
-            .max_output_bytes
-            .clamp(1024, acdd_core::response::MAX_OUTPUT_BYTES)
-            .saturating_sub(256);
-        let text = match format::present_value_bounded(result, budget, opts, &str::len) {
-            format::BoundedPresentation::Ok(text) => text,
-            format::BoundedPresentation::AstDiagnostic(err)
-            | format::BoundedPresentation::Oversized(err) => bail!("{err}"),
-        };
-        if let Some(debug_result) = debug_snapshot {
-            crate::telemetry::log_cli(root, &cli_command_line(), None, &debug_result);
-        }
-        Ok(text)
-    } else {
-        format::compact(&mut result, opts.operation, opts.explain);
-        let formatted = format::render_for_operation(
-            &result,
-            opts.output_format,
-            opts.title,
-            opts.discovery,
-            opts.operation,
-        );
-        if adapter.debug {
-            crate::telemetry::log_cli(root, &cli_command_line(), None, &result);
-        }
-        Ok(formatted)
+        present::emit_cli_result(
+            &root,
+            adapter,
+            output,
+            result,
+            pre_rendered,
+            is_live_edit_lint,
+            opts,
+        )
     }
 }
 
@@ -1040,7 +788,7 @@ mod tests {
             Cli::try_parse_from(["acdd", "query", "run", "duplicates", "--path", "src"]).unwrap();
         match dup_cli.command {
             Some(super::Command::Query {
-                command: super::QueryCommand::Run { min_lines, .. },
+                command: super::commands::QueryCommand::Run { min_lines, .. },
             }) => assert_eq!(min_lines, None),
             other => panic!("expected QueryCommand::Run, got {other:?}"),
         }

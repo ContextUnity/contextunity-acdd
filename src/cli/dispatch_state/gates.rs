@@ -1,5 +1,5 @@
 use super::context::{effective_run_selector, CliStateOpts};
-use crate::cli::args::Command;
+use crate::cli::commands::state::args::StateCommand as Command;
 use crate::cli::state_input::{
     parse_blackboard_topic, parse_json_or_at_file, BLACKBOARD_STATUSES_HINT,
     BLACKBOARD_TOPICS_HINT, REJECTION_FINDINGS_HINT,

@@ -1,4 +1,4 @@
-use super::args::{AstCommand, Command, DocsCommand, QueryCommand, SearchArgs};
+use super::commands::{AstCommand, Command, DocsCommand, QueryCommand, SearchArgs};
 use super::ctx::{parse_cli_detail, require_subsystem, CliCodeCtx};
 use super::paths;
 use crate::format::OutputFormat;

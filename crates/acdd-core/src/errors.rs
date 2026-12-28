@@ -35,6 +35,14 @@ pub enum ErrorCode {
     WorkflowRunnerRequired,
     /// An explicit `--db` index was built for a different workspace root and is never rebuilt or read.
     DbWorkspaceRootMismatch,
+    /// Required companion sibling binary was not found beside the current executable or on `PATH`.
+    SiblingBinaryMissing,
+    /// Required kernel sandbox isolation prerequisites are unavailable under `enforcement: required`.
+    GuardIsolationUnavailable,
+    /// `acdd-code` provider protocol or `ENGINE_SCHEMA_VERSION` does not match the caller.
+    CodeProviderVersionSkew,
+    /// Symbol selector matched multiple distinct candidates in the winning tier.
+    AmbiguousSelector,
 
     // --- Exit 3: State / Gate / Scope Violation ---
     /// The node already holds an active claim owned by another worker/session.
@@ -81,7 +89,7 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// Complete ordered list of all canonical error codes.
-    pub const ALL: [ErrorCode; 32] = [
+    pub const ALL: [ErrorCode; 36] = [
         Self::ConfigMigrationRequired,
         Self::WorkflowSchemaInvalid,
         Self::SpecSchemaInvalid,
@@ -95,6 +103,10 @@ impl ErrorCode {
         Self::FeatureNotCompiled,
         Self::WorkflowRunnerRequired,
         Self::DbWorkspaceRootMismatch,
+        Self::SiblingBinaryMissing,
+        Self::GuardIsolationUnavailable,
+        Self::CodeProviderVersionSkew,
+        Self::AmbiguousSelector,
         Self::TaskAlreadyClaimed,
         Self::StaleClaimRevision,
         Self::TaskReviewNotIndependent,
@@ -134,6 +146,10 @@ impl ErrorCode {
             Self::FeatureNotCompiled => "FEATURE_NOT_COMPILED",
             Self::WorkflowRunnerRequired => "WORKFLOW_RUNNER_REQUIRED",
             Self::DbWorkspaceRootMismatch => "DB_WORKSPACE_ROOT_MISMATCH",
+            Self::SiblingBinaryMissing => "SIBLING_BINARY_MISSING",
+            Self::GuardIsolationUnavailable => "GUARD_ISOLATION_UNAVAILABLE",
+            Self::CodeProviderVersionSkew => "CODE_PROVIDER_VERSION_SKEW",
+            Self::AmbiguousSelector => "AMBIGUOUS_SELECTOR",
             Self::TaskAlreadyClaimed => "TASK_ALREADY_CLAIMED",
             Self::StaleClaimRevision => "STALE_CLAIM_REVISION",
             Self::TaskReviewNotIndependent => "TASK_REVIEW_NOT_INDEPENDENT",
@@ -171,6 +187,10 @@ impl ErrorCode {
             | Self::FeatureDisabled
             | Self::FeatureNotCompiled
             | Self::DbWorkspaceRootMismatch
+            | Self::SiblingBinaryMissing
+            | Self::GuardIsolationUnavailable
+            | Self::CodeProviderVersionSkew
+            | Self::AmbiguousSelector
             | Self::WorkflowRunnerRequired => 2,
             Self::TaskAlreadyClaimed
             | Self::StaleClaimRevision
@@ -352,6 +372,18 @@ mod tests {
                 "DB_WORKSPACE_ROOT_MISMATCH",
                 2,
             ),
+            (ErrorCode::SiblingBinaryMissing, "SIBLING_BINARY_MISSING", 2),
+            (
+                ErrorCode::GuardIsolationUnavailable,
+                "GUARD_ISOLATION_UNAVAILABLE",
+                2,
+            ),
+            (
+                ErrorCode::CodeProviderVersionSkew,
+                "CODE_PROVIDER_VERSION_SKEW",
+                2,
+            ),
+            (ErrorCode::AmbiguousSelector, "AMBIGUOUS_SELECTOR", 2),
             (ErrorCode::TaskAlreadyClaimed, "TASK_ALREADY_CLAIMED", 3),
             (ErrorCode::StaleClaimRevision, "STALE_CLAIM_REVISION", 3),
             (

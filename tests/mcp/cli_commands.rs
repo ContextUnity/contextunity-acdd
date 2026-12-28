@@ -372,3 +372,170 @@ fn cli_writer_handles_broken_pipe_and_docs_check_write_failures() {
         );
     }
 }
+
+#[test]
+fn roadmap_current_flag_scopes_to_active_checkout() {
+    let ws = Workspace::with_files(&[
+        ("acdd.yaml", "preset: spec\n"),
+        (
+            "docs/milestones/AC-001.md",
+            "---\nid: AC-001\ntitle: \"Primary spec\"\ndoc_type: contract\nstatus: planned\n---\n\n### task: t1\n\n```yaml\ntarget: \"Verify\"\nscope: [src/**]\n```\n",
+        ),
+    ]);
+    ws.run_git(&["init"]).unwrap();
+    ws.run_git(&["config", "user.email", "test@example.com"])
+        .unwrap();
+    ws.run_git(&["config", "user.name", "Test"]).unwrap();
+    ws.run_git(&["config", "commit.gpgsign", "false"]).unwrap();
+    ws.run_git(&["add", "."]).unwrap();
+    ws.run_git(&["commit", "-m", "init"]).unwrap();
+
+    let wt_dir = ws.path(".worktrees/wt-other");
+    ws.run_git(&[
+        "worktree",
+        "add",
+        "-b",
+        "feat/other",
+        wt_dir.to_str().unwrap(),
+    ])
+    .unwrap();
+    std::fs::write(
+        wt_dir.join("docs/milestones/AC-002.md"),
+        "---\nid: AC-002\ntitle: \"Other worktree spec\"\ndoc_type: contract\nstatus: active\n---\n\n### task: t2\n\n```yaml\ntarget: \"Verify\"\nscope: [src/**]\n```\n",
+    )
+    .unwrap();
+
+    let all_out = run_cli_json(&ws, &["roadmap"]);
+    assert_succeeded(&all_out, "roadmap default");
+    let all_text = String::from_utf8_lossy(&all_out.stdout);
+    assert!(all_text.contains("AC-001"), "{all_text}");
+    assert!(all_text.contains("AC-002"), "{all_text}");
+
+    let cur_out = run_cli_json(&ws, &["roadmap", "--current"]);
+    assert_succeeded(&cur_out, "roadmap --current");
+    let cur_text = String::from_utf8_lossy(&cur_out.stdout);
+    assert!(cur_text.contains("AC-001"), "{cur_text}");
+    assert!(!cur_text.contains("AC-002"), "{cur_text}");
+
+    ws.run_git(&["worktree", "remove", "--force", wt_dir.to_str().unwrap()])
+        .unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn sibling_delegation_resolves_table_and_fails_closed_when_missing() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+
+    let iso = Workspace::new();
+    let bin_dir = iso.path("bin");
+    let path_dir = iso.path("path_bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    std::fs::create_dir_all(&path_dir).unwrap();
+    let acdd_tmp = bin_dir.join("acdd.tmp");
+    let acdd_copy = bin_dir.join("acdd");
+    std::fs::hard_link(env!("CARGO_BIN_EXE_acdd"), &acdd_tmp)
+        .or_else(|_| std::fs::copy(env!("CARGO_BIN_EXE_acdd"), &acdd_tmp).map(|_| ()))
+        .unwrap();
+    std::fs::rename(&acdd_tmp, &acdd_copy).unwrap();
+
+    let cases = [
+        ("cas", "acdd-cas", false),
+        ("gw", "acdd-gw", false),
+        ("up", "acdd-gw", true),
+        ("workspace", "acdd-gw", true),
+        ("memory", "acdd-gw", true),
+        ("ui", "acdd-ui", false),
+    ];
+
+    let run_stable = |cmd: &mut Command| -> Output {
+        for attempt in 0..10 {
+            match cmd.output() {
+                Ok(out) => return out,
+                Err(err) if err.kind() == std::io::ErrorKind::ExecutableFileBusy && attempt < 9 => {
+                    std::thread::yield_now();
+                }
+                Err(err) => panic!("failed to spawn command: {err}"),
+            }
+        }
+        unreachable!()
+    };
+
+    for (subcmd, binary, prepend) in cases {
+        let mut missing_cmd = Command::new(&acdd_copy);
+        crate::common::isolate_acdd_env(&mut missing_cmd)
+            .env("PATH", "")
+            .args([subcmd, "--version"]);
+        let out = run_stable(&mut missing_cmd);
+        assert_eq!(out.status.code(), Some(2), "{subcmd}: {}", stderr(&out));
+        assert_failed_with(&out, "SIBLING_BINARY_MISSING", subcmd);
+        assert!(stderr(&out).contains(binary), "{subcmd}: {}", stderr(&out));
+
+        let write_stub = |dir: &std::path::Path, tag: &str| {
+            let p = dir.join(binary);
+            let tmp = dir.join(format!("{binary}.{subcmd}.tmp"));
+            std::fs::write(&tmp, format!("#!/bin/sh\necho \"{tag}:$*\"\nexit 17\n")).unwrap();
+            let mut perms = std::fs::metadata(&tmp).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&tmp, perms).unwrap();
+            std::fs::rename(&tmp, &p).unwrap();
+        };
+        write_stub(&path_dir, "from-path");
+        write_stub(&bin_dir, "from-adj");
+
+        let mut present_cmd = Command::new(&acdd_copy);
+        crate::common::isolate_acdd_env(&mut present_cmd)
+            .env("PATH", &path_dir)
+            .args([subcmd, "--flag", "val"]);
+        let out = run_stable(&mut present_cmd);
+        assert_eq!(out.status.code(), Some(17), "{subcmd}: {}", stderr(&out));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let expected = if prepend {
+            format!("from-adj:{subcmd} --flag val")
+        } else {
+            "from-adj:--flag val".to_string()
+        };
+        assert_eq!(stdout.trim(), expected, "{subcmd}");
+        std::fs::remove_file(bin_dir.join(binary)).unwrap();
+
+        if subcmd == "cas" {
+            let mut path_cmd = Command::new(&acdd_copy);
+            crate::common::isolate_acdd_env(&mut path_cmd)
+                .env("PATH", &path_dir)
+                .args([
+                    "cas", "--format", "table", "--config", "foo.yaml", "-C", "/tmp", "--foo",
+                    "bar",
+                ]);
+            let out = run_stable(&mut path_cmd);
+            assert_eq!(
+                out.status.code(),
+                Some(17),
+                "path fallback: {}",
+                stderr(&out)
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout).trim(),
+                "from-path:--format table --config foo.yaml -C /tmp --foo bar"
+            );
+        }
+        std::fs::remove_file(path_dir.join(binary)).unwrap();
+    }
+
+    let cwd_dir = iso.path("cwd_hijack");
+    std::fs::create_dir_all(&cwd_dir).unwrap();
+    let hijack = cwd_dir.join("acdd-cas");
+    std::fs::write(&hijack, "#!/bin/sh\necho HIJACK:$*\nexit 42\n").unwrap();
+    let mut perms = std::fs::metadata(&hijack).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&hijack, perms).unwrap();
+    for path_env in ["", ".:/nonexistent"] {
+        let mut cmd = Command::new(&acdd_copy);
+        crate::common::isolate_acdd_env(&mut cmd)
+            .current_dir(&cwd_dir)
+            .env("PATH", path_env)
+            .args(["cas", "--version"]);
+        let out = run_stable(&mut cmd);
+        assert_eq!(out.status.code(), Some(2), "{path_env}: {}", stderr(&out));
+        assert_failed_with(&out, "SIBLING_BINARY_MISSING", path_env);
+    }
+}

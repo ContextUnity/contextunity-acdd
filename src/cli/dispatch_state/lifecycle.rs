@@ -1,7 +1,7 @@
 use super::context::{
     effective_run_selector, render_cli_state_output, resolve_ansi_color, CliStateOpts,
 };
-use crate::cli::args::{Command, SwarmCommand};
+use crate::cli::commands::state::args::{StateCommand as Command, SwarmCommand};
 use crate::cli::state_input::{parse_json_or_at_file, resolve_snapshot_action};
 use crate::format;
 use acdd_core::contracts::ids::{RunName, TaskRef, WorkerId};
@@ -186,6 +186,7 @@ pub(super) fn dispatch(
             ready,
             active,
             tasks,
+            current,
         } => {
             state_ctx.require_spec_subsystem()?;
             let roadmap_cfg = &state_ctx.services.adapter().roadmap;
@@ -213,6 +214,7 @@ pub(super) fn dispatch(
                 ready_only: ready,
                 active_only: active,
                 include_tasks: tasks,
+                current_only: current,
                 ..Default::default()
             };
             let roadmap_detail = req.spec_id.is_some();
