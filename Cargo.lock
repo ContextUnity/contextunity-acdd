@@ -3,6 +3,37 @@
 version = 4
 
 [[package]]
+name = "acdd"
+version = "0.9.5"
+dependencies = [
+ "acdd-core",
+ "acdd-index",
+ "acdd-lint",
+ "acdd-state",
+ "agent-client-protocol",
+ "anyhow",
+ "chrono",
+ "clap 4.6.7",
+ "hex",
+ "ignore",
+ "indexmap",
+ "libc",
+ "rayon",
+ "regex",
+ "rmcp",
+ "rusqlite",
+ "schemars",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "sha2 0.10.9",
+ "tokio",
+ "toml",
+ "tree-sitter",
+ "walkdir",
+]
+
+[[package]]
 name = "acdd-cas"
 version = "0.9.5"
 dependencies = [
@@ -124,7 +155,6 @@ name = "acdd-state"
 version = "0.9.5"
 dependencies = [
  "acdd-core",
- "acdd-state",
  "chrono",
  "hex",
  "libc",
@@ -1101,38 +1131,6 @@ name = "constant_time_eq"
 version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d52eff69cd5e647efe296129160853a42795992097e8af39800e1060caeea9b"
-
-[[package]]
-name = "contextunity-acdd"
-version = "0.9.5"
-dependencies = [
- "acdd-core",
- "acdd-index",
- "acdd-lint",
- "acdd-state",
- "agent-client-protocol",
- "anyhow",
- "chrono",
- "clap 4.6.7",
- "contextunity-acdd",
- "hex",
- "ignore",
- "indexmap",
- "libc",
- "rayon",
- "regex",
- "rmcp",
- "rusqlite",
- "schemars",
- "serde",
- "serde_json",
- "serde_yaml",
- "sha2 0.10.9",
- "tokio",
- "toml",
- "tree-sitter",
- "walkdir",
-]
 
 [[package]]
 name = "convert_case"

@@ -1,4 +1,5 @@
 use super::support::git_cmd;
+use acdd::state_bridge::build_domain_providers;
 use acdd_core::{
     config::Adapter,
     fs::temp::ScopedTempDir,
@@ -7,7 +8,6 @@ use acdd_core::{
     ports::{DomainCheckOutcome, DomainCheckReq, FreshnessObservation},
 };
 use acdd_index::pipeline;
-use contextunity_acdd::state_bridge::build_domain_providers;
 use serde_json::{json, Map, Value};
 use std::{fs, path::Path, process::Command};
 

@@ -22,8 +22,11 @@ schemars = { workspace = true }
 libc = { workspace = true }
 
 [dev-dependencies]
-acdd-state = { path = ".", features = ["test-support", "failpoints"] }
 tempfile = { workspace = true }
+
+[[test]]
+name = "state_integration"
+required-features = ["test-support", "failpoints"]
 
 [features]
 default = ["store-sqlite"]

@@ -2,6 +2,7 @@
 
 use super::super::support::init_git_repo_on_branch;
 use crate::common::cli::run_acdd_with_root;
+use acdd::state_bridge::build_domain_providers;
 use acdd_core::config::schema::{RoadmapColorMode, RoadmapDisplayConfig, RoadmapGroupBy};
 use acdd_core::config::specs::RoadmapBadgeKey;
 use acdd_core::config::{
@@ -14,7 +15,6 @@ use acdd_core::spec::effective_spec_collections;
 use acdd_index::docs::extract_with_details_with_zones;
 use acdd_state::validate::{validate_document, validate_workspace};
 use acdd_state::workflow::schema::parse_workflow;
-use contextunity_acdd::state_bridge::build_domain_providers;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;

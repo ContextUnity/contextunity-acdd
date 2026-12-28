@@ -1,10 +1,10 @@
 use super::*;
+use acdd::format::{render_for_operation, OperationKind, OutputFormat};
 use acdd_core::{config::Adapter, path_policy::WorkspacePathPolicy};
 use acdd_index::db::{
     analyze::{analyze_with_mode, AnalyzeMode, AnalyzeRequest},
     source::check_sensitive_path_with_case,
 };
-use contextunity_acdd::format::{render_for_operation, OperationKind, OutputFormat};
 use serde_json::json;
 
 fn analyze_git(

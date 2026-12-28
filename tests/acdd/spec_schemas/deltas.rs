@@ -1,5 +1,6 @@
 //! `spec_deltas` and `spec.deltas_applied` verification seam tests (Wave 4).
 
+use acdd::state_bridge::build_domain_providers;
 use acdd_core::config::load_adapter;
 use acdd_core::contracts::ids::{GateId, NodeCursor, RunId, WorkerId};
 use acdd_core::errors::ErrorCode;
@@ -13,7 +14,6 @@ use acdd_state::usecases::{StateCommand, StateCommandOutput, StateEngine};
 use acdd_state::workflow::{
     resolve_workflow_from_str_with_dirs, validate_workflow, WorkflowValidationOptions,
 };
-use contextunity_acdd::state_bridge::build_domain_providers;
 use serde_json::json;
 use std::collections::BTreeSet;
 use std::fs;

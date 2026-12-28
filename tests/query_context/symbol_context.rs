@@ -390,13 +390,13 @@ fn compact_symbol_summary_and_coverage_are_bounded_and_opt_in() {
         assert!(coverage_item.get("doc_id").is_none(), "{operation}");
 
         let title = operation;
-        let discovery = Some(contextunity_acdd::format::DiscoveryKind::Inspect);
-        let markdown = contextunity_acdd::format::render_for_operation(
+        let discovery = Some(acdd::format::DiscoveryKind::Inspect);
+        let markdown = acdd::format::render_for_operation(
             &first,
-            contextunity_acdd::format::OutputFormat::Markdown,
+            acdd::format::OutputFormat::Markdown,
             title,
             discovery,
-            contextunity_acdd::format::OperationKind::Navigation,
+            acdd::format::OperationKind::Navigation,
         );
         assert!(
             !markdown.contains("## documents\n\n```json"),
@@ -406,12 +406,12 @@ fn compact_symbol_summary_and_coverage_are_bounded_and_opt_in() {
         let mut full_page = options(1);
         full_page.detail = Detail::Full;
         let full_inspect = inspect(&full_page).unwrap();
-        let full_markdown = contextunity_acdd::format::render_for_operation(
+        let full_markdown = acdd::format::render_for_operation(
             &full_inspect,
-            contextunity_acdd::format::OutputFormat::Markdown,
+            acdd::format::OutputFormat::Markdown,
             operation,
             discovery,
-            contextunity_acdd::format::OperationKind::Navigation,
+            acdd::format::OperationKind::Navigation,
         );
         assert!(
             full_markdown.contains("Distinct full-detail inspect content."),
@@ -1093,12 +1093,12 @@ fn explain_pages_possible_calls_as_distinct_navigation_edges() {
         &source,
     )
     .unwrap();
-    let markdown = contextunity_acdd::format::render_for_operation(
+    let markdown = acdd::format::render_for_operation(
         &all,
-        contextunity_acdd::format::OutputFormat::Markdown,
+        acdd::format::OutputFormat::Markdown,
         "code_map_explain",
         None,
-        contextunity_acdd::format::OperationKind::Navigation,
+        acdd::format::OperationKind::Navigation,
     );
     assert!(markdown.contains("[proven call]"), "{markdown}");
     assert!(markdown.contains("[heuristic / candidate]"), "{markdown}");
@@ -1110,12 +1110,12 @@ fn explain_pages_possible_calls_as_distinct_navigation_edges() {
         markdown.contains("possible_calls"),
         "candidate relationships remain distinct from exact calls: {markdown}"
     );
-    let json = contextunity_acdd::format::render_for_operation(
+    let json = acdd::format::render_for_operation(
         &all,
-        contextunity_acdd::format::OutputFormat::Json,
+        acdd::format::OutputFormat::Json,
         "code_map_explain",
         None,
-        contextunity_acdd::format::OperationKind::Navigation,
+        acdd::format::OperationKind::Navigation,
     );
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&json).unwrap(),

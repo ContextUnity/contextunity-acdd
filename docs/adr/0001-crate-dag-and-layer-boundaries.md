@@ -19,7 +19,7 @@ Coupling workflow state mechanics directly to AST parsing, SQLite code-map table
 
 ### 1. Five-Library-Crate Workspace DAG
 
-The workspace is structured as **five library crates** plus **one root host binary/library crate** (`contextunity-acdd` in `src/`):
+The workspace is structured as **five library crates** plus **one root host binary/library crate** (`acdd` in `src/`, with `doc = false` on `[[bin]] name = "acdd"` and no cyclic `path = "."` self `dev-dependencies`):
 
 ```text
   src/cli (clap) ─────────┐
@@ -44,7 +44,7 @@ The workspace is structured as **five library crates** plus **one root host bina
 - **`crates/acdd-lint`**: Depends strictly on `acdd-core` plus `serde`, `serde_json`, `serde_yaml`, and `schemars`, forbids `unsafe` code, and owns lint contracts and configuration: rule, selector, settings, allow-file, `.acdd/lint` loading, `acdd-rule` block validation, and the rule-entry position scanner (`INV-LINT-CONTRACT-CRATE`, [ADR 0016](0016-subsystem-boundaries-lint-contract-crate-and-compile-time-features.md)). `acdd-core` and `acdd-state` never depend on it.
 - **`crates/acdd-index`**: Depends on `acdd-core`, `acdd-lint`, and `acdd_core::spec::frontmatter` (`crates/acdd-core/src/spec/frontmatter.rs`). Owns Tree-sitter extraction and structural AST search (`ast`), language profiles and declarative framework manifests (`languages`), cross-file linking (`linker`), documentation section/invariant extraction and link checking (`docs/{mod,links}.rs`), Merkle commitment sealing (`commitments`), compact graph/fact encoding (`models`, `typed_facts`, `interner`), cold/delta indexing pipeline (`pipeline` exposing `CodeMapStore`), layered file reader (`reader`), and `code-map.sqlite` storage (`db` confining all `rusqlite` usage behind `CodeMapReader`, `LockedCodeMapSession`, and `IndexError`).
 - **`crates/acdd-state`**: Depends on `acdd-core`. Owns `WorkflowDef` (`version: 2`), the pure state-transition core (`machine/`), application use cases (`usecases/`, supplying SQLite `StateRuntimeOverlay`, worktree resolution, and trace retention), budgeted `ClaimResp` assembly (`context`), Git snapshot/commit/integration operations (`git_ops/`), wave/runner execution (`runner/`), `StateBackend` persistence (`store/`), and `RunHarness` (`harness`).
-- **`src/` (`contextunity-acdd`)**: Host crate wiring `acdd-core`, `acdd-index`, and `acdd-state` without direct `rusqlite`, `tree-sitter`, or `pulldown-cmark` dependencies. Owns `src/state_bridge/` (`WorkspaceServices` facade, `CodeDomainProvider`, `DocsDomainProvider`, `SpecDomainProvider`), `src/engine/` (`guide`, `init`), `src/format/` (pure Markdown/JSON presentation), `src/telemetry.rs`, `src/cli/`, and `src/mcp/`.
+- **`src/` (`acdd`)**: Host crate wiring `acdd-core`, `acdd-index`, and `acdd-state` without direct `rusqlite`, `tree-sitter`, or `pulldown-cmark` dependencies. Owns `src/state_bridge/` (`WorkspaceServices` facade, `CodeDomainProvider`, `DocsDomainProvider`, `SpecDomainProvider`), `src/engine/` (`guide`, `init`), `src/format/` (pure Markdown/JSON presentation), `src/telemetry.rs`, `src/cli/`, and `src/mcp/`. Integration tests that require `test-support` declare `[[test]] required-features = ["test-support"]` (and `["test-support", "failpoints"]` for `acdd-state`'s `state_integration`), never cyclic `path = "."` self `dev-dependencies`.
 
 ### Core Leaf Isolation
 

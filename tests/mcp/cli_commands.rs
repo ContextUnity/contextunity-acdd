@@ -302,7 +302,7 @@ fn docs_check_cases() -> Vec<(&'static str, Workspace, std::path::PathBuf)> {
 
 #[test]
 fn cli_writer_handles_broken_pipe_and_docs_check_write_failures() {
-    use contextunity_acdd::cli::run_argv_with_writer;
+    use acdd::cli::run_argv_with_writer;
     use std::io::{self, Write};
 
     struct FailingWriter(io::ErrorKind);

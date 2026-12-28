@@ -2,6 +2,7 @@ use super::super::support::{base_engine_config, git_cmd, init_git_repo_on_branch
 use super::baseline_tree;
 use super::review_signals::{claim, findings, submit, submit_req};
 use crate::common::Workspace;
+use acdd::state_bridge::services::build_domain_providers;
 use acdd_core::config::Adapter;
 use acdd_core::errors::ErrorCode;
 use acdd_core::path_policy::WorkspacePathPolicy;
@@ -13,7 +14,6 @@ use acdd_state::types::{
 };
 use acdd_state::usecases::dto::{BlackboardPostReq, RunReq, StartReq, SubmitReq, VerifyReq};
 use acdd_state::usecases::{StateCommand, StateCommandOutput, StateEngine};
-use contextunity_acdd::state_bridge::services::build_domain_providers;
 use serde_json::{json, Value};
 use std::fs;
 

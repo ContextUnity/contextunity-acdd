@@ -51,19 +51,20 @@ pub fn canonical_file_uri(root: &Path, relative: impl AsRef<Path>, line: Option<
         "could not encode fixture path as a file URI: {}",
         path.display()
     );
-    let mut uri = String::from("file://");
-    for b in normalized.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' | b':' => {
-                uri.push(char::from(b))
+    let encoded: String = normalized
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~' | b'/' | b':') {
+                char::from(b).to_string()
+            } else {
+                format!("%{b:02X}")
             }
-            _ => uri.push_str(&format!("%{b:02X}")),
-        }
+        })
+        .collect();
+    match line {
+        Some(l) => format!("file://{encoded}#L{l}"),
+        None => format!("file://{encoded}"),
     }
-    if let Some(l) = line {
-        uri.push_str(&format!("#L{l}"));
-    }
-    uri
 }
 
 fn assert_relative(relative: &Path) {

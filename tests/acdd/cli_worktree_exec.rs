@@ -1,11 +1,11 @@
 use super::support::{git_cmd, init_git_repo_on_branch};
 use crate::common::Workspace;
+use acdd::state_bridge::{resolve_exec_target, ExecResolveInput};
 use acdd_core::contracts::ids::WorkerId;
 use acdd_core::errors::ErrorCode;
 use acdd_state::store::sqlite::SqliteStateReader;
 use acdd_state::store::traits::StateReader;
 use acdd_state::usecases::{StateCommandOutput, StateQueryOutput};
-use contextunity_acdd::state_bridge::{resolve_exec_target, ExecResolveInput};
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};

@@ -94,7 +94,7 @@ unused_self = "deny"
 wildcard_imports = "deny"
 
 [package]
-name = "contextunity-acdd"
+name = "acdd"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
@@ -109,12 +109,37 @@ categories = ["development-tools", "command-line-utilities"]
 workspace = true
 
 [lib]
-name = "contextunity_acdd"
+name = "acdd"
 path = "src/lib.rs"
 
 [[bin]]
 name = "acdd"
 path = "src/main.rs"
+doc = false
+
+[[test]]
+name = "core"
+required-features = ["test-support"]
+
+[[test]]
+name = "mcp"
+required-features = ["test-support"]
+
+[[test]]
+name = "acdd"
+required-features = ["test-support"]
+
+[[test]]
+name = "query_context"
+required-features = ["test-support"]
+
+[[test]]
+name = "languages"
+required-features = ["test-support"]
+
+[[test]]
+name = "linker"
+required-features = ["test-support"]
 
 
 [features]
@@ -170,7 +195,6 @@ agent-client-protocol = { workspace = true }
 
 [dev-dependencies]
 acdd-state = { path = "crates/acdd-state", features = ["test-support"] }
-contextunity-acdd = { path = ".", default-features = false, features = ["test-support"] }
 rusqlite = { workspace = true }
 tree-sitter = { workspace = true }
 

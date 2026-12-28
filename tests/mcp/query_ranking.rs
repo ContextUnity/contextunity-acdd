@@ -418,7 +418,7 @@ mod python_ranking {
 
     #[test]
     fn mcp_search_renders_ranked_hits_with_coordinates_classification_and_graph_evidence() {
-        use contextunity_acdd::format::{self, OperationKind, OutputFormat};
+        use acdd::format::{self, OperationKind, OutputFormat};
 
         let (ws, linked) = rank_workspaces();
         let conn = reader::open(&ws.db(), ws.root()).unwrap();

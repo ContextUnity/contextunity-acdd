@@ -1,9 +1,9 @@
 #![cfg(all(feature = "lang-python", feature = "lang-typescript"))]
 
 use crate::common::{mcp_client::invalidate_mcp_connection_cache, Workspace};
+use acdd::mcp::server::Server;
 use acdd_core::response::{CoverageOptions, QueryOptions, ResponsePolicy};
 use acdd_index::db::traversal::{GraphQueryOptions, ImpactDirection};
-use contextunity_acdd::mcp::server::Server;
 use serde_json::{json, Value};
 
 fn inventory(server: &Server) -> Value {

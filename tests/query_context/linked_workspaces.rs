@@ -1,7 +1,7 @@
+use acdd::mcp::server::Server;
 use acdd_core::response::{QueryOptions, ResponsePolicy};
 use acdd_index::db::reader;
 use acdd_index::scanner;
-use contextunity_acdd::mcp::server::Server;
 use std::fs;
 
 fn page(limit: usize) -> QueryOptions {

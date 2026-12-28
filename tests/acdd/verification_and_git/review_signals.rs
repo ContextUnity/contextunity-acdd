@@ -2,6 +2,7 @@ use super::super::support::{
     base_engine_config, git_cmd, init_git_repo_on_branch, pass_review_json,
 };
 use crate::common::Workspace;
+use acdd::state_bridge::services::build_domain_providers;
 use acdd_core::config::Adapter;
 use acdd_core::contracts::ids::{GateId, NodeCursor, RunId, RunName, TaskRef, TreeOid, WorkerId};
 use acdd_core::errors::{AcddError, ErrorCode};
@@ -18,7 +19,6 @@ use acdd_state::usecases::{
     StateCommand, StateCommandOutput, StateEngine, StateEngineConfig, StateQuery, StateQueryEngine,
     StateQueryOutput,
 };
-use contextunity_acdd::state_bridge::services::build_domain_providers;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::fs;

@@ -121,6 +121,38 @@ fn inv_spec_crate_boundary_and_workspace_deps_ssot() {
             "root Cargo.toml [dev-dependencies] must not depend on 'pulldown-cmark'"
         );
     }
+    // 1c. No workspace manifest may declare a cyclic `path = "."` self dev-dependency.
+    if let Some(members) = root_cargo
+        .get("workspace")
+        .and_then(|w| w.get("members"))
+        .and_then(toml::Value::as_array)
+    {
+        for member in members.iter().filter_map(toml::Value::as_str) {
+            let cargo_path = if member == "." {
+                manifest_dir.join("Cargo.toml")
+            } else {
+                manifest_dir.join(member).join("Cargo.toml")
+            };
+            let parsed = parsed_toml(&cargo_path);
+            if let Some(dev_deps) = parsed
+                .get("dev-dependencies")
+                .and_then(toml::Value::as_table)
+            {
+                for (dep, spec) in dev_deps {
+                    let is_self = spec
+                        .as_table()
+                        .and_then(|t| t.get("path"))
+                        .and_then(toml::Value::as_str)
+                        == Some(".");
+                    assert!(
+                        !is_self,
+                        "{} [dev-dependencies] must not declare cyclic self dev-dependency '{dep}' (path = \".\")",
+                        cargo_path.display()
+                    );
+                }
+            }
+        }
+    }
     let index_cargo = parsed_toml(&manifest_dir.join("crates/acdd-index/Cargo.toml"));
     let index_deps = index_cargo
         .get("dependencies")

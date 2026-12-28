@@ -1,4 +1,5 @@
 use super::{swarm_claim_cmd, swarm_pass_cmd, swarm_reject_cmd};
+use acdd::state_bridge::build_domain_providers;
 use acdd_core::config::load_adapter;
 use acdd_core::contracts::ids::RunId;
 use acdd_core::contracts::swarm::NamespaceRoot;
@@ -14,7 +15,6 @@ use acdd_state::workflow::{
     resolve_workflow_from_str_with_dirs, resolve_workflow_ref_with_dirs, validate_workflow,
     RoleExecutionMode, WorkflowValidationOptions,
 };
-use contextunity_acdd::state_bridge::build_domain_providers;
 use serde_json::json;
 use std::fs;
 use std::path::Path;

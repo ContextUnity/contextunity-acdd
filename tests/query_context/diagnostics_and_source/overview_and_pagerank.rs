@@ -102,7 +102,7 @@ fn overview_reports_language_breakdown_and_compiled_profiles() {
         assert!(!next["languages"]["has_more"].as_bool().unwrap());
     }
 
-    use contextunity_acdd::format::{self, OutputFormat};
+    use acdd::format::{self, OutputFormat};
     let mut missing = Vec::new();
     // These are recorded resolver outcomes, not inferred labels or visible-page totals.
     let fixture = Workspace::new();
@@ -527,7 +527,7 @@ fn overview_reports_language_breakdown_and_compiled_profiles() {
 #[test]
 #[cfg(feature = "lang-python")]
 fn overview_splits_prod_and_tests_resolution_health() {
-    use contextunity_acdd::format::{self, OutputFormat};
+    use acdd::format::{self, OutputFormat};
 
     let render = |overview: &Value| {
         format::render_for_operation(

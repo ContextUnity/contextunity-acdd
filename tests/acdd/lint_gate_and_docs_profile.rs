@@ -1,5 +1,6 @@
 use super::support::{git_cmd, init_git_repo_on_branch, pass_review_json, TestProvider};
 use crate::common::Workspace;
+use acdd::state_bridge::build_domain_providers;
 use acdd_core::contracts::ids::{GateId, RunId, WorkerId};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::ports::{
@@ -11,7 +12,6 @@ use acdd_state::context::{render_claim_prompt_markdown, ClaimResp};
 use acdd_state::types::{NodeStatus, RunStatus, SubmitAction};
 use acdd_state::usecases::dto::{ClaimReq, StartReq, SubmitReq, VerifyReq};
 use acdd_state::usecases::{StateCommand, StateCommandOutput, StateEngine};
-use contextunity_acdd::state_bridge::build_domain_providers;
 use serde_json::{json, Value};
 use std::fs;
 use std::sync::Arc;

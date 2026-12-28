@@ -440,7 +440,7 @@ impl Server {
     }
 
     /// Returns this server slot's active registry entry count.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     pub fn reader_registration_count(&self) -> Result<usize> {
         idle::idle_reader_registration_count(&self.reader_evictor)
     }

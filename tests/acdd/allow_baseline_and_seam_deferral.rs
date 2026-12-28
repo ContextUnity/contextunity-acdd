@@ -1,5 +1,6 @@
 use super::support::{git_cmd, init_git_repo_on_branch, pass_review_json};
 use crate::common::Workspace;
+use acdd::state_bridge::build_domain_providers;
 use acdd_core::contracts::ids::{GateId, NodeCursor, RunId, RunName, WorkerId};
 use acdd_core::errors::ErrorCode;
 use acdd_core::path_policy::WorkspacePathPolicy;
@@ -10,7 +11,6 @@ use acdd_lint::{LintCategory, LintSeverity, DEFAULT_LINT_ALLOW_PATH};
 use acdd_state::types::SubmitAction;
 use acdd_state::usecases::dto::{ClaimReq, StartReq, SubmitReq, VerifyReq};
 use acdd_state::usecases::{StateCommand, StateCommandOutput, StateEngine};
-use contextunity_acdd::state_bridge::build_domain_providers;
 use serde_json::{json, Value};
 use std::fs;
 use std::path::Path;

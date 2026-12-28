@@ -16,7 +16,7 @@ Usage: test-macos-ssh.sh [OPTIONS] [-- EXTRA_TEST_ARGS...]
 
 Run Clippy and Rust tests on the remote macOS SSH host against the current workspace.
 With no target/scope options, runs full workspace verification:
-  cargo clippy --workspace --all-targets --all-features -- -D warnings && cargo test --workspace --all-targets
+  cargo clippy --workspace --all-targets --all-features -- -D warnings && cargo test --workspace --all-targets --all-features
 
 Options:
   --scope <path>      Resolve a workspace file/dir path to its Cargo target args (repeatable),
@@ -469,6 +469,19 @@ for tgt in "${targets[@]}"; do
     fi
 
     test_cmd=(cargo test "${tgt_words[@]}")
+    case " ${tgt_words[*]} " in
+        *" --workspace "*)
+            test_cmd+=(--all-features)
+            ;;
+        *" --package acdd-state "*" --test state_integration "*)
+            test_cmd+=(--features test-support,failpoints)
+            ;;
+        *" --package "*" --lib "*)
+            ;;
+        *" --lib "*|*" --bin acdd "*|*" --test acdd "*|*" --test core "*|*" --test languages "*|*" --test linker "*|*" --test mcp "*|*" --test query_context "*|*" --all-targets "*)
+            test_cmd+=(--features test-support)
+            ;;
+    esac
     if [ -n "$filter" ]; then
         test_cmd+=("$filter")
     fi

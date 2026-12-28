@@ -1,6 +1,6 @@
 //! `acdd reload` executable matching across symlink aliases, retained hardlinks, and device boundaries.
 
-use contextunity_acdd::cli::reload::test_support::darwin_executable_matches;
+use acdd::cli::reload::test_support::darwin_executable_matches;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 

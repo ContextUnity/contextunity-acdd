@@ -138,7 +138,7 @@ cargo run -q -- validate
 
 # Phase 2: run Linux full workspace tests (streaming to stdout) concurrently
 # with remote macOS SSH verification (captured in memory via anonymous pipe).
-TMPDIR="$run_tmp" cargo test --workspace --all-targets -- --test-threads="$full_test_threads" &
+TMPDIR="$run_tmp" cargo test --workspace --all-targets --all-features -- --test-threads="$full_test_threads" &
 linux_pid=$!
 
 macos_rc=0

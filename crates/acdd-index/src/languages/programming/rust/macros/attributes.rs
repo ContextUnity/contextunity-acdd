@@ -51,7 +51,7 @@ fn split_top_level_cfg_args(expr: &str) -> Vec<&str> {
 
 fn eval_cfg_is_test_only(expr: &str) -> bool {
     let e = expr.trim();
-    if e == "test" {
+    if e == "test" || e == r#"feature="test-support""# {
         return true;
     }
     if let Some(inner) = e
@@ -169,6 +169,8 @@ mod tests {
             ("#[cfg(all(test, feature = \"x\"))]", true),
             ("#[cfg(not(test))]", false),
             ("#[cfg(all(not(test), unix))]", false),
+            ("#[cfg(feature = \"test-support\")]", true),
+            ("#[cfg(feature = \"foo\")]", false),
             ("#[cfg(feature = \"test\")]", false),
             ("#[cfg_attr(test, allow(dead_code))]", false),
         ] {

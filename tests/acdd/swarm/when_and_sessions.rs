@@ -1,4 +1,5 @@
 use super::{setup_swarm_test_repo, swarm_claim_cmd, swarm_pass_cmd};
+use acdd::state_bridge::build_domain_providers;
 use acdd_core::config::load_adapter;
 use acdd_core::contracts::ids::{RunId, WorkerId};
 use acdd_core::fs::temp::ScopedTempDir;
@@ -20,7 +21,6 @@ use acdd_state::usecases::dto::{
 };
 use acdd_state::usecases::StateEngine;
 use acdd_state::workflow::AgentDef;
-use contextunity_acdd::state_bridge::build_domain_providers;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::fs;

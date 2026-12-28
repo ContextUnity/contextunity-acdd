@@ -183,14 +183,8 @@ fn code_diff_bounds_enforces_line_limit_and_new_file_ban() {
 
     let adapter = acdd_core::config::Adapter::default();
     let arch = acdd_lint::ArchitectureConfig::default();
-    let provider = contextunity_acdd::state_bridge::build_domain_providers(
-        repo,
-        &adapter,
-        &arch,
-        None,
-        vec![],
-    )
-    .expect("domain providers");
+    let provider = acdd::state_bridge::build_domain_providers(repo, &adapter, &arch, None, vec![])
+        .expect("domain providers");
     let make_req = |cand: Option<TreeOid>, gate_trees: BTreeMap<String, TreeOid>| DomainCheckReq {
         run_id: RunId::new("run-db").unwrap(),
         node_cursor: "t1.quick_fix".parse::<NodeCursor>().unwrap(),
@@ -404,14 +398,8 @@ gates:
     let cfg = base_engine_config(repo);
     let adapter = acdd_core::config::Adapter::default();
     let arch = acdd_lint::ArchitectureConfig::default();
-    let prov = contextunity_acdd::state_bridge::build_domain_providers(
-        repo,
-        &adapter,
-        &arch,
-        None,
-        vec![],
-    )
-    .expect("domain providers");
+    let prov = acdd::state_bridge::build_domain_providers(repo, &adapter, &arch, None, vec![])
+        .expect("domain providers");
     let eng = StateEngine::open(cfg.clone(), Arc::clone(&prov)).unwrap();
     let q = StateQueryEngine::open_read_only(cfg, prov).unwrap();
 

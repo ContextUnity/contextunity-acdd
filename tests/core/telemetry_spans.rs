@@ -1,7 +1,7 @@
 use crate::common::Workspace;
+use acdd::telemetry::{log_cli, SpanGuard};
 use acdd_core::contracts::ids::RunId;
 use acdd_core::platform::telemetry::{SpanId, TraceId, TraceParent, WorktreeSpanContext};
-use contextunity_acdd::telemetry::{log_cli, SpanGuard};
 use std::fs;
 
 #[test]

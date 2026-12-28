@@ -1,6 +1,8 @@
 //! Named `items:` collections, 3-step validation, multi-spec `start`, and `docs.specs` seam tests (`AC-04`, `AC-05`).
 
 use crate::acdd::support::init_git_repo_on_branch;
+use acdd::mcp::tools::inputs::state::StateInput;
+use acdd::state_bridge::build_domain_providers;
 use acdd_core::config::{load_adapter, SpecConfig};
 use acdd_core::contracts::ids::{GateId, NodeCursor, RunId, WorkerId};
 use acdd_core::contracts::schema::SchemaDef;
@@ -30,8 +32,6 @@ use acdd_state::usecases::{
     SyncReq,
 };
 use acdd_state::validate::validate_workspace;
-use contextunity_acdd::mcp::tools::inputs::state::StateInput;
-use contextunity_acdd::state_bridge::build_domain_providers;
 use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;

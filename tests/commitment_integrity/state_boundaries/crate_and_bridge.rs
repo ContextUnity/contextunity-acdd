@@ -193,7 +193,7 @@ fn three_crate_wiring_and_state_bridge_providers_seam() {
     );
     drop(backend);
 
-    let providers = contextunity_acdd::state_bridge::build_domain_providers(
+    let providers = acdd::state_bridge::build_domain_providers(
         ws.root(),
         &acdd_core::config::Adapter::default(),
         &Default::default(),

@@ -1,12 +1,12 @@
 //! Plugin domain tool listing, validation, output parity, and capability gating through the MCP server handler.
 
+use acdd::mcp::server::Server;
 use acdd_core::contracts::schema::{AdditionalPropertiesDef, SchemaDef};
 use acdd_core::ports::{
     is_builtin_mcp_tool, DomainActionReq, DomainActionResult, DomainCapabilities,
     DomainCheckOutcome, DomainCheckReq, DomainContextReq, DomainProvider, DomainToolDef,
     DomainToolOutput, DomainToolReq,
 };
-use contextunity_acdd::mcp::server::Server;
 use rmcp::model::{CallToolRequestParams, CallToolResponse, CallToolResult};
 use rmcp::service::{RequestContext, RoleServer};
 use rmcp::ServerHandler;

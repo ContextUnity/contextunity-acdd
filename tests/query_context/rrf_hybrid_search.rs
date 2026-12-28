@@ -313,7 +313,7 @@ fn module_indexed_text_and_snippetless_hits_are_deprioritized() {
 #[test]
 fn exact_search_retains_the_matching_symbol_without_reading_graph_tables() {
     use crate::common::mcp_harness::McpTestHarness;
-    use contextunity_acdd::mcp::server::Server;
+    use acdd::mcp::server::Server;
     use std::sync::{
         atomic::{AtomicUsize, Ordering},
         Arc,

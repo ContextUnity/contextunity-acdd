@@ -1,7 +1,7 @@
 //! In-process MCP transport shared by integration test suites.
 
 use crate::common::Workspace;
-use contextunity_acdd::mcp::server::Server;
+use acdd::mcp::server::Server;
 use rmcp::{
     model::{CallToolRequestParams, CallToolResponse, NumberOrString},
     service::{serve_directly, RequestContext},

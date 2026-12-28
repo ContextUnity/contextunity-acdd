@@ -535,14 +535,14 @@ fn mcp_session_context_is_absent_from_schemas_and_rejected_in_json() {
 
 #[test]
 fn mcp_relative_worktrees_custom_dbs_and_extra_providers_contract() {
+    use acdd::{
+        mcp::server::Server,
+        state_bridge::{build_domain_providers, resolve_worktree_span_context, InvocationSettings},
+    };
     use acdd_core::ports::{
         CheckCapability, ContextCapability, DomainActionReq, DomainActionResult,
         DomainCapabilities, DomainCheckOutcome, DomainCheckReq, DomainContextReq, DomainProvider,
         DomainToolOutput, DomainToolReq, FreshnessObservation,
-    };
-    use contextunity_acdd::{
-        mcp::server::Server,
-        state_bridge::{build_domain_providers, resolve_worktree_span_context, InvocationSettings},
     };
     use std::sync::Arc;
 
@@ -900,7 +900,7 @@ fn mcp_relative_worktrees_custom_dbs_and_extra_providers_contract() {
 
 #[test]
 fn mcp_verify_diff_xray_cochange_and_reuse_hint_parity() {
-    use contextunity_acdd::mcp::server::Server;
+    use acdd::mcp::server::Server;
 
     // Real passing CLI/MCP `VerifyResp` Diff X-Ray parity (both `[xray.cochange]` and `[xray.reuse_hint]`, zero mocks).
     let xray_ws = Workspace::with_files(&[

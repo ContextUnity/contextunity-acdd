@@ -208,7 +208,7 @@ fn compact_markdown_envelopes_stay_under_4kib_with_json_parity_and_opt_ins() {
     assert!(tests_json["nodes"]["items"][0]["connection"]["verified_call_path_nodes"].is_array());
 
     // 5. 1000+ search total badge and trim_items_page_tail no double-quoting.
-    let capped_md = contextunity_acdd::format::render_for_operation(
+    let capped_md = acdd::format::render_for_operation(
         &json!({
             "pattern": "fn",
             "nodes": {
@@ -221,10 +221,10 @@ fn compact_markdown_envelopes_stay_under_4kib_with_json_parity_and_opt_ins() {
                 "items": [{"name": "foo", "qualname": "foo", "kind": "function", "path": "src/lib.rs", "line": 1}]
             }
         }),
-        contextunity_acdd::format::OutputFormat::Markdown,
+        acdd::format::OutputFormat::Markdown,
         "acdd_search",
-        Some(contextunity_acdd::format::DiscoveryKind::Search),
-        contextunity_acdd::format::OperationKind::Navigation,
+        Some(acdd::format::DiscoveryKind::Search),
+        acdd::format::OperationKind::Navigation,
     );
     assert!(capped_md.contains("1000+ indexed matches"), "{capped_md}");
 

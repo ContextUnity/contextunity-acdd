@@ -28,32 +28,31 @@ fn run_in_process_blocking(argv: &[&str]) -> Output {
             .expect("build tokio runtime for in-process CLI")
     });
     let mut stdout = Vec::new();
-    let (status, out, stderr) = match runtime.block_on(
-        contextunity_acdd::cli::run_argv_with_writer(argv, &mut stdout),
-    ) {
-        Ok(()) => (exit_status_from_code(0), stdout, Vec::new()),
-        Err(error) => {
-            if let Some(clap_err) = error.downcast_ref::<clap::Error>() {
-                let msg = clap_err.to_string().into_bytes();
-                let (out, err) = if clap_err.use_stderr() {
-                    (stdout, msg)
+    let (status, out, stderr) =
+        match runtime.block_on(acdd::cli::run_argv_with_writer(argv, &mut stdout)) {
+            Ok(()) => (exit_status_from_code(0), stdout, Vec::new()),
+            Err(error) => {
+                if let Some(clap_err) = error.downcast_ref::<clap::Error>() {
+                    let msg = clap_err.to_string().into_bytes();
+                    let (out, err) = if clap_err.use_stderr() {
+                        (stdout, msg)
+                    } else {
+                        (msg, Vec::new())
+                    };
+                    (exit_status_from_code(clap_err.exit_code()), out, err)
                 } else {
-                    (msg, Vec::new())
-                };
-                (exit_status_from_code(clap_err.exit_code()), out, err)
-            } else {
-                let code = error
-                    .chain()
-                    .find_map(|cause| cause.downcast_ref::<acdd_core::errors::AcddError>())
-                    .map_or(1, |err| err.exit_code());
-                (
-                    exit_status_from_code(code),
-                    stdout,
-                    format!("{error:#}\n").into_bytes(),
-                )
+                    let code = error
+                        .chain()
+                        .find_map(|cause| cause.downcast_ref::<acdd_core::errors::AcddError>())
+                        .map_or(1, |err| err.exit_code());
+                    (
+                        exit_status_from_code(code),
+                        stdout,
+                        format!("{error:#}\n").into_bytes(),
+                    )
+                }
             }
-        }
-    };
+        };
     Output {
         status,
         stdout: out,

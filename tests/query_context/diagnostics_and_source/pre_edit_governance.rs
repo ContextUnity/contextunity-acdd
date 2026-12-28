@@ -3,6 +3,7 @@
 
 use crate::common::cli::run_cli_subprocess;
 use crate::common::Workspace;
+use acdd::format::{render_for_operation, DiscoveryKind, OperationKind, OutputFormat};
 use acdd_core::contracts::model::ReadMode;
 use acdd_core::response::{QueryOptions, ResponsePolicy, SourceOptions};
 use acdd_index::db::reader::{
@@ -11,7 +12,6 @@ use acdd_index::db::reader::{
 use acdd_index::db::CodeMapReader;
 use acdd_index::reader::shields::outline_pre_edit_shields;
 use acdd_index::reader::{acdd_read_tool, ReadConfig, ReadRequest};
-use contextunity_acdd::format::{render_for_operation, DiscoveryKind, OperationKind, OutputFormat};
 use serde_json::json;
 
 /// 48 long `from: core` rules overflow the shield byte cap; `R-TO-CORE` targets core only from its `to:` side and

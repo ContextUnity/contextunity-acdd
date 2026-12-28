@@ -2,6 +2,7 @@ use super::{
     init_swarm_test_repo_at, setup_swarm_test_repo, start_in_mem_run, swarm_claim_cmd,
     swarm_pass_cmd,
 };
+use acdd::state_bridge::build_domain_providers;
 use acdd_core::config::load_adapter;
 use acdd_core::contracts::ids::{RunId, TaskRef, WorkerId};
 use acdd_core::errors::ErrorCode;
@@ -31,7 +32,6 @@ use acdd_state::usecases::dto::{
 };
 use acdd_state::usecases::StateEngine;
 use acdd_state::workflow::schema::{HandoffRepackMode, HandoffScopeMode};
-use contextunity_acdd::state_bridge::build_domain_providers;
 use std::fs;
 use std::sync::Arc;
 

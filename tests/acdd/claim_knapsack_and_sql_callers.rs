@@ -1,3 +1,4 @@
+use acdd::state_bridge::build_domain_providers;
 use acdd_core::config::Adapter;
 use acdd_core::contracts::ids::{CommitOid, RunId, RunName, TaskRef, TreeOid, WorkerId};
 use acdd_core::errors::ErrorCode;
@@ -17,7 +18,6 @@ use acdd_state::workflow::{
     schema::{GateGuidanceRef, GuidanceEntry},
     AgentDef, GateDef, ResolvedWorkflow,
 };
-use contextunity_acdd::state_bridge::build_domain_providers;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::PathBuf;

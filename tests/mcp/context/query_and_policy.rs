@@ -205,11 +205,7 @@ fn mcp_analyze_preserves_sql_columns_named_like_metadata() {
         ),
         ("durable", durable.clone()),
     ] {
-        contextunity_acdd::format::compact(
-            &mut semantic,
-            contextunity_acdd::format::OperationKind::Navigation,
-            None,
-        );
+        acdd::format::compact(&mut semantic, acdd::format::OperationKind::Navigation, None);
         match case {
             "inactive" => {
                 assert!(semantic.get("generation").is_none(), "{semantic}");
@@ -235,12 +231,12 @@ fn mcp_analyze_preserves_sql_columns_named_like_metadata() {
             "source" => assert_eq!(semantic["generation"], "source-only-continuation-token"),
             "durable" => {
                 assert_eq!(semantic, durable);
-                let text = contextunity_acdd::format::render_for_operation(
+                let text = acdd::format::render_for_operation(
                     &semantic,
                     OutputFormat::Json,
                     "Result",
                     None,
-                    contextunity_acdd::format::OperationKind::Navigation,
+                    acdd::format::OperationKind::Navigation,
                 );
                 for preserved in [
                     "candidate-hash-must-remain-complete",
@@ -559,7 +555,7 @@ fn mcp_tool_catalog_allows_optional_json_and_markdown_formats() {
 
 #[test]
 fn task_submit_format_preserves_optional_input_and_evidence_semantics() {
-    use contextunity_acdd::mcp::tools::inputs::state::SubmitInput;
+    use acdd::mcp::tools::inputs::state::SubmitInput;
 
     for (format, expected) in [
         (None, None),
@@ -611,7 +607,7 @@ fn task_submit_format_preserves_optional_input_and_evidence_semantics() {
 
 #[test]
 fn state_input_show_and_context_artifact_detail_contract() {
-    use contextunity_acdd::mcp::tools::inputs::state::StateInput;
+    use acdd::mcp::tools::inputs::state::StateInput;
 
     let show_in: StateInput = serde_json::from_value(json!({
         "action": "show",

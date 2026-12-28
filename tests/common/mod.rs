@@ -1,8 +1,11 @@
 //! Shared support for integration tests.
 
 pub mod assertions;
+#[cfg(feature = "test-support")]
 pub mod cli;
+#[cfg(feature = "test-support")]
 pub mod mcp_client;
+#[cfg(feature = "test-support")]
 pub mod mcp_harness;
 pub mod sqlite;
 pub mod workspace;
@@ -124,6 +127,7 @@ pub fn link_facts_with_root(
 }
 
 /// Test helper wrapping [`acdd_index::linker::link_compact_catalog_with_registry`].
+#[cfg(feature = "test-support")]
 pub fn link_catalog(catalog: &acdd_index::typed_facts::SymbolCatalog) -> acdd_index::models::Graph {
     acdd_index::linker::link_compact_catalog_with_registry(
         catalog,

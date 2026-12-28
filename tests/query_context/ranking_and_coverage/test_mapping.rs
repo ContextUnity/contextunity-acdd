@@ -348,12 +348,12 @@ fn test_mapping_does_not_invent_transitive_paths_and_hydrates_exact_call_paths()
                         }
                     }
                     if case == "test_long" {
-                        let markdown = contextunity_acdd::format::render_for_operation(
+                        let markdown = acdd::format::render_for_operation(
                             &found,
-                            contextunity_acdd::format::OutputFormat::Markdown,
+                            acdd::format::OutputFormat::Markdown,
                             "code_map_tests",
                             None,
-                            contextunity_acdd::format::OperationKind::Navigation,
+                            acdd::format::OperationKind::Navigation,
                         );
                         let breadcrumb = markdown
                             .split("Verified call path:")
@@ -381,24 +381,24 @@ fn test_mapping_does_not_invent_transitive_paths_and_hydrates_exact_call_paths()
                         assert!(breadcrumb.contains("test_helper"), "{breadcrumb}");
                         assert!(breadcrumb.contains("(target)"), "{breadcrumb}");
 
-                        let query_md = contextunity_acdd::format::render_for_operation(
+                        let query_md = acdd::format::render_for_operation(
                             &found,
-                            contextunity_acdd::format::OutputFormat::Markdown,
+                            acdd::format::OutputFormat::Markdown,
                             "code_map_query",
                             None,
-                            contextunity_acdd::format::OperationKind::Navigation,
+                            acdd::format::OperationKind::Navigation,
                         );
                         assert_eq!(
                             query_md.replacen("# code_map_query", "# code_map_tests", 1),
                             markdown,
                             "code_map_query(tests) must match code_map_tests Markdown 1:1"
                         );
-                        let json = contextunity_acdd::format::render_for_operation(
+                        let json = acdd::format::render_for_operation(
                             &found,
-                            contextunity_acdd::format::OutputFormat::Json,
+                            acdd::format::OutputFormat::Json,
                             "code_map_query",
                             None,
-                            contextunity_acdd::format::OperationKind::Navigation,
+                            acdd::format::OperationKind::Navigation,
                         );
                         assert_eq!(serde_json::from_str::<Value>(&json).unwrap(), found);
                     }
@@ -663,12 +663,12 @@ fn test_mapping_uses_lexical_fallback_when_no_test_edges_exist() {
     assert!(lexical["connection"]
         .get("verified_call_path_nodes")
         .is_none());
-    let markdown = contextunity_acdd::format::render_for_operation(
+    let markdown = acdd::format::render_for_operation(
         &inbound,
-        contextunity_acdd::format::OutputFormat::Markdown,
+        acdd::format::OutputFormat::Markdown,
         "code_map_query",
         None,
-        contextunity_acdd::format::OperationKind::Navigation,
+        acdd::format::OperationKind::Navigation,
     );
     assert!(
         markdown.contains("Lexical fallback is unverified")

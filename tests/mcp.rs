@@ -273,7 +273,7 @@ mod binary_identity_guard {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn startup_replacement_before_identity_capture_blocks_stale_db_write() {
-        use contextunity_acdd::mcp::server::Server;
+        use acdd::mcp::server::Server;
         use rmcp::{
             model::{CallToolRequestParams, CallToolResponse},
             ServerHandler,

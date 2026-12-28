@@ -2,8 +2,8 @@ use crate::{
     common::cli::{run_cli, run_cli_json},
     harness::McpTestHarness,
 };
+use acdd::engine::guide;
 use acdd_core::response::MAX_OUTPUT_BYTES;
-use contextunity_acdd::engine::guide;
 use serde_json::{json, Value};
 
 const GUIDANCE_TOPICS: [&str; 6] = ["lifecycle", "acdd", "gates", "subtasks", "code", "docs"];

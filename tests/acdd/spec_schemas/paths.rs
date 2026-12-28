@@ -1,6 +1,7 @@
 //! AC-06 contract tests for workflow `paths:`, `specs.*`/`paths.*` scope & context expansion,
 //! legacy rejection hints, empty-glob warnings, and 4-tier relevance ranking.
 
+use acdd::state_bridge::build_domain_providers;
 use acdd_core::config::{load_adapter, SpecConfig};
 use acdd_core::contracts::ids::{CommitOid, GateId, RunId, RunName, TaskRef, TreeOid, WorkerId};
 use acdd_core::errors::ErrorCode;
@@ -26,7 +27,6 @@ use acdd_state::workflow::{
     collect_workflow_glob_warnings, resolve_workflow_from_str_with_dirs,
     resolve_workflow_ref_with_dirs, validate_workflow, WorkflowValidationOptions,
 };
-use contextunity_acdd::state_bridge::build_domain_providers;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::Path;

@@ -1,5 +1,6 @@
 //! End-to-end AC-006 universal spec schemas and memory acceptance seam tests (Wave 6).
 
+use acdd::state_bridge::build_domain_providers;
 use acdd_core::contracts::ids::WorkerId;
 use acdd_core::fs::temp::ScopedTempDir;
 use acdd_core::response::Detail;
@@ -10,7 +11,6 @@ use acdd_state::types::BlackboardTopic;
 use acdd_state::usecases::dto::{BlackboardPostReq, ClaimReq, StartReq, VerifyReq};
 use acdd_state::usecases::{StateCommand, StateCommandOutput, StateEngine};
 use acdd_state::validate::validate_workspace;
-use contextunity_acdd::state_bridge::build_domain_providers;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
@@ -465,10 +465,10 @@ evidence:
         .collect();
     assert!(ac001_badges.contains(&("priority", "high")));
     assert!(ac001_badges.contains(&("status", "ready")));
-    let md = contextunity_acdd::format::render_roadmap_markdown_with_options(
+    let md = acdd::format::render_roadmap_markdown_with_options(
         &filtered_rm,
         false,
-        &contextunity_acdd::format::RoadmapRenderOptions {
+        &acdd::format::RoadmapRenderOptions {
             ansi_color: false,
             group_by: Some(acdd_core::config::schema::RoadmapGroupBy::Field(
                 "priority".to_owned(),

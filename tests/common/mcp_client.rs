@@ -1,5 +1,5 @@
 use crate::common::Workspace;
-use contextunity_acdd::mcp::server::Server;
+use acdd::mcp::server::Server;
 use serde_json::{json, Value};
 use std::{
     ffi::OsStr,

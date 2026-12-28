@@ -94,12 +94,12 @@ fn impact_pages_explain_shortest_links_without_repeating_graph_evidence() -> Res
     assert_eq!(first["nodes"]["items"][1]["via"]["id"], "a");
     assert_eq!(first["nodes"]["items"][1]["via"]["kind"], "calls");
     assert!(first["nodes"]["items"][1].get("evidence").is_none());
-    let markdown = contextunity_acdd::format::render_for_operation(
+    let markdown = acdd::format::render_for_operation(
         &first,
-        contextunity_acdd::format::OutputFormat::Markdown,
+        acdd::format::OutputFormat::Markdown,
         "code_map_impact",
         None,
-        contextunity_acdd::format::OperationKind::Navigation,
+        acdd::format::OperationKind::Navigation,
     );
     assert!(markdown.contains("## Reached nodes"), "{markdown}");
     assert!(
@@ -612,17 +612,17 @@ fn dead_tails_classifies_cross_crate_liveness_chains_phantom_tested_and_dangling
                 ));
             }
         }
-        contextunity_acdd::format::compact(
+        acdd::format::compact(
             &mut compacted,
-            contextunity_acdd::format::OperationKind::Navigation,
+            acdd::format::OperationKind::Navigation,
             None,
         );
-        let md = contextunity_acdd::format::render_for_operation(
+        let md = acdd::format::render_for_operation(
             &compacted,
-            contextunity_acdd::format::OutputFormat::Markdown,
+            acdd::format::OutputFormat::Markdown,
             "code_map_query",
             None,
-            contextunity_acdd::format::OperationKind::Navigation,
+            acdd::format::OperationKind::Navigation,
         );
         assert!(md.contains("## Dead tails & phantom-tested code"), "{md}");
         assert!(md.contains("`crates/b/src/lib.rs:"), "{md}");

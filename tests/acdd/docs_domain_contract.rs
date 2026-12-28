@@ -1,11 +1,11 @@
 use crate::common::Workspace;
+use acdd::state_bridge::build_domain_providers;
 use acdd_core::config::Adapter;
 use acdd_core::contracts::ids::RunId;
 use acdd_core::ports::{
     CompositeDomainProvider, ContextRef, DomainCheckOutcome, DomainCheckReq, DomainContextReq,
     FreshnessObservation,
 };
-use contextunity_acdd::state_bridge::build_domain_providers;
 use std::fs;
 
 const TIGHT_INSTRUCTIONS_MAX_BYTES: usize = 145;
