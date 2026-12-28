@@ -18,7 +18,7 @@ pub fn unix_epoch_ms() -> u128 {
         .map_or(0, |d| d.as_millis())
 }
 
-fn format_unix_ms_utc_iso(unix_ms: u128) -> String {
+pub(crate) fn civil_parts_from_unix_ms(unix_ms: u128) -> (i64, u64, u64, u32, u32, u32, u32) {
     let total_secs = unix_ms / 1000;
     let millis = (unix_ms % 1000) as u32;
     let days = i64::try_from(total_secs / 86_400).unwrap_or(i64::MAX - 719_468);
@@ -40,12 +40,13 @@ fn format_unix_ms_utc_iso(unix_ms: u128) -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = y + i64::from(m <= 2);
 
-    format!("{year:04}-{m:02}-{d:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z")
+    (year, m, d, hour, minute, second, millis)
 }
 
 /// Returns the current UTC wall-clock timestamp formatted as `%Y-%m-%dT%H:%M:%S.fffZ`.
 pub fn now_utc_iso_ms() -> String {
-    format_unix_ms_utc_iso(unix_epoch_ms())
+    let (year, m, d, hour, minute, second, millis) = civil_parts_from_unix_ms(unix_epoch_ms());
+    format!("{year:04}-{m:02}-{d:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z")
 }
 
 fn next_entropy_digest() -> [u8; 32] {
@@ -354,12 +355,17 @@ mod tests {
         }
 
         for (ms, expected) in [
-            (0_u128, "1970-01-01T00:00:00.000Z"),
+            (0_u64, "1970-01-01T00:00:00.000Z"),
             (951_782_400_000, "2000-02-29T00:00:00.000Z"),
             (1_700_000_000_123, "2023-11-14T22:13:20.123Z"),
             (4_107_542_400_999, "2100-03-01T00:00:00.999Z"),
         ] {
-            assert_eq!(format_unix_ms_utc_iso(ms), expected, "ms={ms}");
+            let clock = crate::platform::clock::FakeClock::new(ms);
+            assert_eq!(
+                crate::platform::clock::Clock::now_utc_iso_ms(&clock),
+                expected,
+                "ms={ms}"
+            );
         }
         assert!(unix_epoch_ms() > 0);
         let now_iso = now_utc_iso_ms();

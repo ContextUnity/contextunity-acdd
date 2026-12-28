@@ -32,6 +32,7 @@ use crate::usecases::submit::handle_submit_dyn;
 use crate::usecases::verify::handle_verify_with_failure_return;
 use acdd_core::contracts::ids::{NodeCursor, RunId, TaskRef, WorkerId};
 use acdd_core::errors::{AcddError, ErrorCode};
+use acdd_core::platform::clock::Clock;
 use acdd_core::platform::telemetry::{SpanId, TraceParent};
 use acdd_core::ports::CompositeDomainProvider;
 use std::collections::{BTreeMap, BTreeSet};
@@ -45,11 +46,12 @@ fn build_dry_run_report(
     backend: &dyn StateBackend,
     run_id: RunId,
     jobs: usize,
+    clock: &dyn Clock,
 ) -> Result<RunResp, AcddError> {
     let snapshot = backend
         .load_run_graph(&run_id)?
         .ok_or_else(|| AcddError::new(ErrorCode::RunSelectorAmbiguous, "run missing"))?;
-    let obs = build_schedule_observations(config, &snapshot)?;
+    let obs = build_schedule_observations(config, &snapshot, clock)?;
     let schedule = compute_schedule_with_specs(&snapshot, &obs, Some(&config.spec_collections))?;
     Ok(RunResp {
         run_id,
@@ -68,7 +70,7 @@ fn build_dry_run_report(
 }
 
 fn execute_ready_wave_tasks(
-    config: &StateEngineConfig,
+    (config, clock): (&StateEngineConfig, &dyn Clock),
     backend: &dyn StateBackend,
     provider: &CompositeDomainProvider,
     run_id: &RunId,
@@ -78,7 +80,7 @@ fn execute_ready_wave_tasks(
 ) -> Result<Vec<StepOutcome>, AcddError> {
     let execute_task = |task_ref: &TaskRef| {
         drive_task_gates(
-            config,
+            (config, clock),
             backend,
             provider,
             run_id,
@@ -110,7 +112,7 @@ fn execute_ready_wave_tasks(
 }
 
 fn execute_first_ready_root(
-    config: &StateEngineConfig,
+    (config, clock): (&StateEngineConfig, &dyn Clock),
     backend: &dyn StateBackend,
     provider: &CompositeDomainProvider,
     snapshot: &RunGraphSnapshot,
@@ -129,7 +131,7 @@ fn execute_first_ready_root(
             )
         })?;
     execute_gate_node(
-        config,
+        (config, clock),
         backend,
         provider,
         snapshot,
@@ -148,7 +150,7 @@ struct RunLoopState {
 }
 
 fn step_run_iteration(
-    config: &StateEngineConfig,
+    (config, clock): (&StateEngineConfig, &dyn Clock),
     backend: &dyn StateBackend,
     provider: &CompositeDomainProvider,
     run_id: &RunId,
@@ -168,12 +170,12 @@ fn step_run_iteration(
         }
     }
 
-    let obs = build_schedule_observations(config, &snapshot)?;
+    let obs = build_schedule_observations(config, &snapshot, clock)?;
     let schedule = compute_schedule_with_specs(&snapshot, &obs, Some(&config.spec_collections))?;
 
     if let Some(root_id) = schedule.ready_root_nodes.first() {
         let outcome = execute_first_ready_root(
-            config,
+            (config, clock),
             backend,
             provider,
             &snapshot,
@@ -201,7 +203,7 @@ fn step_run_iteration(
         .collect();
     if !wave_tasks.is_empty() {
         let task_outcomes = execute_ready_wave_tasks(
-            config,
+            (config, clock),
             backend,
             provider,
             &snapshot.run.run_id,
@@ -264,6 +266,7 @@ pub(crate) fn handle_run_dyn(
     backend: &dyn StateBackend,
     provider: &CompositeDomainProvider,
     req: RunReq,
+    clock: &dyn Clock,
 ) -> Result<RunResp, AcddError> {
     ensure_state_enabled(config)?;
     let run = resolve_active_run(config, backend, req.run.as_deref(), None)?;
@@ -273,7 +276,7 @@ pub(crate) fn handle_run_dyn(
         req.jobs.unwrap_or(1).max(1)
     };
     if req.dry_run {
-        return build_dry_run_report(config, backend, run.run_id, jobs);
+        return build_dry_run_report(config, backend, run.run_id, jobs, clock);
     }
 
     let session_cache: SessionCache = Mutex::new(BTreeMap::new());
@@ -287,7 +290,7 @@ pub(crate) fn handle_run_dyn(
 
     for _ in 0..1024usize {
         if !step_run_iteration(
-            config,
+            (config, clock),
             backend,
             provider,
             &run.run_id,
@@ -325,7 +328,7 @@ pub(crate) struct StepOutcome {
 }
 
 fn drive_task_gates(
-    config: &StateEngineConfig,
+    (config, clock): (&StateEngineConfig, &dyn Clock),
     backend: &dyn StateBackend,
     provider: &CompositeDomainProvider,
     run_id: &RunId,
@@ -358,7 +361,7 @@ fn drive_task_gates(
             break;
         };
         let step = execute_gate_node(
-            config,
+            (config, clock),
             backend,
             provider,
             &current,
@@ -378,6 +381,7 @@ fn drive_task_gates(
 fn build_schedule_observations(
     config: &StateEngineConfig,
     snapshot: &RunGraphSnapshot,
+    clock: &dyn Clock,
 ) -> Result<ValidatedObservations, AcddError> {
     let external_satisfied_deps = collect_external_satisfied_deps(config, snapshot)?;
     let unintegrated_tasks = if snapshot.run.isolation == IsolationMode::Worktree
@@ -400,7 +404,7 @@ fn build_schedule_observations(
         external_satisfied_deps,
         external_deps_authoritative: true,
         unintegrated_tasks,
-        now_utc: acdd_core::platform::telemetry::now_utc_iso_ms(),
+        now_utc: clock.now_utc_iso_ms(),
         ..ValidatedObservations::default()
     })
 }
@@ -426,7 +430,7 @@ fn find_next_task_gate<'a>(
 }
 
 pub(crate) fn execute_gate_node(
-    config: &StateEngineConfig,
+    (config, clock): (&StateEngineConfig, &dyn Clock),
     backend: &dyn StateBackend,
     provider: &CompositeDomainProvider,
     snapshot: &RunGraphSnapshot,
@@ -484,6 +488,7 @@ pub(crate) fn execute_gate_node(
                 worktree: None,
                 detail: acdd_core::response::Detail::Compact,
             },
+            clock,
         )?;
 
         let prompt_markdown =
@@ -636,6 +641,7 @@ pub(crate) fn execute_gate_node(
             worktree: None,
             detail: acdd_core::response::Detail::Compact,
         },
+        clock,
     )?;
 
     let verify_resp = handle_verify_with_failure_return(

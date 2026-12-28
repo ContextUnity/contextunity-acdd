@@ -36,12 +36,12 @@ use acdd_core::contracts::ids::{NodeCursor, RunId};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::confined_dirs::{check_ancestors_no_symlinks, check_git_entry_no_symlinks};
 use acdd_core::path_policy::WorkspacePathPolicy;
+use acdd_core::platform::clock::Clock;
 use acdd_core::platform::lock::FileLockGuard;
 use acdd_core::ports::{CompositeDomainProvider, DomainToolReq};
 use acdd_core::spec::SubtaskStatus;
 use acdd_core::subsystems::SubsystemId;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 fn resolve_snapshot_worktree(
     config: &StateEngineConfig,
@@ -135,13 +135,13 @@ fn snapshot_flags_conflict(req: &SnapshotReq, named: bool, explicit: bool, picke
 }
 
 fn clear_snapshot_refs(
-    config: &StateEngineConfig,
-    layout: Option<&RepoWorktreeLayout>,
+    (config, layout): (&StateEngineConfig, Option<&RepoWorktreeLayout>),
     task_bound: bool,
     wt: &Path,
     prefix: String,
     named: bool,
     req: &SnapshotReq,
+    clock: &dyn Clock,
 ) -> Result<Vec<String>, AcddError> {
     let bad = |m: &str| AcddError::new(ErrorCode::WorkflowSchemaInvalid, m.to_owned());
     let exact = req
@@ -156,10 +156,8 @@ fn clear_snapshot_refs(
         .older_than
         .as_deref()
         .map(|raw| {
-            let now = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_err(|e| bad(&e.to_string()))?
-                .as_secs();
+            let now = u64::try_from(clock.unix_epoch_ms() / 1000)
+                .map_err(|_| bad("duration exceeds unix epoch"))?;
             now.checked_sub(parse_older_than(raw)?)
                 .and_then(|c| i64::try_from(c).ok())
                 .ok_or_else(|| bad("duration exceeds unix epoch"))
@@ -343,6 +341,7 @@ pub(crate) fn handle_snapshot_dyn(
     config: &StateEngineConfig,
     reader: &dyn StateReader,
     req: SnapshotReq,
+    clock: &dyn Clock,
 ) -> Result<SnapshotResp, AcddError> {
     use SnapshotAction::{Clear, List, Save};
     check_git_entry_no_symlinks(&config.workspace_root)
@@ -410,13 +409,13 @@ pub(crate) fn handle_snapshot_dyn(
     }
     if req.action == Clear {
         let refs = clear_snapshot_refs(
-            config,
-            layout.as_ref(),
+            (config, layout.as_ref()),
             task_run.is_some(),
             &wt,
             prefix,
             target_str.is_some(),
             &req,
+            clock,
         )?;
         return Ok(SnapshotResp { refs });
     }
@@ -442,6 +441,7 @@ pub(crate) fn handle_extend_scope_dyn(
     config: &StateEngineConfig,
     backend: &dyn StateBackend,
     req: ExtendScopeReq,
+    clock: &dyn Clock,
 ) -> Result<ExtendScopeResp, AcddError> {
     with_repo_lock_and_maintenance(config, backend, |_primary, _layout| {
         let loaded = load_active_run_graph(config, backend, req.run.as_deref(), None)?;
@@ -456,7 +456,7 @@ pub(crate) fn handle_extend_scope_dyn(
         let owners = crate::context::slices::spec_owners_for_admission(config, run)?;
         let obs = ValidatedObservations {
             path_policy: Some(policy),
-            now_utc: acdd_core::platform::telemetry::now_utc_iso_ms(),
+            now_utc: clock.now_utc_iso_ms(),
             ..ValidatedObservations::default()
         };
 
@@ -521,12 +521,13 @@ pub(crate) fn handle_reopen_dyn(
     config: &StateEngineConfig,
     backend: &dyn StateBackend,
     req: ReopenReq,
+    clock: &dyn Clock,
 ) -> Result<ReopenResp, AcddError> {
     with_repo_lock_and_maintenance(config, backend, |_primary, _layout| {
         let loaded = load_active_run_graph(config, backend, req.run.as_deref(), None)?;
         let cursor = parse_cursor_for_snapshot(&loaded.snapshot, &req.node)?;
         let obs = ValidatedObservations {
-            now_utc: acdd_core::platform::telemetry::now_utc_iso_ms(),
+            now_utc: clock.now_utc_iso_ms(),
             ..ValidatedObservations::default()
         };
 
@@ -590,6 +591,7 @@ pub(crate) fn handle_subtask_dyn(
     config: &StateEngineConfig,
     backend: &dyn StateBackend,
     req: SubtaskReq,
+    clock: &dyn Clock,
 ) -> Result<SubtaskResp, AcddError> {
     ensure_state_enabled(config)?;
     if matches!(
@@ -652,7 +654,7 @@ pub(crate) fn handle_subtask_dyn(
             title,
             status: req.status,
             evidence: req.evidence,
-            updated_at: acdd_core::platform::telemetry::now_utc_iso_ms(),
+            updated_at: clock.now_utc_iso_ms(),
         };
 
         exec_tx_with(backend, |tx| tx.upsert_subtask(&record))?;
@@ -664,6 +666,7 @@ pub(crate) fn handle_blackboard_post_dyn(
     config: &StateEngineConfig,
     backend: &dyn StateBackend,
     req: BlackboardPostReq,
+    clock: &dyn Clock,
 ) -> Result<BlackboardPostResp, AcddError> {
     ensure_blackboard_enabled(config)?;
     if req.author.trim().is_empty() {
@@ -746,7 +749,7 @@ pub(crate) fn handle_blackboard_post_dyn(
             topic: req.topic,
             status: BlackboardStatus::Open,
             payload: req.payload,
-            created_at: acdd_core::platform::telemetry::now_utc_iso_ms(),
+            created_at: clock.now_utc_iso_ms(),
             mentions,
             thread_id: thread_id
                 .map(acdd_core::contracts::ids::ThreadId::new)

@@ -291,25 +291,15 @@ pub fn verify_tasks_integrated_with_mode(
         if is_zero(&task.initial_claim_tree) || is_zero(&task.accepted_tree) {
             continue;
         }
-        let diff_out = run_git_checked(
-            run_worktree,
-            &[
-                "diff-tree",
-                "--no-commit-id",
-                "--name-only",
-                "--no-renames",
-                "-r",
-                "-z",
+        let diff_out = acdd_core::git::GitWorktree::new(run_worktree)
+            .diff_z(
                 task.initial_claim_tree.as_str(),
                 task.accepted_tree.as_str(),
-            ],
-            None,
-            None,
-            ErrorCode::ExternalGitDrift,
-        )?;
+                &["--no-commit-id", "--name-only", "--no-renames", "-r"],
+            )
+            .map_err(|e| AcddError::new(ErrorCode::ExternalGitDrift, e.to_string()))?;
 
         let changed_paths: Vec<String> = diff_out
-            .stdout
             .split(|b| *b == 0)
             .filter(|r| !r.is_empty())
             .filter_map(|raw| normalize_rel_path(&String::from_utf8_lossy(raw)))

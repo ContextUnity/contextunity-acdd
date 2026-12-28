@@ -27,6 +27,7 @@ use crate::store::sqlite::{SqliteStateBackend, SqliteStateReader};
 use crate::store::traits::{StateBackend, StateReader};
 use acdd_core::config::Adapter;
 use acdd_core::errors::{AcddError, ErrorCode};
+use acdd_core::platform::clock::{Clock, SystemClock};
 use acdd_core::ports::CompositeDomainProvider;
 use acdd_core::subsystems::SubsystemId;
 use std::sync::Arc;
@@ -72,6 +73,7 @@ pub struct StateEngine {
     config: StateEngineConfig,
     backend: Arc<SqliteStateBackend>,
     provider: Arc<CompositeDomainProvider>,
+    clock: Arc<dyn Clock>,
 }
 
 impl StateEngine {
@@ -111,12 +113,20 @@ impl StateEngine {
             config,
             backend: Arc::new(backend),
             provider,
+            clock: Arc::new(SystemClock),
         })
     }
 
     /// Execute a mutating or plugin [`StateCommand`].
     pub fn execute(&self, cmd: StateCommand) -> Result<StateCommandOutput, AcddError> {
-        execute_on(&self.config, self.backend.as_ref(), &self.provider, cmd)
+        execute_on_dyn(
+            &self.config,
+            self.backend.as_ref(),
+            &self.provider,
+            cmd,
+            None,
+            self.clock.as_ref(),
+        )
     }
 
     /// Use explicit checkout settings for start and sync.
@@ -131,18 +141,20 @@ impl StateEngine {
             &self.provider,
             cmd,
             Some(source_override),
+            self.clock.as_ref(),
         )
     }
 }
 
 /// Execute any [`StateCommand`] against an arbitrary [`StateBackend`] implementation.
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn execute_on<B: StateBackend + Send + Sync>(
     config: &StateEngineConfig,
     backend: &B,
     provider: &CompositeDomainProvider,
     cmd: StateCommand,
 ) -> Result<StateCommandOutput, AcddError> {
-    execute_on_dyn(config, backend, provider, cmd, None)
+    execute_on_dyn(config, backend, provider, cmd, None, &SystemClock)
 }
 
 /// Run `snapshot` without creating `.acdd/state.sqlite`.
@@ -157,7 +169,8 @@ pub fn execute_snapshot_readonly(
     acdd_core::fs::confined_dirs::check_git_entry_no_symlinks(wt)
         .map_err(|e| AcddError::new(ErrorCode::ExternalGitDrift, e.to_string()))?;
     let reader = crate::store::sqlite::SqliteStateReader::new(config.resolved_state_db_path().0);
-    commands::task_ops::handle_snapshot_dyn(config, &reader, req).map(StateCommandOutput::Snapshot)
+    commands::task_ops::handle_snapshot_dyn(config, &reader, req, &SystemClock)
+        .map(StateCommandOutput::Snapshot)
 }
 
 fn execute_on_dyn(
@@ -166,6 +179,7 @@ fn execute_on_dyn(
     provider: &CompositeDomainProvider,
     cmd: StateCommand,
     source_override: Option<&Adapter>,
+    clock: &dyn Clock,
 ) -> Result<StateCommandOutput, AcddError> {
     match &cmd {
         StateCommand::CallPluginTool(req) if req.run.is_none() && req.node.is_none() => {}
@@ -178,15 +192,16 @@ fn execute_on_dyn(
             provider,
             req,
             source_override,
+            clock,
         )?))),
         StateCommand::Draft(req) => Ok(StateCommandOutput::Draft(commands::handle_draft_dyn(
             config, backend, req,
         )?)),
         StateCommand::Claim(req) => Ok(StateCommandOutput::Claim(Box::new(
-            commands::handle_claim_dyn(config, backend, provider, req)?,
+            commands::handle_claim_dyn(config, backend, provider, req, clock)?,
         ))),
         StateCommand::SwarmClaim(req) => Ok(StateCommandOutput::Claim(Box::new(
-            commands::handle_swarm_claim_dyn(config, backend, provider, req)?,
+            commands::handle_swarm_claim_dyn(config, backend, provider, req, clock)?,
         ))),
         StateCommand::Verify(req) => Ok(StateCommandOutput::Verify(verify::handle_verify_dyn(
             config, backend, provider, req,
@@ -195,10 +210,10 @@ fn execute_on_dyn(
             submit::handle_submit_dyn(config, backend, provider, *req)?,
         ))),
         StateCommand::ExtendScope(req) => Ok(StateCommandOutput::ExtendScope(
-            commands::handle_extend_scope_dyn(config, backend, req)?,
+            commands::handle_extend_scope_dyn(config, backend, req, clock)?,
         )),
         StateCommand::Reopen(req) => Ok(StateCommandOutput::Reopen(commands::handle_reopen_dyn(
-            config, backend, req,
+            config, backend, req, clock,
         )?)),
         StateCommand::Sync(req) => Ok(StateCommandOutput::Sync(handle_sync_dyn(
             config,
@@ -206,22 +221,23 @@ fn execute_on_dyn(
             provider,
             req,
             source_override,
+            clock,
         )?)),
         StateCommand::Subtask(req) => Ok(StateCommandOutput::Subtask(
-            commands::handle_subtask_dyn(config, backend, req)?,
+            commands::handle_subtask_dyn(config, backend, req, clock)?,
         )),
         StateCommand::BlackboardPost(req) => Ok(StateCommandOutput::BlackboardPost(
-            commands::handle_blackboard_post_dyn(config, backend, req)?,
+            commands::handle_blackboard_post_dyn(config, backend, req, clock)?,
         )),
         StateCommand::Clear(req) => Ok(StateCommandOutput::Clear(Box::new(
-            commands::handle_clear_dyn(config, backend, req)?,
+            commands::handle_clear_dyn(config, backend, req, clock)?,
         ))),
         StateCommand::Snapshot(req) => {
-            crate::usecases::commands::task_ops::handle_snapshot_dyn(config, backend, req)
+            crate::usecases::commands::task_ops::handle_snapshot_dyn(config, backend, req, clock)
                 .map(StateCommandOutput::Snapshot)
         }
         StateCommand::Run(req) => Ok(StateCommandOutput::Run(run::handle_run_dyn(
-            config, backend, provider, req,
+            config, backend, provider, req, clock,
         )?)),
         StateCommand::CallPluginTool(req) => Ok(StateCommandOutput::CallPluginTool(
             commands::handle_call_plugin_tool_dyn(config, backend, provider, req)?,

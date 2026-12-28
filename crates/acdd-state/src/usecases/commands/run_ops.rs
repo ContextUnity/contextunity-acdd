@@ -54,16 +54,17 @@ pub(crate) fn handle_sync_dyn(
     provider: &CompositeDomainProvider,
     req: SyncReq,
     source_override: Option<&Adapter>,
+    clock: &dyn acdd_core::platform::clock::Clock,
 ) -> Result<SyncResp, AcddError> {
     with_repo_lock_and_maintenance(config, backend, |primary, layout| {
         sync_holding_repo_lock(
             config,
             backend,
             provider,
-            primary,
-            layout,
+            (primary, layout),
             req,
             source_override,
+            clock,
         )
     })
 }
@@ -72,10 +73,10 @@ fn sync_holding_repo_lock(
     config: &StateEngineConfig,
     backend: &dyn StateBackend,
     provider: &CompositeDomainProvider,
-    primary: &Path,
-    layout: Option<&RepoWorktreeLayout>,
+    (primary, layout): (&Path, Option<&RepoWorktreeLayout>),
     req: SyncReq,
     source_override: Option<&Adapter>,
+    clock: &dyn acdd_core::platform::clock::Clock,
 ) -> Result<SyncResp, AcddError> {
     let caller = resolve_source_checkout(primary, layout, &config.worktree, false)?;
     let loaded = load_active_run_graph(config, backend, req.run.as_deref(), None)?;
@@ -124,7 +125,7 @@ fn sync_holding_repo_lock(
     let obs = ValidatedObservations {
         external_satisfied_deps: ext_deps,
         external_deps_authoritative: true,
-        now_utc: acdd_core::platform::telemetry::now_utc_iso_ms(),
+        now_utc: clock.now_utc_iso_ms(),
         ..ValidatedObservations::default()
     };
 
@@ -259,9 +260,10 @@ pub(crate) fn handle_clear_dyn(
     config: &StateEngineConfig,
     backend: &dyn StateBackend,
     req: ClearReq,
+    clock: &dyn acdd_core::platform::clock::Clock,
 ) -> Result<ClearResp, AcddError> {
     with_repo_lock_and_maintenance(config, backend, |primary, layout| {
-        clear_holding_repo_lock(config, backend, primary, layout, req)
+        clear_holding_repo_lock(config, backend, primary, layout, req, clock)
     })
 }
 
@@ -271,6 +273,7 @@ fn clear_holding_repo_lock(
     primary: &Path,
     layout: Option<&RepoWorktreeLayout>,
     req: ClearReq,
+    clock: &dyn acdd_core::platform::clock::Clock,
 ) -> Result<ClearResp, AcddError> {
     if req.purge {
         return handle_clear_purge(backend, req.run.as_deref());
@@ -302,7 +305,7 @@ fn clear_holding_repo_lock(
         .collect();
 
     let spec_doc = read_spec_readonly(config, &snapshot.run);
-    let closed_at = acdd_core::platform::telemetry::now_utc_iso_ms();
+    let closed_at = clock.now_utc_iso_ms();
     let tombstone_seed = RunTombstoneRecord {
         run_id: snapshot.run.run_id.clone(),
         run_name: snapshot.run.run_name.clone(),

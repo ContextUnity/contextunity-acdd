@@ -127,30 +127,22 @@ pub(crate) fn restore_task_snapshot(
             format!("no snapshot ref found under {prefix}"),
         ));
     }
-    let tree = run_git_stdout(
-        worktree,
-        &["rev-parse", "--verify", &format!("{reference}^{{tree}}")],
-        None,
-        code,
-    )?;
+    let wt = acdd_core::git::GitWorktree::new(worktree);
+    let tree = wt
+        .resolve_tree(&reference)
+        .map_err(|e| AcddError::new(code, e.to_string()))?;
     let current = current_scope_tree(worktree, scope, policy)?;
-    let args = [
-        "diff-tree",
-        "-r",
-        "--no-renames",
-        "--raw",
-        "-z",
-        current.as_str(),
-        &tree,
-    ];
-    let diff = run_git_checked(worktree, &args, None, None, code)?;
+    let diff = wt
+        .diff_z(
+            current.as_str(),
+            tree.as_str(),
+            &["-r", "--no-renames", "--raw"],
+        )
+        .map_err(|e| AcddError::new(code, e.to_string()))?;
     let (index, backup_dir) = TemporaryGitIndex::create_temp(worktree)?;
-    index.read_tree(&tree)?;
+    index.read_tree(tree.as_str())?;
     let mut plan = SnapshotRestorePlan::default();
-    let mut records = diff
-        .stdout
-        .split(|b| *b == 0)
-        .filter(|record| !record.is_empty());
+    let mut records = diff.split(|b| *b == 0).filter(|record| !record.is_empty());
     while let Some(header) = records.next() {
         let raw = records
             .next()

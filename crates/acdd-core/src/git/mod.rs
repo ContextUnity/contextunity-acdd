@@ -5,6 +5,7 @@ mod error;
 mod exec;
 mod history;
 mod repo;
+mod worktree;
 
 pub use blobs::{
     diff_worktree_file_against_rev, git_object_ids_at_paths_batch, git_paths_clean_against_head,
@@ -19,11 +20,19 @@ pub use history::{
     GitLogCommit, GitLogSnapshot, GitTreeEntry,
 };
 pub use repo::{ensure_git_repo, git_commits_in_head_ancestry, git_head_oid};
+pub use worktree::GitWorktree;
 
 use crate::contracts::ids::GitOid;
 use error::Result;
 use repo::{bytes_to_path_exact, git_rev_parse_path_exact, strip_line_ending};
 use std::path::{Path, PathBuf};
+
+impl GitWorktree {
+    /// Lists owned worktrees together with their HEAD commit OID and checked-out local branch.
+    pub fn list_owned_worktrees_info(&self) -> Result<Vec<OwnedWorktreeInfo>> {
+        list_owned_worktrees_info(&self.root)
+    }
+}
 
 fn is_real_git_dir(root: &Path) -> bool {
     std::fs::symlink_metadata(root.join(".git"))
@@ -77,35 +86,40 @@ fn verify_owned_worktree_registration(
         if !is_real_git_dir(canon_p) || verified_primary != Some(canon_p) {
             return false;
         }
-    } else {
-        if !std::fs::symlink_metadata(canon_p.join(".git"))
-            .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
-        {
-            return false;
-        }
-        let Ok(raw_gitdir) = std::fs::read(actual_git_dir.join("gitdir")) else {
-            return false;
-        };
-        let Ok(gitdir_path) = bytes_to_path_exact(strip_line_ending(&raw_gitdir)) else {
-            return false;
-        };
-        let resolved = if gitdir_path.is_absolute() {
-            gitdir_path
-        } else {
-            actual_git_dir.join(gitdir_path)
-        };
-        let Some(registered_root) = resolved.parent() else {
-            return false;
-        };
-        // allow-discard: unresolvable registered root fails ownership verification
-        if crate::fs::canonicalize_path(registered_root)
-            .ok()
-            .as_deref()
-            != Some(canon_p)
-        {
-            return false;
-        }
+    } else if !verify_linked_gitdir_backlink(canon_p, &actual_git_dir) {
+        return false;
     }
+    verify_live_head_branch(canon_p, porcelain_branch)
+}
+
+fn verify_linked_gitdir_backlink(canon_p: &Path, actual_git_dir: &Path) -> bool {
+    if !std::fs::symlink_metadata(canon_p.join(".git"))
+        .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+    {
+        return false;
+    }
+    let Ok(raw_gitdir) = std::fs::read(actual_git_dir.join("gitdir")) else {
+        return false;
+    };
+    let Ok(gitdir_path) = bytes_to_path_exact(strip_line_ending(&raw_gitdir)) else {
+        return false;
+    };
+    let resolved = if gitdir_path.is_absolute() {
+        gitdir_path
+    } else {
+        actual_git_dir.join(gitdir_path)
+    };
+    let Some(registered_root) = resolved.parent() else {
+        return false;
+    };
+    // allow-discard: unresolvable registered root fails ownership verification
+    crate::fs::canonicalize_path(registered_root)
+        .ok()
+        .as_deref()
+        == Some(canon_p)
+}
+
+fn verify_live_head_branch(canon_p: &Path, porcelain_branch: Option<&str>) -> bool {
     let Ok(sym_out) = git_command(canon_p, &["symbolic-ref", "--quiet", "HEAD"]) else {
         return false;
     };

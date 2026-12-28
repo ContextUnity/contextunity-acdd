@@ -43,8 +43,9 @@ pub(crate) fn handle_claim_dyn(
     backend: &dyn StateBackend,
     provider: &CompositeDomainProvider,
     req: ClaimReq,
+    clock: &dyn acdd_core::platform::clock::Clock,
 ) -> Result<crate::context::ClaimResp, AcddError> {
-    handle_claim_with_container(config, backend, provider, req, None)
+    handle_claim_with_container(config, backend, provider, req, None, clock)
 }
 
 pub(crate) fn handle_swarm_claim_dyn(
@@ -52,6 +53,7 @@ pub(crate) fn handle_swarm_claim_dyn(
     backend: &dyn StateBackend,
     provider: &CompositeDomainProvider,
     req: SwarmClaimReq,
+    clock: &dyn acdd_core::platform::clock::Clock,
 ) -> Result<crate::context::ClaimResp, AcddError> {
     handle_claim_with_container(
         config,
@@ -59,6 +61,7 @@ pub(crate) fn handle_swarm_claim_dyn(
         provider,
         req.claim,
         req.container.as_deref(),
+        clock,
     )
 }
 
@@ -81,6 +84,7 @@ fn handle_claim_with_container(
     provider: &CompositeDomainProvider,
     req: ClaimReq,
     container: Option<&str>,
+    clock: &dyn acdd_core::platform::clock::Clock,
 ) -> Result<crate::context::ClaimResp, AcddError> {
     ensure_state_enabled(config)?;
     let primary = primary_workspace_root(config);
@@ -88,6 +92,7 @@ fn handle_claim_with_container(
         has_git: crate::usecases::lifecycle::resolve_repo_layout_optional(&primary)?.is_some(),
         primary: &primary,
         layout: None,
+        clock,
     };
 
     let lock_free_resp = crate::usecases::submit::retry_on_backend_conflict(|| {
@@ -97,7 +102,7 @@ fn handle_claim_with_container(
         let sched_obs = ValidatedObservations {
             external_satisfied_deps: ext_deps,
             external_deps_authoritative: true,
-            now_utc: acdd_core::platform::telemetry::now_utc_iso_ms(),
+            now_utc: clock.now_utc_iso_ms(),
             ..ValidatedObservations::default()
         };
         let cursor = resolve_claim_cursor(
@@ -146,7 +151,7 @@ fn handle_claim_with_container(
         let sched_obs = ValidatedObservations {
             external_satisfied_deps: ext_deps,
             external_deps_authoritative: true,
-            now_utc: acdd_core::platform::telemetry::now_utc_iso_ms(),
+            now_utc: clock.now_utc_iso_ms(),
             ..ValidatedObservations::default()
         };
         let cursor = resolve_claim_cursor(
@@ -162,6 +167,7 @@ fn handle_claim_with_container(
             primary,
             layout,
             has_git: layout.is_some(),
+            clock,
         };
         claim_with_loaded(config, backend, provider, repo, resolved_req, loaded, false)
     })
@@ -174,6 +180,7 @@ struct ClaimRepo<'a> {
     /// Held repository layout on the locked path; `None` on the lock-free path.
     layout: Option<&'a RepoWorktreeLayout>,
     has_git: bool,
+    clock: &'a dyn acdd_core::platform::clock::Clock,
 }
 
 fn claim_with_loaded(
@@ -190,7 +197,7 @@ fn claim_with_loaded(
     let sched_obs_base = ValidatedObservations {
         external_satisfied_deps: ext_deps.clone(),
         external_deps_authoritative: true,
-        now_utc: acdd_core::platform::telemetry::now_utc_iso_ms(),
+        now_utc: repo.clock.now_utc_iso_ms(),
         ..ValidatedObservations::default()
     };
     let cursor = match req.node {

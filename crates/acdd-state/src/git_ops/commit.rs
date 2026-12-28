@@ -4,7 +4,7 @@ use super::archive_links::{prepare_archive_link_rewrites, RewrittenDoc};
 use super::candidates::{
     collect_literal_scope_paths, guard_candidate_path, list_stage_entries, list_untracked_entries,
 };
-use super::exec::{git_z_path_list, run_git_checked, run_git_output, run_git_stdout};
+use super::exec::{run_git_checked, run_git_output, run_git_stdout};
 use super::snapshot::blob_oid_at;
 use super::temp_index::{remove_confined_file, TemporaryGitIndex};
 use acdd_core::contracts::ids::{CommitOid, RunId, TreeOid};
@@ -97,26 +97,21 @@ pub struct ArchiveCommitResp {
 
 /// Read the current `HEAD` commit OID in `worktree`.
 pub fn current_head_commit(worktree: &Path) -> Result<CommitOid, AcddError> {
-    let oid = run_git_stdout(
-        worktree,
-        &["rev-parse", "--verify", "HEAD"],
-        None,
-        ErrorCode::ExternalGitDrift,
-    )?;
-    CommitOid::new(oid).map_err(AcddError::from)
+    acdd_core::git::GitWorktree::new(worktree)
+        .resolve_commit("HEAD")
+        .map_err(|e| drift_err(e.to_string()))
 }
 
 /// Read the current `HEAD` commit OID, returning `Ok(None)` only for a confirmed unborn `HEAD`.
 pub(crate) fn current_head_commit_opt(worktree: &Path) -> Result<Option<CommitOid>, AcddError> {
-    acdd_core::git::git_head_oid(worktree)
+    acdd_core::git::GitWorktree::new(worktree)
+        .head_oid()
         .map_err(|e| {
             drift_err(format!(
                 "failed to read HEAD in '{}': {e}",
                 worktree.display()
             ))
-        })?
-        .map(|oid| CommitOid::new(oid).map_err(AcddError::from))
-        .transpose()
+        })
 }
 
 /// Read the current symbolic branch name (`None` when detached).
@@ -738,20 +733,18 @@ fn commit_tree_and_single_parent(
 }
 
 fn diff_tree_paths(worktree: &Path, base: &str, new: &str) -> Result<Vec<String>, AcddError> {
-    let raw = git_z_path_list(
-        worktree,
-        &[
-            "diff-tree",
-            "--no-commit-id",
-            "--name-only",
-            "--no-renames",
-            "-r",
-            "-z",
+    let stdout = acdd_core::git::GitWorktree::new(worktree)
+        .diff_z(
             base,
             new,
-        ],
-    )?;
-    Ok(raw.iter().filter_map(|s| normalize_rel_path(s)).collect())
+            &["--no-commit-id", "--name-only", "--no-renames", "-r"],
+        )
+        .map_err(|e| AcddError::new(ErrorCode::ExternalGitDrift, e.to_string()))?;
+    Ok(stdout
+        .split(|b| *b == 0)
+        .filter(|r| !r.is_empty())
+        .filter_map(|r| normalize_rel_path(&String::from_utf8_lossy(r)))
+        .collect())
 }
 
 pub(crate) fn find_claim_commit_in_range(

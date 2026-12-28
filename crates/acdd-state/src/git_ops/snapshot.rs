@@ -308,23 +308,14 @@ pub fn diff_scope_changed_paths(
             })?;
             let current_tree = current_scope_tree(worktree, None, path_policy)?;
             if current_tree != *base_tree {
-                let diff_out = run_git_checked(
-                    worktree,
-                    &[
-                        "diff-tree",
-                        "--no-commit-id",
-                        "--name-only",
-                        "--no-renames",
-                        "-r",
-                        "-z",
+                let diff_out = acdd_core::git::GitWorktree::new(worktree)
+                    .diff_z(
                         base_tree.as_str(),
                         current_tree.as_str(),
-                    ],
-                    None,
-                    None,
-                    ErrorCode::ExternalGitDrift,
-                )?;
-                collect_included_z_paths(&diff_out.stdout, path_policy, &mut changed);
+                        &["--no-commit-id", "--name-only", "--no-renames", "-r"],
+                    )
+                    .map_err(|e| AcddError::new(ErrorCode::ExternalGitDrift, e.to_string()))?;
+                collect_included_z_paths(&diff_out, path_policy, &mut changed);
             }
         }
     }

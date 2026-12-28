@@ -25,11 +25,11 @@ use acdd_core::contracts::ids::{RunId, RunName};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::atomic::atomic_write;
 use acdd_core::fs::confined_io::checked_child;
+use acdd_core::platform::clock::Clock;
 use acdd_core::platform::telemetry::TraceId;
 use acdd_core::ports::CompositeDomainProvider;
 use acdd_core::spec::discovery::collections::parse_spec_at_relpath;
 use acdd_core::spec::{materialize_ephemeral_goal_spec_with_options, parse_spec};
-use chrono::Utc;
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -47,6 +47,7 @@ pub(crate) fn handle_start_dyn(
     provider: &CompositeDomainProvider,
     req: StartReq,
     source_override: Option<&Adapter>,
+    clock: &dyn Clock,
 ) -> Result<StartResp, AcddError> {
     ensure_state_enabled(config)?;
     let requested_specs = collect_requested_specs(&req);
@@ -68,10 +69,10 @@ pub(crate) fn handle_start_dyn(
             config,
             backend,
             provider,
-            layout,
-            primary,
+            (layout, primary),
             req,
             source_override,
+            clock,
         )
     })
 }
@@ -80,10 +81,10 @@ fn start_holding_repo_lock(
     config: &StateEngineConfig,
     backend: &dyn StateBackend,
     provider: &CompositeDomainProvider,
-    layout: Option<&RepoWorktreeLayout>,
-    primary: &Path,
+    (layout, primary): (Option<&RepoWorktreeLayout>, &Path),
     mut req: StartReq,
     source_override: Option<&Adapter>,
+    clock: &dyn Clock,
 ) -> Result<StartResp, AcddError> {
     let requested_specs = collect_requested_specs(&req);
     let (inputs, event) = req.take_payloads();
@@ -105,7 +106,7 @@ fn start_holding_repo_lock(
         primary
     };
     let checkout = checkout_config(config, primary, spec_source, source_override)?;
-    let created_at = acdd_core::platform::telemetry::now_utc_iso_ms();
+    let created_at = clock.now_utc_iso_ms();
     let trace_id = TraceId::new();
 
     let start_ctx = StartCtx {
@@ -118,6 +119,7 @@ fn start_holding_repo_lock(
         source,
         spec_source,
         source_override,
+        clock,
     };
     let mut prepared = prepare_start_spec(&start_ctx, &requested_specs, &req)?;
 
@@ -227,7 +229,7 @@ fn start_holding_repo_lock(
     let obs = ValidatedObservations {
         external_satisfied_deps: ext_satisfied,
         external_deps_authoritative: true,
-        now_utc: acdd_core::platform::telemetry::now_utc_iso_ms(),
+        now_utc: clock.now_utc_iso_ms(),
         ..ValidatedObservations::default()
     };
     let ready_nodes = crate::usecases::queries::collect_ready_cursors_with_fallback(
@@ -341,6 +343,7 @@ struct StartCtx<'a> {
     source: &'a Path,
     spec_source: &'a Path,
     source_override: Option<&'a Adapter>,
+    clock: &'a dyn Clock,
 }
 
 struct PreparedStartSpec {
@@ -404,7 +407,7 @@ fn prepare_start_spec(
             Some(&ctx.checkout.workflows_dirs),
         )?;
         validate_profile_fail_closed(ctx.config, &resolved_profile, ctx.provider, true)?;
-        let run_id = generate_run_id(&doc.id)?;
+        let run_id = generate_run_id(&doc.id, ctx.clock)?;
         let run_name = req
             .run_name
             .clone()
@@ -432,7 +435,7 @@ fn prepare_start_spec(
         Some(&ctx.config.workflows_dirs),
     )?;
     validate_profile_fail_closed(ctx.config, &resolved, ctx.provider, true)?;
-    let run_id = generate_run_id("goal")?;
+    let run_id = generate_run_id("goal", ctx.clock)?;
     let run_name = req
         .run_name
         .clone()
@@ -786,9 +789,9 @@ fn verify_managed_spec_bindings(
 static RUN_ID_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 /// Generate a fresh unique run identifier matching `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`.
-fn generate_run_id(prefix: &str) -> Result<RunId, AcddError> {
+fn generate_run_id(prefix: &str, clock: &dyn Clock) -> Result<RunId, AcddError> {
     let seq = RUN_ID_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let ts = Utc::now().format("%Y%m%d%H%M%S");
+    let ts = clock.now_utc_compact();
     let clean: String = prefix
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))

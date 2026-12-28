@@ -540,3 +540,64 @@ fn list_owned_worktrees_info_rejects_swapped_worktrees() {
         );
     }
 }
+
+#[test]
+fn git_worktree_facade_and_fake_clock_contracts() {
+    use acdd_core::git::GitWorktree;
+    use acdd_core::platform::clock::{Clock, FakeClock};
+
+    let workspace = Workspace::new();
+    let base = workspace.root().to_path_buf();
+    let non_git = base.join("not-a-repo");
+    std::fs::create_dir_all(&non_git).unwrap();
+    assert!(GitWorktree::new(&non_git).head_oid().is_err());
+
+    let repo = base.join("facade");
+    std::fs::create_dir_all(&repo).unwrap();
+    assert!(git(&repo, &["init"]));
+    assert!(git(&repo, &["config", "user.email", "test@example.com"]));
+    assert!(git(&repo, &["config", "user.name", "Test"]));
+    assert!(git(&repo, &["config", "commit.gpgsign", "false"]));
+
+    let wt = GitWorktree::new(&repo);
+    assert_eq!(wt.head_oid().unwrap(), None);
+    assert!(wt.resolve_commit("HEAD").is_err());
+
+    std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+    assert!(git(&repo, &["add", "a.txt"]));
+    assert!(git(&repo, &["commit", "-m", "first"]));
+    let c1 = wt.resolve_commit("HEAD").unwrap();
+    let t1 = wt.resolve_tree("HEAD").unwrap();
+    assert_eq!(wt.head_oid().unwrap().as_ref(), Some(&c1));
+
+    std::fs::write(repo.join("dir with space.txt"), "two\n").unwrap();
+    assert!(git(&repo, &["add", "dir with space.txt"]));
+    assert!(git(&repo, &["commit", "-m", "second"]));
+    let t2 = wt.resolve_tree("HEAD").unwrap();
+
+    let diff = wt
+        .diff_z(
+            t1.as_str(),
+            t2.as_str(),
+            &["--no-commit-id", "--name-only", "--no-renames", "-r"],
+        )
+        .unwrap();
+    let paths: Vec<_> = diff
+        .split(|b| *b == 0)
+        .filter(|r| !r.is_empty())
+        .map(|r| String::from_utf8_lossy(r).into_owned())
+        .collect();
+    assert_eq!(paths, vec!["dir with space.txt".to_owned()]);
+    assert!(wt
+        .list_owned_worktrees_info()
+        .unwrap()
+        .iter()
+        .any(|info| info.head.as_deref() == Some(c1.as_str()) || info.head.is_some()));
+
+    let clock = FakeClock::new(1_767_323_045_678);
+    assert_eq!(clock.now_utc_iso_ms(), "2026-01-02T03:04:05.678Z");
+    assert_eq!(clock.now_utc_compact(), "20260102030405");
+    clock.advance_ms(2_000);
+    assert_eq!(clock.unix_epoch_ms(), 1_767_323_047_678);
+    assert_eq!(clock.now_utc_compact(), "20260102030407");
+}

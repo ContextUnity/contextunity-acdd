@@ -80,20 +80,16 @@ fn collect_worktree_candidates(
 ) -> Result<BTreeSet<PathBuf>> {
     let mut candidates = BTreeSet::new();
     if repository.join(".git").exists() || acdd_core::git::git_common_dir(repository).is_ok() {
-        let output =
-            acdd_core::git::git_command(repository, &["worktree", "list", "--porcelain", "-z"])?;
-        if !output.status.success() {
-            anyhow::bail!(
-                "WORKTREE_RESOLUTION_FAILED: could not list Git worktrees for '{}': {}",
-                repository.display(),
-                String::from_utf8_lossy(&output.stderr).trim()
-            );
-        }
-        let output = String::from_utf8(output.stdout)?;
-        for field in output.split('\0') {
-            if let Some(path) = field.strip_prefix("worktree ") {
-                insert_worktree_candidate(std::path::Path::new(path), &mut candidates)?;
-            }
+        let owned = acdd_core::git::GitWorktree::new(repository)
+            .list_owned_worktrees_info()
+            .map_err(|err| {
+                anyhow::anyhow!(
+                    "WORKTREE_RESOLUTION_FAILED: could not list Git worktrees for '{}': {err}",
+                    repository.display()
+                )
+            })?;
+        for info in owned {
+            insert_worktree_candidate(&info.path, &mut candidates)?;
         }
     }
 
