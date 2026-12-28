@@ -14,6 +14,7 @@ depends_on:
 guidance:
   hitl: pro
 owners:
+  - crates/acdd-core/AGENTS.md
   - crates/acdd-core/src/contracts/mod.rs
   - crates/acdd-core/src/contracts/guard/
   - crates/acdd-core/tests/
@@ -115,8 +116,9 @@ scope:
   - crates/acdd-core/src/contracts/guard/unicode.rs
   - crates/acdd-core/src/contracts/guard/diff.rs
   - crates/acdd-core/tests/guard_diff.rs
+  - crates/acdd-core/AGENTS.md
 invariants:
-  - 'INV-GUARD-DIFF-CONTROL-PLANE: Hidden Unicode, unauthorized control-plane diffs, and hazardous `skills/**` patterns fail closed inside pure-Rust `acdd_core::contracts::guard` without requiring `acdd-code` or host `src/`.'
+  - 'INV-GUARD-DIFF-CONTROL-PLANE: Hidden Unicode, unauthorized control-plane diffs, and hazardous `skills/**` patterns fail closed inside pure-Rust `acdd_core::contracts::guard` without requiring `acdd-code` or host `src/` (`crates/acdd-core/AGENTS.md` documents the `guard` PDP and `Membrane` binding per ADR 0023).'
 acceptance_criteria:
   - 'AC-1: `crates/acdd-core/tests/guard_diff.rs` proves detection of bidi overrides, zero-width joiners, `U+E0000` tag characters, hidden HTML comments, obfuscated blobs, and `ACDD_HOOKS=off` bypasses in diffs and `skills/**/SKILL.md`/scripts via `acdd_core::contracts::guard`.'
 status: planned

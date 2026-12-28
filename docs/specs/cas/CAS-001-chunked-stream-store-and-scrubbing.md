@@ -214,7 +214,7 @@ subtasks:
 
 ```yaml
 task_ref: cas-cli-concurrency-matrix-and-docs
-target: "Wire acdd-cas [[bin]] CLI subcommands (put, cat, materialize, seal-stream, receipt, lease-dir, pin, gc, shred) under crates/acdd-cas/src/cli/ (matching ARCH-CLAP-SINGLE-OWNER) + main.rs + lib.rs library exports (CasDigest, blob/pin/lease/receipt APIs for Wave 2 GW-001 CAS_HAVE/CAS_WANT & GC leases, exercising every pub item with zero unused_public_api), add concurrency and symlink-rejection integration matrices, and update crates/acdd-cas/AGENTS.md and docs/reference/cli-acdd-cas.md"
+target: "Wire acdd-cas [[bin]] CLI subcommands (put, cat, materialize, seal-stream, receipt, lease-dir, pin, gc, shred; Class 3 BinaryManifestBundle describe-manifest publication wires in Wave 3 STATE-004 alongside CasDomainProvider after STATE-001/STATE-002 extension manifest host caching lands so Wave 1 stays 100% disjoint from STATE-001) under crates/acdd-cas/src/cli/ (matching ARCH-CLAP-SINGLE-OWNER) + main.rs (returning std::process::ExitCode with zero std::process::exit() and typed CasError -> AcddError) + lib.rs library exports (CasDigest, blob/pin/lease/receipt APIs for Wave 2 GW-001 CAS_HAVE/CAS_WANT & GC leases, exercising every pub item with zero unused_public_api), add concurrency and symlink-rejection integration matrices, and rewrite crates/acdd-cas/AGENTS.md (Content-Addressed Vault + ADR 0023 Class 3 contract) and docs/reference/cli-acdd-cas.md"
 contract_revision: 2
 depends_on:
   - chunked-stream-sealer-and-live-log-tail
@@ -238,9 +238,9 @@ acceptance_criteria:
 status: planned
 subtasks:
   - subtask_ref: acdd-cas-binary-cli-wiring
-    title: "Implement crates/acdd-cas/src/{cli/,main.rs} exposing put, cat, materialize, seal-stream, receipt, lease-dir, pin, gc, and shred and finalize lib.rs exports"
+    title: "Implement crates/acdd-cas/src/{cli/,main.rs} exposing put, cat, materialize, seal-stream, receipt, lease-dir, pin, gc, and shred with std::process::ExitCode and finalize lib.rs exports"
   - subtask_ref: cas-concurrency-matrix-and-reference-doc
-    title: "Add crates/acdd-cas/tests/cas_matrix.rs, update crates/acdd-cas/AGENTS.md, and document all commands and invariants in docs/reference/cli-acdd-cas.md"
+    title: "Add crates/acdd-cas/tests/cas_matrix.rs, rewrite crates/acdd-cas/AGENTS.md under ADR 0019 + ADR 0023, and document all commands and invariants in docs/reference/cli-acdd-cas.md"
 ```
 
 ## Negative boundaries

@@ -16,6 +16,7 @@ guidance:
 owners:
   - crates/acdd-core/src/file_roles.rs
   - crates/acdd-core/src/contracts/facts.rs
+  - crates/acdd-code/AGENTS.md
   - crates/acdd-code/src/ast/visitor/
   - crates/acdd-code/src/languages/
   - crates/acdd-code/src/lint_contract/
@@ -32,12 +33,12 @@ owners:
   - docs/reference/configuration.md
   - website/
 invariants:
-  - 'INV-CLOSED-WORLD-PRECONDITIONS: All eight closed-world rules (`unused_public_api`, `over_wide_visibility`, `dead_tails`, `signature_homonym`, `intra_crate_type_homonym`, `pass_through`, `test_only_param`, `test_without_production_path`) evaluate one shared `ClosedWorldPrecondition` contract (honoring the local/1-hop `Poisoned / AnalysisGap` bit from `BestEffort` parse-gap spans, opaque unexpanded macros, and `FlowOverflowSummary` without transitive call-graph poisoning, `ProgramUnitLinkage::Importable`, shareable link namespaces, `ProfileFlags::NO_TYPE_NAMESPACE`, and `FileRole::is_test_only()` / `!is_bench()`) and emit typed top-level skip reasons in `store/symbols/inspect.rs` and `store/reader/inspect.rs` (preserved by `CompactRootDto` `#[serde(flatten)]` and rendered via `src/format/traversal.rs::render_explain`''s `render_markdown_fields` fallback, yielding identical JSON and Markdown output without modifying root `src/`).'
-  - 'INV-DESIGN-DEPTH-AND-LIVENESS-PRECISION: `over_wide_visibility` distinguishes unreachable cross-boundary callers consistently with `code_map_explain`, Python `is_language_hook` covers the closed Data Model dunder table (keeping `__not_a_dunder__` flagged), `pass_through` fails open on unresolved sibling calls, `test_only_param` fails open per parameter via `CallSite::passes` on `UnresolvedReceiverType`/`Ambiguous` prod calls while exempting `CallableRole::ContractImplementation` and `CallableRole::ExternalOverride`, and structural field-read edges feed `unread_field` and `unused_param` with destructuring, serialization, and contract-override exemptions.'
+  - 'INV-CLOSED-WORLD-PRECONDITIONS: All eight closed-world rules (`unused_public_api`, `over_wide_visibility`, `dead_tails`, `signature_homonym`, `intra_crate_type_homonym`, `pass_through`, `test_only_param`, `test_without_production_path`) evaluate one shared `ClosedWorldPrecondition` contract (defined in `lint_contract/`/`semantic/` so `store/` never imports `spectrum/` upward, honoring the local/1-hop `Poisoned / AnalysisGap` bit from `BestEffort` parse-gap spans, opaque unexpanded macros, and `FlowOverflowSummary` without transitive call-graph poisoning, `ProgramUnitLinkage::Importable`, shareable link namespaces, `ProfileFlags::NO_TYPE_NAMESPACE`, and `FileRole::is_test_only()` / `!is_bench()`) and emit typed top-level skip reasons in `store/symbols/inspect.rs` and `store/reader/inspect.rs` (preserved by `CompactRootDto` `#[serde(flatten)]` and rendered via `src/format/traversal.rs::render_explain`''s `render_markdown_fields` fallback, yielding identical JSON and Markdown output without modifying root `src/`).'
+  - 'INV-DESIGN-DEPTH-AND-LIVENESS-PRECISION: `over_wide_visibility` distinguishes unreachable cross-boundary callers consistently with `code_map_explain`, Python `is_language_hook` covers the closed Data Model dunder table (keeping `__not_a_dunder__` flagged), `pass_through` fails open on unresolved sibling calls, `test_only_param` fails open per parameter via `CallSite::passes` on `UnresolvedReceiverType`/`Ambiguous` prod calls while exempting `CallableRole::ContractImplementation` and `CallableRole::ExternalOverride`, and structural field-read edges feed `unread_field` and `unused_param` with destructuring, outbound `Serialize`/ORM serialization, and contract-override exemptions (explicitly distinguishing outbound `Serialize` external reads from `Deserialize`-only inbound config/input structs where deserialization is a write and unread fields remain flagged).'
   - 'INV-CLONE-AND-TEMPLATE-SECURITY-DECLARATIVE: `duplicates` extends one Type-2 alpha-normalized structural fingerprint engine to non-callable literal containers and sibling callables (leaving isolated HTML `duplicates.*` unchanged), while `syntax.inline_template_script` (server-rendered templates proven by syntax/profile/`template_roots`, `on*=`, and `javascript:` triggers, exempting `application/json`) and `syntax.unescaped_html_sink` (`FrameworkManifest` `raw_html_sinks`) carry zero hardcoded framework names in Rust.'
 acceptance_criteria:
   - 'AC-1: GIVEN `FileRole::Bench`, inline `#[cfg(test)]` in `Production`, CSS/HTML/YAML/TOML/JSON vs `.proto`/Vue `<script>`, standalone scripts, isolated HTML `<script>` apps, dead cross-file callers, Python dunders vs `__not_a_dunder__`, `ContractImplementation`/`ExternalOverride`, and `ChromaCollection.get` polymorphic calls, WHEN linted and inspected via `code_map_explain`, THEN false positives drop to `0`, all 8 closed-world rules emit identical skip reasons in JSON and Markdown, and true/retained defects stay flagged.'
-  - 'AC-2: GIVEN unread struct/config fields and non-contract parameters (vs destructured/serde/ORM/override fields), duplicated `Constant`/`Variable` literal tables and alpha-renamed sibling callables, static HTML games vs server-rendered templates, and non-literal arguments reaching `raw_html_sinks`, WHEN `acdd-code lint --categories all` and `acdd-code lint eval` run, THEN every rule passes its `fail` / `pass` / `skip` fixtures with `0` findings on static HTML, `CONFIG_DATA`, `Generated`, and contract/DTO exemptions.'
+  - 'AC-2: GIVEN unread struct/config fields (including `Deserialize`-only inbound config/DTO structs whose fields are written by deserialization but never read) and non-contract parameters (vs destructured/outbound-`Serialize`/ORM/override fields), duplicated `Constant`/`Variable` literal tables and alpha-renamed sibling callables, static HTML games vs server-rendered templates, and non-literal arguments reaching `raw_html_sinks`, WHEN `acdd-code lint --categories all` and `acdd-code lint eval` run, THEN every rule passes its `fail` / `pass` / `skip` fixtures with `0` findings on static HTML, `CONFIG_DATA`, `Generated`, and outbound-DTO/contract exemptions while flagging unread `Deserialize`-only config fields.'
   - 'AC-3: GIVEN the completed `CODE-001..CODE-004` engine, WHEN `./scripts/verify-live-corpus.sh` runs across all 7 pinned control repositories (`contextunity`, `grid-view-spec`, `contextunity-ext-commerce`, `contextunity-erp`, `traverse-pim`, `mempalace`, `omarchy`) plus `contextunity-acdd`, THEN every repository passes with `0` engine-induced false positives, `100%` `retained_defects` canary survival, tightly ratcheted `scripts/live-corpus/manifest.json` bounds, and green `acdd docs check`, `acdd validate`, and `./website/build.sh --check`.'
 required_skills:
   - acdd
@@ -88,10 +89,11 @@ scope:
   - crates/acdd-core/src/contracts/facts.rs
   - crates/acdd-code/src/languages/profile/language_profile.rs
   - crates/acdd-code/src/languages/markup/
+  - crates/acdd-code/src/lint_contract/mod.rs
+  - crates/acdd-code/src/lint_contract/precondition.rs
   - crates/acdd-code/src/store/symbols/inspect.rs
   - crates/acdd-code/src/store/reader/inspect.rs
   - crates/acdd-code/src/spectrum/lint/types/mod.rs
-  - crates/acdd-code/src/spectrum/lint/types/precondition.rs
   - crates/acdd-code/src/spectrum/lint/design_depth/common.rs
   - crates/acdd-code/src/spectrum/lint/hygiene/unused_public_api/
   - crates/acdd-code/src/spectrum/lint/hygiene/dead_tails.rs
@@ -103,13 +105,13 @@ scope:
   - crates/acdd-code/tests/query_context.rs
   - crates/acdd-code/tests/query_context/closed_world/
 invariants:
-  - 'INV-CLOSED-WORLD-PRECONDITIONS: All closed-world hygiene evaluators read one `ClosedWorldPrecondition` helper in `spectrum/lint/types/precondition.rs` (keeping `spectrum/lint/` and `spectrum/lint/hygiene/` `<= 15`) and emit identical typed skip reasons in `code_map_explain` JSON and Markdown.'
+  - 'INV-CLOSED-WORLD-PRECONDITIONS: All closed-world hygiene evaluators and `store/{symbols,reader}/inspect.rs` read one Stage-0 `ClosedWorldPrecondition` contract in `crates/acdd-code/src/lint_contract/precondition.rs` (zero upward `store -> spectrum` imports; keeping `spectrum/lint/` and `spectrum/lint/hygiene/` `<= 15`) and emit identical typed skip reasons in `code_map_explain` JSON and Markdown.'
 acceptance_criteria:
   - 'AC-1: `FileRole::Bench` never triggers test rules while inline `#[cfg(test)]` in `Production` remains checked; CSS/HTML/YAML/TOML/JSON homonyms, standalone scripts, and isolated HTML `<script>` pages emit `0` FPs; `over_wide_visibility` matches `code_map_explain`; and all skip reasons agree in JSON and Markdown.'
 status: planned
 subtasks:
   - subtask_ref: implement-bench-role-no-type-namespace-and-precondition
-    title: "Add FileRole::is_test_only()/is_bench(), ProfileFlags::NO_TYPE_NAMESPACE, and unified ClosedWorldPrecondition in spectrum/lint/types/precondition.rs"
+    title: "Add FileRole::is_test_only()/is_bench(), ProfileFlags::NO_TYPE_NAMESPACE, and Stage-0 ClosedWorldPrecondition in lint_contract/precondition.rs"
   - subtask_ref: wire-explain-parity-and-over-wide-visibility-messages
     title: "Surface typed ClosedWorldPrecondition skip reasons in store/symbols/inspect.rs and store/reader/inspect.rs and align over_wide_visibility diagnostics"
 ```
@@ -153,7 +155,9 @@ depends_on: []
 tags:
   - default
 scope:
-  - crates/acdd-code/src/lint_contract/
+  - crates/acdd-code/src/lint_contract/closed_enums.rs
+  - crates/acdd-code/src/lint_contract/metadata.rs
+  - crates/acdd-code/src/lint_contract/settings/decl.rs
   - crates/acdd-code/src/ast/visitor/template_sinks.rs
   - crates/acdd-code/src/ast/visitor/mod.rs
   - crates/acdd-code/src/languages/manifests/
@@ -212,7 +216,7 @@ subtasks:
 
 ```yaml
 task_ref: structural-field-read-liveness-and-unread-rules
-target: "Extract single-pass structural field-read edges into unified Liveness executed over spectrum/csr.rs CsrGraph and add unread_field and unused_param rules (reaching exact 15/15 wide_directory cap in spectrum/lint/hygiene/) with destructuring, serde/ORM serialization, CallableRole, FrameworkManifest, and Protocol/interface fail-open exemptions"
+target: "Extract single-pass structural field-read edges into unified Liveness executed over spectrum/csr.rs CsrGraph and add unread_field and unused_param rules (reaching exact 15/15 wide_directory cap in spectrum/lint/hygiene/) with destructuring, outbound Serialize/ORM serialization (flagging unread Deserialize-only config/input fields where deserialization is a write, not a read), CallableRole, FrameworkManifest, and Protocol/interface fail-open exemptions"
 max_net_loc: 420
 contract_revision: 1
 depends_on:
@@ -236,9 +240,9 @@ scope:
   - crates/acdd-code/tests/query_context.rs
   - crates/acdd-code/tests/query_context/unread_surfaces/
 invariants:
-  - 'INV-DESIGN-DEPTH-AND-LIVENESS-PRECISION: `unread_field` and `unused_param` consume unified `Liveness` structural field-read edges and fail open on destructuring, serde/ORM serialization, `CallableRole` / `FrameworkManifest`, and `Protocol`/`interface` overrides.'
+  - 'INV-DESIGN-DEPTH-AND-LIVENESS-PRECISION: `unread_field` and `unused_param` consume unified `Liveness` structural field-read edges, fail open on destructuring, outbound `Serialize`/ORM serialization, `CallableRole` / `FrameworkManifest`, and `Protocol`/`interface` overrides, and flag unread fields on `Deserialize`-only inbound config/input structs where deserialization writes without reading.'
 acceptance_criteria:
-  - 'AC-2: `unread_field` and `unused_param` pass `acdd-code lint eval` (`fail`/`pass`/`skip`) with `0` false positives on destructured, serialized, DTO, or interface-overridden items.'
+  - 'AC-2: `unread_field` and `unused_param` pass `acdd-code lint eval` (`fail`/`pass`/`skip`) with `0` false positives on destructured, outbound-`Serialize` DTO, ORM, or interface-overridden items while flagging unread `Deserialize`-only config fields.'
 status: planned
 subtasks:
   - subtask_ref: emit-structural-field-read-liveness-edges
@@ -251,7 +255,7 @@ subtasks:
 
 ```yaml
 task_ref: control-repo-comprehensive-verification-and-ratchet
-target: "Audit all 7+1 control repositories across the completed CODE-001..CODE-004 engine, ratchet scripts/live-corpus/manifest.json bounds, and synchronize docs/reference/ and website/"
+target: "Audit all 7+1 control repositories across the completed CODE-001..CODE-004 engine, ratchet scripts/live-corpus/manifest.json bounds, rewrite crates/acdd-code/AGENTS.md for ClosedWorldPrecondition, Poisoned/AnalysisGap, and CsrGraph liveness per ADR 0022 + ADR 0023, and synchronize docs/reference/ and website/"
 max_net_loc: 200
 contract_revision: 1
 depends_on:
@@ -261,6 +265,7 @@ depends_on:
 tags:
   - default
 scope:
+  - crates/acdd-code/AGENTS.md
   - scripts/verify-live-corpus.sh
   - scripts/live-corpus/manifest.json
   - docs/reference/lint-rule-recipes.md

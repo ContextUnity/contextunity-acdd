@@ -214,7 +214,7 @@ subtasks:
 
 ```yaml
 task_ref: otlp-shipper-byte-offset-cursors
-target: "Implement incremental W3C OTLP/HTTP JSON trace shipper in crates/acdd-gw/src/telemetry/otlp.rs with persisted byte-offset cursors, zero duplicates, bounded offline backoff, content-off redaction, null-for-missing usage, and instruction/memory hashes"
+target: "Implement incremental W3C OTLP/HTTP JSON trace shipper in crates/acdd-gw/src/telemetry/otlp.rs with typed OtlpCursorFile (schema_version: 1, #[serde(deny_unknown_fields)]) persisted byte-offset cursors, zero duplicates, bounded offline backoff, content-off redaction, null-for-missing usage, and instruction/memory hashes"
 contract_revision: 1
 depends_on:
   - dual-plane-metrics-endpoint
@@ -241,7 +241,7 @@ subtasks:
 
 ```yaml
 task_ref: gw-yaml-fixed-argv-runners-in-sandboxed-lease-dir
-target: "Implement ~/.acdd/gw.yaml loader (runners, fixed-argv commands, timeout, fallback policy) and sandboxed execution runner inside net: none acdd-cas lease-dir sandboxes bound to socketpair identity"
+target: "Implement version: 1 #[serde(deny_unknown_fields)] ~/.acdd/gw.yaml loader (rejecting unknown schema versions fail-closed with SchemaVersionSkew; runners, fixed-argv commands, timeout, fallback policy) and sandboxed execution runner inside net: none acdd-cas lease-dir sandboxes bound to socketpair identity"
 contract_revision: 1
 depends_on:
   - socketpair-worker-identity-pinning
@@ -272,7 +272,7 @@ subtasks:
 
 ```yaml
 task_ref: acdd-up-supervisor-and-timer-driver
-target: "Implement acdd up supervisor driver in crates/acdd-gw/src/daemon/{mod,up}.rs composing configured listeners, services:, OTLP shipper, GET /metrics route mounting (http/{mod,routes/mod}.rs), CLI acdd-gw up wiring (cli/, lib.rs), and interruptible sleep_until(next_timer) multi-workspace tick dispatch"
+target: "Implement acdd up supervisor driver in crates/acdd-gw/src/daemon/{mod,up}.rs composing configured listeners, services:, OTLP shipper, GET /metrics route mounting (http/{mod,routes/mod}.rs), CLI acdd-gw up wiring + acdd-gw describe-manifest update (declaring gw.dispatch_remote and Impulse telemetry export gw.metrics/gw.otlp in BinaryManifestBundle per ADR 0023 inside cli/, lib.rs), Charon/Styx SIGINT/SIGTERM/SIGHUP graceful drain + ConfigEpoch hot-reload + SiblingBinary spawning, and interruptible sleep_until(next_timer) multi-workspace tick dispatch"
 contract_revision: 2
 depends_on:
   - services-supervisor-ready-check-and-teardown
@@ -305,7 +305,7 @@ subtasks:
 
 ```yaml
 task_ref: gw-broker-e2e-runbooks-and-operations-docs
-target: "Add execution broker, tool-pool, services:, acdd up, and dual-plane metrics/OTLP integration suites in crates/acdd-gw/tests/broker_matrix.rs plus crates/acdd-gw/AGENTS.md, docs/reference/cli-acdd-gw.md, and docs/runbooks/gateway-broker-and-metrics.md"
+target: "Add execution broker, tool-pool, services:, acdd up, acdd-gw describe-manifest (gw.dispatch_remote + gw.metrics/gw.otlp BinaryManifestBundle), and dual-plane metrics/OTLP integration suites in crates/acdd-gw/tests/broker_matrix.rs, rewrite crates/acdd-gw/AGENTS.md under L4 Switchboard + ADR 0023, and update docs/reference/cli-acdd-gw.md and docs/runbooks/gateway-broker-and-metrics.md"
 contract_revision: 2
 depends_on:
   - gw-yaml-fixed-argv-runners-in-sandboxed-lease-dir

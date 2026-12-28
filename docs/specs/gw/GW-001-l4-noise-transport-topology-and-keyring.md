@@ -12,6 +12,7 @@ supersedes:
 depends_on:
   - CAS-001-chunked-stream-store-and-scrubbing
   - SEC-001-guard-pdp-taint-and-process-sandbox
+  - STATE-001-impulse-bus-and-gate-optics
 guidance:
   hitl: pro
 owners:
@@ -73,7 +74,7 @@ linked_to: []
 
 ```yaml
 task_ref: workspaces-yaml-topology-and-registry
-target: "Declare private module stubs (mod config; mod keyring; mod net; mod http;) in crates/acdd-gw/src/lib.rs so Wave 1 parallel tasks compile and test live during their own build gates, implement ~/.acdd/workspaces.yaml topology loader, and add acdd-gw workspace add|remove|list CLI validating symlink-free canonical roots, unique project_id slugs, acdd.yaml/.acdd/ presence, and local vs peer:<id> code_provider bindings"
+target: "Declare private module stubs (mod config; mod keyring; mod net; mod http;) in crates/acdd-gw/src/lib.rs so Wave 1 parallel tasks compile and test live during their own build gates, implement version: 1 #[serde(deny_unknown_fields)] ~/.acdd/workspaces.yaml topology loader (rejecting unknown schema versions fail-closed with SchemaVersionSkew), and add acdd-gw workspace add|remove|list CLI validating symlink-free canonical roots, unique project_id slugs, acdd.yaml/.acdd/ presence, and local vs peer:<id> code_provider bindings"
 contract_revision: 2
 depends_on: []
 tags:
@@ -129,7 +130,7 @@ subtasks:
 
 ```yaml
 task_ref: noise-ik-session-and-frame-transport
-target: "Implement pure L4 binary wire framing ([4B len][1B flags][4B req_id], EnvelopeHeader, CALL/SEND/CAST/BLOB) in crates/acdd-core/src/ports/wire/ consumed live by crates/acdd-gw/src/net/framing.rs (<= 64 KiB control / <= 16 MiB CAS chunk), Noise_IK handshake with timeouts, connection caps, session rekeying, key rotation/revocation checks, and monotonic replay-window defense, and extend .acdd/lint/rules-gw.yaml"
+target: "Implement pure L4 binary wire framing ([4B len][1B flags][4B req_id], EnvelopeHeader with protocol_version handshake negotiation rejecting incompatible versions fail-closed, CALL/SEND/CAST/BLOB) in crates/acdd-core/src/ports/wire/ consumed live by crates/acdd-gw/src/net/framing.rs (<= 64 KiB control / <= 16 MiB CAS chunk), Noise_IK handshake with timeouts, connection caps, session rekeying, key rotation/revocation checks, and monotonic replay-window defense, and extend .acdd/lint/rules-gw.yaml"
 contract_revision: 3
 depends_on:
   - workspaces-yaml-topology-and-registry
@@ -160,7 +161,7 @@ subtasks:
 
 ```yaml
 task_ref: machine-http-perimeter-and-rate-limits
-target: "Implement composable machine HTTP perimeter in crates/acdd-gw/src/http/ defaulting to 127.0.0.1 with strict Host/Origin validation, constant-time scoped Bearer verification, body byte caps, bounded rate limiting (401/403/413/429), and a pub(crate) route registry mounting a live /healthz route in http/routes/mod.rs (zero unused_public_api; GW-002 and GW-003 mount metrics/incoming/mcp onto the same Router builder)"
+target: "Implement composable machine HTTP perimeter in crates/acdd-gw/src/http/ defaulting to 127.0.0.1 with strict Host/Origin validation, constant-time scoped Bearer verification, body byte caps, bounded rate limiting mapping all error responses through centralized acdd_core::errors::ErrorCode::http_status() and ErrorEnvelope (401/403/413/429/...), and a pub(crate) route registry mounting a live /healthz route in http/routes/mod.rs (zero unused_public_api; GW-002 and GW-003 mount metrics/incoming/mcp onto the same Router builder)"
 contract_revision: 2
 depends_on:
   - workspaces-yaml-topology-and-registry
@@ -242,7 +243,7 @@ subtasks:
 
 ```yaml
 task_ref: gw-sock-daemon-ssh-bridge-and-docs
-target: "Wire acdd-gw daemon loop (0600 ~/.acdd/gw.sock + L4 TCP listener + HTTP perimeter), keyless ssh <host> acdd gw bridge stdio tunnel, CLI integration, transport integration tests, and gateway transport docs/runbooks"
+target: "Wire acdd-gw daemon loop (0600 ~/.acdd/gw.sock + L4 TCP listener + HTTP perimeter, returning std::process::ExitCode from main.rs via acdd_core::errors::render_cli_error with typed GwError -> AcddError and zero std::process::exit()), add acdd-gw describe-manifest (publishing the Class 3 BinaryManifestBundle ExtensionManifest for gw + binary-gated gw: config_schema per ADR 0023), keyless ssh <host> acdd gw bridge stdio tunnel, CLI integration, transport integration tests, rewrite crates/acdd-gw/AGENTS.md under L4 Switchboard + ADR 0023, and gateway transport docs/runbooks"
 contract_revision: 1
 depends_on:
   - workspaces-yaml-topology-and-registry

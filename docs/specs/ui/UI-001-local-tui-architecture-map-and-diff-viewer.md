@@ -80,7 +80,7 @@ linked_to: []
 
 ```yaml
 task_ref: ui-readonly-state-reader-and-command-dispatch
-target: "Implement zero-rusqlite local .acdd/state-snapshot.json reader (confined O_NOFOLLOW regular-file read), plain live.log/traces.jsonl confined tailer + acdd-cas CLI chunk reader (under ARCH-SUBPROCESS-CONFINED client/**, zero acdd-cas Cargo dep), and subprocess/IPC query + command dispatcher (acdd status|show|roadmap --format json, acdd approve|reject --claim-revision N, and acdd-code Spectrum map projections) in crates/acdd-ui/src/{client,model}/ (Tasks 1-5 keep internal items pub(crate) until ui-local-e2e-and-cli-docs wires cli/ and main.rs so unused_public_api = 0)"
+target: "Implement zero-rusqlite local .acdd/state-snapshot.json reader (confined O_NOFOLLOW regular-file read validating schema_version via SchemaVersionRegistry), plain live.log/traces.jsonl confined tailer + acdd-cas CLI chunk reader (under ARCH-SUBPROCESS-CONFINED client/** via acdd_core::platform::process::SiblingBinary, zero acdd-cas Cargo dep), and subprocess/IPC query + command dispatcher (acdd status|show|roadmap --format json, acdd approve|reject --claim-revision N, and acdd-code Spectrum map projections via SiblingBinary + Charon/Styx graceful shutdown) in crates/acdd-ui/src/{client,model}/ (Tasks 1-5 keep internal items pub(crate) until ui-local-e2e-and-cli-docs wires cli/ and main.rs so unused_public_api = 0)"
 contract_revision: 2
 depends_on: []
 tags:
@@ -194,7 +194,7 @@ subtasks:
 
 ```yaml
 task_ref: task-diff-viewer-and-span-waterfall
-target: "Implement loopback-only task-scoped GET /api/diff (Host/Origin loopback guard, fail-closed on non-loopback --bind, task scope confinement via acdd-core::git with --no-ext-diff --no-textconv and byte/line caps) and W3C traces.jsonl Span Waterfall drawer"
+target: "Implement loopback-only task-scoped GET /api/diff (Host/Origin loopback guard, fail-closed on non-loopback --bind, task scope confinement via canonical acdd_core::git::GitWorktree::diff_hunks (single diff owner, --no-ext-diff --no-textconv and byte/line caps) and W3C traces.jsonl Span Waterfall drawer"
 contract_revision: 1
 depends_on:
   - canvas-architecture-map-and-graph-export
@@ -223,7 +223,7 @@ subtasks:
 
 ```yaml
 task_ref: ui-local-e2e-and-cli-docs
-target: "Wire acdd-ui [[bin]] CLI (tui, web --bind) under crates/acdd-ui/src/{cli/,lib.rs,main.rs} (matching ARCH-CLAP-SINGLE-OWNER and zero unused_public_api), add crates/acdd-ui/tests/local_ui_matrix.rs covering TUI, confined O_NOFOLLOW state-snapshot.json reads (zero rusqlite), subprocess query/approve dispatch, 405/400/403 security guards, Map/GraphML, Docs confinement, SSE lag recovery, and loopback Diff scoping, and update crates/acdd-ui/AGENTS.md + docs/reference/cli-acdd-ui.md"
+target: "Wire acdd-ui [[bin]] CLI (tui, web --bind, describe-manifest publishing the Class 3 BinaryManifestBundle ExtensionManifest for ui + binary-gated ui: config_schema per ADR 0023) under crates/acdd-ui/src/{cli/,lib.rs,main.rs} (matching ARCH-CLAP-SINGLE-OWNER, returning std::process::ExitCode from main.rs via acdd_core::errors::render_cli_error with zero std::process::exit(), and zero unused_public_api), add crates/acdd-ui/tests/local_ui_matrix.rs covering TUI, confined O_NOFOLLOW state-snapshot.json reads (zero rusqlite), subprocess query/approve dispatch, 405/400/403 security guards, Map/GraphML, Docs confinement, SSE lag recovery, and loopback Diff scoping, and rewrite crates/acdd-ui/AGENTS.md (Client-Only Operator Plane + ADR 0021/0023) + docs/reference/cli-acdd-ui.md"
 contract_revision: 2
 depends_on:
   - ratatui-multi-workspace-dashboard

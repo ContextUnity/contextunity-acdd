@@ -16,6 +16,7 @@ depends_on:
 guidance:
   hitl: pro
 owners:
+  - crates/acdd-code/AGENTS.md
   - crates/acdd-code/build_manifests.rs
   - crates/acdd-code/src/linker/
   - crates/acdd-code/src/languages/
@@ -121,13 +122,15 @@ subtasks:
 
 ```yaml
 task_ref: python-typeorigin-receivers-and-external-superclasses
-target: "Evaluate intra-file return/type transfers bottom-up as compact summaries over condensed Tarjan SCCs (bounded <= 8 fail-closed widening inside cyclic SCCs, reading cross-file returns from published ValenceShell ReturnContracts), propagate TypeOrigin::External across Python literals, comprehensions, stdlib factories (sqlite3.connect, open, Path, threading.Condition), self.<attr>, and verified external superclasses (BaseHTTPRequestHandler) short-circuiting before workspace collisions, and harden structural polymorphism (transitive ContractKind for aliased/re-exported/subclassed Protocol, transitive ABC, and TS abstract class; @staticmethod symmetry; excluding Python __slots__/__doc__/ClassVar/_private from MemberRequirement::Data; blocking non-property methods from satisfying Data requirements; and explicit PolymorphicDispatch::StructuralOverflow diagnostic instead of silent target drops)"
-max_net_loc: 420
-contract_revision: 1
+target: "Evaluate intra-file return/type transfers bottom-up as compact summaries over condensed Tarjan SCCs (bounded <= 8 fail-closed widening inside cyclic SCCs, reading cross-file returns from published ValenceShell ReturnContracts), propagate TypeOrigin::External across Python literals, comprehensions, stdlib factories (sqlite3.connect, open, Path, threading.Condition), self.<attr>, and verified external superclasses (BaseHTTPRequestHandler) short-circuiting before workspace collisions, harden structural polymorphism (transitive ContractKind for aliased/re-exported/subclassed Protocol, transitive ABC, and TS abstract class; @staticmethod symmetry; excluding Python __slots__/__doc__/ClassVar/_private from MemberRequirement::Data; blocking non-property methods from satisfying Data requirements; and explicit PolymorphicDispatch::StructuralOverflow diagnostic instead of silent target drops), remove ACDD_PROFILE_LINKER eprintln! from linker/mod.rs, and replace linker interner .expect() panics with typed CodeError returns"
+max_net_loc: 440
+contract_revision: 2
 depends_on: []
 tags:
   - default
 scope:
+  - crates/acdd-code/src/linker/mod.rs
+  - crates/acdd-code/src/linker/facts/
   - crates/acdd-code/src/linker/model/structural.rs
   - crates/acdd-code/src/linker/typescript/members.rs
   - crates/acdd-code/src/linker/value_flow/
@@ -290,7 +293,7 @@ scope:
   - crates/acdd-code/src/spectrum/traversal/liveness/reachability.rs
   - crates/acdd-code/src/spectrum/traversal/liveness/test_drivers.rs
   - crates/acdd-code/src/spectrum/lint/hygiene/unused_public_api/
-  - crates/acdd-code/src/spectrum/lint/edit_pulse/rules.rs
+  - crates/acdd-code/src/reader/edit_pulse/rules.rs
   - crates/acdd-code/tests/query_context.rs
   - crates/acdd-code/tests/query_context/entrypoints/
 invariants:
@@ -309,7 +312,7 @@ subtasks:
 
 ```yaml
 task_ref: bond-live-corpus-ratchet-and-docs
-target: "Verify all 7+1 control repositories across the unified Bond linker, ratchet scripts/live-corpus/manifest.json bounds, and update language and framework-manifest reference docs"
+target: "Verify all 7+1 control repositories across the unified Bond linker, ratchet scripts/live-corpus/manifest.json bounds, rewrite crates/acdd-code/AGENTS.md for the unified Bond linker (TypeOrigin, ProgramUnitLinkage, FFI/constructor/closure liveness) per ADR 0022 + ADR 0023, and update language and framework-manifest reference docs"
 max_net_loc: 220
 contract_revision: 1
 depends_on:
@@ -322,6 +325,7 @@ depends_on:
 tags:
   - default
 scope:
+  - crates/acdd-code/AGENTS.md
   - scripts/live-corpus/manifest.json
   - docs/reference/languages.md
   - docs/reference/framework-manifests.md

@@ -78,7 +78,7 @@ linked_to: []
 
 ```yaml
 task_ref: mem-router-and-l0-maildir-spool
-target: "Declare private module stubs (mod mem; mod ingress; in crates/acdd-gw/src/lib.rs reaching exact 15/15 wide_directory cap, pub(crate) mod {incoming,mcp}; in http/routes/mod.rs, and pub(crate) mod {acdd_cli,overlay_cas}; in exec/mod.rs so all downstream Wave 1 parallel tasks compile/test live with zero unused_public_api), define MemoryProvider URI grammar (mem://local/*, mem://*/inbox/*, mem://org/*) and ExecutionEpisode schema in crates/acdd-core/src/ports/memory.rs (consumed live by crates/acdd-gw/src/mem/), and implement L0 offline Maildir spool + router in crates/acdd-gw/src/mem/{router,maildir}.rs (keeping internal items pub(crate) until final CLI/HTTP wiring)"
+target: "Declare private module stubs (mod mem; mod ingress; in crates/acdd-gw/src/lib.rs reaching exact 15/15 wide_directory cap, pub(crate) mod {incoming,mcp}; in http/routes/mod.rs, and pub(crate) mod {acdd_cli,overlay_cas}; in exec/mod.rs so all downstream Wave 1 parallel tasks compile/test live with zero unused_public_api), define MemoryProvider URI grammar (mem://local/*, mem://*/inbox/*, mem://org/*) and schema_version: 1 #[serde(deny_unknown_fields)] ExecutionEpisode schema in crates/acdd-core/src/ports/memory.rs (consumed live by crates/acdd-gw/src/mem/), and implement L0 offline Maildir spool (schema_version: 1 #[serde(deny_unknown_fields)] Maildir message envelopes under .acdd/mesh/) + router in crates/acdd-gw/src/mem/{router,maildir}.rs (keeping internal items pub(crate) until final CLI/HTTP wiring)"
 contract_revision: 2
 depends_on: []
 tags:
@@ -170,8 +170,8 @@ subtasks:
 
 ```yaml
 task_ref: acdd-code-gw-warm-worker-mode
-target: "Implement warm L4 acdd-code --gw worker mode inside crates/acdd-code/src/cli/provider/gw/ (keeping crates/acdd-code/src/ <= 15 and matching ARCH-CLAP-SINGLE-OWNER) keeping code-map readers/extractors resident in memory for < 25 ms edit_pulse, query, and lint execution"
-contract_revision: 2
+target: "Implement warm L4 acdd-code --gw worker mode inside crates/acdd-code/src/cli/provider/gw/ and wire acdd-code describe-manifest in crates/acdd-code/src/cli/mod.rs (publishing the Class 3 BinaryManifestBundle for code, lint [requires: [code]], and map [requires: [code]] + binary-gated code:/lint:/map: config_schema per ADR 0023 ahead of Wave 5 CODE-005/STATE-005, keeping crates/acdd-code/src/ <= 15 and matching ARCH-CLAP-SINGLE-OWNER) while keeping code-map readers/extractors resident in memory for < 25 ms edit_pulse, query, and lint execution"
+contract_revision: 3
 depends_on: []
 tags:
   - default
@@ -196,8 +196,8 @@ subtasks:
 
 ```yaml
 task_ref: l1-promote-verified-findings-to-repo-specs
-target: "Implement L1 memory promotion in crates/acdd-gw/src/mem/promote.rs materializing verified findings strictly into docs/specs/ contracts validated in-process via acdd_core::spec (zero subprocess spawn inside mem/ under ARCH-SUBPROCESS-CONFINED; deferring backlog incident formats) for pre_edit_shield visibility"
-contract_revision: 1
+target: "Implement L1 memory promotion in crates/acdd-gw/src/mem/promote.rs materializing verified findings strictly into docs/specs/ contracts validated in-process via acdd_core::spec (zero subprocess spawn inside mem/ under ARCH-SUBPROCESS-CONFINED; deferring backlog incident formats) for pre_edit_shield visibility, publishing Class 3 gw mem://* mesh/promotion capabilities alongside acdd's Class 2 local memory extension (docs/memories/ and .retro/) per ADR 0023"
+contract_revision: 2
 depends_on:
   - mem-router-and-l0-maildir-spool
 tags:
@@ -248,7 +248,7 @@ subtasks:
 
 ```yaml
 task_ref: dirty-overlay-frame-cas-and-need-base-bundles
-target: "Implement host-side Opaque CAS fetch + per-base_tree_oid short-lived acdd-cas lease-dir allocation in crates/acdd-gw/src/exec/overlay_cas.rs (owning acdd-cas) passing materialized local frame/object-dir paths to acdd-code --gw in crates/acdd-code/src/cli/provider/overlay_frame.rs (zero acdd-cas dep or subprocess in acdd-code; uses acdd_core::git::exec::run_git_raw with GIT_OBJECT_DIRECTORY and existing store/facade/overlay.rs APIs for isolated NEED_BASE recovery and canonical (base_tree_oid, overlay_generation) digest calculation)"
+target: "Implement host-side Opaque CAS fetch + per-base_tree_oid short-lived acdd-cas lease-dir allocation in crates/acdd-gw/src/exec/overlay_cas.rs (owning acdd-cas) passing materialized local frame/object-dir paths to acdd-code --gw in crates/acdd-code/src/cli/provider/overlay_frame.rs (zero acdd-cas dep or subprocess in acdd-code; uses acdd_core::git::exec::run_git_raw with GIT_OBJECT_DIRECTORY and existing store/facade/overlay.rs APIs for isolated NEED_BASE recovery and canonical (base_tree_oid, overlay_generation, config_epoch) digest calculation so config/lint/workflow edits invalidate cached warm overlays and execution_digest_salt cleanly)"
 contract_revision: 3
 depends_on:
   - acdd-code-gw-warm-worker-mode
@@ -304,7 +304,7 @@ subtasks:
 
 ```yaml
 task_ref: gw-memory-and-warm-code-e2e-and-docs
-target: "Wire mem/ and ingress/ modules, HTTP /events and /mcp routes, and --incoming / acdd-gw mem promote CLI in crates/acdd-gw/src/{lib.rs,cli/,http/mod.rs,http/routes/mod.rs} (zero unused_public_api), add end-to-end tests in tests/acdd/{mod.rs,gw_warm_code/e2e.rs}, and update crates/acdd-gw/AGENTS.md, docs/reference/cli-acdd-gw.md, and docs/runbooks/gateway-memory-and-warm-code.md"
+target: "Wire mem/ and ingress/ modules (and update acdd-gw describe-manifest capabilities for mem://*, --incoming, and warm code routing per ADR 0023), HTTP /events and /mcp routes, and --incoming / acdd-gw mem promote CLI in crates/acdd-gw/src/{lib.rs,cli/,http/mod.rs,http/routes/mod.rs} (zero unused_public_api), add end-to-end tests in tests/acdd/{mod.rs,gw_warm_code/e2e.rs}, and rewrite crates/acdd-gw/AGENTS.md under ADR 0023, docs/reference/cli-acdd-gw.md, and docs/runbooks/gateway-memory-and-warm-code.md"
 contract_revision: 2
 depends_on:
   - incoming-hmac-webhook-ingress-to-inbox

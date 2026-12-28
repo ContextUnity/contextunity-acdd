@@ -15,9 +15,19 @@ depends_on:
 guidance:
   hitl: pro
 owners:
+  - crates/acdd-core/AGENTS.md
   - crates/acdd-core/src/platform/telemetry.rs
   - crates/acdd-core/src/platform/telemetry/
   - crates/acdd-core/src/config/hooks.rs
+  - crates/acdd-core/src/config/schema.rs
+  - crates/acdd-core/src/config/specs.rs
+  - crates/acdd-core/src/ports/composite.rs
+  - crates/acdd-core/src/spec/types.rs
+  - crates/acdd-core/src/spec/schema.rs
+  - crates/acdd-core/src/spec/discovery/archive.rs
+  - crates/acdd-core/src/spec/validate.rs
+  - crates/acdd-core/src/spec/embedded/audit.yaml
+  - src/AGENTS.md
   - src/main.rs
   - src/format/mod.rs
   - src/format/analyze.rs
@@ -38,11 +48,16 @@ owners:
   - src/telemetry.rs
   - src/state_bridge/mod.rs
   - src/state_bridge/services.rs
+  - src/state_bridge/docs_domain/mod.rs
   - src/state_bridge/guard_domain.rs
+  - src/state_bridge/audit_domain.rs
+  - src/state_bridge/roadmap_domain.rs
   - src/cli/mod.rs
   - src/cli/lint.rs
   - src/cli/reload.rs
+  - src/cli/state_input.rs
   - src/cli/commands/mod.rs
+  - src/cli/commands/delegate.rs
   - src/cli/commands/mcp.rs
   - src/cli/commands/plugin.rs
   - src/cli/hooks/
@@ -104,13 +119,16 @@ linked_to: []
 
 ```yaml
 task_ref: thin-stdio-mcp-split-from-serve
-target: "Separate explicit stdio acdd mcp (without acdd-code startup or MCP approve/reject tools) from acdd serve --telemetry --once, remove eager #[tokio::main] from src/main.rs (confining tokio runtime creation to src/mcp/), emit explicit 'use acdd mcp' on bare acdd (zero isatty heuristic), replace 38-field StateInput god-struct with tagged McpStateRequest (#[serde(deny_unknown_fields)]), delete LEGACY_ALIAS_FIELDS / #[schemars(skip)] aliases / ARGUMENT_REDIRECTS / retired_tool_redirect / removed_state_action_redirect / dead pre-0.6 TasksPageDto / ast_legacy_error / ReadDedupCache hidden JSON keys / string-prefixed anyhow::bail! sites inside src/mcp/ and src/cli/commands/mcp.rs (remaining 3 host bail! sites in worktree_db/lint_domain/dispatch_state finish in STATE-005), route MCP dispatch via typed AppRequest -> AppOutcome, and complete typed DTO + TrimmablePage migration in src/format/"
-max_net_loc: 420
-contract_revision: 1
+target: "Separate explicit stdio acdd mcp (without acdd-code startup or MCP approve/reject tools) from acdd serve --telemetry --once, remove eager #[tokio::main] from src/main.rs (confining tokio runtime creation to src/mcp/) and return std::process::ExitCode via acdd_core::errors::render_cli_error (emitting a single JSON ErrorEnvelope when --format json is active to eliminate duplicate stdout+stderr error output in acdd validate --format json and acdd docs check --format json, eliminating std::process::exit() bypassing SpanGuard::drop under ARCH-V010-NO-PROCESS-EXIT-IN-CLI, and propagating Ok(Some(code)) in run_with_writer), emit explicit 'use acdd mcp' on bare acdd (zero isatty heuristic), split 972-LOC src/mcp/tools/dispatch.rs along domain seams below 600 prod LOC (moving blocking primary_workspace_root_for / try_resolve_effective_state_db Git+YAML I/O out of async call_tool into prepare_tool_call_blocking), fix src/mcp/server/admission.rs global pointer-keyed HashMap<usize,...> leak/ABA bug and remove ADMITTING_SLOT thread_local! (ARCH-V010-LANG-MCP-NO-THREAD-LOCAL), replace 38-field StateInput god-struct with tagged McpStateRequest (#[serde(deny_unknown_fields)]), replace untyped serde_json::Value MCP responses/mutations (run_state_blocking -> (String, Value), code_tools/{mod,search}.rs result[...] = json!(...), ReadDedupCache Map, src/mcp/response.rs Map, and src/cli/reload.rs -> typed schema_version: 1 #[serde(deny_unknown_fields)] ReloadReport + shared Command::is_daemon_server(), relocating all 9 raw libc/Darwin unsafe FFI blocks out of src/cli/reload.rs into acdd_core::platform::sys) with typed ToolEnvelope<T>, DedupResponse, and RejectedArgumentsError (burning ARCH-V010-NO-VALUE-IN-MCP-RESPONSES to 0), cap @file payload reads in src/cli/state_input.rs with take(MAX), migrate crates/acdd-core/src/spec/types.rs ValidateDiagnostic.status -> DiagnosticStatus::{Pass,Warn,Fail}, ValidateResp.warnings -> Vec<ValidateWarning>, and add schema_version: 1 + compiled_out: Option<Vec<SubsystemId>> on ValidateResp (retiring result[\"compiled_out\"] = json!(...) mutation in src/cli/mod.rs and updating src/state_bridge/docs_domain/mod.rs off d.status == \"fail\"), inject &CompiledLintConfig into src/mcp/server/types.rs (retiring repeated load_lint_config), route src/mcp/server/session.rs through constructor-injected AcddEnv and Charon/Styx (retiring std::env::remove_var UB in async fn under ARCH-V010-NO-ENV-MUTATION-IN-PROD, offloading Server::new executable/process I/O into spawn_blocking, retiring std::process::exit(0) watchdog and mid-flight command.exec() in favor of DrainGuard + ReloadEpoch preserving --cache-dir across graceful SIGHUP/acdd reload, keying ReadDedupCache and CachedConnection on ConfigEpoch so .acdd/lint/*.yaml and .acdd/workflows/*.yaml edits invalidate stale pre_edit_shield caches), delete LEGACY_ALIAS_FIELDS / #[schemars(skip)] aliases / ARGUMENT_REDIRECTS / duplicate byte-level suggestions.rs (reusing acdd_core::contracts::schema::suggest_similar_key) / retired_tool_redirect / removed_state_action_redirect / dead pre-0.6 TasksPageDto / ast_legacy_error / ReadDedupCache hidden JSON keys / string-prefixed anyhow::bail! sites inside src/mcp/ and src/cli/commands/mcp.rs (remaining 3 host bail! sites in worktree_db/lint_domain/dispatch_state finish in STATE-005), route MCP dispatch via typed AppRequest -> AppOutcome, and complete typed DTO + O(N) TrimmablePage migration in src/format/ (eliminating O(N^2) pop-1-item JSON ping-pong in presentation_budget.rs, fixing traversal::kind_for empty-duplicates duck-typing bug, and unifying CLI/MCP presentation budgets)"
+max_net_loc: 460
+contract_revision: 3
 depends_on: []
 tags:
   - default
 scope:
+  - crates/acdd-core/src/spec/types.rs
+  - src/state_bridge/docs_domain/mod.rs
+  - src/AGENTS.md
   - src/main.rs
   - src/format/mod.rs
   - src/format/analyze.rs
@@ -129,7 +147,9 @@ scope:
   - src/mcp/
   - src/cli/mod.rs
   - src/cli/reload.rs
+  - src/cli/state_input.rs
   - src/cli/commands/mod.rs
+  - src/cli/commands/delegate.rs
   - src/cli/commands/mcp.rs
   - install.sh
   - tests/common/cli.rs
@@ -151,9 +171,9 @@ subtasks:
 
 ```yaml
 task_ref: prometheus-and-otlp-pure-serializers
-target: "Relocate and delete flat crates/acdd-core/src/platform/telemetry.rs -> crates/acdd-core/src/platform/telemetry/mod.rs (zero Rust E0761 collision), implement pure 15-metric / 10-label bounded-cardinality Prometheus 0.0.4 (defining read-only wire-format StateMetricsSnapshot / CodemapMetricsSnapshot serializer input DTOs matching STATE-001/CODE-001 JSON schemas so Wave 2 stays disjoint; producer re-export unification finishes in STATE-005) and content-off W3C OTLP JSON span serializers, and wire into src/telemetry.rs"
-max_net_loc: 400
-contract_revision: 2
+target: "Relocate and delete flat crates/acdd-core/src/platform/telemetry.rs -> crates/acdd-core/src/platform/telemetry/mod.rs (zero Rust E0761 collision), implement pure 15-metric / 10-label bounded-cardinality Prometheus 0.0.4 (defining read-only wire-format StateMetricsSnapshot / CodemapMetricsSnapshot / TraceRecord serializer input DTOs matching STATE-001/CODE-001 JSON/JSONL schemas so Wave 2 stays disjoint; producer re-export unification finishes in STATE-005) and content-off W3C OTLP JSON span serializers, and wire into src/telemetry.rs via constructor-injected AcddEnv and TelemetryConfig { retain_traces } (typing SpanRecord with schema_version: 1 + #[serde(deny_unknown_fields)] to retire raw json!({ \"kind\": \"span\", ... }) in traces.jsonl, adding schema_version: 1 on DebugLogEntry for .acdd/command-log-debug--*.jsonl with real secret/token/DSN redaction in log_cli and prepare_mcp_debug_log matching its docstrings, eliminating the unbounded global OnceLock<Mutex<HashMap>> cached_retain_traces cache, and fixing SpanGuard::drop LockRank::Traces -> state.sqlite lock-order inversion by dropping traces.lock before enforce_trace_retention)"
+max_net_loc: 420
+contract_revision: 3
 depends_on: []
 tags:
   - default
@@ -175,28 +195,65 @@ subtasks:
     title: "Implement redacted content-off W3C OTLP JSON serializer and wire GenAI token/session fields in src/telemetry.rs"
 ```
 
-### task: hooks-yaml-policy-and-git-shell-guards
+### task: extension-manifest-cache-and-builtin-domains
 
 ```yaml
-task_ref: hooks-yaml-policy-and-git-shell-guards
-target: "Extend hooks.rs schema (hooks.yaml with deny_unknown_fields, mode: block|advisory|allow, unknown rule ID rejection, role precedence), build digest-cached policy evaluator (< 2 ms --release) reading local .acdd/run/active-claim.json via acdd_state::observability without DB round-trips, deny acdd approve|reject in harness PreToolUse, register SEC-001's live guard.diff DomainProvider in src/state_bridge/{mod,services,guard_domain}.rs, and add fail-closed git.* shell tokenizer"
-max_net_loc: 460
-contract_revision: 2
+task_ref: extension-manifest-cache-and-builtin-domains
+target: "Implement fail-closed CompositeDomainProvider requires: Vec<DomainId> DAG, CommandAlias / tool_name, and StorageSlot collision validation in crates/acdd-core/src/ports/composite.rs (building on STATE-001's ExtensionManifest & BinaryManifestBundle types with zero edits to ports/mod.rs so Wave 2 stays 100% disjoint from GW-001), implement ExecutableIdentity-keyed UserData ~/.acdd/cache/manifests/<blake3>.json disk cache (supporting all 4 StorageScope levels RepoTracked/RepoRuntime/UserData/UserCache with config override to OS UserCache) + SearchCapability federated search registration + bounded <bin> describe-manifest probing via SiblingBinary (<= 2 s, 256 KiB cap, lazy single-binary probe for domain-targeted CLI commands and parallel std::thread::scope probes on cold-cache misses for global commands under preset: full, ConfigEpoch coupling, fail-closed SchemaVersionSkew / CodeProviderVersionSkew / SiblingBinaryMissing) and migrate src/cli/commands/delegate.rs onto SiblingBinary + ExtensionSurface + ExitCode (retiring raw std::process::Command, DELEGATION_TABLE stubs, and anyhow::Result<i32> under ARCH-V010-DELEGATE-VIA-SIBLING-BINARY while keeping acdd hook on a direct minimal entrypoint), add additive v0.10 Extension-Owned Configuration Inversion blocks (spec:, docs:, roadmap:, audit:, workflow:, state:, vcs:, guard:, memory:, hooks:, acp:, plugin:, plus binary-gated <ext>: bool | { enabled?, path?, ... } with preset: auto-discovery for Class 3 binaries vs fail-closed CONFIG_COLLECTION_OVERLAP / EXTENSION_NOT_ENABLED / SIBLING_BINARY_MISSING on explicit blocks, immediately rejecting simultaneous legacy flat key + new <ext>: block for the same domain in one file with ConfigInvalid to keep ConfigEpoch unambiguous) across crates/acdd-core/src/config/{schema,specs}.rs and crates/acdd-core/src/spec/{schema,discovery/archive,validate}.rs + embedded/audit.yaml (preserving v0.9.5 acdd.yaml compatibility across parallel Waves 2-4 until STATE-005 executes the atomic version: 2 cutover), and register SEC-001's GuardDomainProvider alongside AuditDomainProvider (audit.relevant_findings, audit.closure, audit.lint_guards_valid, audit.close_verified) and RoadmapDomainProvider (roadmap.dag_clean, roadmap.scope_disjoint, roadmap.dependents) in src/state_bridge/{mod,services,guard_domain,audit_domain,roadmap_domain}.rs"
+max_net_loc: 420
+contract_revision: 1
 depends_on:
+  - thin-stdio-mcp-split-from-serve
   - prometheus-and-otlp-pure-serializers
 tags:
   - default
 scope:
-  - crates/acdd-core/src/config/hooks.rs
+  - crates/acdd-core/src/config/schema.rs
+  - crates/acdd-core/src/config/specs.rs
+  - crates/acdd-core/src/ports/composite.rs
+  - crates/acdd-core/src/spec/schema.rs
+  - crates/acdd-core/src/spec/discovery/archive.rs
+  - crates/acdd-core/src/spec/validate.rs
+  - crates/acdd-core/src/spec/embedded/audit.yaml
+  - src/cli/commands/delegate.rs
   - src/state_bridge/mod.rs
   - src/state_bridge/services.rs
   - src/state_bridge/guard_domain.rs
-  - src/cli/hooks/mod.rs
-  - src/cli/hooks/shell.rs
-  - src/cli/hooks/policy.rs
+  - src/state_bridge/audit_domain.rs
+  - src/state_bridge/roadmap_domain.rs
   - tests/acdd.rs
   - tests/acdd/mod.rs
   - tests/acdd/guard_domain/
+invariants:
+  - 'INV-STDIO-MCP-SEPARATION: Class 2 built-in domains (`guard`, `audit`, `roadmap`) and Class 3 `<bin> describe-manifest` `BinaryManifestBundle` caches validate fail-closed through `CompositeDomainProvider` and `SiblingBinary` (`ARCH-V010-DELEGATE-VIA-SIBLING-BINARY`), while `acdd hook` bypasses unrelated surface assembly.'
+acceptance_criteria:
+  - 'AC-2: `CompositeDomainProvider` rejects cyclic/missing `requires` edges, overlapping collections (`CONFIG_COLLECTION_OVERLAP`), and disabled/missing explicit Class 3 blocks (`EXTENSION_NOT_ENABLED` / `SIBLING_BINARY_MISSING`); `delegate.rs` routes exclusively via `SiblingBinary` + `ExecutableIdentity` manifest cache; and `GuardDomainProvider`, `AuditDomainProvider`, and `RoadmapDomainProvider` pass `tests/acdd/guard_domain/`.'
+status: planned
+subtasks:
+  - subtask_ref: executable-identity-manifest-cache-and-config-blocks
+    title: "Wire CompositeDomainProvider requires DAG validation, ExecutableIdentity manifest cache + SiblingBinary delegation in delegate.rs, and additive v0.10 extension config blocks + embedded audit.yaml"
+  - subtask_ref: builtin-guard-audit-and-roadmap-providers
+    title: "Register GuardDomainProvider, AuditDomainProvider, and RoadmapDomainProvider in src/state_bridge/ with contract matrices in tests/acdd/guard_domain/"
+```
+
+### task: hooks-yaml-policy-and-git-shell-guards
+
+```yaml
+task_ref: hooks-yaml-policy-and-git-shell-guards
+target: "Extend hooks.rs schema (version: 1 hooks.yaml with deny_unknown_fields, mode: block|advisory|allow, unknown rule ID rejection, role precedence), cap hook stdin reads in src/cli/hooks/mod.rs via stdin.take(MAX_HOOK_STDIN_BYTES) before JSON parse (ARCH-V010-NO-UNBOUNDED-STDIN-READ), build ConfigEpoch-keyed digest-cached policy evaluator (< 2 ms --release) reading schema_version-validated local .acdd/run/active-claim.json via ConfinedDir + acdd_state::observability without DB round-trips, using LockRank::HooksInstall in install.rs, and reading ACDD_HOOKS via AcddEnv, deny acdd approve|reject in harness PreToolUse, add fail-closed git.* shell tokenizer fixing heredoc body leakage / '#' comments / bundled short flags (-ni, -n50) / env & sh -c wrappers in shell.rs, and replace all 10 raw json! PreTool/PostTool verdicts in src/cli/hooks/protocol.rs with typed Serialize harness envelope structs (fixing the --harness-omitted Antigravity/Gemini decision key-clobber bug and apply_patch payload key extraction for patch/input/diff alongside command, burning ARCH-V010-NO-RAW-JSON-MACRO-IN-ENGINE-AND-HOOKS to 0)"
+max_net_loc: 380
+contract_revision: 3
+depends_on:
+  - extension-manifest-cache-and-builtin-domains
+tags:
+  - default
+scope:
+  - crates/acdd-core/src/config/hooks.rs
+  - src/cli/hooks/mod.rs
+  - src/cli/hooks/protocol.rs
+  - src/cli/hooks/shell.rs
+  - src/cli/hooks/policy.rs
+  - tests/acdd/mod.rs
   - tests/acdd/hooks/git_guards/
 invariants:
   - 'INV-HOOKS-FAST-DECLARATIVE: `hooks.yaml` validates strictly via `acdd validate` (zero requirement when absent), resolves `role > workflow > acdd.yaml > defaults` from a digest-keyed policy cache and `.acdd/run/active-claim.json` micro-cache (`< 2 ms` `--release`, zero DB opens/network round-trips), denies `acdd approve|reject` in harness sessions, and fails closed on unrecognized indirect `git` shell forms.'
@@ -307,7 +364,7 @@ subtasks:
 
 ```yaml
 task_ref: workflow-examples-website-and-hooks-docs
-target: "Repair skills/acdd/references/ workflow examples, document acdd mcp, acdd plugin, hooks.yaml, git.* rules, and custom harnesses in docs/reference/ and website/, and verify acdd validate + ./website/build.sh --check"
+target: "Repair skills/acdd/references/ workflow examples, rewrite crates/acdd-core/AGENTS.md and src/AGENTS.md under ADR 0023 (3-class model, ExtensionManifest + ExecutableIdentity cache, binary-gated config contract, 7 Gate Windows, Class 2 hooks/mcp/plugin adapters), document acdd mcp, acdd plugin, hooks.yaml, git.* rules, and custom harnesses in docs/reference/ and website/, and verify acdd validate + ./website/build.sh --check"
 max_net_loc: 380
 contract_revision: 1
 depends_on:
@@ -317,6 +374,8 @@ depends_on:
 tags:
   - default
 scope:
+  - crates/acdd-core/AGENTS.md
+  - src/AGENTS.md
   - skills/acdd/references/
   - docs/reference/mcp-setup.md
   - docs/reference/mcp-tools.md

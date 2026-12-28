@@ -17,7 +17,10 @@ guidance:
 owners:
   - Cargo.toml
   - Cargo.lock
-  - crates/acdd-core/src/ports/
+  - crates/acdd-core/src/contracts/facts.rs
+  - crates/acdd-core/src/response.rs
+  - crates/acdd-core/src/ports/mod.rs
+  - crates/acdd-core/src/ports/code_client.rs
   - crates/acdd-core/src/config/
   - crates/acdd-code/Cargo.toml
   - crates/acdd-code/build.rs
@@ -74,8 +77,8 @@ owners:
   - website/
 invariants:
   - 'INV-SLIM-ACDD-ZERO-TREESITTER: Root `acdd` (`Cargo.toml` normal and `[dev-dependencies]`, plus `src/`) carries zero direct or dev dependencies on `acdd-code`, `tree-sitter*`, `petgraph`, or code-map `rusqlite`; all indexed code, graph, and lint operations cross `CodeProviderClient` (`crates/acdd-core/src/ports/code_client.rs`) with protocol and integer `ENGINE_SCHEMA_VERSION` handshake enforcement (`CODE_PROVIDER_VERSION_SKEW`).'
-  - 'INV-CODE-UNIFIED-LINTER-FORBID-UNSAFE: `crates/acdd-code` unifies AST indexing, linking, storage, and the 110+ rule linter (`crates/acdd-index` and `crates/acdd-lint` retired), folds top-level modules (`lint_config.rs` -> `lint_contract/`, `commitments.rs` -> `store/commitments/`, `interner.rs` -> `models/`, `typed_facts/` -> `semantic/`, `provider/` -> `cli/provider/`) so `crates/acdd-code/src/` stays `<= 15` entries (`wide_directory`), enforces `#![forbid(unsafe_code)]` across lint contract and evaluator modules, and reads specifications exclusively via `acdd_core::spec::frontmatter`.'
-  - 'INV-CODE-FOUR-STAGE-PIPELINE: `crates/acdd-code/src/` follows the unidirectional Optical Crystal DAG (`models` -> `semantic` -> `codec` -> `scanner`/`docs`/`languages` -> `ast` -> `linker` -> `pipeline` -> `store` -> `spectrum` -> `reader` -> `cli`), physically separating `store/` (Lattice: SQLite storage, overlays, Merkle sealing, generic `Page<T>`, typed `StoreError` with zero `LAST_EXPIRED_BUDGET` thread-local) from `spectrum/` (`SpectrumView` over `GraphSnapshot` + `Liveness` + `CallableRoles`, clones, cycles, `map.rs`, `ClosedWorldPrecondition`, 110+ rules, `EditPulse`, zero `ACTIVE_LINT_CACHE` thread-local), injecting `SourceProvider`/`SourceExtractor` (`AtomFacts`) so `store/` and `spectrum/` never invoke raw Tree-sitter parsers (`ARCH-V010-NO-RAW-PARSER-IN-SPECTRUM`), and enforcing monotonic zone boundaries in `.acdd/lint/rules-code.yaml`.'
+  - 'INV-CODE-UNIFIED-LINTER-FORBID-UNSAFE: `crates/acdd-code` unifies AST indexing, linking, storage, and the 110+ rule linter (`crates/acdd-index` and `crates/acdd-lint` retired; Cargo `feature = "lint"` retired inside standalone `acdd-code` so 175 `#[cfg(feature = "lint")]` seams, `lint_config.rs` stub, duplicated threshold constants, and crate-wide `#![allow(dead_code)]` are deleted while `lang-*`/`all-languages` feature cells stay intact), folds top-level modules (`lint_config.rs` -> `lint_contract/`, `commitments.rs` -> `store/commitments/`, `interner.rs` -> `models/`, `typed_facts/` -> `semantic/`, `provider/` -> `cli/provider/`) so `crates/acdd-code/src/` stays `15/15` entries (`wide_directory`), enforces `#![forbid(unsafe_code)]` across `lint_contract/` and `spectrum/lint/`, and reads specifications exclusively via `acdd_core::spec::frontmatter`.'
+  - 'INV-CODE-FOUR-STAGE-PIPELINE: `crates/acdd-code/src/` follows the unidirectional 6-stage Optical Crystallography DAG (`models -> semantic -> lint_contract -> scanner/docs/languages -> ast -> linker -> pipeline -> store -> spectrum -> reader -> cli`), physically separating `store/` (Lattice/Epitaxy: 100% of `rusqlite` confined here, overlays in `store/facade/overlay.rs`, Merkle sealing, generic `Page<T>`, typed `StoreError` with zero `LAST_EXPIRED_BUDGET` thread-local, and `LatticeView` implemented by `SqliteLattice` + `InMemoryLattice`) from `spectrum/` (Spectrum: zero `rusqlite`, zero Tree-sitter, zero `ACTIVE_LINT_CACHE` thread-local, zero raw `std::fs`; `CsrGraph`, `Liveness`, `CallableRoles`, clones, cycles, `map.rs`, `Score`, `ClosedWorldPrecondition`, 110+ rules over `&dyn LatticeView` + `&SpectrumContext`) and `reader/` (Spectrometer & Assay Bench: `CodeMapReader` in `reader/codemap.rs`, `governance`, `diagnostics`, `shields`, `reader/edit_pulse/`, and `reader/eval.rs` composing `Lattice + Spectrum + Atom` downward via `InMemoryLattice` with zero `:memory:` SQLite, zero `populate_eval_db`, and zero `store <-> spectrum` cycles), enforced in `.acdd/lint/rules-code.yaml`.'
   - 'INV-AUTONOMOUS-TEXT-READ-AND-DOCS: When `code-map.sqlite` or `acdd-code` is absent, `acdd read` (`lines`, `raw`, `search`), `DocsDomainProvider` (`paths.*`, `specs.*`, `docs.links`, `docs.specs`, filesystem `docs.invariants`), and `SpecDomainProvider` succeed in-process inside `acdd` with zero `acdd_code` imports.'
   - 'INV-GRAMMAR-FIDELITY-025: All bundled grammars run on `tree-sitter 0.25` (`tree-sitter-kotlin-ng 1.1.0`); `Authoritative` parse errors stay `syntax.parse` (`error`), while `BestEffort` parse gaps emit `syntax.parse_gap` (`warn`) with persisted `errors.end_line` spans, report separately in `overview`/`diagnostics`/`impact`, exclude from cleanliness score, and keep closed-world rules fail-open inside gap spans.'
 acceptance_criteria:
@@ -116,8 +119,8 @@ linked_to: []
 | Decision | Constraint for this specification |
 |---|---|
 | [ADR 0018](../../adr/0018-five-binary-six-crate-workspace-and-native-harness-plugin.md) | `crates/acdd-code` depends solely on `acdd-core`; root `acdd` delegates code, graph, and lint operations across closed typed `CodeProviderClient` (`SubprocessCodeProvider`). |
-| [ADR 0016](../../adr/0016-subsystem-boundaries-lint-contract-crate-and-compile-time-features.md) | `acdd-lint` merges into `crates/acdd-code/src/lint_contract/` (absorbing `lint_config.rs`) while retaining `#![forbid(unsafe_code)]` and compile-time `lint` / `lang-*` feature cells. |
-| [ADR 0022](../../adr/0022-two-plane-fact-storage-scoped-delta-and-closed-world-linking.md) | Physically separates `crates/acdd-code/src/store/` (absorbing `commitments.rs`) from `crates/acdd-code/src/spectrum/` alongside `ast/`, `docs/`, `languages/`, `linker/`, `lint_contract/`, `models/` (absorbing `interner.rs`), `pipeline/`, `reader/`, `scanner/`, `semantic/` (absorbing `typed_facts/`), `cli/` (including `cli/provider/`), `lib.rs`, and `main.rs` (`<= 15` top-level entries), enforcing monotonic zone boundaries in `.acdd/lint/rules-code.yaml`. |
+| [ADR 0016](../../adr/0016-subsystem-boundaries-lint-contract-crate-and-compile-time-features.md) | `acdd-lint` merges into pure Stage-0 leaf `crates/acdd-code/src/lint_contract/` (`#![forbid(unsafe_code)]`, zero SQLite/Tree-sitter); Cargo `feature = "lint"` is retired inside standalone `acdd-code` (eliminating 175 `#[cfg]` seams and `lint_config.rs` stub) while compile-time `lang-*` / `all-languages` feature cells stay intact. |
+| [ADR 0022](../../adr/0022-two-plane-fact-storage-scoped-delta-and-closed-world-linking.md) | Enforces the 6-stage Optical Crystallography DAG (`models -> semantic -> lint_contract -> scanner/docs/languages -> ast -> linker -> pipeline -> store -> spectrum -> reader -> cli`) across `15/15` top-level entries: `store/` (Lattice/Epitaxy) confines 100% of `rusqlite` behind `LatticeView` (`SqliteLattice` + `InMemoryLattice`); `spectrum/` (Spectrum) holds zero SQLite/Tree-sitter/thread-locals; `reader/` (Spectrometer & Assay Bench) hosts `CodeMapReader`, `governance`, `diagnostics`, `shields`, `edit_pulse/`, and `eval.rs` above both `store/` and `spectrum/` with zero upward cycles. |
 
 ## Tasks in this milestone
 
@@ -125,15 +128,16 @@ linked_to: []
 
 ```yaml
 task_ref: merge-index-and-lint-into-acdd-code
-target: "Relocate crates/acdd-index and crates/acdd-lint into crates/acdd-code while physically splitting db/ into store/ (absorbing commitments.rs) and spectrum/, folding lint_config.rs -> lint_contract/, interner.rs -> models/, and typed_facts/ -> semantic/ (keeping crates/acdd-code/src/ <= 15 entries), migrating config::loader::policy() -> PersistedAdapterPolicy and deleting Adapter.{milestones,plans}, deleting crate-wide allow(dead_code) plus retired _cache_dir params + check_legacy_tasks_db_collision, updating .acdd/lint/{rules,zones,rules-v010-migration}.yaml, .acdd/workflows/default.yaml, tests/commitment_integrity/, tests/{common,acdd,mcp}/, src/state_bridge/{worktree_db,worktree_scope}.rs, and scripts/generate_vocabularies.py, moving code-plane and Merkle tests into crates/acdd-code/tests/, and proving bit-identical 17-domain Merkle output_root parity"
+target: "Relocate crates/acdd-index and crates/acdd-lint into crates/acdd-code while physically splitting db/ into store/ (Lattice/Epitaxy, absorbing commitments.rs and SymbolClassification::sql_code() out of acdd-core/src/response.rs, and keeping store/facade/overlay.rs + store/reader/{open,inspect}.rs + store/symbols/), spectrum/ (Spectrum: traversal/, analyze/, lint/), and reader/ (Spectrometer & Assay Bench: absorbing CodeMapReader codemap.rs, governance.rs, diagnostics.rs, edit_pulse/, eval.rs so store/ has zero upward imports to spectrum/ and reader/ stays <= 11/15), folding interner.rs -> models/ and typed_facts/ -> semantic/ (keeping crates/acdd-code/src/ == 15/15 entries), retiring Cargo feature = \"lint\" inside standalone crates/acdd-code (deleting 175 #[cfg(feature = \"lint\")] gates, lint_config.rs stand-in, duplicated constants, and crate-wide allow(dead_code) while keeping lang-*/all-languages feature cells), scoping build.rs ACDD_LANGUAGE_PROFILE_DIGEST strictly to languages/ + ast/ + vocabularies/ + build*.rs (stopping unrelated acdd-core/Cargo.lock edits from invalidating persisted indexes) and emitting workspace-relative paths in build_manifests.rs, unifying docs/ heading slugging (dropping duplicate 325-LOC Unicode table and raw std::fs::metadata in docs/links.rs), deleting legacy adapter.milestones from scanner/walk.rs (ARCH-V010-CORE-NO-LEGACY-CONFIG-OR-IDS), migrating config::loader::policy() and read_policy_from_value() -> derived typed PersistedAdapterSnapshot (retiring raw Value/Mapping codec under ARCH-V010-CORE-NO-VALUE-ADAPTER-CODEC), landing central SchemaVersionRegistry (crates/acdd-core/src/config/versions.rs, validating adapter_version and declaring schema_version constants for all cross-binary JSON/YAML/L4 artifacts) and composite ConfigEpoch (crates/acdd-core/src/config/epoch.rs over acdd.yaml/.acdd/lint/.acdd/workflows/.acdd/hooks.yaml/workspaces.yaml) in crates/acdd-core/src/config/, injecting WorkspaceConfig into store/source.rs (ARCH-V010-NO-NESTED-LOAD-ADAPTER) and loading .acdd/frameworks via Adapter.frameworks_dirs + ConfinedDir in languages/dependency_registry/collect.rs (ARCH-V010-NO-HARDCODED-ACDD-DOTDIR), deleting Adapter.{milestones,plans} + retired _cache_dir params + check_legacy_tasks_db_collision, updating .acdd/lint/{rules,zones,rules-v010-migration}.yaml, .acdd/workflows/default.yaml, tests/commitment_integrity/, tests/{common,acdd,mcp}/, src/state_bridge/{worktree_db,worktree_scope}.rs, and scripts/generate_vocabularies.py, moving code-plane and Merkle tests into crates/acdd-code/tests/, and proving bit-identical 17-domain Merkle output_root parity"
 max_net_loc: 460
-contract_revision: 2
+contract_revision: 3
 depends_on: []
 tags:
   - default
 scope:
   - Cargo.toml
   - Cargo.lock
+  - crates/acdd-core/src/response.rs
   - crates/acdd-core/src/config/
   - crates/acdd-code/Cargo.toml
   - crates/acdd-code/build.rs
@@ -178,9 +182,9 @@ scope:
   - src/state_bridge/worktree_scope.rs
   - tests/
 invariants:
-  - 'INV-CODE-UNIFIED-LINTER-FORBID-UNSAFE: `crates/acdd-code/src/` stays `<= 15` top-level entries, lint contract and evaluator modules enforce `#![forbid(unsafe_code)]`, `.acdd/lint/rules.yaml` updates all `acdd-index`/`acdd-lint` paths (including `ARCH-INDEX-DEPS` adding `exclude_paths: ["crates/acdd-code/src/cli/**"]`, `ARCH-TREE-SITTER-CONFINED`, `ARCH-INDEX-SQLITE-CONFINED`, `ARCH-SCOPED-TEMPDIR-SINGLE-OWNER` -> `store/reader/open.rs`, `ARCH-UNSAFE-CONFINED` -> `crates/acdd-code/src/{languages/markup/proto.rs,store/facade/codemap.rs,store/cache.rs}`, and `PERF-TABLE-SINGLE-WRITER-*`) to `crates/acdd-code/src/{store,spectrum}/**`, all 4 `ENGINE_SCHEMA_VERSION` test callers (`disk_index.rs`, `directory_slice.rs`, `scanner_guard_limits.rs`, `coverage_diagnostics.rs`) relocate into `crates/acdd-code/tests/`, and compile-time `lint`, `lang-*`, and `all-languages` feature cells stay intact.'
+  - 'INV-CODE-UNIFIED-LINTER-FORBID-UNSAFE: `crates/acdd-code/src/` stays `15/15` top-level entries (`reader/` `<= 11/15`), `lint_contract/` and `spectrum/lint/` enforce `#![forbid(unsafe_code)]`, Cargo `feature = "lint"` is retired inside standalone `acdd-code` (deleting 175 `#[cfg]` gates, `lint_config.rs` stub, and crate-wide `allow(dead_code)` while keeping `lang-*` and `all-languages` feature cells intact), `.acdd/lint/rules.yaml` updates all `acdd-index`/`acdd-lint` paths (including `ARCH-INDEX-DEPS` adding `exclude_paths: ["crates/acdd-code/src/cli/**"]`, `ARCH-TREE-SITTER-CONFINED`, `ARCH-INDEX-SQLITE-CONFINED`, `ARCH-SCOPED-TEMPDIR-SINGLE-OWNER` -> `store/reader/open.rs`, `ARCH-UNSAFE-CONFINED` -> `crates/acdd-code/src/{languages/markup/proto.rs,reader/codemap.rs,store/cache.rs}`, and `PERF-TABLE-SINGLE-WRITER-*`), and all 4 `ENGINE_SCHEMA_VERSION` test callers (`disk_index.rs`, `directory_slice.rs`, `scanner_guard_limits.rs`, `coverage_diagnostics.rs`) relocate into `crates/acdd-code/tests/`.'
 acceptance_criteria:
-  - 'AC-1: `crates/acdd-code` compiles under default, `--no-default-features --features lang-rust`, and `--all-features`; `crates/acdd-index` and `crates/acdd-lint` are removed; `config::loader::policy()` returns typed `PersistedAdapterPolicy` and `Adapter.{milestones,plans}` are deleted; all relocated suites and `tests/{common,acdd,mcp,commitment_integrity}` compile and pass; `acdd lint --categories all` passes with zero `wide_directory` or stale-path errors; and 17-domain Merkle `output_root` values match bit-for-bit across all 7+1 control repositories.'
+  - 'AC-1: `crates/acdd-code` compiles under default, `--no-default-features --features lang-rust`, and `--all-features` with zero `#[cfg(feature = "lint")]` gates; `crates/acdd-index` and `crates/acdd-lint` are removed; `config::loader::policy()` returns typed `PersistedAdapterPolicy` and `Adapter.{milestones,plans}` are deleted; all relocated suites and `tests/{common,acdd,mcp,commitment_integrity}` compile and pass; `acdd lint --categories all` passes with zero `wide_directory`, cycle, or stale-path errors; and 17-domain Merkle `output_root` values match bit-for-bit across all 7+1 control repositories.'
 status: planned
 subtasks:
   - subtask_ref: merge-crates-fold-dirs-and-relocate-tests
@@ -193,39 +197,46 @@ subtasks:
 
 ```yaml
 task_ref: split-lint-and-types-monoliths-and-stage-rules
-target: "Split spectrum/lint/mod.rs (1067 prod LOC) into spectrum/lint/runner/ and fold docs_catalog.rs+docs_lint.rs into spectrum/lint/docs/ (bringing spectrum/lint/ <= 14/15 under wide_directory), split languages/types/mod.rs (989 prod LOC) below 650 prod LOC, route spectrum/ diff/live-edit/preview/test_scope paths through injected SourceProvider/SourceExtractor (AtomFacts) eliminating all 12 raw ast::extract*/find_symbol_byte_ranges calls in spectrum/, replace ACTIVE_LINT_CACHE thread-local and ad-hoc Liveness-bypass SQL with SpectrumView, and lock the acyclic internal zone DAG + frontmatter-only spec rule in .acdd/lint/rules-code.yaml & rules-v010-migration.yaml"
-max_net_loc: 420
-contract_revision: 3
+target: "Split spectrum/lint/mod.rs (1067 prod LOC) into spectrum/lint/runner/ and fold docs_catalog.rs+docs_lint.rs into spectrum/lint/docs/ (bringing spectrum/lint/ <= 12/15 after moving edit_pulse/ and eval.rs to reader/), split languages/types/mod.rs (989 prod LOC) below 650 prod LOC, break the 3-way languages <-> ast <-> linker cycle (moving ReferenceLinker/TypeLinker/ValueFlowLinker and profile_owners linker wiring out of languages/profile/ into linker/ and passing language lookup into docs/), introduce typed LatticeView trait in store/ (SqliteLattice + InMemoryLattice) so spectrum/lint/ and spectrum/analyze/ carry zero rusqlite imports (ARCH-V010-SPECTRUM-NO-SQLITE) and reader/eval.rs + reader/edit_pulse/ run directly over InMemoryLattice (deleting :memory: SQLite, populate_eval_db writer duplication, and with_text_only_neighbor_annotations hack), wrap sqlite3_trace_v2 in reader/codemap.rs inside an RAII Drop guard (eliminating panic-safety UAF/UB) with explicit // SAFETY: comments on codemap.rs & proto.rs, chunk dynamic IN (?, ...) clauses (<= 900 vars/chunk) in spectrum/lint/hygiene/error_handling.rs, precompile globs in LintScope::in_scope (spectrum/lint/types/scope.rs), node_matches_symbols (spectrum/lint/catalog/rules.rs), and reader/governance.rs, fold ast/visitor/special_case.rs into single-pass Atom facts (deleting hidden on-demand tree_sitter::Parser::new()), key RuleSettings by BuiltinRuleId + remove legacy 'warning' alias + replace 5 serde_json::json! sites in lint_contract/settings/common.rs with typed EffectiveSettingValue + add #[serde(deny_unknown_fields)] on LintReport/SkippedRule/LintViolation/FileEntry/AttributeRoles + accept optional version: 1 (fail-closed on unknown version with SchemaVersionSkew) on .acdd/{lint,frameworks,specs}/*.yaml + use CompiledGlobSet in lint_contract/selector.rs, type IndexedNode.{kind: NodeKind, language: LanguageId} and IndexedFile.language (ARCH-V010-LINT-NO-RAW-NODE-STRINGS), inject pinned LatticeView into spectrum/lint/registry.rs (ARCH-V010-LINT-NO-RAW-DB-OPEN), inject read-only WorkspaceSourcePort into allow.rs/reader/edit_pulse/docs/production_paths (ARCH-V010-LINT-NO-DIRECT-FS), route spectrum/ diff/preview/test_scope/ast_pattern paths through injected SourceProvider/SourceExtractor (AtomFacts) eliminating all raw Tree-sitter calls in spectrum/ (ARCH-V010-NO-RAW-PARSER-IN-SPECTRUM), replace ACTIVE_LINT_CACHE thread-local with SpectrumContext, and lock the 6-stage Optical Crystallography zone DAG + frontmatter-only spec rule in .acdd/lint/rules-code.yaml & rules-v010-migration.yaml"
+max_net_loc: 460
+contract_revision: 6
 depends_on:
   - merge-index-and-lint-into-acdd-code
 tags:
   - default
 scope:
-  - crates/acdd-code/src/spectrum/lint/
+  - crates/acdd-code/src/ast/visitor/
+  - crates/acdd-code/src/docs/
+  - crates/acdd-code/src/languages/profile/
   - crates/acdd-code/src/languages/types/
+  - crates/acdd-code/src/linker/
+  - crates/acdd-code/src/lint_contract/
+  - crates/acdd-code/src/store/
+  - crates/acdd-code/src/spectrum/
+  - crates/acdd-code/src/reader/
   - .acdd/lint/rules-code.yaml
   - .acdd/lint/rules-v010-migration.yaml
 invariants:
-  - 'INV-CODE-FOUR-STAGE-PIPELINE: `.acdd/lint/rules-code.yaml` enforces the acyclic internal zone DAG (`models -> semantic -> codec -> scanner/docs/languages -> ast -> linker -> pipeline -> store -> spectrum -> reader -> cli`), promotes `ARCH-V010-NO-RAW-PARSER-IN-SPECTRUM`, `ARCH-V010-CODE-NO-THREAD-LOCAL-SIDECHANNELS`, and `ARCH-V010-CODE-NO-CRATE-ALLOW-DEAD-CODE` to `error`, and enforces `acdd_core::spec::frontmatter` as the sole spec parser inside `crates/acdd-code`.'
+  - 'INV-CODE-FOUR-STAGE-PIPELINE: `.acdd/lint/rules-code.yaml` enforces the acyclic 6-stage Optical Crystallography DAG (`models -> semantic -> lint_contract -> scanner/docs/languages -> ast -> linker -> pipeline -> store -> spectrum -> reader -> cli`), confines 100% of `rusqlite` to `store/` behind `LatticeView` (`SqliteLattice` + `InMemoryLattice`), promotes `ARCH-V010-SPECTRUM-NO-SQLITE`, `ARCH-V010-NO-RAW-PARSER-IN-SPECTRUM`, `ARCH-V010-CODE-NO-THREAD-LOCAL-SIDECHANNELS`, `ARCH-V010-CODE-NO-CRATE-ALLOW-DEAD-CODE`, `ARCH-V010-LINT-NO-RAW-DB-OPEN`, and `ARCH-V010-LINT-NO-DIRECT-FS` to `error`, and enforces `acdd_core::spec::frontmatter` as the sole spec parser inside `crates/acdd-code`.'
 acceptance_criteria:
-  - 'AC-3: `spectrum/lint/mod.rs` and `languages/types/mod.rs` split into cohesive sibling modules each `<= 650` prod LOC, `spectrum/lint/` diff rules and `--live-edit` consume injected `AtomFacts` without invoking Tree-sitter directly, and `acdd-code lint --categories all` plus `acdd-code lint eval` pass with zero reverse-stage or frontmatter violations.'
+  - 'AC-3: `spectrum/lint/mod.rs` and `languages/types/mod.rs` split into cohesive sibling modules each `<= 650` prod LOC, `spectrum/` contains zero `rusqlite` imports or raw Tree-sitter calls, `reader/eval.rs` and `reader/edit_pulse/` run over `InMemoryLattice` with zero `:memory:` SQLite or `populate_eval_db` duplication, `ast/visitor/special_case.rs` runs inside single-pass `Atom` extraction, and `acdd-code lint --categories all` plus `acdd-code lint eval` pass with zero reverse-stage or frontmatter violations.'
 status: planned
 subtasks:
-  - subtask_ref: split-spectrum-lint-and-inject-atom-facts
-    title: "Decompose spectrum/lint/mod.rs and languages/types/mod.rs below 650 prod LOC and route revision_scopes/edit_pulse/cognitive diff rules through injected AtomFacts"
-  - subtask_ref: encode-four-stage-dag-and-frontmatter-rules
-    title: "Add 4-stage monotonic zone DAG rules (store/ vs spectrum/), promote ARCH-V010-NO-RAW-PARSER-IN-SPECTRUM to error, and enforce acdd_core::spec::frontmatter in .acdd/lint/rules-code.yaml"
+  - subtask_ref: split-spectrum-lint-and-introduce-lattice-view
+    title: "Decompose spectrum/lint/mod.rs and languages/types/mod.rs below 650 prod LOC, introduce store/ LatticeView (SqliteLattice + InMemoryLattice), remove rusqlite/Tree-sitter/std::fs from spectrum/, fold special_case.rs into Atom, and run reader/{eval,edit_pulse} over InMemoryLattice"
+  - subtask_ref: encode-crystallography-dag-and-frontmatter-rules
+    title: "Add 6-stage Optical Crystallography zone DAG rules (models->semantic->lint_contract->...->store->spectrum->reader->cli), promote ARCH-V010-SPECTRUM-NO-SQLITE / NO-RAW-PARSER-IN-SPECTRUM / LINT-NO-RAW-DB-OPEN / LINT-NO-DIRECT-FS to error, and enforce acdd_core::spec::frontmatter in .acdd/lint/rules-code.yaml"
 ```
 
 ### task: code-provider-server-entrypoints-and-spectrum-map
 
 ```yaml
 task_ref: code-provider-server-entrypoints-and-spectrum-map
-target: "Define closed typed CodeRequest/CodeResponse enums + protocol/ENGINE_SCHEMA_VERSION handshake (CODE_PROVIDER_VERSION_SKEW) in crates/acdd-core/src/ports/code_client.rs, implement [[bin]] acdd-code CLI/stdio-oneshot/hook-probe under crates/acdd-code/src/cli/ (matching ARCH-CLAP-SINGLE-OWNER and keeping top-level entries <= 15), emit atomic .acdd/codemap-metrics.json from store/metrics.rs on build/delta publication (keeping pipeline/ <= 15 under wide_directory), add flat CsrGraph in spectrum/csr.rs, and implement Spectrum Architecture Map projections (PageRank, Kosaraju SCCs, complexity/coupling, Blast-Radius, JSON/GraphML export) in spectrum/map.rs"
+target: "Define closed typed CodeRequest/CodeResponse enums (#[serde(deny_unknown_fields)]) + protocol/ENGINE_SCHEMA_VERSION handshake (CODE_PROVIDER_VERSION_SKEW) + bounded single-line NDJSON framing with explicit MAX_CODE_RPC_FRAME_BYTES cap in crates/acdd-core/src/ports/code_client.rs, implement [[bin]] acdd-code CLI/stdio-oneshot/hook-probe under crates/acdd-code/src/cli/ (matching ARCH-CLAP-SINGLE-OWNER, returning std::process::ExitCode from main.rs with zero std::process::exit(), and keeping top-level entries <= 15; Class 3 BinaryManifestBundle describe-manifest publication wires in Wave 4 GW-003 + Wave 5 CODE-005 after STATE-001/STATE-002 extension manifest host caching lands so Wave 1 stays 100% disjoint from STATE-001), emit atomic schema_version: 1 #[serde(deny_unknown_fields)] .acdd/codemap-metrics.json from store/metrics.rs on build/delta publication (keeping pipeline/ <= 15 under wide_directory), add flat CsrGraph in spectrum/csr.rs, and implement Spectrum Architecture Map projections (PageRank, Kosaraju SCCs, complexity/coupling, Blast-Radius, JSON/GraphML export) in spectrum/map.rs"
 max_net_loc: 460
-contract_revision: 3
+contract_revision: 4
 depends_on:
-  - merge-index-and-lint-into-acdd-code
+  - split-lint-and-types-monoliths-and-stage-rules
 tags:
   - default
 scope:
@@ -255,7 +266,7 @@ subtasks:
 
 ```yaml
 task_ref: subprocess-code-provider-and-state-bridges
-target: "Implement SubprocessCodeProvider in root src/state_bridge/code_domain/ and migrate CodeDomainProvider, LintDomainProvider, BudgetSpansProvider, DocsDomainProvider (remaining CodeMapReader/LintConfig/SymbolSelector decoupling), worktree_db/worktree_scope, spec_collection/specs_digest, and src/engine/ onto typed CodeProviderClient with autonomous pure-FS fallback"
+target: "Implement SubprocessCodeProvider in root src/state_bridge/code_domain/ and migrate CodeDomainProvider, LintDomainProvider, BudgetSpansProvider, DocsDomainProvider (remaining CodeMapReader/LintConfig/SymbolSelector decoupling, aligning docs_domain::run_links_check with cli/docs_check.rs doc_catalog_errors without re-reading acdd.yaml), worktree_db/worktree_scope, spec_collection (replacing duplicate parse_frontmatter_metadata with acdd_core::spec::frontmatter::split_frontmatter)/specs_digest, overview.rs (replacing 62 raw json! domain-lens/check DTOs across src/state_bridge/* with typed Serialize structs), and src/engine/ (retiring all 31 raw json! sites in guide.rs/init.rs into typed GuideTopicResp/InitResp DTOs, fixing guide.rs 17-vs-18 tool & query->pattern drift, and updating init.rs template to docs/specs + state_store + .acdd/cas/ + .acdd/hooks.yaml with typed AcddError) onto typed CodeProviderClient with autonomous pure-FS fallback"
 max_net_loc: 440
 contract_revision: 2
 depends_on:
@@ -290,15 +301,17 @@ subtasks:
 
 ```yaml
 task_ref: cli-mcp-hooks-delegation-and-zero-treesitter-fence
-target: "Route all remaining root CLI files (src/cli/{commands/code/,hooks/,dispatch_code.rs,lint.rs,score.rs,paths.rs,docs_check.rs,mod.rs}), all 17 MCP tools (lazy idle-expiring acdd-code child, ErrorCode::AmbiguousSelector from CORE-001), and typed src/format/ rendering + provenance spotlighting through CodeProviderClient, drop acdd-code plus dev-dependencies rusqlite and tree-sitter from root Cargo.toml, promote ARCH-V010-NO-VALUE-IN-CODE-PROVIDER to error, and benchmark cold-CLI --live-edit latency"
+target: "Route all remaining root CLI files (src/cli/{commands/code.rs,commands/code/,hooks/,dispatch_code.rs,lint.rs,score.rs,paths.rs,docs_check.rs,mod.rs}, typing DocsCheckReport with schema_version: 1 + #[serde(deny_unknown_fields)] in docs_check.rs and retiring raw json! while ensuring --format json emits a single JSON ErrorEnvelope without duplicate stdout+stderr error noise), all 17 MCP tools (lazy idle-expiring acdd-code child, ErrorCode::AmbiguousSelector from CORE-001, migrating AnalyzeMode to crates/acdd-core/src/contracts/facts.rs so src/mcp/tools/inputs/mod.rs drops acdd_index under ARCH-V010-HOST-NO-INDEX-COUPLING, and deduplicating the 90-LOC federated search between dispatch_code.rs and mcp/tools/code_tools/search.rs), and typed src/format/ rendering + provenance spotlighting through CodeProviderClient, drop acdd-code plus dev-dependencies rusqlite and tree-sitter from root Cargo.toml, promote ARCH-V010-NO-VALUE-IN-CODE-PROVIDER to error, and benchmark cold-CLI --live-edit latency"
 max_net_loc: 460
-contract_revision: 3
+contract_revision: 5
 depends_on:
   - split-lint-and-types-monoliths-and-stage-rules
   - subprocess-code-provider-and-state-bridges
 tags:
   - default
 scope:
+  - crates/acdd-core/src/contracts/facts.rs
+  - src/cli/commands/code.rs
   - src/cli/commands/code/
   - src/cli/hooks/
   - src/cli/dispatch_code.rs
@@ -395,7 +408,7 @@ acceptance_criteria:
 status: planned
 subtasks:
   - subtask_ref: reconcile-adr-architecture-and-cli-docs
-    title: "Update TESTS.md, AGENTS.md, ADR 0016, architecture docs, cli-acdd-code.md, languages.md, and website/ for the two-binary split and tree-sitter 0.25 fidelity policy"
+    title: "Update TESTS.md, AGENTS.md (plus verify crates/acdd-code/AGENTS.md matches Optical Crystallography & ADR 0023 Class 3 manifest), ADR 0016, architecture docs, cli-acdd-code.md, languages.md, and website/ for the two-binary split and tree-sitter 0.25 fidelity policy"
   - subtask_ref: lock-two-binary-live-corpus-baseline
     title: "Run workspace tests and ./scripts/verify-live-corpus.sh across all 7+1 control repositories on tree-sitter 0.25 and lock manifest.json baseline"
 ```

@@ -13,9 +13,12 @@ depends_on:
   - STATE-003-reactive-zero-daemon-core-and-child-runs
   - CAS-001-chunked-stream-store-and-scrubbing
   - "STATE-002-mcp-split-declarative-hooks-and-native-plugin:thin-stdio-mcp-split-from-serve"
+  - "STATE-002-mcp-split-declarative-hooks-and-native-plugin:extension-manifest-cache-and-builtin-domains"
 guidance:
   hitl: pro
 owners:
+  - crates/acdd-cas/AGENTS.md
+  - crates/acdd-cas/src/cli/
   - crates/acdd-state/src/runner/
   - crates/acdd-state/src/workflow/schema/mod.rs
   - crates/acdd-state/src/workflow/schema/agents.rs
@@ -26,6 +29,7 @@ owners:
   - crates/acdd-state/src/usecases/submit/mod.rs
   - crates/acdd-state/src/usecases/submit/receipt.rs
   - crates/acdd-state/tests/state_integration/runner.rs
+  - src/AGENTS.md
   - src/lib.rs
   - src/acp/
   - src/cli/commands/state/mod.rs
@@ -77,7 +81,7 @@ linked_to: []
 
 ```yaml
 task_ref: sync-agent-executor-seam-and-runner-schema
-target: "Extract synchronous AgentExecutor trait with ShellAgentExecutor default in crates/acdd-state/src/runner/ (exporting narrow pub fn helpers for process-group termination under ARCH-UNSAFE-CONFINED and acdd-cas CLI sealing under ARCH-SUBPROCESS-CONFINED), thread &dyn AgentExecutor through usecases/{mod,run/}, and add typed runner: { kind: acp, command, inject_acdd_mcp, permissions } schema + workflow/validate/mod.rs validation"
+target: "Extract synchronous AgentExecutor trait with ShellAgentExecutor default in crates/acdd-state/src/runner/ (exporting narrow pub fn helpers for process-group termination under ARCH-UNSAFE-CONFINED and acdd-cas CLI sealing under ARCH-SUBPROCESS-CONFINED; fixing runner/process.rs descendant-FD full-timeout hang after child exit, eliminating yield_now() 100% CPU busy-spin, wiring Styx ShutdownToken + Charon SIGTERM-grace-before-SIGKILL teardown, wrapping Child in ManagedChild RAII before taking stdio handles, and removing .truncate(true) retry log overwrite in spawner.rs), thread &dyn AgentExecutor through usecases/{mod,run/}, and add typed runner: { kind: acp, command, inject_acdd_mcp, permissions } schema + workflow/validate/mod.rs validation"
 max_net_loc: 380
 contract_revision: 2
 depends_on: []
@@ -166,14 +170,16 @@ subtasks:
 
 ```yaml
 task_ref: gate-receipt-sealing-and-transcript-chunk-streaming
-target: "Establish crates/acdd-state/src/usecases/submit/receipt.rs (keeping usecases/ <= 15) as the state.sqlite GateReceipt v1 URI persistence owner invoking acdd-cas CLI strictly through acdd_state::runner (obeying ARCH-SUBPROCESS-CONFINED), and stream scrubbed ACP session/update chunks in src/acp/transcript.rs"
-max_net_loc: 420
-contract_revision: 3
+target: "Establish crates/acdd-state/src/usecases/submit/receipt.rs (keeping usecases/ <= 15) as the state.sqlite GateReceipt v1 URI persistence owner (binding ConfigEpoch and TestExecutionObservation into acdd.gate_receipt.v1 and exposing CasDomainProvider cas.receipt_sealed check + cas.tail_log context lens + acdd-cas describe-manifest publishing the Class 3 BinaryManifestBundle for cas + cas: config_schema in crates/acdd-cas/src/cli/ per ADR 0023) invoking acdd-cas CLI strictly through acdd_state::runner (via acdd_core::platform::process::SiblingBinary obeying ARCH-SUBPROCESS-CONFINED), update crates/acdd-cas/AGENTS.md, and stream scrubbed ACP session/update chunks in src/acp/transcript.rs"
+max_net_loc: 440
+contract_revision: 4
 depends_on:
   - acp-client-session-lifecycle-and-capability-fallback
 tags:
   - default
 scope:
+  - crates/acdd-cas/AGENTS.md
+  - crates/acdd-cas/src/cli/
   - crates/acdd-state/src/usecases/submit/mod.rs
   - crates/acdd-state/src/usecases/submit/receipt.rs
   - src/acp/mod.rs
@@ -196,7 +202,7 @@ subtasks:
 
 ```yaml
 task_ref: acp-mixed-run-e2e-token-accounting-and-examples
-target: "Verify mixed shell + ACP workflows end-to-end with gen_ai.usage.* token accounting and author docs/reference/acp-harnesses.md with 4 harness configs and stdio-only negative boundaries"
+target: "Verify mixed shell + ACP workflows end-to-end with gen_ai.usage.* token accounting, register acp as a Class 2 ExecutorCapability adapter (acp.run under Membrane + acp: config block) and update src/AGENTS.md per ADR 0023, and author docs/reference/acp-harnesses.md with 4 harness configs and stdio-only negative boundaries"
 max_net_loc: 380
 contract_revision: 1
 depends_on:
@@ -205,6 +211,7 @@ depends_on:
 tags:
   - default
 scope:
+  - src/AGENTS.md
   - tests/acdd/mod.rs
   - tests/acdd/acp/
   - docs/reference/README.md

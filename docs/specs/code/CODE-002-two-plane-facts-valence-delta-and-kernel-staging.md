@@ -13,12 +13,14 @@ supersedes:
 depends_on:
   - "CODE-001-standalone-acdd-code-extraction-and-linter-unification:tree-sitter-025-grammar-fidelity-and-parse-gap"
   - "CAS-001-chunked-stream-store-and-scrubbing:cas-layout-atomic-blob-store-and-content-class"
+  - "STATE-001-impulse-bus-and-gate-optics:feature-gated-store-sqlite-and-mvcc-cas-seam"
 guidance:
   hitl: pro
 owners:
   - crates/acdd-core/src/contracts/limits.rs
   - crates/acdd-core/src/contracts/facts.rs
   - crates/acdd-core/src/config/constants.rs
+  - crates/acdd-code/AGENTS.md
   - crates/acdd-code/src/
   - crates/acdd-code/tests/
   - .acdd/lint/rules.yaml
@@ -83,16 +85,18 @@ linked_to: []
 
 ```yaml
 task_ref: cow-single-pass-overlay-compose-and-lru-cap
-target: "Implement FS-agnostic lock-safe LRU-2 cap for .composed.sqlite on ext4/tmpfs with clone_or_copy_confined CoW fast-path, single-pass row transfer at matched 32 KiB page_size, FTS + skip-only overlay parity, and stale .lock/dead-worktree pruning"
-max_net_loc: 420
-contract_revision: 1
+target: "Implement FS-agnostic lock-safe LRU-2 cap for .composed.sqlite on ext4/tmpfs using LockRank::Overlay with WAL-safe clone_or_copy_confined CoW fast-path (explicitly verifying both Linux FICLONE and macOS APFS clonefile, locking primary_db and verifying absent/empty -wal via checkpoint or falling back to SQLite Online Backup API so overlay copy never produces a torn/stale DB while delta.rs uses WAL, and enforcing PRAGMA trusted_schema = OFF + busy_timeout on overlay temp/copy connections), relocate unsafe libc::geteuid() out of store/cache.rs into acdd_core::platform::sys::current_euid(), single-pass row transfer at matched 32 KiB page_size, FTS + skip-only overlay parity, stale .lock/dead-worktree pruning, and migrate spectrum/traversal/change_impact/snapshot.rs onto acdd_core::git::GitWorktree::{diff_hunks, read_staged_blobs_batch} (eliminating up to 201 N+1 per-file git diff/show :0: subprocesses per call)"
+max_net_loc: 440
+contract_revision: 2
 depends_on: []
 tags:
   - default
 scope:
+  - crates/acdd-code/src/store/cache.rs
   - crates/acdd-code/src/store/facade/overlay.rs
   - crates/acdd-code/src/store/facade/overlay/graph_copy.rs
   - crates/acdd-code/src/store/writer/delta.rs
+  - crates/acdd-code/src/spectrum/traversal/change_impact/snapshot.rs
   - crates/acdd-core/src/contracts/limits.rs
   - crates/acdd-code/tests/core.rs
   - crates/acdd-code/tests/incremental/overlay/
@@ -112,7 +116,7 @@ subtasks:
 
 ```yaml
 task_ref: disk-safe-candidate-staging-and-chunked-graph-merge
-target: "Switch unpublished candidate SQLite staging to journal_mode=OFF + disk temp_store finalizing to verified DELETE (keeping pipeline_session.rs as sole PRAGMA journal_mode=DELETE owner under PERF-JOURNAL-MODE-SINGLE-OWNER and removing #[doc(hidden)] plumbing in store/writer/mod.rs, with fault-injected cleanup_stage_dir proof), replace NodeDocumentation Option<serde_json::Value> with typed Option<String> in payload_store.rs, stream chunked GraphPart::Packed merge with edge occurrence_count/first-witness dedup, and add lazy wildcard C/C++ #include lookup"
+target: "Switch unpublished candidate SQLite staging to journal_mode=OFF + disk temp_store finalizing to verified DELETE (keeping pipeline_session.rs as sole PRAGMA journal_mode=DELETE owner under PERF-JOURNAL-MODE-SINGLE-OWNER, enforcing PRAGMA trusted_schema = OFF + busy_timeout in pipeline_session.rs, confining cleanup_stage_dir remove_dir_all in pipeline/cold.rs via ConfinedDir, and removing #[doc(hidden)] plumbing in store/writer/mod.rs, with fault-injected cleanup_stage_dir proof), replace NodeDocumentation Option<serde_json::Value> with typed Option<String> in payload_store.rs, stream chunked GraphPart::Packed merge with edge occurrence_count/first-witness dedup, and add lazy wildcard C/C++ #include lookup"
 max_net_loc: 450
 contract_revision: 2
 depends_on: []
@@ -174,7 +178,7 @@ subtasks:
 
 ```yaml
 task_ref: single-handle-detect-and-persisted-language-ssot
-target: "Consolidate single-handle languages::detect (override -> extension -> claims -> filenames -> #!/env -S), enforce symlink-swap SourceSnapshotMismatch and same-size binary->UTF-8 mtime_ns/identity checks, remove #[doc(hidden)] plumbing and legacy route hooks in languages/{mod.rs,profile/}, migrate 3-way for_path callers (excluding ast/visitor/) to persisted files.language, and add for_path confinement rule"
+target: "Consolidate single-handle languages::detect (override -> extension -> claims -> filenames -> #!/env -S), enforce symlink-swap SourceSnapshotMismatch and same-size binary->UTF-8 mtime_ns/identity checks, recover cleanly from poisoned Mutex in scanner/walk.rs (no .unwrap()), shard store/reader/idle.rs READERS mutex per canonical db_path so publication of one workspace never blocks unrelated workspaces in multi-workspace acdd-code --gw, wire ShutdownToken cancellation and fallible spawn (no .expect()) on BudgetWatchdog in store/paging.rs, enforce RegexBuilder::size_limit/dfa_size_limit caps in reader/search.rs, migrate store/reader/search.rs off raw run_git_raw(\"ls-files\", \"-z\") onto acdd_core::git::GitWorktree::list_tracked_files (burning ARCH-V010-NO-RAW-GIT-IN-USECASES in crates/acdd-code/ to 0) and replace raw serde_json::Value parsing of metadata['adapter_linked_workspaces'] with typed Vec<LinkedWorkspace>, remove #[doc(hidden)] plumbing and legacy route hooks in languages/{mod.rs,profile/}, migrate 3-way for_path callers (excluding ast/visitor/) to persisted files.language, and add for_path confinement rule"
 max_net_loc: 420
 contract_revision: 1
 depends_on: []
@@ -190,11 +194,12 @@ scope:
   - crates/acdd-code/src/store/symbols/
   - crates/acdd-code/src/store/source.rs
   - crates/acdd-code/src/store/ast_search.rs
+  - crates/acdd-code/src/store/paging.rs
   - crates/acdd-code/src/store/reader/
   - crates/acdd-code/src/spectrum/traversal/duplicates/
   - crates/acdd-code/src/spectrum/lint/design_depth/universal.rs
-  - crates/acdd-code/src/spectrum/lint/edit_pulse/
-  - crates/acdd-code/src/spectrum/lint/eval.rs
+  - crates/acdd-code/src/reader/edit_pulse/
+  - crates/acdd-code/src/reader/eval.rs
   - crates/acdd-code/src/spectrum/lint/hygiene/production_paths.rs
   - crates/acdd-code/src/spectrum/lint/hygiene/revision_scopes.rs
   - crates/acdd-code/src/spectrum/lint/syntax/cognitive.rs
@@ -204,6 +209,7 @@ scope:
   - crates/acdd-code/src/linker/semantic_context/
   - crates/acdd-code/src/docs/mod.rs
   - crates/acdd-code/src/reader/mod.rs
+  - crates/acdd-code/src/reader/search.rs
   - crates/acdd-code/src/ast/walk.rs
   - .acdd/lint/rules-code.yaml
   - crates/acdd-code/tests/core/scanner_guard_limits.rs
@@ -250,9 +256,9 @@ subtasks:
 
 ```yaml
 task_ref: valence-shell-codec-and-universal-catalog-packing
-target: "Sole CODE-002 schema/magic-bump owner: split position-independent ValenceShell (all 4 ProgramUnitLinkage variants, typed NodeHash/DbPathId/SymbolKeyHash/IndexGeneration/OverlayGen wired live into store/facade/overlay.rs so unused_public_api = 0, position-independent LogicalSymbolKey -> SymbolKeyHash(i64) edge keys with non-valence line/end_line/byte_start/byte_end attributes on nodes eliminating preview.rs re-parses, promoted typed nodes columns & 1-byte EdgeConfidence retiring writer-side ENTRYPOINT_ORIGINAL_JSON while full read-side coverage_evidence/json_extract migration finishes in CODE-003/CODE-004, reconciled ReferenceKind + complete NodeDetailKey, O(1) NodeKind/LanguageId enum dispatch on touched modules, promoted hidden-valence body ReturnContracts & constructor self.<field> assignments, typed Django compose_route_includes) from Zstd-packed CoreBody (closed RefOp enum, retaining PathExpr), and delete legacy binary decoders (updating all 8 direct callers across similarity.rs, linker/{facts/semantic,value_flow/{scope_init,evaluate},rust/profile_linker/deref_targets,html/templates}.rs, tests/languages.rs, and tests/linker/callback_contracts.rs), dead ReceiverHint::Vue* variants, remaining dead LanguageProfile/context/ts/py route hooks and #[doc(hidden)] plumbing, and reference_keys_from_value JSON shadow-walker"
+target: "Sole CODE-002 schema/magic-bump owner: split position-independent ValenceShell (all 4 ProgramUnitLinkage variants, typed NodeHash/DbPathId/SymbolKeyHash/IndexGeneration/OverlayGen wired live into store/facade/overlay.rs so unused_public_api = 0, position-independent LogicalSymbolKey -> SymbolKeyHash(i64) edge keys with non-valence line/end_line/byte_start/byte_end attributes on nodes eliminating preview.rs re-parses and retiring permanent LINE_FTS thread_local! :memory: SQLite connection in store/symbols/preview.rs, promoted typed nodes columns & 1-byte EdgeConfidence retiring writer-side ENTRYPOINT_ORIGINAL_JSON and the 135 raw json! Node.details sites across languages/ast/models while full read-side coverage_evidence/json_extract migration finishes in CODE-003/CODE-004, reconciled ReferenceKind + complete NodeDetailKey, O(1) NodeKind/LanguageId enum dispatch on touched modules, promoted hidden-valence body ReturnContracts & constructor self.<field> assignments, typed Django compose_route_includes) from Zstd-packed CoreBody (closed RefOp enum, retaining PathExpr), eliminate the 10 thread_local! side-channels in languages/ (fixing TS_SCRATCH same-path stale-state bug via explicit &mut ExtractionScratch under ARCH-V010-LANG-MCP-NO-THREAD-LOCAL, recovering cleanly from poisoned RwLock in languages/context.rs instead of .expect(), and replacing production panic!() in ast/mod.rs with fallible CodeError) and consolidate all 3 duplicate zstd pools (incl. linker/model/compact.rs) into 1 canonical owner enforcing bounded .take(MAX_FACT_DECOMPRESS_BYTES) decompression caps, buffer shrink_to ceilings, and fallible CodeError::CorruptPayload (eliminating .expect() panics on corrupt blobs), retire IndexError::from_anyhow in store/facade/codemap_handle.rs into typed CodeError implementing From<CodeError> for AcddError and wire crates/acdd-code/src/main.rs through acdd_core::errors::render_cli_error, fix Kotlin/C#/Ruby metadata() visibility contradicting SIG.visibility_words + drop 5 legacy syntax::bindings overrides bypassing SPEC.bindings + fix C++ O(N^2) qualified_owner + deduplicate scanner/discovery/ecosystems.rs manifest parsing, and delete legacy binary decoders (updating all 8 direct callers across similarity.rs, linker/{facts/semantic,value_flow/{scope_init,evaluate},rust/profile_linker/deref_targets,html/templates}.rs, tests/languages.rs, and tests/linker/callback_contracts.rs), dead ReceiverHint::Vue* variants, remaining dead LanguageProfile/context/ts/py route hooks and #[doc(hidden)] plumbing, and reference_keys_from_value JSON shadow-walker"
 max_net_loc: 460
-contract_revision: 2
+contract_revision: 4
 depends_on:
   - cow-single-pass-overlay-compose-and-lru-cap
   - disk-safe-candidate-staging-and-chunked-graph-merge
@@ -263,7 +269,11 @@ tags:
 scope:
   - crates/acdd-core/src/contracts/facts.rs
   - crates/acdd-core/src/config/constants.rs
+  - crates/acdd-code/AGENTS.md
+  - crates/acdd-code/src/main.rs
   - crates/acdd-code/src/store/schema.rs
+  - crates/acdd-code/src/store/facade/codemap_handle.rs
+  - crates/acdd-code/src/store/cache.rs
   - crates/acdd-code/src/store/facade/overlay.rs
   - crates/acdd-code/src/store/symbols/preview.rs
   - crates/acdd-code/src/store/writer/ingest/node_rows.rs
@@ -272,15 +282,17 @@ scope:
   - crates/acdd-code/src/store/writer/entrypoints.rs
   - crates/acdd-code/src/models/
   - crates/acdd-code/src/semantic/
+  - crates/acdd-code/src/scanner/discovery/
+  - crates/acdd-code/src/ast/mod.rs
   - crates/acdd-code/src/ast/route_includes.rs
   - crates/acdd-code/src/ast/visitor/publication.rs
   - crates/acdd-code/src/languages/context.rs
+  - crates/acdd-code/src/languages/dependency_registry/
   - crates/acdd-code/src/languages/routes/bindings.rs
   - crates/acdd-code/src/languages/markup/vue/mod.rs
-  - crates/acdd-code/src/languages/programming/python/mod.rs
-  - crates/acdd-code/src/languages/programming/typescript/mod.rs
-  - crates/acdd-code/src/languages/programming/typescript/projections/mod.rs
+  - crates/acdd-code/src/languages/programming/
   - crates/acdd-code/src/linker/facts/semantic.rs
+  - crates/acdd-code/src/linker/model/compact.rs
   - crates/acdd-code/src/linker/html/templates.rs
   - crates/acdd-code/src/linker/rust/profile_linker/deref_targets.rs
   - crates/acdd-code/src/linker/semantic_context/type_resolution.rs
@@ -307,7 +319,7 @@ subtasks:
 
 ```yaml
 task_ref: delta-symbol-diff-and-shared-owners-retirement
-target: "Replace resolution_digest (migrating 81 Value hits & FlowState::Invalid in linker/model/contracts.rs to typed ContractDigest so ARCH-V010-NO-JSON-VALUE-IN-NODE-DOCS reaches 0) and token-bag shared_owners pollution (filtering numeric/keyword/HTTP/raw-ty.text noise while walking Rust TypeExpr::Path segments and retaining typed Protocol/TS-interface contract method keys for PossibleCalls) with DeltaSymbolDiff(old_shell, new_shell) invalidation (relocating pipeline/delta.rs -> pipeline/delta/mod.rs, folding delta_{frontiers,hydration,persist}.rs + invalidation.rs into pipeline/delta/ with zero E0761 collision so pipeline/ drops <= 15 entries under wide_directory, and updating ARCH-PIPELINE-BOUNDARY-ENTRY in .acdd/lint/rules.yaml atomically) and Salsa-style early cutoff on barrel re-exports (pub use, __init__.py, index.ts) & MacroProjectionExport rules, and add a metamorphic incremental oracle registered in crates/acdd-code/tests/core.rs proving file-order permutation invariance and multi-step cold == delta_chain == composed Merkle parity"
+target: "Replace resolution_digest (migrating 81 Value hits & FlowState::Invalid in linker/model/contracts.rs to typed ContractDigest so ARCH-V010-NO-JSON-VALUE-IN-NODE-DOCS reaches 0, and retiring raw json! pipeline reports onto typed BuildReport/DeltaReport DTOs) and token-bag shared_owners pollution (filtering numeric/keyword/HTTP/raw-ty.text noise while walking Rust TypeExpr::Path segments and retaining typed Protocol/TS-interface contract method keys for PossibleCalls) with DeltaSymbolDiff(old_shell, new_shell) invalidation (relocating pipeline/delta.rs -> pipeline/delta/mod.rs, folding delta_{frontiers,hydration,persist}.rs + invalidation.rs into pipeline/delta/ with zero E0761 collision so pipeline/ drops <= 15 entries under wide_directory, and updating ARCH-PIPELINE-BOUNDARY-ENTRY in .acdd/lint/rules.yaml atomically) and Salsa-style early cutoff on barrel re-exports (pub use, __init__.py, index.ts) & MacroProjectionExport rules, and add a metamorphic incremental oracle registered in crates/acdd-code/tests/core.rs proving file-order permutation invariance and multi-step cold == delta_chain == composed Merkle parity"
 max_net_loc: 450
 contract_revision: 4
 depends_on:
@@ -346,7 +358,7 @@ subtasks:
 
 ```yaml
 task_ref: all-languages-drift-live-corpus-and-kernel-gate
-target: "Reconcile --features all-languages test parity, drop stale dom_scope_chain exclude_paths and sync max_cognitive_complexity_ceiling, update architecture/reference docs, ratchet manifest.json, and verify 7+1 control repos plus ~/Projects/linux under --release --features all-languages"
+target: "Reconcile --features all-languages test parity, drop stale dom_scope_chain exclude_paths and sync max_cognitive_complexity_ceiling, update crates/acdd-code/AGENTS.md (ValenceShell/CoreBody, LogicalSymbolKey, FileSpanTable, DeltaSymbolDiff early cutoff per ADR 0022 + ADR 0023) and architecture/reference docs, ratchet manifest.json, and verify 7+1 control repos plus ~/Projects/linux under --release --features all-languages"
 max_net_loc: 280
 contract_revision: 1
 depends_on:
@@ -367,6 +379,7 @@ scope:
   - docs/runbooks/limits-and-freshness.md
   - docs/reference/languages.md
   - docs/reference/configuration.md
+  - crates/acdd-code/AGENTS.md
   - crates/acdd-code/tests/languages/profiles/call_site_facts.rs
 invariants:
   - 'INV-OVERLAY-CACHE-BOUNDED-FS-AGNOSTIC: All default and `--features all-languages` test suites, 7+1 control repositories, and `~/Projects/linux` (`--release --features all-languages`) pass with zero leaks and verified Merkle commitments.'

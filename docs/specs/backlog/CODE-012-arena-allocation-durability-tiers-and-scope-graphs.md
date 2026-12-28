@@ -8,7 +8,7 @@ binary: acdd-code
 release: "backlog"
 supersedes: []
 depends_on:
-  - CODE-004-closed-world-lint-precision-security-sinks-and-corpus-ratchet
+  - CODE-005-contract-fidelity-effect-purity-and-smart-rule-synthesis
 guidance:
   hitl: pro
 owners:
