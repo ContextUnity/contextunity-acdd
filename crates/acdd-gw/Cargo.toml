@@ -1,0 +1,48 @@
+[package]
+name = "acdd-gw"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Sandboxed execution gateway, OS keyring, Noise transport, and MCP HTTP ingress for ACDD"
+
+[lints]
+workspace = true
+
+[lib]
+name = "acdd_gw"
+path = "src/lib.rs"
+
+[[bin]]
+name = "acdd-gw"
+path = "src/main.rs"
+
+[dependencies]
+acdd-core = { workspace = true }
+acdd-cas = { workspace = true }
+clap = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_yaml = { workspace = true }
+blake3 = { workspace = true }
+zstd = { workspace = true }
+snow = { workspace = true }
+axum = { workspace = true }
+keyring = { workspace = true }
+subtle = { workspace = true }
+zeroize = { workspace = true }
+rand = { workspace = true }
+hmac = { workspace = true }
+reqwest = { workspace = true }
+rmcp = { workspace = true }
+tokio-stream = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+libc = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "signal", "fs", "net", "time", "io-util", "process"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+landlock = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

@@ -1,0 +1,12 @@
+# Per-organ architecture rules for `acdd-code` (`crates/acdd-code/**` and transitional `crates/acdd-index/**`).
+rules:
+  - id: ARCH-CODE-NO-STATE-OR-UI
+    invariant: INV-CORE-LEAF
+    severity: error
+    kind: forbid_dependency
+    from:
+      zones: [index]
+    to:
+      zones: [state, cas, gw, ui, host_cli, host_mcp]
+      external_symbols: ["acdd_state", "acdd_cas", "acdd_gw", "acdd_ui"]
+    message: "acdd-code/acdd-index must remain decoupled from state, cas, gw, ui, and host transport zones"

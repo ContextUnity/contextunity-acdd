@@ -1,0 +1,29 @@
+[package]
+name = "acdd-cas"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Content-addressable chunk store, secret scrubbing, and CoW overlay engine for ACDD"
+
+[lints]
+workspace = true
+
+[lib]
+name = "acdd_cas"
+path = "src/lib.rs"
+
+[[bin]]
+name = "acdd-cas"
+path = "src/main.rs"
+
+[dependencies]
+acdd-core = { workspace = true }
+blake3 = { workspace = true }
+zstd = { workspace = true }
+clap = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

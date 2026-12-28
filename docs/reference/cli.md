@@ -7,6 +7,8 @@ title: CLI reference
 
 `acdd` provides a command-line interface and a stdio MCP server. Run `acdd --help` or append `--help` to any command for accepted arguments. Commands other than `serve` print readable Markdown by default. Pass global `--format json` to retain machine-readable JSON output.
 
+Sibling binary CLI references: [acdd-code](cli-acdd-code.md), [acdd-cas](cli-acdd-cas.md), [acdd-gw](cli-acdd-gw.md), and [acdd-ui](cli-acdd-ui.md).
+
 ## Global options
 
 | Option | Behavior |

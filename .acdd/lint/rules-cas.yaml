@@ -1,0 +1,12 @@
+# Per-organ architecture rules for `acdd-cas` (`crates/acdd-cas/**`).
+rules:
+  - id: ARCH-CAS-DEPS
+    invariant: INV-CORE-LEAF
+    severity: error
+    kind: forbid_dependency
+    from:
+      zones: [cas]
+    to:
+      zones: [index, state, gw, ui, host_cli, host_mcp]
+      external_symbols: ["acdd_index", "acdd_code", "acdd_state", "acdd_gw", "acdd_ui", "rusqlite", "tree_sitter"]
+    message: "acdd-cas must depend only on acdd-core and frozen CAS crates without index, state, gw, ui, rusqlite, or tree_sitter"

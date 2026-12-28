@@ -88,6 +88,7 @@ rules:
     to:
       external_symbols: ["walkdir", "ignore"]
     owner_paths:
+      - "crates/acdd-core/src/fs/**"
       - "crates/acdd-index/src/scanner/**"
     message: "walkdir traversal and ignore-crate walks or gitignore/override matchers are confined to the canonical scanner owner (acdd_index::scanner: workspace_files, workspace_files_ignoring, PathPatterns)"
     fix: "Delegate directory traversal to acdd_index::scanner (workspace_files_ignoring) instead of calling walkdir or building an ignore::WalkBuilder."
@@ -126,6 +127,7 @@ rules:
     from:
       paths: ["src/**", "crates/**"]
       exclude_paths:
+        - "crates/acdd-core/src/fs/**"
         - "crates/acdd-index/src/scanner/**"
         - "crates/acdd-spec/src/discovery.rs"
         - "crates/acdd-state/src/workflow/validate/glob_warnings.rs"
@@ -315,7 +317,9 @@ rules:
       external_symbols: ["rmcp"]
     owner_paths:
       - "src/mcp/**"
-    message: "rmcp protocol types are confined to src/mcp/**"
+      - "crates/acdd/src/mcp/**"
+      - "crates/acdd-gw/src/ingress/http_mcp.rs"
+    message: "rmcp protocol types are confined to src/mcp/**, crates/acdd/src/mcp/**, and crates/acdd-gw/src/ingress/http_mcp.rs"
 
   - id: ARCH-CLAP-SINGLE-OWNER
     severity: error
@@ -324,7 +328,12 @@ rules:
       external_symbols: ["clap"]
     owner_paths:
       - "src/cli/**"
-    message: "clap CLI parsing is confined to src/cli/**"
+      - "crates/acdd/src/cli/**"
+      - "crates/acdd-code/src/cli/**"
+      - "crates/acdd-cas/src/cli/**"
+      - "crates/acdd-gw/src/cli/**"
+      - "crates/acdd-ui/src/cli/**"
+    message: "clap CLI parsing is confined to each binary's src/cli/** owner"
 
   - id: ARCH-TREE-SITTER-CONFINED
     severity: error
@@ -357,6 +366,17 @@ rules:
         - "crates/acdd-core/src/platform/sys.rs"
         - "crates/acdd-state/src/runner/**"
         - "src/mcp/server/session.rs"
+        - "src/cli/commands/delegate.rs"
+        - "src/state_bridge/code_domain/**"
+        - "crates/acdd/src/state_bridge/code_domain/**"
+        - "src/acp/**"
+        - "crates/acdd/src/acp/**"
+        - "crates/acdd-ui/src/client/**"
+        - "crates/acdd-gw/src/sandbox/**"
+        - "crates/acdd-gw/src/exec/**"
+        - "crates/acdd-gw/src/tool/**"
+        - "crates/acdd-gw/src/service/**"
+        - "crates/acdd-gw/src/daemon/**"
       languages: ["rust"]
     ast_pattern:
       any_of: ["Command::new($PROGRAM)", "std::process::Command::new($PROGRAM)"]
@@ -838,6 +858,11 @@ rules:
         - "crates/acdd-state/src/runner/process.rs"
         - "crates/acdd-state/src/usecases/lifecycle/io.rs"
         - "src/cli/reload.rs"
+        - "crates/acdd-gw/src/sandbox/**"
+        - "crates/acdd-gw/src/keyring/**"
+        - "crates/acdd-gw/src/exec/**"
+        - "crates/acdd-gw/src/service/**"
+        - "crates/acdd-gw/src/net/peercred.rs"
       languages: ["rust"]
     ast_pattern:
       any_of:

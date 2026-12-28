@@ -1,0 +1,12 @@
+# Per-organ architecture rules for `acdd-gw` (`crates/acdd-gw/**`).
+rules:
+  - id: ARCH-GW-NO-SQL-OR-STATE
+    invariant: INV-CORE-LEAF
+    severity: error
+    kind: forbid_dependency
+    from:
+      zones: [gw]
+    to:
+      zones: [index, state, ui, host_cli, host_mcp]
+      external_symbols: ["acdd_index", "acdd_code", "acdd_state", "acdd_ui", "rusqlite", "sqlx", "diesel", "tree_sitter"]
+    message: "acdd-gw must remain free of rusqlite, SQL drivers, index, state, ui, and tree_sitter"

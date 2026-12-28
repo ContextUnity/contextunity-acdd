@@ -58,6 +58,7 @@ asset=contextunity-acdd-$arch-$os.tar.gz
 case $HOME in /*) ;; *) fail 'HOME must be an absolute path' ;; esac
 bin_dir=$HOME/.local/bin
 binary=$bin_dir/acdd
+sibling_bins="acdd-code acdd-cas acdd-gw acdd-ui"
 [ ! -e "$binary" ] || [ -f "$binary" ] || fail 'Executable destination must be a regular file, not a directory or special file'
 config=$PWD/.mcp.json
 [ ! -L "$config" ] || fail 'Refusing symlink .mcp.json'
@@ -65,10 +66,12 @@ if [ -e "$config" ] && [ ! -f "$config" ]; then fail '.mcp.json must be a regula
 umask 077
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/acdd-install.XXXXXXXX")
 binary_stage=
+sib_stage=
 config_stage=
 cleanup() {
     rm -rf "$tmp"
     [ -z "$binary_stage" ] || rm -f "$binary_stage"
+    [ -z "$sib_stage" ] || rm -f "$sib_stage"
     [ -z "$config_stage" ] || rm -f "$config_stage"
 }
 trap cleanup 0
@@ -90,6 +93,12 @@ mkdir "$tmp/release"
 tar -xzf "$tmp/$asset" -C "$tmp/release"
 [ -f "$tmp/release/acdd" ] && [ ! -L "$tmp/release/acdd" ] || fail 'Archive has no regular executable'
 [ -f "$tmp/release/skills/install.sh" ] || fail 'Archive has no companion skill installer'
+for sib in $sibling_bins; do
+    if [ -f "$tmp/release/$sib" ] && [ ! -L "$tmp/release/$sib" ]; then
+        sib_dest="$bin_dir/$sib"
+        [ ! -e "$sib_dest" ] || [ -f "$sib_dest" ] || fail "Executable destination $sib must be a regular file, not a directory or special file"
+    fi
+done
 # Parse complete JSON before durable changes; only the two owned ACDD fields
 # change. Decode member names so Unicode-escaped keys have the same ownership.
 if [ -f "$config" ]; then cp "$config" "$tmp/client.json"; else printf '{}\n' > "$tmp/client.json"; fi
@@ -202,10 +211,24 @@ mkdir -p "$bin_dir"
 binary_stage=$(mktemp "$bin_dir/.acdd-binary.XXXXXXXX")
 cp "$tmp/release/acdd" "$binary_stage"
 chmod 755 "$binary_stage"
+if [ "$os" = "apple-darwin" ] && command -v codesign >/dev/null 2>&1; then
+    codesign --force -s - "$binary_stage" >/dev/null 2>&1 || true
+fi
 sh "$tmp/release/skills/install.sh"
 config_stage=$(mktemp "$PWD/.acdd-client.XXXXXXXX")
 cp "$tmp/client.new" "$config_stage"
 mv -f "$binary_stage" "$binary"; binary_stage=
+for sib in $sibling_bins; do
+    if [ -f "$tmp/release/$sib" ] && [ ! -L "$tmp/release/$sib" ]; then
+        sib_stage=$(mktemp "$bin_dir/.$sib.XXXXXXXX")
+        cp "$tmp/release/$sib" "$sib_stage"
+        chmod 755 "$sib_stage"
+        if [ "$os" = "apple-darwin" ] && command -v codesign >/dev/null 2>&1; then
+            codesign --force -s - "$sib_stage" >/dev/null 2>&1 || true
+        fi
+        mv -f "$sib_stage" "$bin_dir/$sib"; sib_stage=
+    fi
+done
 mv -f "$config_stage" "$config"; config_stage=
 printf 'Installed %s\n' "$binary"
 case :$PATH: in *:"$bin_dir":*) ;; *) printf 'Add %s to PATH for terminal use.\n' "$bin_dir" >&2 ;; esac

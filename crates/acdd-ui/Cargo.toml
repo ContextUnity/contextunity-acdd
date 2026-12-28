@@ -1,0 +1,51 @@
+[package]
+name = "acdd-ui"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Terminal UI, web/TLS client, tray notifications, and pure-Rust Web Push client for ACDD"
+
+[lints]
+workspace = true
+
+[lib]
+name = "acdd_ui"
+path = "src/lib.rs"
+
+[[bin]]
+name = "acdd-ui"
+path = "src/main.rs"
+
+[dependencies]
+acdd-core = { workspace = true }
+clap = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+ratatui = { workspace = true }
+crossterm = { workspace = true }
+axum = { workspace = true }
+axum-server = { workspace = true }
+tokio-stream = { workspace = true }
+snow = { workspace = true }
+qrcode = { workspace = true }
+p256 = { workspace = true }
+web-push-native = { workspace = true }
+reqwest = { workspace = true }
+rustls = { workspace = true }
+tokio-rustls = { workspace = true }
+rustls-pemfile = { workspace = true }
+rand = { workspace = true }
+subtle = { workspace = true }
+zeroize = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+base64 = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "signal", "net", "time", "io-util", "process"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = { workspace = true }
+notify-rust = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

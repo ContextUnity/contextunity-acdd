@@ -7,6 +7,7 @@ zones:
     - "crates/acdd-core/src/contracts/ids.rs"
     - "crates/acdd-core/src/path_policy.rs"
     - "crates/acdd-core/src/ports/**"
+    - "crates/acdd-core/src/ports/wire/**"
     - "crates/acdd-core/src/contracts/guard/**"
     - "crates/acdd-core/src/response.rs"
     - "crates/acdd-core/src/contracts/schema.rs"
@@ -27,6 +28,7 @@ zones:
     - "crates/acdd-code/src/spectrum/**"
   state:
     - "crates/acdd-state/src/**"
+    - "crates/acdd/src/state/**"
     - "crates/acdd/src/machine/**"
     - "crates/acdd/src/workflow/**"
     - "crates/acdd/src/usecases/**"
@@ -41,16 +43,23 @@ zones:
     - "src/context/**"
   state_machine:
     - "crates/acdd-state/src/machine/**"
+    - "crates/acdd/src/state/machine/**"
     - "crates/acdd/src/machine/**"
     - "src/machine/**"
   state_sqlite:
     - "crates/acdd-state/src/store/sqlite/**"
+    - "crates/acdd/src/state/store/sqlite/**"
     - "crates/acdd/src/store/sqlite/**"
     - "src/store/sqlite/**"
+  cas:
+    - "crates/acdd-cas/src/**"
   gw:
     - "crates/acdd-gw/src/**"
   ui:
     - "crates/acdd-ui/src/**"
+  host_acp:
+    - "src/acp/**"
+    - "crates/acdd/src/acp/**"
   host_format:
     - "src/format/**"
     - "crates/acdd/src/format/**"

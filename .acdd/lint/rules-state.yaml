@@ -1,0 +1,15 @@
+# Per-organ architecture rules for `acdd-state` (transitional `crates/acdd-state/**` and target `crates/acdd/src/state/**`).
+rules:
+  - id: ARCH-STATE-STORE-CONFINED
+    invariant: INV-STATE-SQLITE-CONFINED
+    severity: error
+    kind: single_owner
+    from:
+      zones: [state]
+    to:
+      external_symbols: ["rusqlite"]
+    owner_paths:
+      - "crates/acdd-state/src/store/sqlite/**"
+      - "crates/acdd/src/state/store/sqlite/**"
+      - "crates/acdd/src/store/sqlite/**"
+    message: "rusqlite in state engine must remain confined to store/sqlite/** drivers (INV-STATE-STORE-CONFINED)"

@@ -63,6 +63,9 @@ fn inv_spec_crate_boundary_and_workspace_deps_ssot() {
         "crates/acdd-lint/Cargo.toml",
         "crates/acdd-index/Cargo.toml",
         "crates/acdd-state/Cargo.toml",
+        "crates/acdd-cas/Cargo.toml",
+        "crates/acdd-gw/Cargo.toml",
+        "crates/acdd-ui/Cargo.toml",
     ] {
         let parsed = parsed_toml(&manifest_dir.join(rel));
         assert_eq!(
@@ -134,6 +137,39 @@ fn inv_spec_crate_boundary_and_workspace_deps_ssot() {
     // 2. `crates/acdd-core` never depends on `acdd-spec`; `crates/acdd-spec` only depends on
     //    `acdd-core` + `{serde, serde_json, serde_yaml, schemars}`.
     let core_cargo = parsed_toml(&manifest_dir.join("crates/acdd-core/Cargo.toml"));
+    let core_deps = core_cargo
+        .get("dependencies")
+        .and_then(toml::Value::as_table)
+        .expect("crates/acdd-core/Cargo.toml [dependencies]");
+    for required in ["ignore", "walkdir", "pulldown-cmark", "rustix", "libc"] {
+        assert!(
+            core_deps.contains_key(required),
+            "crates/acdd-core/Cargo.toml [dependencies] must declare '{required}'"
+        );
+    }
+    for rel in ["crates/acdd-gw/Cargo.toml", "crates/acdd-ui/Cargo.toml"] {
+        let parsed = parsed_toml(&manifest_dir.join(rel));
+        for section in ["dependencies", "dev-dependencies", "build-dependencies"] {
+            if let Some(table) = parsed.get(section).and_then(toml::Value::as_table) {
+                for banned in ["rusqlite", "sqlx", "diesel"] {
+                    assert!(
+                        !table.contains_key(banned),
+                        "{rel} [{section}] must not depend on '{banned}'"
+                    );
+                }
+            }
+        }
+    }
+    let state_cargo = parsed_toml(&manifest_dir.join("crates/acdd-state/Cargo.toml"));
+    let state_defaults = state_cargo["features"]["default"]
+        .as_array()
+        .expect("acdd-state features.default array");
+    assert!(
+        state_defaults
+            .iter()
+            .any(|v| v.as_str() == Some("store-sqlite")),
+        "crates/acdd-state/Cargo.toml default features must include 'store-sqlite'"
+    );
     for section in ["dependencies", "dev-dependencies", "build-dependencies"] {
         if let Some(table) = core_cargo.get(section).and_then(toml::Value::as_table) {
             assert!(

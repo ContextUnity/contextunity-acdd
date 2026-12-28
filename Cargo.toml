@@ -5,6 +5,9 @@ members = [
     "crates/acdd-lint",
     "crates/acdd-index",
     "crates/acdd-state",
+    "crates/acdd-cas",
+    "crates/acdd-gw",
+    "crates/acdd-ui",
     ".",
 ]
 
@@ -21,6 +24,7 @@ acdd-spec = { path = "crates/acdd-spec" }
 acdd-lint = { path = "crates/acdd-lint" }
 acdd-index = { path = "crates/acdd-index", default-features = false }
 acdd-state = { path = "crates/acdd-state" }
+acdd-cas = { path = "crates/acdd-cas" }
 indexmap = { version = "2", features = ["serde"] }
 rmcp = { version = "3.4", features = ["transport-io", "schemars"] }
 clap = { version = "4.5", features = ["derive", "env"] }
@@ -28,9 +32,34 @@ rusqlite = { version = "0.31", features = ["bundled", "modern_sqlite", "hooks", 
 tree-sitter = "0.22"
 pulldown-cmark = { version = "0.10", default-features = false }
 rayon = "1.10"
-tokio = { version = "1.38", features = ["rt-multi-thread", "macros", "io-std", "sync", "fs", "signal"] }
+tokio = { version = "1.38", features = ["rt-multi-thread", "macros", "io-std", "sync", "fs", "signal", "process", "io-util", "time"] }
+tokio-stream = "0.1"
 ignore = "0.4"
 walkdir = "2.5"
+rustix = { version = "0.38", features = ["fs"] }
+blake3 = "1.5"
+snow = "0.9"
+axum = "0.7"
+axum-server = { version = "0.7", features = ["tls-rustls"] }
+keyring = "3"
+subtle = "2"
+zeroize = "1"
+rand = "0.8"
+hmac = "0.12"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+ratatui = "0.29"
+crossterm = "0.28"
+qrcode = "0.14"
+p256 = "0.13"
+web-push-native = "0.4"
+rustls = "0.23"
+tokio-rustls = "0.26"
+rustls-pemfile = "2"
+base64 = "0.22"
+landlock = "0.4"
+ksni = "0.2"
+notify-rust = "4"
+agent-client-protocol = "0.4"
 serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = { version = "1.0", features = ["preserve_order", "float_roundtrip"] }
 serde_yaml = "0.9"
@@ -140,6 +169,7 @@ anyhow = { workspace = true }
 regex = { workspace = true }
 schemars = { workspace = true }
 chrono = { workspace = true }
+agent-client-protocol = { workspace = true }
 
 [dev-dependencies]
 acdd-state = { path = "crates/acdd-state", features = ["test-support"] }

@@ -1,0 +1,12 @@
+# Per-organ architecture rules for `acdd-ui` (`crates/acdd-ui/**`).
+rules:
+  - id: ARCH-UI-NO-SQL-OR-STATE
+    invariant: INV-CORE-LEAF
+    severity: error
+    kind: forbid_dependency
+    from:
+      zones: [ui]
+    to:
+      zones: [index, state, cas, gw, host_cli, host_mcp]
+      external_symbols: ["acdd_index", "acdd_code", "acdd_state", "acdd_cas", "acdd_gw", "rusqlite", "sqlx", "diesel", "tree_sitter", "openssl"]
+    message: "acdd-ui must remain free of rusqlite, SQL drivers, openssl, index, state, cas, gw, and tree_sitter"
