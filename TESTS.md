@@ -288,3 +288,14 @@ This local cross-check compiles C dependencies (`tree-sitter`, `zstd-sys`,
 `dead_code` lints in the selected package's test targets. Runtime execution of native macOS
 tests (such as `kqueue`, `proc_pidinfo`, and `KERN_PROCARGS2`) remains scoped to
 the `macos-15` runner in [.github/workflows/ci.yml](.github/workflows/ci.yml).
+
+## Mutation Proof in Review
+
+A test proves a rule only when it fails after the rule is broken. The `impl_reviewer` runs this check; reading the test is not enough.
+
+1. **Pick 4 to 8 mutations** in the first review round: target the rules whose silent failure costs most (confinement/symlink guard, scope/permission check, precedence/status guard, revision/CAS check, error-code/wire contract, parser/filter boundary). Make the smallest edit that breaks the rule.
+2. **Run each mutation alone** against the single scoped test binary or filter that owns the rule (`cargo test -p <pkg> --lib <filter>` or `cargo test --test <bin> <filter>`). Do not run the full workspace suite per mutation.
+3. **Copy the file aside before editing and copy it back after.** Do not use `git checkout`, `git restore`, or `git stash`: the task under review is uncommitted and its candidate tree must remain identical. Verify `sha256sum` matches the original file at the end and remove the temporary backup from `.acdd/tmp/` or `/tmp/`.
+4. **A surviving mutation is a finding.** Reject the review (`kind: defect` or `minor_defect`) so the builder adds or tightens the test; the reviewer never leaves edits in the worktree. A repeat review runs only the prior survivors and mutations of newly changed code.
+5. **Check every branch of a filter or precedence rule**: every early return, `any`/`all`, fallback branch, and rank arm must have a test that fails if that branch is inverted or deleted.
+6. **Report each mutation** in `custom_evidence` (or findings) as `file:line`, the exact mutation applied, and the test that failed (or `SURVIVED`).

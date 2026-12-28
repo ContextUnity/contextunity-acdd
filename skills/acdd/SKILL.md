@@ -13,7 +13,7 @@ owns, and fall back to local search only when ACDD is unavailable. Active tool
 schemas are the authority; see [tool catalog](references/tool-catalog.md) for
 signatures, [workflow reference](references/workflow-reference.md) for `WorkflowDef`
 options, [lint rules guide](references/lint-rules.md) for authoring repository lint
-rules, and [routing example](references/agents.md.example) for repo setup.
+rules, [architectural & anti-slop audit playbook](references/architectural-audit.md) for running `audit` workflows and closing `lint_guard` findings, and [routing example](references/agents.md.example) for repo setup.
 Follow the [STE-inspired writing guide](references/ste-writing.md) when you write instructions, guidance, skills, or documentation.
 
 For repository onboarding or setup, follow the

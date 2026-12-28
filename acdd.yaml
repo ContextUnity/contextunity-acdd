@@ -98,6 +98,7 @@ specs:
   backlog:
     path: docs/specs/backlog
     prefixes:
+      - CORE
       - CODE
       - STATE
       - SEC
@@ -122,6 +123,7 @@ specs:
       - gw
       - ui
       - backlog
+      - audit
     prefixes:
       - AC
       - AR
@@ -141,6 +143,13 @@ specs:
     path: docs/memories/.retro
     ref: retrospective
     roadmap: false
+  audits:
+    path: docs/specs/audit
+    ref: audit
+    roadmap: false
+    ignore:
+      - README.md
+      - archive
 preset: full
 workflows_dirs:
   - .acdd/workflows

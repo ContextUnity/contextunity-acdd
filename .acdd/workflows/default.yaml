@@ -42,13 +42,13 @@ commands:
   build_check: *build_check_cmd
 
   reconcile_check:
-    command: "cargo metadata --locked --format-version 1 >/dev/null && cargo run -q --bin acdd -- docs check && cargo run -q --bin acdd -- validate && ./website/build.sh --check"
-    description: "Verify Cargo.lock consistency, docs links, specs/workflows, and website sync/build on reconcile before run_tests."
+    command: "cargo metadata --locked --format-version 1 >/dev/null && cargo run -q --bin acdd -- docs check && cargo run -q --bin acdd -- lint --categories docs --severity error && cargo run -q --bin acdd -- validate && ./website/build.sh --check"
+    description: "Verify Cargo.lock consistency, docs links, workspace doc symbol claims, specs/workflows, and website sync/build on reconcile before run_tests."
     timeout_seconds: 600
 
   polish_check:
-    command: "cargo metadata --locked --format-version 1 >/dev/null && cargo test --test commitment_integrity && cargo clippy --workspace --all-targets --all-features -- -D warnings && cargo run -q --bin acdd -- docs check && cargo run -q --bin acdd -- validate && ./website/build.sh --check"
-    description: "Run fast compilation, strict Clippy, commitment_integrity, docs/spec validation, and website sync/build check on polish before run_tests runs full Linux + macOS suites."
+    command: "cargo metadata --locked --format-version 1 >/dev/null && cargo fmt --all -- --check && cargo test --test commitment_integrity && cargo clippy --workspace --all-targets --all-features -- -D warnings && cargo run -q --bin acdd -- docs check && cargo run -q --bin acdd -- validate && ./website/build.sh --check"
+    description: "Run fast compilation, rustfmt check, strict Clippy, commitment_integrity, docs/spec validation, and website sync/build check on polish before run_tests runs full Linux + macOS suites."
     timeout_seconds: 600
 
   check_full_repo: &verify_all_cmd
@@ -59,8 +59,10 @@ commands:
   verify_all: *verify_all_cmd
 
 scope_args_by_pattern:
+  "Cargo.toml": "--lib"
   "src/main.rs": "--bin acdd"
   "src/**/*.rs": "--lib"
+  "crates/acdd/Cargo.toml": "--package acdd --lib"
   "crates/acdd/src/main.rs": "--package acdd --bin acdd"
   "crates/acdd/src/**/*.rs": "--package acdd --lib"
   "crates/acdd/src/workflow/embedded/**": "--package acdd --lib"
@@ -72,9 +74,11 @@ scope_args_by_pattern:
   "crates/acdd/tests/mcp/**/*.rs": "--package acdd --test mcp"
   "crates/acdd/tests/mcp_context/**/*.rs": "--package acdd --test mcp"
   "crates/acdd/tests/state_integration/**/*.rs": "--package acdd --test state_integration"
+  "crates/acdd-core/Cargo.toml": "--package acdd-core --lib"
   "crates/acdd-core/tests/*.rs": "--package acdd-core --test {file_stem}"
   "crates/acdd-core/src/**/*.rs": "--package acdd-core --lib"
   "crates/acdd-core/**/*.rs": "--package acdd-core --lib"
+  "crates/acdd-code/Cargo.toml": "--package acdd-code --lib"
   "crates/acdd-code/src/main.rs": "--package acdd-code --bin acdd-code"
   "crates/acdd-code/src/**/*.rs": "--package acdd-code --lib"
   "crates/acdd-code/tests/*.rs": "--package acdd-code --test {file_stem}"
@@ -86,12 +90,15 @@ scope_args_by_pattern:
   "crates/acdd-code/tests/receivers/**/*.rs": "--package acdd-code --test linker"
   "crates/acdd-code/tests/query_context/**/*.rs": "--package acdd-code --test query_context"
   "crates/acdd-code/tests/commitment_integrity/**/*.rs": "--package acdd-code --test commitment_integrity"
+  "crates/acdd-cas/Cargo.toml": "--package acdd-cas --lib"
   "crates/acdd-cas/src/main.rs": "--package acdd-cas --bin acdd-cas"
   "crates/acdd-cas/src/**/*.rs": "--package acdd-cas --lib"
   "crates/acdd-cas/tests/**/*.rs": "--package acdd-cas --tests"
+  "crates/acdd-gw/Cargo.toml": "--package acdd-gw --lib"
   "crates/acdd-gw/src/main.rs": "--package acdd-gw --bin acdd-gw"
   "crates/acdd-gw/src/**/*.rs": "--package acdd-gw --lib"
   "crates/acdd-gw/tests/**/*.rs": "--package acdd-gw --tests"
+  "crates/acdd-ui/Cargo.toml": "--package acdd-ui --lib"
   "crates/acdd-ui/src/main.rs": "--package acdd-ui --bin acdd-ui"
   "crates/acdd-ui/src/**/*.rs": "--package acdd-ui --lib"
   "crates/acdd-ui/tests/**/*.rs": "--package acdd-ui --tests"
@@ -153,20 +160,21 @@ agents:
       max_reuses: 1
       max_context_tokens: 200000
     models:
-      - gemini-4-neon-medium
+      - claude-opus-4-6
       - gemini-4-neon-high
+    guidance: "Run the Mutation Proof in Review procedure from `TESTS.md` (4-8 targeted single-rule mutations against scoped `cargo test`, copy-aside/restore with `sha256sum` verification, never `git checkout`/`restore`/`stash`; a surviving mutation is a blocking finding). Report each mutation as `file:line`, change, and failing test."
   arch_reviewer:
     mode: subagent
     reuse: never
     models:
+      - gemini-4-neon-high
       - gemini-4-neon-xhigh
-      - gpt-6.3-sol
-    guidance: "Run AFTER impl_review has passed. Audit ONLY architecture quality, domain-block cohesion, layer boundaries, single-owner seams (INV-SINGLE-OWNER), ADR compliance, crate AGENTS.md co-evolution, and ARCH-V010-* migration ratchet discipline. Do NOT duplicate impl_review's line-by-line correctness audit. Search sibling crates/modules for duplicate functionality. Reject procedural spaghetti, new serde_json::Value or anyhow leaks across typed seams, un-updated crate AGENTS.md after structural changes, or parallel shadow mechanisms duplicating `SinglePassExtractor`, `ScopeAnalysis`, `CallableRoles`, or `Liveness` via `architectural_drift`."
+    guidance: "Run AFTER impl_review has passed. Audit ONLY architecture quality, domain-block cohesion, layer boundaries, single-owner seams (INV-SINGLE-OWNER), ADR compliance, crate AGENTS.md co-evolution, lint zone/rule preservation across split or moved files (`pre_edit_shield`), and ARCH-V010-* migration ratchet discipline. Do NOT duplicate impl_review's line-by-line correctness audit. Search sibling crates/modules for duplicate functionality. Reject procedural spaghetti, new serde_json::Value or anyhow leaks across typed seams, derived `JsonSchema` mismatches on custom `Serialize`/`Deserialize` types, un-updated crate AGENTS.md or dropped `.acdd/lint/` zone globs after structural changes, or parallel shadow mechanisms duplicating `SinglePassExtractor`, `ScopeAnalysis`, `CallableRoles`, or `Liveness` via `architectural_drift`."
   integration_reviewer:
     mode: subagent
     models:
-      - gemini-4-neon-xhigh
-      - gpt-6.3-sol
+      - gpt-6.2-sol
+      - gemini-4-neon-high
   coordinator:
     mode: subagent
     reuse: always
@@ -193,7 +201,8 @@ guidance:
   repo.rust:
     description: "RUST HOT-PATH & CODEC STANDARDS"
     criteria:
-      - "Use closed `enum`s, validated newtypes, `From`/`TryFrom`, `&dyn Trait`, and non-generic inner fns. Do not use mirror `Mcp*` structs or magic strings."
+      - "Use closed `enum`s, validated newtypes, `From`/`TryFrom`, `&dyn Trait`, and non-generic inner fns. Do not use mirror `Mcp*` structs or magic strings. When a wire type implements custom `Serialize`/`Deserialize`, implement matching manual `schemars::JsonSchema` (never `#[derive(JsonSchema)]` emitting a contradicting object schema)."
+      - "Every new inherent struct method or constructor must have a live non-test production caller in the same task (`dead_tails.phantom_tested` and `dead_tails.unreachable` enforce liveness on inherent methods); gate test-only constructors behind `#[cfg(any(test, feature = \"test-support\"))]`. When splitting or moving files, verify `pre_edit_shield` zones/rules on the new paths match the original owner."
       - "Borrow `&str`/`&Path`/`Cow<'_, str>`. Intern repeated symbols (`Arc<str>`, `CompactTag`). Hash via `acdd_core::format::sha256_serde_json`. Bind codecs with `struct_codecs!`."
       - "Batch Git/SQLite/spec reads (`git cat-file --batch`, single `ls-tree`, preloaded `BTreeMap`). Prove `Ok(None) => slow_path` non-fallbacks. Benchmark hot paths on `--release`."
       - "Before editing, run `code_map_impact`/`ast_grep_search` across `archive`/`sync`/`restore`/examples/docs. Reuse adjacent owners/DTO fields. When touching a file >1000 LOC or a callable with cognitive complexity >20, split it along domain seams (`INV-SPLIT-ALONG-DOMAIN-SEAMS`), never by line count. Guard UTF-8 `is_char_boundary` and empty scopes."
@@ -211,12 +220,27 @@ guidance:
   repo.tests:
     description: "REPOSITORY TEST BUDGETS"
     criteria:
-      - "NEVER run unfiltered `cargo test` / `--workspace` manually during `build`/`review`/`polish`. Run scoped `cargo test {scope_target} <filter>` and `acdd verify`."
+      - "NEVER run unfiltered `cargo test` / `--workspace` manually during `build`/`review`/`polish`. Run scoped `cargo test {scope_target} <filter>` and `acdd verify`. Keep existing test function names stable during `build`/`quick_fix` so `syntax.weakened_assertion` never fires false `(test removed)` errors, and pass package-qualified `--features acdd/test-support,acdd/failpoints` rather than `--all-features` on workspace test invocations."
       - "Keep `RunHarness::in_memory()`/unit tests `< 5 ms`, focused integration `< 1 s`, `tests/acdd < 15 s` (`tests/AGENTS.md`). Fold cases into existing matrices and shared harnesses."
       - "Do not add wall-clock asserts to seam tests (debug, macOS SSH). Prove hot paths structurally. Put latency checks in `--release` benchmarks."
       - "Set `commit.gpgsign=false` in fixture Git setups. Verify zero `/tmp/contextunity-test-*` leaks (`BEFORE == AFTER`)."
       - "Never delete or weaken tests to fit `max_net_loc` (inline `#[cfg(test)]` lines count toward it). Stop before submit and request a numeric budget decision on the blackboard."
       - "Run `acdd verify`/`run_tests` with `--run <id>`. Never export `ACDD_RUN`/`ACDD_WORKSPACE_ROOT`/`ACDD_WORKTREE` for these commands, because tests inherit them."
+  repo.reconcile_governance:
+    description: "RECONCILE — PRE-VERIFICATION LINT RULE, INSTRUCTION & DOC EVOLUTION"
+    criteria:
+      - "Rule-gap check: inspect task rejections, rework cycles, and blackboard findings from this run; for every recurring structurally detectable defect class, add or tighten an `.acdd/lint/` rule (with eval fixtures) or post why it is `not_lintable`."
+      - "Instruction-sufficiency check: explicitly evaluate whether `AGENTS.md`, crate `AGENTS.md`, `skills/`, and `ClaimResp.guidance` allowed clean attempt-1 execution, or whether any instruction was missing, ambiguous, contradictory, or noisy; apply crisp surgical updates inside `reconcile` scope (`paths.instructions`, `skills/**`, `docs/`), promoting only domain-agnostic patterns into `skills/acdd/references/architectural-audit.md`. Every edit made here is verified by `run_tests` and `integration_review`."
+      - "Audit readiness check: confirm every `status: active` finding in `docs/specs/audit/AUD-*.md` with `owner_spec == <current_spec>` has its live fix and `0` violations on backing `lint_guard.rules` ready for `integration_review`; terminal `status: completed` flips and `.retro/` bookkeeping land cleanly in `handoff`."
+  repo.audit_loop:
+    description: "AUDIT SPEC ADOPTION (BLUEPRINT) & CLOSURE VERIFICATION (INTEGRATION REVIEW)"
+    criteria:
+      - "During `blueprint_synthesis.synthesize`: inspect `docs/specs/audit/AUD-*.md` for (a) all `status: active` findings with `owner_spec == <spec>` (every one must map to a task) and (b) unassigned `status: planned` findings whose `affected_paths` intersect this spec's `owners:`/`scope:` (adopt or explicitly keep in backlog)."
+      - "During `integration_review`: independently verify every finding in `docs/specs/audit/AUD-*.md` owned by this spec — confirm live fix + tests, confirm `0` violations on `lint_guard.rules`, and reject if any assigned finding remains unfixed without an owner decision. Never dump new task defects into `docs/specs/audit/` ad-hoc during normal `build`/`review`; populate audits strictly via `.acdd/workflows/audit.yaml`."
+  repo.handoff_closure:
+    description: "TERMINAL HANDOFF CLOSURE BOOKKEEPING (AUDIT FLIPS, RETRO & ARCHIVE)"
+    criteria:
+      - "After `integration_review` passes, perform terminal closure bookkeeping strictly within `handoff`'s admitted closure paths (`docs/specs/audit/**`, `docs/specs/**/archive/**`, `.retro/**`; preserving bit-for-bit `TreeOid` immutability on all other paths): flip every verified `owner_spec == <current_spec>` finding in `docs/specs/audit/AUD-*.md` to `status: completed` with `verified_in`, archive fully closed audit specs to `docs/specs/audit/archive/`, write the validated `.retro/` retrospective (`repo.memory_synthesis`), and execute `save: handoff` (`archive`, `prune`, `repack: by_task`)."
   repo.memory_synthesis:
     description: "PRE-HANDOFF RETROSPECTIVE SPEC SYNTHESIS"
     criteria:
@@ -227,12 +251,13 @@ guidance:
 
 gates_patch:
   - id: blueprint_synthesis.synthesize
-    guidance: [milestone.synthesis, repo.domain_architecture, repo.rust, core.execution, code.principles, code.tools, hitl.pro]
+    guidance: [milestone.synthesis, repo.domain_architecture, repo.audit_loop, repo.rust, core.execution, code.principles, code.tools, hitl.pro]
     context:
       - paths.instructions
       - paths.adrs
       - docs.invariants
       - specs.memories
+      - specs.audits
       - code.symbols
   - id: blueprint_synthesis.review
     agent: blueprint_reviewer
@@ -384,6 +409,7 @@ gates_patch:
       - "paths.docs"
       - "paths.adrs"
       - "paths.instructions"
+      - "docs/specs/audit/**"
       - ".acdd/lint/**"
       - "website/**"
       - "skills/**"
@@ -395,12 +421,13 @@ gates_patch:
       - "docs/reference/cli*.md"
     allow_protected_paths:
       - ".acdd/lint/**"
-    guidance: [milestone.reconcile, core.execution, code.principles, code.tools, repo.domain_architecture, repo.rust, repo.tests, hitl.pro]
+    guidance: [milestone.reconcile, repo.reconcile_governance, core.execution, code.principles, code.tools, repo.domain_architecture, repo.rust, repo.tests, hitl.pro]
     context:
       - paths.instructions
       - paths.adrs
       - docs.invariants
       - specs.memories
+      - specs.audits
   - id: run_tests
     command: check_full_repo
     checks:
@@ -415,12 +442,17 @@ gates_patch:
             - cycles
   - id: integration_review
     agent: integration_reviewer
-    guidance: [milestone.review, core.review, code.principles, code.tools, repo.domain_architecture, repo.rust, repo.tests, hitl.pro]
+    fail:
+      minor_defect: quick_polish
+      defect: polish
+      architectural_drift: polish
+    guidance: [milestone.review, repo.audit_loop, core.review, code.principles, code.tools, repo.domain_architecture, repo.rust, repo.tests, hitl.pro]
     context:
       - paths.instructions
       - paths.adrs
       - docs.invariants
       - specs.memories
+      - specs.audits
       - code.symbols
       - code.tests
       - code.external_callers
@@ -429,6 +461,7 @@ gates_patch:
       - ".acdd/workflows/**"
       - ".acdd/specs/**"
       - ".acdd/lint/**"
+      - "docs/specs/audit/**"
       - "paths.docs"
       - "paths.adrs"
       - "paths.instructions"
@@ -450,8 +483,63 @@ gates_patch:
       - paths.adrs
       - docs.invariants
       - specs.memories
+  - id: quick_polish
+    after: polish
+    agent: builder
+    scope:
+      - ".acdd/workflows/**"
+      - ".acdd/specs/**"
+      - ".acdd/lint/**"
+      - "docs/specs/audit/**"
+      - "paths.docs"
+      - "paths.adrs"
+      - "paths.instructions"
+      - "website/**"
+      - "skills/**"
+      - "ROADMAP.md"
+      - "INSTALL.md"
+      - "CHANGELOG.md"
+      - "TESTS.md"
+      - "scripts/live-corpus/manifest.json"
+      - "install.sh"
+      - ".gitignore"
+    allow_protected_paths:
+      - ".acdd/workflows/**"
+      - ".acdd/lint/**"
+    command: polish_check
+    proof: command
+    max_attempts: 2
+    checks:
+      - check: code.diff_bounds
+        with:
+          against_gate: integration_review
+          max_changed_lines: 40
+          allow_new_files: false
+      - check: lint.lint
+        with:
+          categories:
+            - arch
+            - syntax
+            - docs
+            - duplicates
+            - dead_tails
+            - cycles
+      - check: docs.specs
+    save: commit
+    pass: handoff
+    fail: polish
+    guidance: [milestone.polish, core.execution, code.principles, code.tools, repo.rust, repo.tests, hitl.pro]
+    context:
+      - paths.instructions
+      - paths.adrs
+      - docs.invariants
+      - specs.memories
   - id: handoff
     agent: coordinator
+    need:
+      - any_of:
+          - integration_review
+          - quick_polish
     save:
       handoff:
         immutable: true
@@ -459,5 +547,5 @@ gates_patch:
         archive: true
         prune: true
         repack: by_task
-    guidance: [milestone.handoff, repo.memory_synthesis, core.execution, hitl.pro]
+    guidance: [milestone.handoff, repo.handoff_closure, repo.memory_synthesis, core.execution, hitl.pro]
 

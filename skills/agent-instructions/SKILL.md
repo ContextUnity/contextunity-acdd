@@ -3,8 +3,7 @@ name: agent-instructions
 description: >
   Create or revise AGENTS.md, agent workflows, SKILL.md instructions, and
   documentation. Use when adding, shortening, routing, reviewing, or removing
-  agent guidance in a repository, and for any docs, ADR, README, or comment
-  change.
+  agent guidance in a repository, and for any docs, ADR, or README change.
 ---
 
 # Agent Instructions
@@ -72,8 +71,8 @@ Write what the system is now and what to do with it. Present tense.
 - ADRs record the accepted end state only: decision, current shape,
   consequences, non-goals. Replace the decision when it changes. Do not narrate
   prior stacks or intermediate designs.
-- `AGENTS.md`, skills, and comments: one short imperative per rule. Owner path
-  and verb (`Read`, `Write`, `Load`, `Use`, `Keep`).
+- `AGENTS.md` and skills: one short imperative per rule. Owner path and verb (`Read`, `Write`, `Load`, `Use`, `Keep`).
+- Code comments, docstrings, and test names are NOT governed by the imperative-instruction rule above: write plain, scannable engineering English explaining *why* (not *what*) and use standard descriptive identifiers (e.g., `tenant_b_actor`, `idempotency_check`, `parent_lookup`), never poetic/archaic prose or cryptic pronouns (`one`, `theirs`, `ours`, `by`).
 - `docs/` holds current architecture and runtime contracts. Planner holds task
   state. Skills hold procedure. Generated context dumps are not SSoT.
 - Do not write migration history. Do not justify a platform rule with one

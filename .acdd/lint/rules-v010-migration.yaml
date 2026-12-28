@@ -77,7 +77,7 @@ rules:
     severity: warn
     kind: ast_pattern
     from:
-      zones: [core, host_cli, host_mcp, host_state_bridge]
+      zones: [core, index, host_cli, host_mcp, host_state_bridge]
       exclude_paths:
         - "**/tests.rs"
         - "**/tests/**"
@@ -103,7 +103,7 @@ rules:
           code: |
             pub fn good() -> usize { 1 }
       skip:
-        - path: "crates/acdd-index/src/sample.rs"
+        - path: "crates/acdd-gw/src/sample.rs"
           code: |
             pub fn outside() -> &'static str { TaskRef::WHOLE_SPEC }
 
@@ -187,6 +187,7 @@ rules:
         - "src/mcp/response.rs"
         - "src/mcp/server/**"
         - "src/mcp/tools/dispatch.rs"
+        - "src/mcp/tools/inputs/**"
         - "src/engine/guide.rs"
         - "src/state_bridge/services.rs"
         - "src/state_bridge/spec_collection.rs"
@@ -356,7 +357,7 @@ rules:
     from:
       paths:
         - "crates/acdd-core/src/ports/code_client.rs"
-        - "crates/acdd-code/src/provider/**"
+        - "crates/acdd-code/src/cli/provider/**"
         - "src/state_bridge/code_domain/**"
         - "crates/acdd/src/state_bridge/code_domain/**"
       exclude_paths:
@@ -368,12 +369,12 @@ rules:
     fix: "Define explicit typed variants on acdd_core::ports::code_client::{CodeRequest, CodeResponse} instead of untyped JSON bags."
     examples:
       fail:
-        - path: "crates/acdd-code/src/provider/sample.rs"
+        - path: "crates/acdd-code/src/cli/provider/sample.rs"
           code: |
             use serde_json::Value;
             pub fn bad(v: Value) -> bool { v.is_null() }
       pass:
-        - path: "crates/acdd-code/src/provider/sample.rs"
+        - path: "crates/acdd-code/src/cli/provider/sample.rs"
           code: |
             pub fn good(code: u32) -> u32 { code }
       skip:
@@ -405,6 +406,8 @@ rules:
         - "crate::ast::extract_typed_with_role($$$A)"
         - "crate::ast::extract_typed_with_registry($$$A)"
         - "crate::ast::parse::find_symbol_byte_ranges($$$A)"
+        - "crate::ast::visitor::special_case::scan_production($$$A)"
+        - "crate::ast::search::search_matchers_in_source($$$A)"
         - "crate::pipeline::extract_source_facts($$$A)"
         - "extract_typed($$$A)"
     message: "[v0.10 ratchet -> CODE-001] Store/Spectrum evaluators must consume injected AtomFacts / SourceExtractor rather than calling raw AST extractors directly"
@@ -436,8 +439,8 @@ rules:
         - "**/tests/**"
       languages: ["rust"]
     ast_pattern: "thread_local! { $$$BODY }"
-    message: "[v0.10 ratchet -> CODE-001] Replace thread_local! side-channels (LAST_EXPIRED_BUDGET, ACTIVE_LINT_CACHE) with explicit StoreError and SpectrumView parameters"
-    fix: "Return StoreError::BudgetExceeded directly and pass LintReportCache via SpectrumView instead of thread_local! state."
+    message: "[v0.10 ratchet -> CODE-001] Replace thread_local! side-channels (LAST_EXPIRED_BUDGET, ACTIVE_LINT_CACHE) with explicit StoreError and SpectrumContext parameters"
+    fix: "Return StoreError::BudgetExceeded directly and pass LintReportCache via SpectrumContext instead of thread_local! state."
     examples:
       fail:
         - path: "crates/acdd-index/src/db/sample.rs"
@@ -445,6 +448,36 @@ rules:
             thread_local! { static X: core::cell::Cell<u8> = const { core::cell::Cell::new(0) }; }
       pass:
         - path: "crates/acdd-index/src/db/sample.rs"
+          code: |
+            pub fn good(x: u8) -> u8 { x }
+      skip:
+        - path: "src/cli/sample.rs"
+          code: |
+            thread_local! { static X: core::cell::Cell<u8> = const { core::cell::Cell::new(0) }; }
+
+  - id: ARCH-V010-LANG-MCP-NO-THREAD-LOCAL
+    severity: warn
+    kind: ast_pattern
+    from:
+      paths:
+        - "crates/acdd-index/src/languages/**"
+        - "crates/acdd-code/src/languages/**"
+        - "src/mcp/**"
+        - "crates/acdd/src/mcp/**"
+      exclude_paths:
+        - "**/tests.rs"
+        - "**/tests/**"
+      languages: ["rust"]
+    ast_pattern: "thread_local! { $$$BODY }"
+    message: "[v0.10 ratchet -> CODE-002/STATE-002] Replace thread_local! side-channels in languages/ (TS_SCRATCH, projections) and mcp/ (ADMITTING_SLOT) with explicit scratch/server state"
+    fix: "Pass &mut ExtractionScratch through language extraction and hold admission state directly on Server instead of thread_local! statics."
+    examples:
+      fail:
+        - path: "crates/acdd-index/src/languages/sample.rs"
+          code: |
+            thread_local! { static X: core::cell::Cell<u8> = const { core::cell::Cell::new(0) }; }
+      pass:
+        - path: "crates/acdd-index/src/languages/sample.rs"
           code: |
             pub fn good(x: u8) -> u8 { x }
       skip:
@@ -463,8 +496,8 @@ rules:
     ast_pattern:
       pattern: "#![cfg_attr($$$A)]"
       has: "dead_code"
-    message: "[v0.10 ratchet -> CODE-001] Gate lint-only items with #[cfg(feature = \"lint\")] instead of a crate-wide allow(dead_code) suppression"
-    fix: "Remove crate-wide allow(dead_code) and apply #[cfg(feature = \"lint\")] directly on lint-only items."
+    message: "[v0.10 ratchet -> CODE-001] Remove crate-wide allow(dead_code) suppression once Cargo feature = \"lint\" is retired inside standalone acdd-code"
+    fix: "Delete the crate-wide #![cfg_attr(not(feature = \"lint\"), allow(dead_code))] blanket and retire feature = \"lint\" in crates/acdd-code."
     examples:
       fail:
         - path: "crates/acdd-index/src/lib.rs"
@@ -711,17 +744,17 @@ rules:
         - "crates/acdd-state/src/context/**"
         - "crates/acdd-state/src/machine/**"
         - "crates/acdd-state/src/observability/**"
-        - "crates/acdd/src/usecases/**"
-        - "crates/acdd/src/context/**"
-        - "crates/acdd/src/machine/**"
-        - "crates/acdd/src/observability/**"
+        - "crates/acdd/src/state/usecases/**"
+        - "crates/acdd/src/state/context/**"
+        - "crates/acdd/src/state/machine/**"
+        - "crates/acdd/src/state/observability/**"
       exclude_paths:
         - "**/tests.rs"
         - "**/tests/**"
     to:
       paths:
         - "crates/acdd-state/src/store/sqlite/**"
-        - "crates/acdd/src/store/sqlite/**"
+        - "crates/acdd/src/state/store/sqlite/**"
     message: "[v0.10 ratchet -> STATE-001] Usecases/context/machine/observability must depend on StateBackend/StateReader traits via StateStoreFactory, never concrete store/sqlite/** types"
     fix: "Open backends and readers via store::open_backend / store::open_reader so --no-default-features compiles with zero rusqlite types."
     examples:
@@ -786,10 +819,10 @@ rules:
     from:
       paths:
         - "crates/acdd-state/src/**"
-        - "crates/acdd/src/machine/**"
-        - "crates/acdd/src/types/**"
-        - "crates/acdd/src/workflow/**"
-        - "crates/acdd/src/store/**"
+        - "crates/acdd/src/state/machine/**"
+        - "crates/acdd/src/state/types/**"
+        - "crates/acdd/src/state/workflow/**"
+        - "crates/acdd/src/state/store/**"
       exclude_paths:
         - "**/tests.rs"
         - "**/tests/**"
@@ -799,6 +832,9 @@ rules:
         - "$X.root_cycle_count"
         - "$X.cycle_count"
         - "normalize_legacy_persisted_workflow($$$A)"
+        - "normalize_legacy_roles($$$A)"
+        - "normalize_legacy_save_policy($$$A)"
+        - "normalize_legacy_gate_value($$$A)"
         - "$X.starts_with(\"tasks#\")"
         - "\"root:tasks#0\""
         - "parse_node_kind_compat($$$A)"
@@ -829,10 +865,10 @@ rules:
         - "crates/acdd-state/src/machine/**"
         - "crates/acdd-state/src/usecases/**"
         - "crates/acdd-state/src/context/**"
-        - "crates/acdd/src/types/**"
-        - "crates/acdd/src/machine/**"
-        - "crates/acdd/src/usecases/**"
-        - "crates/acdd/src/context/**"
+        - "crates/acdd/src/state/types/**"
+        - "crates/acdd/src/state/machine/**"
+        - "crates/acdd/src/state/usecases/**"
+        - "crates/acdd/src/state/context/**"
       exclude_paths:
         - "**/tests.rs"
         - "**/tests/**"
@@ -857,18 +893,957 @@ rules:
           code: |
             pub struct Outside { pub flag: Option<bool> }
 
+  - id: ARCH-V010-NO-RAW-GIT-IN-USECASES
+    severity: warn
+    kind: ast_pattern
+    from:
+      zones: [state, index, host_cli, host_mcp, host_state_bridge, host_engine, gw, ui]
+      exclude_paths:
+        - "crates/acdd-state/src/git_ops/**"
+        - "crates/acdd/src/state/git_ops/**"
+        - "crates/acdd/src/git_ops/**"
+        - "**/tests.rs"
+        - "**/tests/**"
+      languages: ["rust"]
+    ast_pattern:
+      any_of:
+        - "acdd_core::git::git_command($$$)"
+        - "acdd_core::git::git_stdout($$$)"
+        - "acdd_core::git::run_git_raw($$$)"
+        - "git::git_command($$$)"
+        - "git::git_stdout($$$)"
+        - "git::run_git_raw($$$)"
+        - "git_command($$$)"
+        - "git_stdout($$$)"
+        - "run_git_raw($$$)"
+    message: "[v0.10 ratchet -> CORE-001/STATE-001/CODE-002/STATE-005] Route Git operations across all crates through typed acdd_core::git::GitWorktree or git_ops/ instead of calling raw git_command/git_stdout/run_git_raw directly"
+    fix: "Call a typed GitWorktree method in acdd_core::git or move the domain Git operation into git_ops/."
+    examples:
+      fail:
+        - path: "crates/acdd-state/src/usecases/sample.rs"
+          code: |
+            pub fn bad(wt: &std::path::Path) {
+                let _ = acdd_core::git::git_command(wt, &["status"]);
+            }
+      pass:
+        - path: "crates/acdd-state/src/usecases/sample.rs"
+          code: |
+            pub fn good(wt: &std::path::Path) -> bool {
+                let _ = wt;
+                true
+            }
+      skip:
+        - path: "crates/acdd-state/src/git_ops/sample.rs"
+          code: |
+            pub fn allowed(wt: &std::path::Path) {
+                let _ = acdd_core::git::run_git_raw(wt, &["status"], None, &[], None);
+            }
+
+  - id: ARCH-V010-NO-UNCONFINED-ATOMIC-WRITE
+    severity: warn
+    kind: ast_pattern
+    from:
+      zones: [core, state, index, host_cli, host_mcp, host_state_bridge, host_engine, gw, ui]
+      exclude_paths:
+        - "crates/acdd-core/src/fs/**"
+        - "**/tests.rs"
+        - "**/tests/**"
+      languages: ["rust"]
+    ast_pattern:
+      any_of:
+        - "acdd_core::fs::atomic_write($$$)"
+        - "acdd_core::fs::atomic_replace($$$)"
+        - "atomic_write($$$)"
+        - "atomic_replace($$$)"
+    message: "[v0.10 ratchet -> CORE-001/STATE-001] Use ConfinedDir::atomic_write bound to a CanonicalPath root instead of rootless atomic_write/atomic_replace"
+    fix: "Construct ConfinedDir::new(root) and call ConfinedDir::atomic_write(rel_path, bytes) so O_NOFOLLOW confinement is enforced structurally."
+    examples:
+      fail:
+        - path: "crates/acdd-state/src/usecases/sample.rs"
+          code: |
+            pub fn bad(p: &std::path::Path) {
+                let _ = acdd_core::fs::atomic_write(p, b"x", false);
+            }
+      pass:
+        - path: "crates/acdd-state/src/usecases/sample.rs"
+          code: |
+            pub fn good() -> usize { 1 }
+      skip:
+        - path: "crates/acdd-core/src/fs/atomic.rs"
+          code: |
+            pub fn allowed(p: &std::path::Path) {
+                let _ = atomic_write(p, b"x", false);
+            }
+
+  - id: ARCH-V010-NO-AMBIENT-CLOCK-IN-STATE
+    severity: warn
+    kind: ast_pattern
+    from:
+      paths:
+        - "crates/acdd-state/src/machine/**"
+        - "crates/acdd-state/src/usecases/**"
+        - "crates/acdd-state/src/runner/**"
+        - "crates/acdd/src/state/machine/**"
+        - "crates/acdd/src/state/usecases/**"
+        - "crates/acdd/src/state/runner/**"
+      exclude_paths:
+        - "**/tests.rs"
+        - "**/tests/**"
+      languages: ["rust"]
+    ast_pattern:
+      any_of:
+        - "Utc::now()"
+        - "chrono::Utc::now()"
+        - "SystemTime::now()"
+        - "std::time::SystemTime::now()"
+        - "now_utc_iso_ms()"
+        - "acdd_core::platform::telemetry::now_utc_iso_ms()"
+        - "unix_epoch_ms()"
+    message: "[v0.10 ratchet -> CORE-001/STATE-003] Inject acdd_core::platform::clock::Clock via constructor instead of reading ambient wall clock in machine/usecases"
+    fix: "Accept &dyn Clock (SystemClock in production, FakeClock in tests) through the usecase/engine constructor."
+    examples:
+      fail:
+        - path: "crates/acdd-state/src/usecases/sample.rs"
+          code: |
+            pub fn bad() { let _ = std::time::SystemTime::now(); }
+      pass:
+        - path: "crates/acdd-state/src/usecases/sample.rs"
+          code: |
+            pub fn good(now_secs: u64) -> u64 { now_secs }
+      skip:
+        - path: "crates/acdd-core/src/platform/clock.rs"
+          code: |
+            pub fn allowed() { let _ = std::time::SystemTime::now(); }
+
+  - id: ARCH-V010-NO-SCATTERED-STD-ENV-VAR
+    severity: warn
+    kind: ast_pattern
+    from:
+      zones: [core, state, host_cli, host_mcp, host_state_bridge, host_engine, host_telemetry]
+      exclude_paths:
+        - "crates/acdd-core/src/config/env.rs"
+        - "crates/acdd-core/src/fs/executable_identity.rs"
+        - "crates/acdd-core/src/platform/failpoint.rs"
+        - "**/tests.rs"
+        - "**/tests/**"
+      languages: ["rust"]
+    ast_pattern:
+      any_of:
+        - "std::env::var($$$)"
+        - "std::env::var_os($$$)"
+    message: "[v0.10 ratchet -> CORE-001/STATE-002/STATE-003] Read environment variables strictly through constructor-injected acdd_core::config::AcddEnv"
+    fix: "Register the variable on AcddEnv::from_process() in crates/acdd-core/src/config/env.rs and pass AcddEnv via constructor."
+    examples:
+      fail:
+        - path: "src/cli/hooks/sample.rs"
+          code: |
+            pub fn bad() -> bool { std::env::var("ACDD_HOOKS").is_ok() }
+      pass:
+        - path: "src/cli/hooks/sample.rs"
+          code: |
+            pub fn good(hooks_off: bool) -> bool { hooks_off }
+      skip:
+        - path: "crates/acdd-core/src/config/env.rs"
+          code: |
+            pub fn allowed() -> bool { std::env::var("ACDD_HOOKS").is_ok() }
+
+  - id: ARCH-V010-NO-ENV-MUTATION-IN-PROD
+    severity: warn
+    kind: ast_pattern
+    from:
+      zones: [core, lint, index, state, host_cli, host_mcp, host_state_bridge, host_engine, host_telemetry, gw, ui]
+      exclude_paths:
+        - "**/tests.rs"
+        - "**/tests/**"
+      languages: ["rust"]
+    ast_pattern:
+      any_of:
+        - "std::env::set_var($$$)"
+        - "std::env::remove_var($$$)"
+    message: "[v0.10 ratchet -> STATE-002] Never mutate process environ (std::env::set_var/remove_var — UB under multi-threaded runtimes / unsafe in Rust 2024) in production code"
+    fix: "Pass environment overrides through Command::env / Command::env_remove or constructor-injected AcddEnv instead of mutating process environ."
+    examples:
+      fail:
+        - path: "src/mcp/server/session.rs"
+          code: |
+            pub fn bad() { std::env::remove_var("ACDD_MCP"); }
+      pass:
+        - path: "src/mcp/server/session.rs"
+          code: |
+            pub fn good(active: bool) -> bool { active }
+      skip:
+        - path: "src/mcp/server/tests.rs"
+          code: |
+            pub fn test_only() { std::env::remove_var("ACDD_MCP"); }
+
+  - id: ARCH-V010-NO-UNBOUNDED-STDIN-READ
+    severity: warn
+    kind: ast_pattern
+    from:
+      zones: [core, lint, index, state, host_cli, host_mcp, host_state_bridge, host_engine, gw, ui]
+      exclude_paths:
+        - "**/tests.rs"
+        - "**/tests/**"
+      languages: ["rust"]
+    ast_pattern:
+      any_of:
+        - "io::read_to_string(io::stdin())"
+        - "std::io::read_to_string(std::io::stdin())"
+    message: "[v0.10 ratchet -> STATE-002] Bound stdin reads with io::stdin().take(MAX) before parsing instead of unbounded read_to_string(stdin())"
+    fix: "Use std::io::Read::take(io::stdin().lock(), MAX_BYTES) to cap memory and preserve < 2 ms hook latency."
+    examples:
+      fail:
+        - path: "src/cli/hooks/mod.rs"
+          code: |
+            use std::io;
+            pub fn bad() -> io::Result<String> { io::read_to_string(io::stdin()) }
+      pass:
+        - path: "src/cli/hooks/mod.rs"
+          code: |
+            pub fn good(limit: u64) -> u64 { limit }
+      skip:
+        - path: "src/cli/hooks/tests.rs"
+          code: |
+            use std::io;
+            pub fn test_only() -> io::Result<String> { io::read_to_string(io::stdin()) }
+
+  - id: ARCH-V010-NO-UNCONFINED-FS-COPY-OR-REMOVE
+    severity: warn
+    kind: ast_pattern
+    from:
+      zones: [core, lint, index, state, host_cli, host_mcp, host_state_bridge, host_engine, gw, ui]
+      exclude_paths:
+        - "crates/acdd-core/src/fs/**"
+        - "**/tests.rs"
+        - "**/tests/**"
+      languages: ["rust"]
+    ast_pattern:
+      any_of:
+        - "fs::copy($$$)"
+        - "std::fs::copy($$$)"
+        - "fs::remove_dir_all($$$)"
+        - "std::fs::remove_dir_all($$$)"
+    message: "[v0.10 ratchet -> STATE-001/CODE-002] Route file copies and recursive directory removals through ConfinedDir / clone_or_copy_confined (O_NOFOLLOW) instead of raw fs::copy / fs::remove_dir_all"
+    fix: "Use ConfinedDir or acdd_core::fs::clone_or_copy_confined so symlink TOCTOU and torn WAL copies are structurally prevented."
+    examples:
+      fail:
+        - path: "crates/acdd-state/src/git_ops/sample.rs"
+          code: |
+            use std::fs;
+            pub fn bad(a: &str, b: &str) { let _ = fs::copy(a, b); }
+      pass:
+        - path: "crates/acdd-state/src/git_ops/sample.rs"
+          code: |
+            pub fn good(n: usize) -> usize { n }
+      skip:
+        - path: "crates/acdd-core/src/fs/temp.rs"
+          code: |
+            use std::fs;
+            pub fn allowed(a: &str) { let _ = fs::remove_dir_all(a); }
+
+  - id: ARCH-V010-NO-LOCK-POISON-EXPECT
+    severity: warn
+    kind: ast_pattern
+    from:
+      zones: [core, lint, index, state, host_cli, host_mcp, host_state_bridge, host_engine, gw, ui]
+      exclude_paths:
+        - "**/tests.rs"
+        - "**/tests/**"
+      languages: ["rust"]
+    ast_pattern:
+      any_of:
+        - "$X.lock().expect($$$)"
+        - "$X.read().expect($$$)"
+        - "$X.write().expect($$$)"
+    message: "[v0.10 ratchet -> STATE-001/CODE-002] Recover from poisoned Mutex/RwLock via .unwrap_or_else(|e| e.into_inner()) or return a typed error instead of panicking with .expect()"
+    fix: "Replace .lock().expect(...) / .read().expect(...) / .write().expect(...) with poison recovery or Result propagation."
+    examples:
+      fail:
+        - path: "crates/acdd-state/src/usecases/sample.rs"
+          code: |
+            pub fn bad(m: &std::sync::Mutex<u8>) -> u8 { *m.lock().expect("lock") }
+      pass:
+        - path: "crates/acdd-state/src/usecases/sample.rs"
+          code: |
+            pub fn good(m: &std::sync::Mutex<u8>) -> u8 { *m.lock().unwrap_or_else(|e| e.into_inner()) }
+      skip:
+        - path: "crates/acdd-state/src/usecases/tests.rs"
+          code: |
+            pub fn test_only(m: &std::sync::Mutex<u8>) -> u8 { *m.lock().expect("lock") }
+
+  - id: ARCH-V010-CODE-NO-AD-HOC-GLOB-MATCHES
+    severity: warn
+    kind: ast_pattern
+    from:
+      paths:
+        - "crates/acdd-index/src/db/lint/**"
+        - "crates/acdd-index/src/db/reader/**"
+        - "crates/acdd-code/src/spectrum/lint/**"
+        - "crates/acdd-code/src/reader/**"
+      exclude_paths:
+        - "**/tests.rs"
+        - "**/tests/**"
+      languages: ["rust"]
+    ast_pattern:
+      any_of:
+        - "glob_matches($$$)"
+        - "acdd_core::path_policy::glob_matches($$$)"
+    message: "[v0.10 ratchet -> CODE-001] Precompile globs once into CompiledGlobSet instead of calling ad-hoc glob_matches() inside per-file/per-node lint and reader loops"
+    fix: "Precompile glob patterns via acdd_core::path_policy::CompiledGlobSet outside the file/node traversal loop."
+    examples:
+      fail:
+        - path: "crates/acdd-index/src/db/lint/types/sample.rs"
+          code: |
+            pub fn bad(p: &str) -> bool { glob_matches("*.rs", p) }
+            fn glob_matches(_: &str, _: &str) -> bool { true }
+      pass:
+        - path: "crates/acdd-index/src/db/lint/types/sample.rs"
+          code: |
+            pub fn good(p: &str) -> bool { p.ends_with(".rs") }
+      skip:
+        - path: "crates/acdd-core/src/path_policy.rs"
+          code: |
+            pub fn owner(p: &str) -> bool { glob_matches("*.rs", p) }
+            fn glob_matches(_: &str, _: &str) -> bool { true }
+
+  - id: ARCH-V010-NO-VALUE-IN-GATE-IO
+    severity: warn
+    kind: type_contract
+    from:
+      paths:
+        - "crates/acdd-state/src/context/types.rs"
+        - "crates/acdd-state/src/usecases/lifecycle/io.rs"
+        - "crates/acdd/src/state/context/types.rs"
+        - "crates/acdd/src/state/usecases/lifecycle/io.rs"
+      exclude_paths:
+        - "**/tests.rs"
+        - "**/tests/**"
+      node_kinds: [field, function, method]
+      type_patterns:
+        field: ["*Value*"]
+        parameter: ["*Value*"]
+        return_type: ["*Value*"]
+    message: "[v0.10 ratchet -> STATE-001/STATE-003] Gate inputs/outputs (ClaimResp, BlackboardPayload, TraceRecord) must be strictly typed structs/enums, not serde_json::Value"
+    fix: "Replace serde_json::Value fields/parameters with typed ClaimContract, GuidanceBlock, BlackboardEntryDto, ContextLensSection, and TraceRecord."
+    examples:
+      fail:
+        - path: "crates/acdd-state/src/context/types.rs"
+          code: |
+            pub struct Bad { pub contract: serde_json::Value }
+      pass:
+        - path: "crates/acdd-state/src/context/types.rs"
+          code: |
+            pub struct Good { pub contract: String }
+      skip:
+        - path: "crates/acdd-state/src/store/sqlite/sample.rs"
+          code: |
+            pub struct Outside { pub raw: serde_json::Value }
+
+  - id: ARCH-V010-NO-VALUE-IN-MCP-RESPONSES
+    severity: warn
+    kind: ast_pattern
+    from:
+      paths:
+        - "src/cli/reload.rs"
+        - "src/mcp/response.rs"
+        - "src/mcp/server/types.rs"
+        - "src/mcp/tools/state_tools.rs"
+        - "src/mcp/tools/code_tools/**"
+        - "crates/acdd/src/cli/reload.rs"
+        - "crates/acdd/src/mcp/response.rs"
+        - "crates/acdd/src/mcp/server/types.rs"
+        - "crates/acdd/src/mcp/tools/state_tools.rs"
+        - "crates/acdd/src/mcp/tools/code_tools/**"
+      exclude_paths:
+        - "**/tests.rs"
+        - "**/tests/**"
+      languages: ["rust"]
+    ast_pattern:
+      any_of:
+        - "serde_json::json!($$$)"
+        - "json!($$$)"
+    message: "[v0.10 ratchet -> STATE-002] Construct MCP responses and errors via typed ToolEnvelope<T>, DedupResponse, and RejectedArgumentsError instead of mutating serde_json::Value"
+    fix: "Return a typed response struct serialized once at the rmcp boundary instead of assembling json!(...) maps."
+    examples:
+      fail:
+        - path: "src/mcp/response.rs"
+          code: |
+            pub fn bad() -> serde_json::Value { serde_json::json!({"ok": true}) }
+      pass:
+        - path: "src/mcp/response.rs"
+          code: |
+            pub struct OkResp { pub ok: bool }
+            pub fn good() -> OkResp { OkResp { ok: true } }
+      skip:
+        - path: "src/mcp/tools/inputs/mod.rs"
+          code: |
+            pub fn schema() -> serde_json::Value { serde_json::json!({"type": "object"}) }
+
+  - id: ARCH-V010-NO-RAW-JSON-MACRO-IN-ENGINE-AND-HOOKS
+    severity: warn
+    kind: ast_pattern
+    from:
+      paths:
+        - "src/engine/**"
+        - "src/cli/hooks/protocol.rs"
+        - "src/cli/docs_check.rs"
+        - "src/telemetry.rs"
+        - "crates/acdd/src/engine/**"
+        - "crates/acdd/src/cli/hooks/protocol.rs"
+        - "crates/acdd/src/cli/docs_check.rs"
+        - "crates/acdd/src/telemetry.rs"
+      exclude_paths:
+        - "**/tests.rs"
+        - "**/tests/**"
+      languages: ["rust"]
+    ast_pattern:
+      any_of:
+        - "serde_json::json!($$$)"
+        - "json!($$$)"
+    message: "[v0.10 ratchet -> CODE-001/STATE-002] Serialize typed domain structs (GuideTopicResp, InitResp, DocsCheckReport, SpanRecord, harness hook envelopes) instead of raw serde_json::json!"
+    fix: "Define a Serialize/Deserialize struct with schema_version: 1 and #[serde(deny_unknown_fields)] instead of assembling raw json!(...) maps."
+    examples:
+      fail:
+        - path: "src/cli/hooks/protocol.rs"
+          code: |
+            pub fn bad() -> serde_json::Value { serde_json::json!({"decision": "allow"}) }
+      pass:
+        - path: "src/cli/hooks/protocol.rs"
+          code: |
+            pub struct HookVerdict { pub allow: bool }
+            pub fn good() -> HookVerdict { HookVerdict { allow: true } }
+      skip:
+        - path: "src/cli/mod.rs"
+          code: |
+            pub fn outside() -> serde_json::Value { serde_json::json!({"ok": true}) }
+
+  - id: ARCH-V010-STATE-NO-RAW-JSON-ARTIFACTS
+    severity: warn
+    kind: ast_pattern
+    from:
+      paths:
+        - "crates/acdd-state/src/observability/digest.rs"
+        - "crates/acdd-state/src/usecases/submit/post_save.rs"
+        - "crates/acdd-state/src/machine/submit/parallel/findings.rs"
+        - "crates/acdd-state/src/machine/submit/proofs.rs"
+        - "crates/acdd-state/src/usecases/lifecycle/archive_notes.rs"
+        - "crates/acdd/src/state/observability/digest.rs"
+        - "crates/acdd/src/state/usecases/submit/post_save.rs"
+        - "crates/acdd/src/state/machine/submit/parallel/findings.rs"
+        - "crates/acdd/src/state/machine/submit/proofs.rs"
+        - "crates/acdd/src/state/usecases/lifecycle/archive_notes.rs"
+      exclude_paths:
+        - "**/tests.rs"
+        - "**/tests/**"
+      languages: ["rust"]
+    ast_pattern:
+      any_of:
+        - "serde_json::json!($$$)"
+        - "json!($$$)"
+    message: "[v0.10 ratchet -> STATE-001] Serialize typed versioned artifacts (GateReportArtifact, RunTombstoneSummary, FindingsArtifact, AcceptedSnapshotArtifact, ArchiveMetricsSummary) instead of raw serde_json::json!"
+    fix: "Define a typed Serialize/Deserialize artifact struct with schema_version: 1 and #[serde(deny_unknown_fields)] instead of raw json!(...)."
+    examples:
+      fail:
+        - path: "crates/acdd-state/src/observability/digest.rs"
+          code: |
+            pub fn bad() -> serde_json::Value { serde_json::json!({"status": "completed"}) }
+      pass:
+        - path: "crates/acdd-state/src/observability/digest.rs"
+          code: |
+            pub struct Summary { pub schema_version: u32 }
+            pub fn good() -> Summary { Summary { schema_version: 1 } }
+      skip:
+        - path: "crates/acdd-state/src/store/sqlite/sample.rs"
+          code: |
+            pub fn outside() -> serde_json::Value { serde_json::json!({"ok": true}) }
+
+  - id: ARCH-V010-CORE-NO-VALUE-ADAPTER-CODEC
+    severity: warn
+    kind: ast_pattern
+    from:
+      paths:
+        - "crates/acdd-core/src/config/loader.rs"
+      exclude_paths:
+        - "**/tests.rs"
+        - "**/tests/**"
+      languages: ["rust"]
+    ast_pattern:
+      any_of:
+        - "serde_json::json!($$$)"
+        - "strip_state_engine_spec_keys($$$)"
+    message: "[v0.10 ratchet -> CORE-001/CODE-001] Replace manual Adapter serde_json::Value / serde_yaml::Mapping codec in config/loader.rs with typed PersistedAdapterSnapshot"
+    fix: "Derive Serialize/Deserialize on a typed PersistedAdapterSnapshot struct instead of hand-coding JSON maps or mutating raw YAML mappings."
+    examples:
+      fail:
+        - path: "crates/acdd-core/src/config/loader.rs"
+          code: |
+            pub fn bad() -> serde_json::Value { serde_json::json!({"roots": []}) }
+      pass:
+        - path: "crates/acdd-core/src/config/loader.rs"
+          code: |
+            pub fn good() -> usize { 1 }
+      skip:
+        - path: "crates/acdd-core/src/config/schema.rs"
+          code: |
+            pub fn outside() -> serde_json::Value { serde_json::json!({}) }
+
+  - id: ARCH-V010-NO-NESTED-LOAD-ADAPTER
+    severity: warn
+    kind: ast_pattern
+    from:
+      paths:
+        - "crates/acdd-state/src/workflow/**"
+        - "crates/acdd-state/src/usecases/lifecycle/workspace.rs"
+        - "crates/acdd-state/src/usecases/commands/start_spec.rs"
+        - "crates/acdd/src/state/workflow/**"
+        - "crates/acdd/src/state/usecases/lifecycle/workspace.rs"
+        - "crates/acdd/src/state/usecases/commands/start_spec.rs"
+        - "crates/acdd-index/src/db/source.rs"
+        - "crates/acdd-code/src/store/source.rs"
+      exclude_paths:
+        - "**/tests.rs"
+        - "**/tests/**"
+      languages: ["rust"]
+    ast_pattern:
+      any_of:
+        - "load_adapter($$$)"
+        - "acdd_core::config::load_adapter($$$)"
+    message: "[v0.10 ratchet -> CODE-001/STATE-001] Inject loaded Adapter/WorkspaceConfig via constructor instead of calling load_adapter() inside workflow/usecases/store internals"
+    fix: "Pass &Adapter or &[PathBuf] from the top-level entrypoint constructor rather than re-reading acdd.yaml from disk."
+    examples:
+      fail:
+        - path: "crates/acdd-state/src/workflow/inherit.rs"
+          code: |
+            pub fn bad(root: &std::path::Path) { let _ = load_adapter(root, None); }
+      pass:
+        - path: "crates/acdd-state/src/workflow/inherit.rs"
+          code: |
+            pub fn good(dirs: &[std::path::PathBuf]) -> usize { dirs.len() }
+      skip:
+        - path: "src/cli/mod.rs"
+          code: |
+            pub fn allowed(root: &std::path::Path) { let _ = load_adapter(root, None); }
+
+  - id: ARCH-V010-NO-SYNTHETIC-GLOB-PROBE
+    severity: warn
+    kind: ast_pattern
+    from:
+      zones: [state, host_state_bridge]
+      exclude_paths:
+        - "**/tests.rs"
+        - "**/tests/**"
+      languages: ["rust"]
+    ast_pattern:
+      any_of:
+        - "fn any_glob_matches($$$)"
+        - "fn any_spec_glob_matches($$$)"
+        - "format!(\"{path}/__scope__.rs\")"
+    message: "[v0.10 ratchet -> CORE-001/STATE-001] Route glob matching and directory-prefix probes through acdd_core::path_policy::CompiledGlobSet"
+    fix: "Use CompiledGlobSet::matches / matches_dir_prefix from crates/acdd-core/src/path_policy.rs instead of duplicating glob loops or synthetic __scope__.rs paths."
+    examples:
+      fail:
+        - path: "crates/acdd-state/src/workflow/shell_template.rs"
+          code: |
+            pub fn bad(path: &str) -> String { format!("{path}/__scope__.rs") }
+      pass:
+        - path: "crates/acdd-state/src/workflow/shell_template.rs"
+          code: |
+            pub fn good(path: &str) -> &str { path }
+      skip:
+        - path: "crates/acdd-core/src/path_policy.rs"
+          code: |
+            pub fn any_glob_matches(_: &str) -> bool { true }
+
+  - id: ARCH-V010-NO-HARDCODED-ACDD-DOTDIR
+    severity: warn
+    kind: ast_pattern
+    from:
+      zones: [index, lint, state, host_state_bridge]
+      exclude_paths:
+        - "**/tests.rs"
+        - "**/tests/**"
+      languages: ["rust"]
+    ast_pattern:
+      any_of:
+        - "\".acdd/frameworks\""
+        - "\".acdd/state.sqlite\""
+        - "\".acdd/code-map.sqlite\""
+        - "\".acdd/workflows/default.yaml\""
+        - "\".acdd/lint/allow.yaml\""
+    message: "[v0.10 ratchet -> CORE-001/CODE-001] Read .acdd/* layout paths from acdd_core::config::constants / Adapter instead of hardcoding string literals"
+    fix: "Reference DEFAULT_FRAMEWORKS_DIR / DEFAULT_STATE_DB / DEFAULT_CODE_DB / Adapter.*_dirs from acdd_core::config."
+    examples:
+      fail:
+        - path: "src/state_bridge/common.rs"
+          code: |
+            pub fn bad() -> &'static str { ".acdd/state.sqlite" }
+      pass:
+        - path: "src/state_bridge/common.rs"
+          code: |
+            pub fn good(p: &str) -> &str { p }
+      skip:
+        - path: "crates/acdd-core/src/config/constants.rs"
+          code: |
+            pub const ALLOWED: &str = ".acdd/state.sqlite";
+
+  - id: ARCH-V010-NO-DOTTED-ID-SPLIT
+    severity: warn
+    kind: ast_pattern
+    from:
+      paths:
+        - "crates/acdd-state/src/machine/verify.rs"
+        - "crates/acdd-state/src/usecases/verify/checks.rs"
+        - "crates/acdd-state/src/workflow/inherit/working.rs"
+        - "crates/acdd/src/state/machine/verify.rs"
+        - "crates/acdd/src/state/usecases/verify/checks.rs"
+        - "crates/acdd/src/state/workflow/inherit/working.rs"
+      exclude_paths:
+        - "**/tests.rs"
+        - "**/tests/**"
+      languages: ["rust"]
+    ast_pattern: "$X.split_once('.')"
+    message: "[v0.10 ratchet -> STATE-001] Parse dotted check/context/gate IDs once into typed DomainCheckId/ContextLensId/GateId at YAML load instead of re-splitting strings in machine/verify/inherit"
+    fix: "Store validated typed IDs on workflow schema structs and match their domain/name accessors directly."
+    examples:
+      fail:
+        - path: "crates/acdd-state/src/machine/verify.rs"
+          code: |
+            pub fn bad(id: &str) -> Option<(&str, &str)> { id.split_once('.') }
+      pass:
+        - path: "crates/acdd-state/src/machine/verify.rs"
+          code: |
+            pub fn good(domain: &str) -> &str { domain }
+      skip:
+        - path: "crates/acdd-state/src/workflow/schema/gates.rs"
+          code: |
+            pub fn parse_once(raw: &str) -> Option<(&str, &str)> { raw.split_once('.') }
+
+  - id: ARCH-V010-NO-VALUE-IN-WHEN-CTX
+    severity: warn
+    kind: type_contract
+    from:
+      paths:
+        - "crates/acdd-state/src/workflow/when.rs"
+        - "crates/acdd/src/state/workflow/when.rs"
+      exclude_paths:
+        - "**/tests.rs"
+        - "**/tests/**"
+      node_kinds: [field]
+      type_patterns:
+        field: ["*Value*"]
+    message: "[v0.10 ratchet -> STATE-001] WhenEvalContext must expose typed SpecWhenView/DiffWhenView/GateStatusMap instead of Option<&serde_json::Value>"
+    fix: "Replace serde_json::Value fields on WhenEvalContext with typed read-only views validated at workflow load."
+    examples:
+      fail:
+        - path: "crates/acdd-state/src/workflow/when.rs"
+          code: |
+            pub struct Bad<'a> { pub spec: Option<&'a serde_json::Value> }
+      pass:
+        - path: "crates/acdd-state/src/workflow/when.rs"
+          code: |
+            pub struct Good<'a> { pub status: &'a str }
+      skip:
+        - path: "crates/acdd-state/src/store/sqlite/sample.rs"
+          code: |
+            pub struct Outside { pub raw: serde_json::Value }
+
+  - id: ARCH-V010-NO-RAW-MENTION-STR
+    severity: warn
+    kind: ast_pattern
+    from:
+      paths:
+        - "crates/acdd-state/src/**"
+        - "crates/acdd/src/state/**"
+      exclude_paths:
+        - "**/tests.rs"
+        - "**/tests/**"
+      languages: ["rust"]
+    ast_pattern:
+      any_of:
+        - "\"@all\""
+        - "format!(\"@agent:{agent}@{container_node_id}\")"
+    message: "[v0.10 ratchet -> STATE-001] Format and match blackboard @mentions strictly through typed acdd_core::BlackboardRecipient"
+    fix: "Use BlackboardRecipient::All / ScopedCoordinator Display and parser helpers instead of raw \"@all\" or format!(\"@agent:...\") literals."
+    examples:
+      fail:
+        - path: "crates/acdd-state/src/store/sqlite/notify.rs"
+          code: |
+            pub fn bad(m: &str) -> bool { m == "@all" }
+      pass:
+        - path: "crates/acdd-state/src/store/sqlite/notify.rs"
+          code: |
+            pub fn good(is_all: bool) -> bool { is_all }
+      skip:
+        - path: "crates/acdd-core/src/contracts/ids.rs"
+          code: |
+            pub fn canonical() -> &'static str { "@all" }
+
+  - id: ARCH-V010-RUNNER-NO-VALUE
+    severity: warn
+    kind: forbid_dependency
+    from:
+      paths:
+        - "crates/acdd-state/src/runner/**"
+        - "crates/acdd/src/state/runner/**"
+      exclude_paths:
+        - "**/tests.rs"
+        - "**/tests/**"
+    to:
+      external_symbols: ["serde_json::Value"]
+    message: "[v0.10 ratchet -> STATE-001] Keep runner/ wave dispatch strictly typed without serde_json::Value plumbing"
+    fix: "Pass typed wave/gate structs into runner/waves.rs instead of serde_json::Value."
+    examples:
+      fail:
+        - path: "crates/acdd-state/src/runner/waves.rs"
+          code: |
+            use serde_json::Value;
+            pub fn bad(_: Value) {}
+      pass:
+        - path: "crates/acdd-state/src/runner/waves.rs"
+          code: |
+            pub fn good(count: usize) -> usize { count }
+      skip:
+        - path: "crates/acdd-state/src/store/sqlite/sample.rs"
+          code: |
+            use serde_json::Value;
+            pub fn outside(_: Value) {}
+
+  - id: ARCH-V010-LINT-NO-RAW-NODE-STRINGS
+    severity: warn
+    kind: type_contract
+    from:
+      paths:
+        - "crates/acdd-index/src/db/lint/types/records.rs"
+        - "crates/acdd-code/src/spectrum/lint/types/records.rs"
+      symbols: ["kind", "language"]
+      exclude_paths:
+        - "**/tests.rs"
+        - "**/tests/**"
+      node_kinds: [field]
+      type_patterns:
+        field: ["String", "Option<String>"]
+    message: "[v0.10 ratchet -> CODE-001/CODE-002] Replace raw String kind/language fields on IndexedFile/IndexedNode with typed NodeKind and LanguageId"
+    fix: "Use typed NodeKind and LanguageId enums in lint/types/records.rs instead of raw Strings."
+    examples:
+      fail:
+        - path: "crates/acdd-index/src/db/lint/types/records.rs"
+          code: |
+            pub struct Bad { pub kind: String }
+      pass:
+        - path: "crates/acdd-index/src/db/lint/types/records.rs"
+          code: |
+            pub enum Kind { Fn }
+            pub struct Good { pub id: String, pub kind: Kind }
+      skip:
+        - path: "crates/acdd-index/src/db/lint/mod.rs"
+          code: |
+            pub struct Outside { pub kind: String }
+
+  - id: ARCH-V010-LINT-NO-RAW-DB-OPEN
+    severity: warn
+    kind: ast_pattern
+    from:
+      paths:
+        - "crates/acdd-index/src/db/lint/**"
+        - "crates/acdd-code/src/spectrum/lint/**"
+      exclude_paths:
+        - "**/tests.rs"
+        - "**/tests/**"
+      languages: ["rust"]
+    ast_pattern: "open_raw_confined_readonly($$$)"
+    message: "[v0.10 ratchet -> CODE-001] Inject a pinned LatticeView handle into spectrum/lint/ instead of opening a second raw SQLite connection"
+    fix: "Pass &dyn LatticeView and &SpectrumContext instead of calling open_raw_confined_readonly inside lint/registry.rs."
+    examples:
+      fail:
+        - path: "crates/acdd-index/src/db/lint/registry.rs"
+          code: |
+            pub fn bad(p: &std::path::Path) { let _ = open_raw_confined_readonly(p); }
+      pass:
+        - path: "crates/acdd-index/src/db/lint/registry.rs"
+          code: |
+            pub fn good() -> usize { 1 }
+      skip:
+        - path: "crates/acdd-index/src/db/reader/open.rs"
+          code: |
+            pub fn allowed(p: &std::path::Path) { let _ = open_raw_confined_readonly(p); }
+
+  - id: ARCH-V010-LINT-NO-DIRECT-FS
+    severity: warn
+    kind: ast_pattern
+    from:
+      paths:
+        - "crates/acdd-index/src/db/lint/allow.rs"
+        - "crates/acdd-index/src/db/lint/edit_pulse/**"
+        - "crates/acdd-index/src/db/lint/docs_catalog.rs"
+        - "crates/acdd-index/src/db/lint/hygiene/production_paths.rs"
+        - "crates/acdd-code/src/spectrum/lint/allow.rs"
+        - "crates/acdd-code/src/reader/edit_pulse/**"
+        - "crates/acdd-code/src/spectrum/lint/docs/**"
+        - "crates/acdd-code/src/spectrum/lint/hygiene/production_paths.rs"
+      exclude_paths:
+        - "**/tests.rs"
+        - "**/tests/**"
+      languages: ["rust"]
+    ast_pattern:
+      any_of:
+        - "std::fs::read_dir($$$)"
+        - "std::fs::symlink_metadata($$$)"
+    message: "[v0.10 ratchet -> CODE-001] Inject a read-only WorkspaceSourcePort into allow/edit_pulse/docs_catalog/production_paths instead of calling raw std::fs directly"
+    fix: "Accept &dyn WorkspaceSourcePort (backed by ConfinedDir) through the lint evaluator constructor."
+    examples:
+      fail:
+        - path: "crates/acdd-index/src/db/lint/edit_pulse/rules.rs"
+          code: |
+            pub fn bad(p: &std::path::Path) { let _ = std::fs::read_dir(p); }
+      pass:
+        - path: "crates/acdd-index/src/db/lint/edit_pulse/rules.rs"
+          code: |
+            pub fn good(entries: &[String]) -> usize { entries.len() }
+      skip:
+        - path: "crates/acdd-index/src/db/lint/eval.rs"
+          code: |
+            pub fn allowed(p: &std::path::Path) { let _ = std::fs::read_dir(p); }
+
+  - id: ARCH-V010-SPECTRUM-NO-SQLITE
+    severity: warn
+    kind: forbid_dependency
+    from:
+      paths:
+        - "crates/acdd-index/src/db/lint/**"
+        - "crates/acdd-code/src/spectrum/**"
+      exclude_paths:
+        - "**/eval.rs"
+        - "**/tests.rs"
+        - "**/tests/**"
+    to:
+      external_symbols: ["rusqlite"]
+    message: "[v0.10 ratchet -> CODE-001] Confine 100% of rusqlite inside store/ (Lattice) and read typed LatticeView projections inside spectrum/ (Spectrum)"
+    fix: "Expose typed queries on store::LatticeView (SqliteLattice + InMemoryLattice) and pass &dyn LatticeView into spectrum/ instead of importing rusqlite."
+    examples:
+      fail:
+        - path: "crates/acdd-index/src/db/lint/sample.rs"
+          code: |
+            use rusqlite::Connection;
+            pub fn bad(_c: &Connection) {}
+      pass:
+        - path: "crates/acdd-index/src/db/lint/sample.rs"
+          code: |
+            pub fn good(_nodes: usize) -> usize { _nodes }
+      skip:
+        - path: "crates/acdd-index/src/db/reader/open.rs"
+          code: |
+            use rusqlite::Connection;
+            pub fn allowed(_c: &Connection) {}
+
   # =========================================================================
-  # 5. Gateway & UI SQLite Firewall -> CORE-001 / GW-002 / UI-001
+  # 5. Centralized 5-Binary Error Architecture -> STATE-001 / STATE-002
+  # =========================================================================
+
+  - id: ARCH-V010-NO-PROCESS-EXIT-IN-CLI
+    severity: warn
+    kind: ast_pattern
+    from:
+      paths:
+        - "src/main.rs"
+        - "src/cli/**"
+        - "crates/acdd/src/main.rs"
+        - "crates/acdd/src/cli/**"
+        - "crates/acdd-code/src/main.rs"
+        - "crates/acdd-code/src/cli/**"
+        - "crates/acdd-cas/src/**"
+        - "crates/acdd-gw/src/**"
+        - "crates/acdd-ui/src/**"
+      exclude_paths:
+        - "**/tests.rs"
+        - "**/tests/**"
+      languages: ["rust"]
+    ast_pattern: "std::process::exit($$$)"
+    message: "[v0.10 ratchet -> STATE-002] Return std::process::ExitCode via acdd_core::errors::render_cli_error instead of calling std::process::exit() (which bypasses SpanGuard::drop)"
+    fix: "Propagate AcddError to main() and convert ErrorCode::exit_code() into std::process::ExitCode so Drop guards flush cleanly."
+    examples:
+      fail:
+        - path: "src/cli/sample.rs"
+          code: |
+            pub fn bad(code: i32) { std::process::exit(code); }
+      pass:
+        - path: "src/cli/sample.rs"
+          code: |
+            pub fn good(code: u8) -> std::process::ExitCode { std::process::ExitCode::from(code) }
+      skip:
+        - path: "src/mcp/sample.rs"
+          code: |
+            pub fn outside(code: i32) { std::process::exit(code); }
+
+  - id: ARCH-V010-STORE-NO-WORKFLOW-SCHEMA-ERROR
+    severity: warn
+    kind: ast_pattern
+    from:
+      paths:
+        - "crates/acdd-state/src/store/sqlite/**"
+        - "crates/acdd/src/state/store/sqlite/**"
+      exclude_paths:
+        - "**/tests.rs"
+        - "**/tests/**"
+      languages: ["rust"]
+    ast_pattern: "ErrorCode::WorkflowSchemaInvalid"
+    message: "[v0.10 ratchet -> STATE-001] Map SQLite I/O, corruption, and constraint failures to ErrorCode::StorageError instead of overloading WorkflowSchemaInvalid"
+    fix: "Return AcddError::new(ErrorCode::StorageError, ...) for database errors in store/sqlite/."
+    examples:
+      fail:
+        - path: "crates/acdd-state/src/store/sqlite/sample.rs"
+          code: |
+            pub fn bad() -> ErrorCode { ErrorCode::WorkflowSchemaInvalid }
+      pass:
+        - path: "crates/acdd-state/src/store/sqlite/sample.rs"
+          code: |
+            pub fn good() -> ErrorCode { ErrorCode::StorageError }
+      skip:
+        - path: "crates/acdd-state/src/workflow/sample.rs"
+          code: |
+            pub fn allowed() -> ErrorCode { ErrorCode::WorkflowSchemaInvalid }
+
+  - id: ARCH-V010-NO-UNBOUNDED-LOCK
+    severity: warn
+    kind: ast_pattern
+    from:
+      zones: [state, index, host_cli, host_mcp, host_state_bridge, host_telemetry]
+      exclude_paths:
+        - "crates/acdd-core/src/platform/lock.rs"
+        - "**/tests.rs"
+        - "**/tests/**"
+      languages: ["rust"]
+    ast_pattern:
+      any_of:
+        - "acquire_exclusive($$$)"
+        - "acdd_core::platform::lock::acquire_exclusive($$$)"
+    message: "[v0.10 ratchet -> STATE-001/STATE-002] Use bounded acquire_ranked(LockRank::..., timeout, &ShutdownToken) instead of unbounded acquire_exclusive()"
+    fix: "Replace unbounded acquire_exclusive() with acquire_ranked(LockRank::..., timeout, &ShutdownToken) from acdd_core::platform::lock."
+    examples:
+      fail:
+        - path: "crates/acdd-state/src/usecases/sample.rs"
+          code: |
+            pub fn bad(p: &std::path::Path) { let _ = acquire_exclusive(p); }
+      pass:
+        - path: "crates/acdd-state/src/usecases/sample.rs"
+          code: |
+            pub fn good() -> usize { 1 }
+      skip:
+        - path: "crates/acdd-core/src/platform/lock.rs"
+          code: |
+            pub fn allowed(p: &std::path::Path) { let _ = acquire_exclusive(p); }
+
+  # =========================================================================
+  # 6. Gateway & UI SQLite Firewall -> CORE-001 / GW-002 / UI-001
   # =========================================================================
 
   - id: ARCH-V010-GW-UI-NO-SQLITE
-    severity: warn
+    severity: error
     kind: forbid_dependency
     from:
       zones: [gw, ui]
     to:
-      external_symbols: ["rusqlite"]
-    message: "[v0.10 ratchet -> CORE-001/GW-002/UI-001] acdd-gw and acdd-ui must never link rusqlite or open workspace SQLite files directly"
+      external_symbols: ["rusqlite", "sqlx", "diesel", "tree_sitter"]
+    message: "[v0.10 fence -> CORE-001/GW-002/UI-001] acdd-gw and acdd-ui must never link SQLite/SQL drivers or tree-sitter directly"
     fix: "Read confined .acdd/state-metrics.json, .acdd/codemap-metrics.json, or .acdd/state-snapshot.json snapshots and delegate point queries/mutations over subprocess/IPC."
     examples:
       fail:
@@ -885,3 +1860,149 @@ rules:
           code: |
             use rusqlite::Connection;
             pub fn allowed(_: Connection) {}
+
+  # =========================================================================
+  # 7. Three-Class Extension Boundaries & Typed Manifests (ADR 0023)
+  # =========================================================================
+
+  - id: ARCH-V010-MACHINE-NO-DOMAIN-LITERALS
+    severity: error
+    kind: ast_pattern
+    from:
+      paths:
+        - "crates/acdd-state/src/machine/**"
+        - "crates/acdd/src/state/machine/**"
+      exclude_paths:
+        - "**/tests.rs"
+        - "**/tests/**"
+      languages: ["rust"]
+    ast_pattern:
+      any_of:
+        - '$X == "code"'
+        - '$X == "lint"'
+        - '$X == "score"'
+        - '$X == "map"'
+        - '$X == "docs"'
+        - '$X == "audit"'
+        - '$X == "roadmap"'
+        - '$X == "cas"'
+        - '$X == "gw"'
+        - '$X == "ui"'
+    message: "[ADR 0023 INV-THREE-CLASS-EXTENSIONS] Class 1 state machine must remain domain-agnostic and never branch on hardcoded Class 2/3 domain IDs"
+    fix: "Dispatch capabilities uniformly through ExtensionManifest, DomainProvider, or SavePolicy::Handoff.allowed_scope instead of branching on domain names in machine/."
+    examples:
+      fail:
+        - path: "crates/acdd-state/src/machine/sample.rs"
+          code: |
+            pub fn bad(domain: &str) -> bool { domain == "audit" }
+      pass:
+        - path: "crates/acdd-state/src/machine/sample.rs"
+          code: |
+            pub fn good(supports_closure: bool) -> bool { supports_closure }
+      skip:
+        - path: "src/state_bridge/sample.rs"
+          code: |
+            pub fn host_registration(domain: &str) -> bool { domain == "audit" }
+
+  - id: ARCH-V010-WORKFLOW-NO-HARDCODED-DOMAIN-BRANCH
+    severity: warn
+    kind: ast_pattern
+    from:
+      paths:
+        - "crates/acdd-state/src/workflow/**"
+        - "crates/acdd/src/state/workflow/**"
+      exclude_paths:
+        - "crates/acdd-state/src/workflow/inherit.rs"
+        - "crates/acdd/src/state/workflow/inherit.rs"
+        - "**/tests.rs"
+        - "**/tests/**"
+      languages: ["rust"]
+    ast_pattern:
+      any_of:
+        - '$X == "docs"'
+        - '$X == "code"'
+        - '$X == "lint"'
+        - '$X == "score"'
+        - '$X == "map"'
+        - '$X == "audit"'
+        - '$X == "roadmap"'
+        - '$X == "cas"'
+        - '$X == "gw"'
+        - '$X == "ui"'
+    message: "[v0.10 ratchet -> STATE-001] Route workflow collection/capability checks through ExtensionManifest flags (e.g. supports_collection_context) instead of hardcoding domain names"
+    fix: "Query DomainCapabilities.supports_collection_context or ExtensionManifest capability descriptors instead of comparing domain == \"docs\"."
+    examples:
+      fail:
+        - path: "crates/acdd-state/src/workflow/schema/sample.rs"
+          code: |
+            pub fn bad(domain: &str) -> bool { domain == "docs" }
+      pass:
+        - path: "crates/acdd-state/src/workflow/schema/sample.rs"
+          code: |
+            pub fn good(supports_collections: bool) -> bool { supports_collections }
+      skip:
+        - path: "src/state_bridge/sample.rs"
+          code: |
+            pub fn outside(domain: &str) -> bool { domain == "docs" }
+
+  - id: ARCH-V010-PORTS-CAPABILITIES-NO-VALUE-SCHEMA
+    severity: error
+    kind: type_contract
+    from:
+      paths:
+        - "crates/acdd-core/src/ports/capabilities.rs"
+        - "crates/acdd-core/src/ports/capabilities/**"
+      exclude_paths:
+        - "**/tests.rs"
+        - "**/tests/**"
+      node_kinds: [field]
+      type_patterns:
+        field: ["*Value*"]
+    message: "[ADR 0023 INV-THREE-CLASS-EXTENSIONS] Capability and ExtensionManifest struct fields in ports/capabilities must use typed SchemaDef/enums, never raw serde_json::Value"
+    fix: "Use acdd_core::contracts::schema::SchemaDef or closed domain enums/structs on capability manifest descriptors."
+    examples:
+      fail:
+        - path: "crates/acdd-core/src/ports/capabilities.rs"
+          code: |
+            pub struct BadManifest { pub config_schema: serde_json::Value }
+      pass:
+        - path: "crates/acdd-core/src/ports/capabilities.rs"
+          code: |
+            pub struct GoodManifest { pub schema_version: u32 }
+      skip:
+        - path: "crates/acdd-state/src/store/sqlite/sample.rs"
+          code: |
+            pub struct Outside { pub payload: serde_json::Value }
+
+  - id: ARCH-V010-DELEGATE-VIA-SIBLING-BINARY
+    severity: warn
+    kind: ast_pattern
+    from:
+      paths:
+        - "src/cli/mod.rs"
+        - "src/cli/commands/**"
+        - "crates/acdd/src/cli/mod.rs"
+        - "crates/acdd/src/cli/commands/**"
+      exclude_paths:
+        - "**/tests.rs"
+        - "**/tests/**"
+      languages: ["rust"]
+    ast_pattern:
+      any_of:
+        - "ProcessCommand::new($$$)"
+        - "std::process::Command::new($$$)"
+    message: "[v0.10 ratchet -> STATE-002] Route Class 3 sibling CLI delegation through acdd_core::platform::process::SiblingBinary and ExecutableIdentity-cached BinaryManifestBundle"
+    fix: "Replace raw ProcessCommand::new and static DELEGATION_TABLE stubs in delegate.rs with SiblingBinary + ExtensionSurface dispatch."
+    examples:
+      fail:
+        - path: "src/cli/commands/delegate.rs"
+          code: |
+            pub fn bad() { let _ = std::process::Command::new("acdd-cas"); }
+      pass:
+        - path: "src/cli/commands/delegate.rs"
+          code: |
+            pub fn good(code: u8) -> std::process::ExitCode { std::process::ExitCode::from(code) }
+      skip:
+        - path: "crates/acdd-core/src/platform/process.rs"
+          code: |
+            pub fn canonical_owner() { let _ = std::process::Command::new("acdd-cas"); }

@@ -111,3 +111,27 @@ rejects on a surviving mutation; reading the test is not confirmation.
   - Record an explicit `old test -> retained seam` mapping when replacing weaker
     tests; block closure if any reachability classification stays `UNCERTAIN` or
     production code outside an authorized scope was altered incidentally.
+
+## 7. Mutation Proof in Review
+
+A test proves a rule only when it fails after the rule is broken. The reviewer
+runs this check during `impl_review`; reading the test is not confirmation.
+
+1. **Pick 4 to 8 mutations** in the first review round: target the rules whose
+   silent failure costs most (permission/tenant/confinement guard, status or
+   precedence check, arithmetic/limit/budget, uniqueness or schema constraint,
+   error-code or wire boundary). Make the smallest edit that breaks the rule.
+2. **Run each mutation alone** against the single scoped test file or filter
+   that owns the rule (fail-fast). Do not run the full suite per mutation.
+3. **Copy the file aside before editing and copy it back after.** Never use
+   `git checkout`, `git restore`, or `git stash` because the task under review
+   is uncommitted and its candidate tree must stay identical. Verify the file
+   checksum matches the original at the end and delete the temporary backup.
+4. **A surviving mutation is a blocking finding.** Reject the review so the
+   builder adds or tightens the test; the reviewer never leaves edits behind.
+   A repeat review runs only prior survivors and mutations of newly changed code.
+5. **Cover every branch of a filter or precedence rule**: every early return,
+   `any`/`all` predicate, fallback arm, and lock/transaction guard must have a
+   test that fails if that branch is inverted or removed.
+6. **Report each mutation** in review evidence or findings as `file:line`, the
+   exact mutation applied, and the test that failed (or `SURVIVED`).

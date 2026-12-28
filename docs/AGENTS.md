@@ -129,6 +129,7 @@ When creating, reviewing, or materially amending an organ specification (`docs/s
 - Use the [state & task operations reference](reference/tasks.md) for schema definitions and offline operations.
 - When a milestone task or contract modifies public interfaces, CLI/MCP tools, lifecycle diagnostics, or architecture, admit the corresponding documentation files (under `docs/`) directly in the task's initial `scope`. Code and documentation then co-evolve without scope extension friction.
 - Do not defer documentation changes caused by the task's own contract.
+- When a task splits or relocates indexed Rust modules outside its doc `scope`, update affected doc symbol links during `reconcile` and verify `acdd lint --categories docs --severity error` reports zero `docs.broken_symbol_claim` errors before `run_tests`.
 - Include stale architecture or runbook pages in the authorized write scope. Align them with verified source.
 - Apply clear accepted rules autonomously. Escalate direct decision conflicts and irreversible database or data-loss choices.
 - Validate metadata, relative links, scan admission, and documentation retrieval.

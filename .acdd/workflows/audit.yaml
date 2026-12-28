@@ -1,0 +1,185 @@
+version: 2
+inherit: base
+
+tags: [default, docs]
+
+modules:
+  required: [code, docs, spec]
+
+default_tools:
+  - code_map_overview
+  - code_map_inspect
+  - code_map_impact
+  - code_map_analyze
+  - code_map_explain
+  - code_map_query
+  - code_map_lint
+  - ast_grep_search
+  - get_doc
+  - acdd_search
+  - acdd_read
+  - acdd_guide
+  - acdd_state
+  - acdd_claim
+  - acdd_verify
+  - acdd_submit
+  - acdd_blackboard
+
+protected_paths:
+  - ".acdd/workflows/**"
+  - "Cargo.toml"
+  - "Cargo.lock"
+  - "crates/*/Cargo.toml"
+
+commands:
+  audit_verify:
+    command: "acdd validate && acdd lint eval && acdd docs check"
+    description: "Validate audit spec schema, lint_guard ratchet fixtures, and Markdown doc links."
+    timeout_seconds: 300
+
+agents:
+  auditor:
+    mode: subagent
+    reuse: on_reject
+    guidance: "Spawn a read-only auditor subagent for one parallel audit lens. Cite exact file:line coordinates and live snippets; never edit files."
+  architect:
+    mode: subagent
+    reuse: on_reject
+    guidance: "Spawn an architect to triage findings adversarially, author docs/specs/audit/AUD-NNN-*.md with mandatory lint_guard entries, and add non-blocking warn ratchet rules where static lint applies."
+  independent_reviewer:
+    mode: subagent
+    reuse: never
+    guidance: "Spawn a fresh independent_reviewer (distinct worker_id) to verify every audit finding is code-grounded, every lint_guard is honest, and every new lint rule has zero false positives."
+  coordinator:
+    mode: subagent
+    reuse: on_reject
+    guidance: "Coordinate terminal audit handoff once verify_audit and review pass."
+
+guidance:
+  audit.tools:
+    description: "ACDD-FIRST AUDIT NAVIGATION & ANTI-SLOP REFERENCE"
+    criteria:
+      - "Follow skills/acdd/references/architectural-audit.md for the full defect taxonomy (systems, database/scale, domain honesty, contracts/typing, security/confinement, concurrency, and AI anti-slop)."
+      - "Use ACDD MCP/CLI tools first (`code_map_overview`, `code_map_analyze(mode=\"file_domains\"|\"hotspots\"|\"score\")`, `ast_grep_search`, `code_map_lint`, `code_map_query(operation=\"duplicates\"|\"dead_tails\")`, `acdd_read`)."
+      - "Every finding must cite exact `file:line`, live code snippet, concrete failure mode, and whether an active spec already owns it. Zero generic prose or speculative noise."
+  audit.lens.architecture:
+    description: "LENS 1 — ARCHITECTURE, BOUNDARIES, SINGLE OWNERS & DOMAIN HONESTY"
+    criteria:
+      - "Check layer/zone DAG violations, bidirectional cycles, oversized multi-domain files (>850 LOC), and callables above cognitive complexity 20."
+      - "Hunt duplicate single-owners (parallel AST walkers, duplicate glob/path/git/codec/slugger helpers), shadow 1-to-1 wrapper abstractions hiding dead concepts, retired compat shims, and undeclared direct dependencies (relying on transitive packages) or broken CI lock checks (`--frozen` vs `--locked`)."
+      - "Verify domain honesty: silent default zeros written without `is_estimated`/incomplete flags, divergent rate/date calculation paths for the same entity, hardcoded `now()` blocking backdating, and upstream corrections leaving derived records stale."
+  audit.lens.security:
+    description: "LENS 2 — SECURITY, CONFINEMENT, SECRETS & RESOURCE BOUNDS"
+    criteria:
+      - "Audit every `unsafe` FFI block (crate placement, missing `// SAFETY:`, panic-unwind UAF/UB), raw `fs::copy`/`remove_dir_all` (TOCTOU symlink-follow), world-readable (`0o644`) DBs/logs/sockets, and unconfined `/tmp` usage."
+      - "Verify redaction honesty: check logs, debug dumps, traces, and `#[derive(Debug)]` structs for unredacted secrets/tokens/DSNs (including docstrings claiming redaction without doing it) and subprocess env inheritance (`*_KEY`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `GIT_*`)."
+      - "Hunt OOM/DoS vectors: unbounded Zstd/gzip decompression, unbounded `stdin`/`read_to_string`/`read_to_end`, exponential Glob/Regex ReDoS (`**/**/**`, uncached `Regex::new` without `size_limit`), and missing SQLite `PRAGMA trusted_schema = OFF`."
+  audit.lens.correctness:
+    description: "LENS 3 — CORRECTNESS, CONCURRENCY, LIFECYCLE & PLATFORM SAFETY"
+    criteria:
+      - "Audit database concurrency and persistence safety: raw file/CoW copies of live WAL SQLite DBs (torn copies), missing `busy_timeout`, unchunked `IN (?, ...)` (>999/32766 bind vars), lock-order inversions, and coarse tenant/global advisory locks blocking unrelated work without `# LOCK-REASON:`."
+      - "Hunt production crash and UB hazards: `std::env::set_var`/`remove_var` in multi-threaded/async code, blocking I/O inside `async fn`, lock-poison `.unwrap()`/`.expect()`, explicit prod `panic!()`, detached/unjoinable OS threads, permanent `thread_local!` caches, missing `SIGINT`/`SIGTERM` graceful drain, and CLI `std::process::exit()` bypassing `Drop`."
+      - "Verify OS/tool traps: GPG pinentry hangs (`--no-gpg-sign`), localized CLI output (`LC_ALL=C`), TTY prompts (`GIT_TERMINAL_PROMPT=0`), macOS RSS/`ps`/Gatekeeper codesign stalls, and case-insensitive FS collisions."
+  audit.lens.contracts_db_antislop:
+    description: "LENS 4 — CONTRACTS, TYPING, DB SCALE & AI ANTI-SLOP"
+    criteria:
+      - "Hunt weak contracts: raw `serde_json::json!` / `Value` / `Any` / `cast()` bags, string-prefixed error tunneling (`anyhow::bail!`, `Result<_, String>`), UI/MCP regex parsing of English error sentences instead of closed `ErrorCode` + parameters, missing `schema_version`/`version` and `#[serde(deny_unknown_fields)]`, and unbounded RPC framing."
+      - "Hunt 'green CI on small fixtures' DB/scale bugs: enabled search extensions (`pg_trgm`/FTS) lacking GIN/FTS indexes, append-only logs/ledgers lacking composite `(tenant_id|run_id, ...)` indexes, full-table loads into app RAM instead of SQL filtering or `SeekFrom::End`, N+1 DB or subprocess loops, unbounded exports (`limit=None`), and silent UI truncation (e.g. `limit=50` without pagination)."
+      - "Check UX & AI parity: hard `location.reload()` / massive inline JS attributes, hardcoded locale strings in bootstrap DB dictionaries, and mutating domain services missing CLI/MCP parity."
+  audit.triage:
+    description: "ADVERSARIAL TRIAGE, AUDIT SPEC AUTHORING & RATCHET RULES"
+    criteria:
+      - "Challenge every candidate finding from the 4 parallel lenses against live code; discard false positives and items already closed."
+      - "Author a schema-valid `docs/specs/audit/AUD-NNN-<scope>.md` following `.acdd/specs/audit.yaml`: set `status: active` + `owner_spec` when an active spec owns the fix, or `status: planned` without `owner_spec` for unassigned backlog items; populate `affected_paths`, exact `locations`, `summary`, `remediation`, and mandatory `lint_guard`."
+      - "For every finding whose defect class is statically detectable without false positives, author a non-blocking `severity: warn` ratchet rule with `fail`/`pass`/`skip` eval fixtures in `.acdd/lint/` and reference its ID in `lint_guard.rules`. Use `lint_guard.kind: not_lintable` strictly when static AST/dependency analysis cannot express the invariant, and state the test that guards it."
+  audit.review:
+    description: "INDEPENDENT AUDIT QUALITY & ZERO-FP RULE REVIEW"
+    criteria:
+      - "Verify every finding in `docs/specs/audit/AUD-*.md` against live code: exact `file:line`, accurate severity, zero duplicates, and accurate `owner_spec` / `affected_paths`."
+      - "Reject lazy `not_lintable` excuses for structurally lintable patterns (raw `json!`, raw `git`, raw `fs::copy`, `remove_var`, lock-poison `.expect()`, ad-hoc `glob_matches`)."
+      - "Confirm every new lint rule passes `acdd lint eval` with calibrated zero-FP live hits and zero allowlist hacks."
+  audit.handoff:
+    description: "AUDIT DELIVERY & RECEIPT"
+    criteria:
+      - "Confirm `verify_audit` and `review` passed on the final candidate tree and deliver the audit spec and ratchet rules cleanly."
+
+gates:
+  - id: scan
+    mode: parallel
+    max_concurrency: 4
+    pass: triage_and_author
+    gates:
+      - id: architecture_boundaries
+        agent: auditor
+        save: none
+        guidance: [audit.lens.architecture, audit.tools, core.execution, hitl.pro]
+        context: [paths.instructions, paths.adrs, docs.invariants, code.symbols]
+
+      - id: security_confinement
+        agent: auditor
+        save: none
+        guidance: [audit.lens.security, audit.tools, core.execution, hitl.pro]
+        context: [paths.instructions, paths.adrs, docs.invariants, code.symbols, code.external_callers]
+
+      - id: correctness_concurrency
+        agent: auditor
+        save: none
+        guidance: [audit.lens.correctness, audit.tools, core.execution, hitl.pro]
+        context: [paths.instructions, paths.adrs, docs.invariants, code.symbols]
+
+      - id: contracts_db_anti_slop
+        agent: auditor
+        save: none
+        guidance: [audit.lens.contracts_db_antislop, audit.tools, core.execution, hitl.pro]
+        context: [paths.instructions, paths.adrs, docs.invariants, code.symbols, code.external_callers]
+
+  - id: triage_and_author
+    agent: architect
+    need: [scan]
+    scope:
+      - "docs/specs/audit/**"
+      - ".acdd/lint/**"
+    allow_protected_paths:
+      - ".acdd/lint/**"
+    save: none
+    guidance: [audit.triage, audit.tools, core.execution, hitl.pro]
+    context: [paths.instructions, paths.adrs, docs.invariants]
+    pass: verify_audit
+    fail: scan
+
+  - id: verify_audit
+    command: audit_verify
+    proof: command
+    need: [triage_and_author]
+    max_attempts: 3
+    pass: review
+    fail: triage_and_author
+
+  - id: review
+    agent: independent_reviewer
+    independent_from:
+      - scan.architecture_boundaries
+      - scan.security_confinement
+      - scan.correctness_concurrency
+      - scan.contracts_db_anti_slop
+      - triage_and_author
+    need: [verify_audit]
+    save:
+      readonly:
+        immutable: true
+    guidance: [audit.review, core.review, audit.tools, hitl.pro]
+    context: [paths.instructions, paths.adrs, docs.invariants]
+    pass: handoff
+    fail: triage_and_author
+
+  - id: handoff
+    agent: coordinator
+    need: [review, verify_audit]
+    guidance: [audit.handoff, core.execution, hitl.pro]
+    save:
+      handoff:
+        immutable: true
+        commit_scope: true
+        archive: false
+        prune: true
+    fail: triage_and_author

@@ -350,6 +350,7 @@ guidance:
       - "Whole-task audit: confirm goal and ACs across full scope, not just diff lines. Re-measure quantified targets."
       - "Reject only (A) real defects or (B) proportional hardening (weakened assertions, foreign `scope:`, test-only branches, N+1 loops, `>=5`-line clones, bloat/sleeps). Defer (C) nits."
       - "Tag high/blocking findings with `root_cause_class` (`isolated_bug|lossy_state_model|non_atomic_mutation|split_owner|ad_hoc_parser|spec_boundary_mismatch`). Route `isolated_bug` to `defect`; structural/shadow/2nd reject to `architectural_drift`. Back every reject with proof."
+      - "Mutation proof (`impl_review`): apply 4-8 minimal contract-breaking mutations one at a time against the narrowest scoped test (copy file aside and restore with checksum check; never `git checkout`/`restore`/`stash`). Reject on any surviving mutation and report each as `file:line`, change, and failing test."
   task.rearchitect:
     description: "ARCHITECTURAL RECOVERY AFTER DRIFT"
     criteria:

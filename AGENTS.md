@@ -95,9 +95,10 @@ Permitted targeted exceptions:
   - Split along domain seams, never by line count.
 - Escalate via `acdd_blackboard` (`topic: decisions` / `--action escalate`) before you add any new subsystem or exceed `~80-100` net production LOC for a defect fix.
 - **Deep analysis, cohesive domain blocks & refactor-on-sight ("Replace, Don't Stack")**:
-  - Before editing, analyze the owning crate's live graph (`code_map_analyze(mode="file_domains"|"hotspots")`, `code_map_impact`, and `acdd lint --categories arch --rule ARCH-V010-*`) so changes reinforce each crate's canonical architecture metaphor (`acdd-core` `core_pure`/`core_host`, `acdd-code` acyclic `models -> semantic -> codec -> languages/scanner/docs -> ast -> linker -> pipeline -> store -> spectrum -> reader`, `acdd` Control Tower + pure `machine` + `StateStoreFactory`) rather than layering procedural spaghetti.
+  - Before editing, analyze the owning crate's live graph (`code_map_analyze(mode="file_domains"|"hotspots")`, `code_map_impact`, and `acdd lint --categories arch --rule ARCH-V010-*`) so changes reinforce each crate's canonical architecture metaphor (`acdd-core` `core_pure`/`core_host`, `acdd-code` Optical Crystallography acyclic `models -> semantic -> lint_contract -> languages/scanner/docs -> ast -> linker -> pipeline -> store -> spectrum -> reader -> cli`, `acdd` Control Tower + pure `machine` + `StateStoreFactory`) rather than layering procedural spaghetti.
   - Inside the touched seam, burn down non-blocking `ARCH-V010-*` migration warnings (`.acdd/lint/rules-v010-migration.yaml`), delete retired shims/aliases/untyped `Value`/`anyhow` leaks, and promote each owned `ARCH-V010-*` rule from `warn` to `error` once its slice reaches `0` violations.
-- **Mandatory crate `AGENTS.md` co-evolution**: Whenever a task creates, splits, folds, or changes a crate's or subsystem's architecture, ownership seams, or invariants, create or update that crate's `AGENTS.md` (`crates/acdd-{core,code,cas,gw,ui}/AGENTS.md`, `crates/acdd/AGENTS.md`, `src/AGENTS.md`) in the same task (and delete retired crate routers) so `paths.instructions` always serves the live architecture.
+- **Mandatory crate `AGENTS.md` & lint-zone co-evolution**: Whenever a task creates, splits, folds, or changes a crate's or subsystem's architecture, ownership seams, or invariants, create or update that crate's `AGENTS.md` (`crates/acdd-{core,code,cas,gw,ui}/AGENTS.md`, `crates/acdd/AGENTS.md`, `src/AGENTS.md`) in the same task (and delete retired crate routers) so `paths.instructions` always serves the live architecture. Verify `pre_edit_shield` zones and rules on newly split or relocated paths so file splits never drop `.acdd/lint/` rule coverage.
+- **Custom wire codecs & `JsonSchema` parity**: When a wire or config type implements manual `Serialize`/`Deserialize`, implement matching manual `schemars::JsonSchema` in the same file. Never pair custom string serialization with `#[derive(JsonSchema)]`.
 - **No scope-avoidance shadow logic**: Never re-derive upstream facts via secondary AST walkers, text scans, or `db/` SQL passes to stay inside a narrow task `scope:`. Extend scope to the canonical upstream producer (`ScopeTraversal`/`ScopeAnalysis`/linker facts) or escalate to `rearchitect`.
 - **No `approved_max_net_loc` rubber-stamping**: Before approving any `approved_max_net_loc` override above a task budget (or `> 400` prod LOC), verify on `acdd_blackboard` that the growth does not come from a parallel walker/pass duplicating an existing owner (`SinglePassExtractor`, `ScopeAnalysis`, `CallableRoles`, `Liveness`).
 
@@ -111,6 +112,8 @@ Run these checks before you submit `build` or pass `review` / `integration_revie
 
 For `integration_review`, run the queries workspace-wide without `path`/`target`.
 Builders eliminate and independent reviewers reject introduced `>= 5`-line clones, `phantom_tested` dead code, `dead_tails`, `dangling_calls`, and lint errors.
+Every new inherent struct method or constructor requires a live non-test production caller in the same task; gate test-only constructors behind `#[cfg(any(test, feature = "test-support"))]`.
+Keep existing test function names stable during `build` and `quick_fix` so `syntax.weakened_assertion` never fires false `(test removed)` diagnostics.
 Do not use temporary exclusion lists.
 
 ### Blackboard notes and rejection findings
@@ -178,6 +181,12 @@ Do not use temporary exclusion lists.
 3. Before you submit, post a concise architectural decision on `acdd_blackboard` (`topic: decisions`) and materialize per-task slices (`proof.tasks[<task_ref>]`).
 4. Independent blueprint reviewers verify architecture, owners, scopes, and seams. They never demand pseudocode or low-level code recipes during `blueprint_synthesis.review`.
 <!-- acdd:contract-synthesis:end -->
+
+## First-Class Audits & `reconcile` Governance Loop ([ADR 0023](docs/adr/0023-two-plane-domain-extensions-first-class-audit-and-reconcile-loop.md))
+
+- **Audit specs (`docs/specs/audit/`)**: Populated strictly via intentional runs of `.acdd/workflows/audit.yaml` following [architectural & anti-slop audit playbook](skills/acdd/references/architectural-audit.md) (never dump out-of-scope defects into `audit/` ad-hoc during normal `build`/`review`). Every finding declares `affected_paths` and mandatory `lint_guard` (`rule | planned_rule | not_lintable`). Completed audit scopes archive to `docs/specs/audit/archive/`.
+- **Planning & closure**: `blueprint_synthesis.synthesize` reviews `docs/specs/audit/` for assigned `owner_spec` findings and unassigned `planned` findings overlapping `scope:`; `integration_review` verifies every assigned finding is closed (`status: completed` + `verified_in`, `0` violations on `lint_guard.rules`) before `handoff`.
+- **`reconcile` feedback loop**: Right after `tasks`, evaluate both (1) **executable lint rule gaps** (add/tighten `.acdd/lint/` rules for recurring task defects) and (2) **instruction/guidance sufficiency** (fix missing or ambiguous rules in `AGENTS.md`, crate `AGENTS.md`, or `skills/` directly in `reconcile`). Reserve `docs/memories/` + `.retro/` strictly for cross-run empirical traps and post-mortem evidence — never duplicate active `AGENTS.md` instructions or `docs/specs/audit/` defect ledgers.
 
 ## Documentation scan before handoff
 

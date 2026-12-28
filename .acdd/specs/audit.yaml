@@ -1,0 +1,129 @@
+# Reusable Spec schema for structured codebase audits under docs/specs/audit/.
+# Excluded from `acdd roadmap` (`roadmap: false`), with native `docs/specs/audit/archive/` lifecycle,
+# while validated structurally by `acdd validate` so every finding tracks:
+# - native item `status`: `planned` (unassigned backlog) | `active` (assigned to owner_spec) | `completed` (verified closed) | `cancelled`
+# - `affected_paths` for automatic scope-overlap matching in `blueprint_synthesis` (`audit.relevant_findings`)
+# - optional `owner_spec` / `owner_task` (`audit.closure` verifies closure at `integration_review`)
+# - mandatory `lint_guard` (`rule` | `planned_rule` | `not_lintable` + `detail`) so regressions are prevented structurally.
+roadmap: false
+prefixes:
+  - AUD
+digits: 3
+fields:
+  type: object
+  required:
+    - audit_date
+    - baseline_ref
+    - target_release
+    - audit_scope
+  additionalProperties: false
+  properties:
+    audit_date:
+      type: string
+      minLength: 10
+    baseline_ref:
+      type: string
+      minLength: 1
+    target_release:
+      type: string
+      minLength: 1
+    audit_scope:
+      type: string
+      minLength: 1
+items:
+  findings:
+    item: finding
+    fields:
+      type: object
+      required:
+        - finding_id
+        - category
+        - severity
+        - discovered_at
+        - affected_paths
+        - locations
+        - summary
+        - remediation
+        - lint_guard
+      additionalProperties: false
+      properties:
+        finding_id:
+          type: string
+          minLength: 1
+        category:
+          type: string
+          enum:
+            - architecture
+            - security
+            - correctness
+            - performance
+            - contracts
+            - typing
+            - concurrency
+            - reliability
+            - platform
+            - hygiene
+            - domain_honesty
+            - ux_parity
+        severity:
+          type: string
+          enum:
+            - critical
+            - high
+            - medium
+            - low
+        discovered_at:
+          type: string
+          minLength: 10
+        owner_spec:
+          type: string
+          minLength: 1
+        owner_task:
+          type: string
+          minLength: 1
+        affected_paths:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            minLength: 1
+        locations:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            minLength: 1
+        summary:
+          type: string
+          minLength: 1
+        remediation:
+          type: string
+          minLength: 1
+        lint_guard:
+          type: object
+          required:
+            - kind
+            - detail
+          additionalProperties: false
+          properties:
+            kind:
+              type: string
+              enum:
+                - rule
+                - planned_rule
+                - not_lintable
+            rules:
+              type: array
+              minItems: 1
+              items:
+                type: string
+                minLength: 1
+            detail:
+              type: string
+              minLength: 12
+        verified_in:
+          type: string
+          minLength: 1
+        resolution_note:
+          type: string
+          minLength: 1
