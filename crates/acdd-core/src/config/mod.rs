@@ -3,12 +3,14 @@
 pub mod constants;
 mod external_spec;
 pub mod hooks;
+pub mod limits;
 pub mod linked;
 pub mod loader;
 mod memory_budget;
 pub mod paths;
 pub mod refs;
 pub mod schema;
+pub mod specs;
 
 pub use crate::fs::confined_io::checked_child;
 pub use crate::fs::workspace_paths::safe_relative;

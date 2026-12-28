@@ -8,6 +8,10 @@ pub const ACDD_DIR: &str = ".acdd";
 pub const WORKTREES_DIR: &str = ".worktrees";
 /// Default state database path relative to primary worktree root.
 pub const DEFAULT_STATE_DB: &str = ".acdd/state.sqlite";
+/// Default state store URI derived from [`DEFAULT_STATE_DB`].
+pub(crate) const DEFAULT_STATE_STORE: &str = "sqlite://.acdd/state.sqlite";
+/// Environment variable overriding `state_store` without writing credentials to `acdd.yaml`.
+pub(crate) const STATE_STORE_URL_ENV: &str = "ACDD_STATE_STORE_URL";
 /// Default code-map database path relative to workspace root.
 pub const DEFAULT_CODE_DB: &str = ".acdd/code-map.sqlite";
 /// Canonical Git ref prefix for ACDD workspace snapshots.

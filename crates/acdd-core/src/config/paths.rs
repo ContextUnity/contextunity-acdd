@@ -1,7 +1,10 @@
 //! Workspace path resolution, DB path resolution, and root scope checks.
 
-use super::constants::{ACDD_CONFIG_FILE, DEFAULT_CODE_DB, WORKSPACE_MANIFEST_NAMES};
+use super::constants::{
+    ACDD_CONFIG_FILE, DEFAULT_CODE_DB, DEFAULT_STATE_DB, WORKSPACE_MANIFEST_NAMES,
+};
 use super::schema::Adapter;
+use crate::errors::{AcddError, ErrorCode};
 use crate::fs::confined_io::checked_child;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -13,6 +16,63 @@ fn invalid_input(message: impl Into<String>) -> std::io::Error {
 /// Resolves the configured `state_db` path against the primary workspace root.
 pub fn resolve_state_db_path(root: &Path, adapter: &Adapter) -> PathBuf {
     adapter.resolve_state_db_path(root)
+}
+
+/// Formats a `state_db` filesystem path as a `sqlite://` state store URI.
+fn format_sqlite_store_uri(state_db: &str) -> String {
+    format!("sqlite://{state_db}")
+}
+
+fn validate_state_store_uri(raw: &str, source: &str) -> Result<String, AcddError> {
+    let trimmed = raw.trim();
+    let valid = trimmed
+        .split_once("://")
+        .is_some_and(|(scheme, target)| !scheme.trim().is_empty() && !target.trim().is_empty());
+    if !valid {
+        return Err(AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!(
+                "{source} must be a non-empty URI with scheme (e.g. sqlite://.acdd/state.sqlite)"
+            ),
+        ));
+    }
+    Ok(trimmed.to_owned())
+}
+
+/// Resolves `(state_store, state_db)` with precedence:
+/// `env_url` (`ACDD_STATE_STORE_URL`) > `raw_state_store` > `sqlite://<raw_state_db>` > defaults.
+pub fn resolve_state_store_and_db(
+    raw_state_store: Option<&str>,
+    raw_state_db: Option<&str>,
+    env_url: Option<&str>,
+) -> Result<(String, String), AcddError> {
+    let validated_db = match raw_state_db {
+        Some(db) if db.trim().is_empty() => {
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                "state_db must not be empty",
+            ));
+        }
+        Some(db) => Some(db.to_owned()),
+        None => None,
+    };
+    let file_store = raw_state_store
+        .map(|s| validate_state_store_uri(s, "state_store"))
+        .transpose()?;
+    let env_store = env_url
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| validate_state_store_uri(s, super::constants::STATE_STORE_URL_ENV))
+        .transpose()?;
+    let state_store = env_store.or(file_store).unwrap_or_else(|| {
+        format_sqlite_store_uri(validated_db.as_deref().unwrap_or(DEFAULT_STATE_DB))
+    });
+    let state_db = state_store
+        .strip_prefix("sqlite://")
+        .filter(|rest| !rest.trim().is_empty())
+        .map(str::to_owned)
+        .or(validated_db)
+        .unwrap_or_else(|| DEFAULT_STATE_DB.to_owned());
+    Ok((state_store, state_db))
 }
 
 /// Resolves an optional explicit DB path override against `root`, ignoring empty/whitespace values.

@@ -2,10 +2,11 @@
 
 use super::constants::{
     ACDD_CONFIG_FILE, DEFAULT_IGNORED_NAMES, DEFAULT_RETAIN_TRACES, DEFAULT_SPEC_DIGITS,
-    DEFAULT_STATE_DB,
+    DEFAULT_STATE_DB, STATE_STORE_URL_ENV,
 };
 use super::external_spec::ExternalSpecFile;
 use super::linked::resolve_linked_workspaces;
+use super::paths::resolve_state_store_and_db;
 use super::refs::resolve_and_read_confined_ref;
 use super::schema::{
     default_lint_dirs, default_specs, default_specs_dirs, default_workflows_dirs,
@@ -377,16 +378,12 @@ fn load_adapter_inner(
         raw_yaml.as_deref(),
     )?;
     validate_and_normalize_specs(&mut specs)?;
-    let state_db = raw
-        .state_db
-        .clone()
-        .unwrap_or_else(|| DEFAULT_STATE_DB.to_owned());
-    if state_db.trim().is_empty() {
-        return Err(AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
-            "state_db must not be empty",
-        ));
-    }
+    let env_state_store = std::env::var(STATE_STORE_URL_ENV).ok();
+    let (state_store, state_db) = resolve_state_store_and_db(
+        raw.state_store.as_deref(),
+        raw.state_db.as_deref(),
+        env_state_store.as_deref(),
+    )?;
     let retain_traces = raw.retain_traces.unwrap_or(DEFAULT_RETAIN_TRACES);
     if retain_traces == 0 {
         return Err(AcddError::new(
@@ -471,6 +468,7 @@ fn load_adapter_inner(
             lint_dirs,
             roadmap,
             hooks: raw.hooks,
+            state_store,
             state_db,
             retain_traces,
             index_zones: BTreeMap::new(),
@@ -677,7 +675,10 @@ pub fn read_policy_from_value(root: &Path, value: &Value) -> Result<Adapter> {
         parse_persisted_or(value, "roadmap", RoadmapDisplayConfig::default)?;
     roadmap.validate()?;
     let state_db: String = parse_persisted_or(value, "state_db", || DEFAULT_STATE_DB.to_owned())?;
-    anyhow::ensure!(!state_db.trim().is_empty(), "invalid persisted state_db");
+    let persisted_state_store: Option<String> = parse_persisted_or(value, "state_store", || None)?;
+    let (state_store, state_db) =
+        resolve_state_store_and_db(persisted_state_store.as_deref(), Some(&state_db), None)
+            .map_err(|err| anyhow::Error::msg(err.message))?;
     let retain_traces: usize =
         parse_persisted_or(value, "retain_traces", || DEFAULT_RETAIN_TRACES)?;
     anyhow::ensure!(retain_traces > 0, "invalid persisted retain_traces");
@@ -708,6 +709,7 @@ pub fn read_policy_from_value(root: &Path, value: &Value) -> Result<Adapter> {
         lint_dirs,
         roadmap,
         hooks: Default::default(),
+        state_store,
         state_db,
         retain_traces,
         index_zones,

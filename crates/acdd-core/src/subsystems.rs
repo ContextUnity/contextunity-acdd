@@ -21,8 +21,6 @@ pub enum SubsystemId {
     State,
     /// Shared run blackboard subsystem (`blackboard`).
     Blackboard,
-    /// Reserved memory subsystem (`memory`), inactive unless explicitly enabled.
-    Memory,
     /// Architecture and documentation lint subsystem (`lint`); requires `code`.
     Lint,
 }
@@ -75,7 +73,7 @@ pub struct SubsystemDecl {
 use SubsystemPreset::{Full, Index, Spec as SpecPreset, State as StatePreset};
 
 /// The single subsystem declaration table.
-pub static SUBSYSTEMS: [SubsystemDecl; 7] = [
+pub static SUBSYSTEMS: [SubsystemDecl; 6] = [
     SubsystemDecl {
         id: SubsystemId::Code,
         name: "code",
@@ -158,20 +156,6 @@ pub static SUBSYSTEMS: [SubsystemDecl; 7] = [
         presets: &[Full, StatePreset],
         requires: &[SubsystemId::State],
         tools: &[ToolId::AcddBlackboard],
-        provider_domain: None,
-        checks: &[],
-        lenses: &[],
-        retired_keys: &[],
-        cli_groups: &[],
-        cargo_feature: None,
-    },
-    SubsystemDecl {
-        id: SubsystemId::Memory,
-        name: "memory",
-        aliases: &[],
-        presets: &[],
-        requires: &[],
-        tools: &[],
         provider_domain: None,
         checks: &[],
         lenses: &[],
@@ -335,13 +319,12 @@ pub(crate) fn builtin_tool_names() -> impl Iterator<Item = &'static str> {
 
 impl SubsystemId {
     /// All canonical built-in subsystem identifiers in stable declaration order.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 6] = [
         Self::Code,
         Self::Docs,
         Self::Spec,
         Self::State,
         Self::Blackboard,
-        Self::Memory,
         Self::Lint,
     ];
 
@@ -593,14 +576,14 @@ impl SubsystemRegistry {
 
 /// One resolved enablement set over the declared subsystems (one bit per `SubsystemId`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct ResolvedSubsystems(u8);
+pub struct ResolvedSubsystems(u16);
 
 /// Subsystems the host compiled into the running binary, installed once at process start.
 static COMPILED: OnceLock<ResolvedSubsystems> = OnceLock::new();
 
 impl ResolvedSubsystems {
-    const fn bit(id: SubsystemId) -> u8 {
-        1 << id as u8
+    const fn bit(id: SubsystemId) -> u16 {
+        1 << id as u16
     }
 
     /// Declared subsystems whose cargo feature `is_compiled` reports on (always-compiled rows included).
@@ -708,7 +691,7 @@ mod tests {
             ("state", Some(SubsystemId::State)),
             ("acdd", Some(SubsystemId::State)),
             ("blackboard", Some(SubsystemId::Blackboard)),
-            ("memory", Some(SubsystemId::Memory)),
+            ("memory", None),
             ("lint", Some(SubsystemId::Lint)),
             ("", None),
             ("CODE", None),
@@ -824,7 +807,7 @@ mod tests {
             (
                 (&["bogus"], &[], &[]),
                 SubsystemPreset::Full,
-                Some("declared: code, docs, spec, state, blackboard, memory, lint"),
+                Some("declared: code, docs, spec, state, blackboard, lint"),
             ),
         ];
         for &((enabled, disabled, required), preset, expected) in rows {
@@ -887,12 +870,14 @@ mod tests {
         );
 
         reg.disabled.clear();
-        reg.enabled.insert("memory".into());
         reg.domains.insert("http".into(), true);
         reg.domains.insert("sql".into(), false);
-        assert!(reg.is_enabled("memory"));
         assert!(reg.is_domain_enabled("http"));
         assert!(!reg.is_domain_enabled("sql"));
+        assert_eq!(
+            std::mem::size_of::<ResolvedSubsystems>(),
+            std::mem::size_of::<u16>()
+        );
 
         // Three-layer presets matrix (`full`, `index`, `spec`, `state`, `minimal`).
         let preset_cases: &[(SubsystemPreset, [bool; 6])] = &[

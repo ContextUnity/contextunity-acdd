@@ -37,6 +37,7 @@ fn specs_collections_and_adapter_digest_isolation_matrix() {
     assert!(defaults.specs["plans"].prefixes.is_empty());
     assert_eq!(defaults.workflows_dirs, [".acdd/workflows"]);
     assert_eq!(defaults.state_db, ".acdd/state.sqlite");
+    assert_eq!(defaults.state_store, "sqlite://.acdd/state.sqlite");
     assert_eq!(defaults.retain_traces, 20);
     assert_eq!(defaults.digest, "");
 
@@ -277,7 +278,7 @@ linked_workspaces:
         report.linked_workspace_errors
     );
 
-    // 4. resolve_state_db_path / resolve_code_db_path helpers.
+    // 4. resolve_state_db_path / resolve_code_db_path / state_store URI precedence.
     let mut adapter = Adapter::default();
     assert_eq!(
         resolve_state_db_path(&dir, &adapter),
@@ -288,6 +289,67 @@ linked_workspaces:
         resolve_state_db_path(&dir, &adapter),
         dir.join("custom/state.sqlite")
     );
+    for (raw_store, raw_db, env_url, expected) in [
+        (
+            None,
+            None,
+            None,
+            Ok(("sqlite://.acdd/state.sqlite", ".acdd/state.sqlite")),
+        ),
+        (
+            None,
+            Some(".acdd/legacy.sqlite"),
+            None,
+            Ok(("sqlite://.acdd/legacy.sqlite", ".acdd/legacy.sqlite")),
+        ),
+        (
+            Some("sqlite://alt/state.sqlite"),
+            None,
+            None,
+            Ok(("sqlite://alt/state.sqlite", "alt/state.sqlite")),
+        ),
+        (
+            Some("sqlite://alt/state.sqlite"),
+            Some(".acdd/legacy.sqlite"),
+            None,
+            Ok(("sqlite://alt/state.sqlite", "alt/state.sqlite")),
+        ),
+        (
+            Some("sqlite://alt/state.sqlite"),
+            Some(".acdd/legacy.sqlite"),
+            Some("sqlite://env/state.sqlite"),
+            Ok(("sqlite://env/state.sqlite", "env/state.sqlite")),
+        ),
+        (
+            Some("postgres://user:pass@db/acdd"),
+            Some(".acdd/legacy.sqlite"),
+            Some("postgres://env:secret@envdb/acdd"),
+            Ok(("postgres://env:secret@envdb/acdd", ".acdd/legacy.sqlite")),
+        ),
+        (Some("not-a-uri"), None, None, Err(())),
+        (Some("   "), None, None, Err(())),
+        (None, Some("   "), None, Err(())),
+        (None, None, Some("bad-env-uri"), Err(())),
+    ] {
+        let got = acdd_core::config::paths::resolve_state_store_and_db(raw_store, raw_db, env_url);
+        match expected {
+            Ok((exp_store, exp_db)) => {
+                let (store, db) = got.expect("expected valid state_store resolution");
+                assert_eq!((store.as_str(), db.as_str()), (exp_store, exp_db));
+            }
+            Err(()) => assert_eq!(
+                got.unwrap_err().code,
+                ErrorCode::WorkflowSchemaInvalid,
+                "expected invalid state_store error for ({raw_store:?}, {raw_db:?}, {env_url:?})"
+            ),
+        }
+    }
+    let remote_store_yaml = "state_store: postgres://user:pass@db/acdd\n";
+    std::fs::write(dir.join(ACDD_CONFIG_FILE), remote_store_yaml).unwrap();
+    let remote_adapter = load_adapter(&dir, None).unwrap();
+    assert_eq!(remote_adapter.state_store, "postgres://user:pass@db/acdd");
+    assert_eq!(remote_adapter.state_db, ".acdd/state.sqlite");
+    assert!(policy(&dir, &remote_adapter).get("state_store").is_none());
     assert_eq!(
         resolve_code_db_path(&dir, None),
         dir.join(".acdd/code-map.sqlite")
