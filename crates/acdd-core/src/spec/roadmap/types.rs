@@ -3,6 +3,7 @@
 use crate::config::SpecConfig;
 use crate::contracts::ids::{DepTaskTarget, RunId, TaskRef};
 use crate::spec::deps::ParsedDepSyntax;
+use crate::spec::discovery::archive::{ArchivePlacement, ArchivedSpec};
 use crate::spec::document::SpecDocument;
 use crate::spec::overlay::RuntimeActiveRun;
 use crate::spec::types::{RoadmapDepEntry, RoadmapWorktreeCopy};
@@ -26,7 +27,7 @@ pub(super) type ActiveRunMap = BTreeMap<String, Vec<RuntimeActiveRun>>;
 pub(super) type TaskDepsMap =
     BTreeMap<(String, String), Vec<(Option<ParsedDepSyntax>, RoadmapDepEntry)>>;
 pub(super) type SpecWavesOutput = (Vec<(usize, Vec<String>)>, Vec<Vec<String>>);
-pub(super) type CommittedArchives = Vec<(String, String, SpecDocument)>;
+pub(super) type CommittedArchives = Vec<ArchivedSpec>;
 
 pub(super) struct SpecInfo {
     pub(super) spec_id: crate::contracts::ids::SpecId,
@@ -41,6 +42,21 @@ pub(super) struct SpecInfo {
     pub(super) divergence: Vec<RoadmapWorktreeCopy>,
 }
 
+/// Structural origin of a discovered specification copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SpecCopyOrigin {
+    /// Active, planned, completed, or cancelled spec outside any archive directory.
+    Live,
+    /// Archived spec preserving whether it came from `archive/` or `archive/superseded/`.
+    Archived(ArchivePlacement),
+}
+
+impl SpecCopyOrigin {
+    pub(super) fn is_archived(self) -> bool {
+        matches!(self, Self::Archived(_))
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct DiscoveredCopy {
     pub(super) wt_label: String,
@@ -49,7 +65,7 @@ pub(super) struct DiscoveredCopy {
     pub(super) roadmap_visible: bool,
     pub(super) rel_path: String,
     pub(super) doc: SpecDocument,
-    pub(super) is_archived: bool,
+    pub(super) origin: SpecCopyOrigin,
 }
 
 pub(super) struct CheckoutSpecs {

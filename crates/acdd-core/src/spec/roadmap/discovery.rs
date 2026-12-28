@@ -2,7 +2,7 @@
 
 use super::types::{
     checkout_matches_run, ActiveRunMap, CheckoutSpecs, CommittedArchives, DiscoveredCopy,
-    DiscoveredWorkspace, SpecInfo,
+    DiscoveredWorkspace, SpecCopyOrigin, SpecInfo,
 };
 use crate::config::load_checkout_adapter;
 use crate::config::{SpecConfig, ACDD_CONFIG_FILE};
@@ -10,7 +10,7 @@ use crate::errors::{AcddError, ErrorCode};
 use crate::format::hash::sha256_serde_json_hex;
 use crate::fs::workspace_paths::canonical_root;
 use crate::git::{git_object_ids_at_paths_batch, git_paths_clean_against_head, OwnedWorktreeInfo};
-use crate::spec::discovery::archive::collect_archived_specs;
+use crate::spec::discovery::archive::{collect_archived_specs_with_placement, ArchivePlacement};
 use crate::spec::discovery::collections::effective_spec_collections;
 use crate::spec::discovery::workspace::{
     collect_workspace_specs_for_roadmap, CollectedWorkspaceSpec,
@@ -129,7 +129,7 @@ fn copy_status_label(
     active_runs_by_spec: &ActiveRunMap,
     worktree_branches: &BTreeMap<PathBuf, Option<String>>,
 ) -> String {
-    if copy.is_archived {
+    if copy.origin.is_archived() {
         "archived".to_owned()
     } else if copy_matches_active_run(
         &copy.doc.id,
@@ -148,28 +148,39 @@ fn copy_status_label(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum LifecycleRank {
+    Cancelled = 0,
+    Planned = 1,
+    SupersededTombstone = 2,
+    Active = 3,
+    ArchivedOrCompleted = 4,
+}
+
 fn copy_priority_key(
     copy: &DiscoveredCopy,
     current_canon: &Path,
     primary_canon: &Path,
     active_runs_by_spec: &ActiveRunMap,
     worktree_branches: &BTreeMap<PathBuf, Option<String>>,
-) -> (u8, u8, u8, u8, std::cmp::Reverse<String>) {
-    let matches_active_run = !copy.is_archived
+) -> (u8, LifecycleRank, u8, u8, std::cmp::Reverse<String>) {
+    let matches_active_run = !copy.origin.is_archived()
         && copy_matches_active_run(
             &copy.doc.id,
             &copy.wt_path,
             active_runs_by_spec,
             worktree_branches,
         );
-    let lifecycle_rank = if copy.is_archived || copy.doc.status == SpecStatus::Completed {
-        3
-    } else if matches_active_run || copy.doc.status == SpecStatus::Active {
-        2
-    } else if copy.doc.status == SpecStatus::Cancelled {
-        0
-    } else {
-        1
+    let lifecycle_rank = match (copy.origin, copy.doc.status, matches_active_run) {
+        (SpecCopyOrigin::Archived(ArchivePlacement::Superseded), SpecStatus::Cancelled, _) => {
+            LifecycleRank::SupersededTombstone
+        }
+        (SpecCopyOrigin::Archived(_), _, _) | (_, SpecStatus::Completed, _) => {
+            LifecycleRank::ArchivedOrCompleted
+        }
+        (_, SpecStatus::Active, _) | (_, _, true) => LifecycleRank::Active,
+        (_, SpecStatus::Planned, false) => LifecycleRank::Planned,
+        (_, SpecStatus::Cancelled, false) => LifecycleRank::Cancelled,
     };
     (
         u8::from(matches_active_run),
@@ -281,10 +292,10 @@ fn resolve_spec_copies_and_divergence(
         }
         let present_in_current = copies.iter().any(|c| c.wt_path == current_root);
         let first_digest = copies[0].doc.digest.clone();
-        let first_archived = copies[0].is_archived;
+        let first_origin = copies[0].origin;
         let all_identical = copies
             .iter()
-            .all(|c| c.doc.digest == first_digest && c.is_archived == first_archived);
+            .all(|c| c.doc.digest == first_digest && c.origin == first_origin);
         let best_idx = copies
             .iter()
             .enumerate()
@@ -322,7 +333,7 @@ fn resolve_spec_copies_and_divergence(
             checkout: chosen.wt_path,
             effective_globs: effective_spec_globs(&chosen.doc),
             doc: chosen.doc,
-            is_archived: chosen.is_archived,
+            is_archived: chosen.origin.is_archived(),
             source_worktree,
             divergence: divergence.clone(),
         };
@@ -331,7 +342,7 @@ fn resolve_spec_copies_and_divergence(
                 if let Some(copy) = copies
                     .iter()
                     .filter(|copy| {
-                        !copy.is_archived
+                        !copy.origin.is_archived()
                             && checkout_matches_run(
                                 run.worktree.as_deref(),
                                 run.branch.as_deref(),
@@ -448,7 +459,8 @@ impl ArchiveCollector<'_> {
             if let Some(archived) = cached_committed {
                 return Ok((archived.clone(), Vec::new(), archived));
             }
-            let (archived, warn) = collect_archived_specs(wt_path, collections, false, head)?;
+            let (archived, warn) =
+                collect_archived_specs_with_placement(wt_path, collections, false, head)?;
             if let Some(k) = cache_key {
                 self.committed_cache.insert(k, archived.clone());
             }
@@ -457,14 +469,14 @@ impl ArchiveCollector<'_> {
         let (arch, arch_warnings) = if unborn_git_head && !disk_only {
             (Vec::new(), Vec::new())
         } else {
-            collect_archived_specs(wt_path, collections, disk_only, head)?
+            collect_archived_specs_with_placement(wt_path, collections, disk_only, head)?
         };
         let committed = match cached_committed {
             _ if unborn_git_head => Vec::new(),
             Some(archived) => archived,
             None => {
                 let archived = if disk_only {
-                    collect_archived_specs(wt_path, collections, false, head)?.0
+                    collect_archived_specs_with_placement(wt_path, collections, false, head)?.0
                 } else {
                     arch.clone()
                 };
@@ -577,15 +589,20 @@ pub(super) fn discover_specs_across_worktrees(
                     &item.rel_path,
                 )
                 .unwrap_or_else(|| "specs".to_owned());
-                (collection_name, item.rel_path, item.doc, false)
+                (
+                    collection_name,
+                    item.rel_path,
+                    item.doc,
+                    SpecCopyOrigin::Live,
+                )
             });
 
         let (arch, arch_warnings, committed) = archive_collector.collect(wt_path, collections)?;
         let mut checkout_archive = BTreeMap::new();
-        for (_, path, doc) in committed {
+        for entry in committed {
             checkout_archive
-                .entry(doc.id.clone())
-                .or_insert((path, doc));
+                .entry(entry.doc.id.clone())
+                .or_insert((entry.rel_path, entry.doc));
         }
         checkout_archives.insert(wt_path.clone(), checkout_archive);
         warnings.extend(
@@ -593,10 +610,15 @@ pub(super) fn discover_specs_across_worktrees(
                 .into_iter()
                 .map(|w| format!("{wt_label}: {w}")),
         );
-        let archived_copies = arch
-            .into_iter()
-            .map(|(col_name, rel_path, doc)| (col_name, rel_path, doc, true));
-        for (collection_name, rel_path, doc, is_archived) in active_copies.chain(archived_copies) {
+        let archived_copies = arch.into_iter().map(|entry| {
+            (
+                entry.col_name,
+                entry.rel_path,
+                entry.doc,
+                SpecCopyOrigin::Archived(entry.placement),
+            )
+        });
+        for (collection_name, rel_path, doc, origin) in active_copies.chain(archived_copies) {
             let (effective_spec, roadmap_visible) =
                 resolve_effective_spec_meta(&doc, &collection_name, collections);
             copies_by_id
@@ -609,7 +631,7 @@ pub(super) fn discover_specs_across_worktrees(
                     roadmap_visible,
                     rel_path,
                     doc,
-                    is_archived,
+                    origin,
                 });
         }
     }
@@ -759,4 +781,191 @@ pub(super) fn effective_spec_globs(doc: &SpecDocument) -> Vec<String> {
         }
     }
     globs.into_iter().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_copy(
+        wt_label: &str,
+        wt_path: &str,
+        rel_path: &str,
+        status: SpecStatus,
+        origin: SpecCopyOrigin,
+    ) -> DiscoveredCopy {
+        let status_str = match status {
+            SpecStatus::Planned => "planned",
+            SpecStatus::Active => "active",
+            SpecStatus::Completed => "completed",
+            SpecStatus::Cancelled => "cancelled",
+        };
+        let reason = if status == SpecStatus::Cancelled {
+            "cancellation_reason: superseded\n"
+        } else {
+            ""
+        };
+        let raw = format!(
+            "---\nid: SPEC-001\ntitle: Test Spec\nstatus: {status_str}\n{reason}---\n# Test\n"
+        );
+        let mut doc =
+            crate::spec::document::parse_spec_for_roadmap(&raw, None, None, &BTreeMap::new())
+                .expect("valid test spec");
+        doc.digest = format!("{wt_label}:{rel_path}:{status:?}:{origin:?}");
+        DiscoveredCopy {
+            wt_label: wt_label.to_owned(),
+            wt_path: PathBuf::from(wt_path),
+            effective_spec: "specs".to_owned(),
+            roadmap_visible: true,
+            rel_path: rel_path.to_owned(),
+            doc,
+            origin,
+        }
+    }
+
+    #[test]
+    fn copy_priority_key_ranks_superseded_cancelled_above_sibling_planned() {
+        let primary = Path::new("/repo");
+        let sibling = Path::new("/repo/.worktrees/wt-a");
+        let runs = ActiveRunMap::new();
+        let branches = BTreeMap::new();
+        let live = SpecCopyOrigin::Live;
+        let superseded = SpecCopyOrigin::Archived(ArchivePlacement::Superseded);
+        let direct = SpecCopyOrigin::Archived(ArchivePlacement::Direct);
+
+        let cases = [
+            (
+                "superseded_cancelled_beats_sibling_planned",
+                test_copy(
+                    "main",
+                    "/repo",
+                    "docs/specs/archive/superseded/SPEC-001.md",
+                    SpecStatus::Cancelled,
+                    superseded,
+                ),
+                test_copy(
+                    "wt-a",
+                    "/repo/.worktrees/wt-a",
+                    "docs/specs/SPEC-001.md",
+                    SpecStatus::Planned,
+                    live,
+                ),
+            ),
+            (
+                "direct_archived_beats_superseded_cancelled",
+                test_copy(
+                    "main",
+                    "/repo",
+                    "docs/specs/archive/SPEC-001.md",
+                    SpecStatus::Completed,
+                    direct,
+                ),
+                test_copy(
+                    "main",
+                    "/repo",
+                    "docs/specs/archive/superseded/SPEC-001.md",
+                    SpecStatus::Cancelled,
+                    superseded,
+                ),
+            ),
+            (
+                "planned_beats_non_superseded_cancelled",
+                test_copy(
+                    "wt-a",
+                    "/repo/.worktrees/wt-a",
+                    "docs/specs/SPEC-001.md",
+                    SpecStatus::Planned,
+                    live,
+                ),
+                test_copy(
+                    "main",
+                    "/repo",
+                    "docs/specs/SPEC-001.md",
+                    SpecStatus::Cancelled,
+                    live,
+                ),
+            ),
+            (
+                "active_beats_archived_superseded_cancelled",
+                test_copy(
+                    "wt-a",
+                    "/repo/.worktrees/wt-a",
+                    "docs/specs/SPEC-001.md",
+                    SpecStatus::Active,
+                    live,
+                ),
+                test_copy(
+                    "main",
+                    "/repo",
+                    "docs/specs/archive/superseded/SPEC-001.md",
+                    SpecStatus::Cancelled,
+                    superseded,
+                ),
+            ),
+            (
+                "completed_beats_archived_superseded_cancelled",
+                test_copy(
+                    "wt-a",
+                    "/repo/.worktrees/wt-a",
+                    "docs/specs/SPEC-001.md",
+                    SpecStatus::Completed,
+                    live,
+                ),
+                test_copy(
+                    "main",
+                    "/repo",
+                    "docs/specs/archive/superseded/SPEC-001.md",
+                    SpecStatus::Cancelled,
+                    superseded,
+                ),
+            ),
+        ];
+
+        for (label, winner, loser) in cases {
+            let win_key = copy_priority_key(&winner, sibling, primary, &runs, &branches);
+            let lose_key = copy_priority_key(&loser, sibling, primary, &runs, &branches);
+            assert!(
+                win_key > lose_key,
+                "{label}: expected {:?} > {:?}",
+                win_key,
+                lose_key
+            );
+        }
+
+        let mut copies_by_id = BTreeMap::new();
+        copies_by_id.insert(
+            "SPEC-001".to_owned(),
+            vec![
+                test_copy(
+                    "wt-a",
+                    "/repo/.worktrees/wt-a",
+                    "docs/specs/SPEC-001.md",
+                    SpecStatus::Planned,
+                    live,
+                ),
+                test_copy(
+                    "main",
+                    "/repo",
+                    "docs/specs/archive/superseded/SPEC-001.md",
+                    SpecStatus::Cancelled,
+                    superseded,
+                ),
+            ],
+        );
+        let mut warnings = Vec::new();
+        let (specs_by_id, archived_by_id, _) = resolve_spec_copies_and_divergence(
+            copies_by_id,
+            sibling,
+            primary,
+            &runs,
+            &branches,
+            &mut warnings,
+        );
+        assert!(specs_by_id.is_empty());
+        assert_eq!(
+            archived_by_id["SPEC-001"].doc.status,
+            SpecStatus::Cancelled,
+            "superseded tombstone must suppress stale sibling planned copy"
+        );
+    }
 }

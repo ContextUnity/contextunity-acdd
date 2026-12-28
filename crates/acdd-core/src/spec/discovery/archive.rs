@@ -14,6 +14,24 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// Placement of an archived specification inside a collection's `archive/` directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum ArchivePlacement {
+    /// Direct child of `<collection>/archive/*.md`.
+    Direct,
+    /// Direct child of `<collection>/archive/superseded/*.md`.
+    Superseded,
+}
+
+/// Discovered archived specification with its structural [`ArchivePlacement`].
+#[derive(Debug, Clone)]
+pub(crate) struct ArchivedSpec {
+    pub(crate) col_name: String,
+    pub(crate) rel_path: String,
+    pub(crate) placement: ArchivePlacement,
+    pub(crate) doc: SpecDocument,
+}
+
 /// Return `(col_name, rel_path, SpecDocument)` entries plus non-fatal I/O warnings.
 pub type CollectedArchiveScan = (Vec<(String, String, SpecDocument)>, Vec<String>);
 
@@ -41,7 +59,7 @@ fn probe_disk_archive_dirs(
     ws_path: &Path,
     col: &SpecConfig,
     warnings: &mut Vec<String>,
-) -> Result<Vec<(String, PathBuf)>, AcddError> {
+) -> Result<Vec<(String, PathBuf, ArchivePlacement)>, AcddError> {
     let resolved_dirs = col.resolve_dirs(ws_path).map_err(|err| {
         AcddError::new(
             ErrorCode::SpecSchemaInvalid,
@@ -77,74 +95,109 @@ fn probe_disk_archive_dirs(
         if !arch_dir.is_dir() {
             continue;
         }
-        let read_dir = match fs::read_dir(&arch_dir) {
-            Ok(rd) => rd,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(err) => {
-                warnings.push(format!(
-                    "{}: unable to read archive directory: {err}",
-                    arch_rel_join.display()
-                ));
-                continue;
-            }
-        };
-        let mut entries = Vec::new();
-        for item in read_dir {
-            let entry = item.map_err(|err| {
-                AcddError::new(
-                    ErrorCode::SpecSchemaInvalid,
-                    format!(
-                        "{}: unable to read archive entry: {err}",
-                        arch_rel_join.display()
-                    ),
-                )
-            })?;
-            entries.push(entry);
-        }
-        entries.sort_by_key(|e| e.file_name());
-        for entry in entries {
-            let p = entry.path();
-            let ft = entry.file_type().map_err(|err| {
-                AcddError::new(
-                    ErrorCode::SpecSchemaInvalid,
-                    format!("archive entry '{}' file_type failed: {err}", p.display()),
-                )
-            })?;
-            if ft.is_symlink() {
-                return Err(AcddError::new(
-                    ErrorCode::SpecSchemaInvalid,
-                    format!("archive entry '{}' must not be a symlink", p.display()),
-                ));
-            }
-            let Ok(rel_native) = p.strip_prefix(ws_path) else {
-                continue;
-            };
-            let checked = checked_child(ws_path, rel_native).map_err(|err| {
-                AcddError::new(
-                    ErrorCode::SpecSchemaInvalid,
-                    format!(
-                        "archive entry '{}' failed confinement check: {err}",
-                        rel_native.display()
-                    ),
-                )
-            })?;
-            let Some(rel_utf8) = rel_native.to_str() else {
-                return Err(AcddError::new(
-                    ErrorCode::SpecSchemaInvalid,
-                    format!(
-                        "archive entry '{}' is not valid UTF-8",
-                        rel_native.display()
-                    ),
-                ));
-            };
-            let rel_posix = rel_utf8.replace('\\', "/");
-            if !col.is_direct_archive_file(&rel_posix) {
-                continue;
-            }
-            out.push((rel_posix, checked));
-        }
+        collect_disk_archive_dir(
+            ws_path,
+            col,
+            &arch_dir,
+            &arch_rel_join,
+            ArchivePlacement::Direct,
+            warnings,
+            &mut out,
+        )?;
     }
     Ok(out)
+}
+
+fn collect_disk_archive_dir(
+    ws_path: &Path,
+    col: &SpecConfig,
+    dir_path: &Path,
+    rel_dir: &Path,
+    placement: ArchivePlacement,
+    warnings: &mut Vec<String>,
+    out: &mut Vec<(String, PathBuf, ArchivePlacement)>,
+) -> Result<(), AcddError> {
+    let read_dir = match fs::read_dir(dir_path) {
+        Ok(rd) => rd,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => {
+            warnings.push(format!(
+                "{}: unable to read archive directory: {err}",
+                rel_dir.display()
+            ));
+            return Ok(());
+        }
+    };
+    let mut entries = Vec::new();
+    for item in read_dir {
+        let entry = item.map_err(|err| {
+            AcddError::new(
+                ErrorCode::SpecSchemaInvalid,
+                format!("{}: unable to read archive entry: {err}", rel_dir.display()),
+            )
+        })?;
+        entries.push(entry);
+    }
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let p = entry.path();
+        let ft = entry.file_type().map_err(|err| {
+            AcddError::new(
+                ErrorCode::SpecSchemaInvalid,
+                format!("archive entry '{}' file_type failed: {err}", p.display()),
+            )
+        })?;
+        if ft.is_symlink() {
+            return Err(AcddError::new(
+                ErrorCode::SpecSchemaInvalid,
+                format!("archive entry '{}' must not be a symlink", p.display()),
+            ));
+        }
+        let Ok(rel_native) = p.strip_prefix(ws_path) else {
+            continue;
+        };
+        let checked = checked_child(ws_path, rel_native).map_err(|err| {
+            AcddError::new(
+                ErrorCode::SpecSchemaInvalid,
+                format!(
+                    "archive entry '{}' failed confinement check: {err}",
+                    rel_native.display()
+                ),
+            )
+        })?;
+        if placement == ArchivePlacement::Direct && ft.is_dir() && entry.file_name() == "superseded"
+        {
+            collect_disk_archive_dir(
+                ws_path,
+                col,
+                &checked,
+                rel_native,
+                ArchivePlacement::Superseded,
+                warnings,
+                out,
+            )?;
+            continue;
+        }
+        let Some(rel_utf8) = rel_native.to_str() else {
+            return Err(AcddError::new(
+                ErrorCode::SpecSchemaInvalid,
+                format!(
+                    "archive entry '{}' is not valid UTF-8",
+                    rel_native.display()
+                ),
+            ));
+        };
+        let rel_posix = rel_utf8.replace('\\', "/");
+        let admitted = match placement {
+            ArchivePlacement::Superseded => ft.is_file() && rel_posix.ends_with(".md"),
+            ArchivePlacement::Direct => col.is_direct_archive_file(&rel_posix),
+        };
+        if !admitted {
+            continue;
+        }
+        out.push((rel_posix, checked, placement));
+    }
+    Ok(())
 }
 
 fn is_admitted_git_collection_root(col: &SpecConfig, root_bytes: &[u8]) -> Result<bool, AcddError> {
@@ -209,37 +262,27 @@ fn list_collection_git_entries(
     )?))
 }
 
-fn validate_and_collect_git_archive_entry(
-    col_name: &str,
+fn reject_symlink_archive_dir(
+    col: &SpecConfig,
+    root_bytes: &[u8],
+    entry: &GitTreeEntry,
+) -> Result<(), AcddError> {
+    if is_admitted_git_collection_root(col, root_bytes)? && entry.mode == "120000" {
+        let raw_lossy = String::from_utf8_lossy(&entry.raw_path);
+        return Err(AcddError::new(
+            ErrorCode::SpecSchemaInvalid,
+            format!("archive directory '{raw_lossy}' in Git tree must not be a symlink"),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_git_archive_file(
     col: &SpecConfig,
     entry: &GitTreeEntry,
-    seen_paths: &mut BTreeSet<String>,
-    git_entries: &mut Vec<(String, String, String)>,
-) -> Result<(), AcddError> {
-    let Some(slash_pos) = entry.raw_path.iter().rposition(|&b| b == b'/') else {
-        return Ok(());
-    };
-    let (parent_bytes, file_bytes) = (
-        &entry.raw_path[..slash_pos],
-        &entry.raw_path[slash_pos + 1..],
-    );
-    if file_bytes == b"archive" {
-        if is_admitted_git_collection_root(col, parent_bytes)? && entry.mode == "120000" {
-            let raw_lossy = String::from_utf8_lossy(&entry.raw_path);
-            return Err(AcddError::new(
-                ErrorCode::SpecSchemaInvalid,
-                format!("archive directory '{raw_lossy}' in Git tree must not be a symlink"),
-            ));
-        }
-        return Ok(());
-    }
-    if !parent_bytes.ends_with(b"/archive") {
-        return Ok(());
-    }
-    let root_bytes = &parent_bytes[..parent_bytes.len() - b"/archive".len()];
-    if !is_admitted_git_collection_root(col, root_bytes)? {
-        return Ok(());
-    }
+    file_bytes: &[u8],
+    placement: ArchivePlacement,
+) -> Result<Option<String>, AcddError> {
     let Ok(file_str) = std::str::from_utf8(file_bytes) else {
         if file_bytes.ends_with(b".md") || entry.mode == "120000" {
             return Err(AcddError::new(
@@ -250,7 +293,7 @@ fn validate_and_collect_git_archive_entry(
                 ),
             ));
         }
-        return Ok(());
+        return Ok(None);
     };
     let raw_str = std::str::from_utf8(&entry.raw_path).map_err(|_| {
         AcddError::new(
@@ -278,8 +321,50 @@ fn validate_and_collect_git_archive_entry(
             ),
         ));
     }
-    if col.is_direct_archive_file(raw_str) && seen_paths.insert(raw_str.to_owned()) {
-        git_entries.push((col_name.to_owned(), raw_str.to_owned(), entry.oid.clone()));
+    let admitted = match placement {
+        ArchivePlacement::Superseded => file_str.ends_with(".md") && !file_str.contains('/'),
+        ArchivePlacement::Direct => col.is_direct_archive_file(raw_str),
+    };
+    Ok(admitted.then(|| raw_str.to_owned()))
+}
+
+fn validate_and_collect_git_archive_entry(
+    col_name: &str,
+    col: &SpecConfig,
+    entry: &GitTreeEntry,
+    seen_paths: &mut BTreeSet<String>,
+    git_entries: &mut Vec<(String, String, String, ArchivePlacement)>,
+) -> Result<(), AcddError> {
+    let Some(slash_pos) = entry.raw_path.iter().rposition(|&b| b == b'/') else {
+        return Ok(());
+    };
+    let (parent_bytes, file_bytes) = (
+        &entry.raw_path[..slash_pos],
+        &entry.raw_path[slash_pos + 1..],
+    );
+    if file_bytes == b"archive" {
+        return reject_symlink_archive_dir(col, parent_bytes, entry);
+    }
+    if file_bytes == b"superseded" {
+        if let Some(root_bytes) = parent_bytes.strip_suffix(b"/archive") {
+            reject_symlink_archive_dir(col, root_bytes, entry)?;
+        }
+        return Ok(());
+    }
+    let (root_bytes, placement) = if let Some(root) = parent_bytes.strip_suffix(b"/archive") {
+        (root, ArchivePlacement::Direct)
+    } else if let Some(root) = parent_bytes.strip_suffix(b"/archive/superseded") {
+        (root, ArchivePlacement::Superseded)
+    } else {
+        return Ok(());
+    };
+    if !is_admitted_git_collection_root(col, root_bytes)? {
+        return Ok(());
+    }
+    if let Some(raw_str) = validate_git_archive_file(col, entry, file_bytes, placement)? {
+        if seen_paths.insert(raw_str.clone()) {
+            git_entries.push((col_name.to_owned(), raw_str, entry.oid.clone(), placement));
+        }
     }
     Ok(())
 }
@@ -291,13 +376,13 @@ pub(crate) fn visit_archived_specs<T>(
     disk_only: bool,
     head_oid: Option<&str>,
     warnings: &mut Vec<String>,
-    mut visitor: impl FnMut(&str, String, &str) -> Option<T>,
+    mut visitor: impl FnMut(&str, String, ArchivePlacement, &str) -> Option<T>,
 ) -> Result<Option<T>, AcddError> {
     let all_git_entries = list_collection_git_entries(ws_path, collections, disk_only, head_oid)?;
     let mut seen_paths = BTreeSet::new();
     let mut git_entries = Vec::new();
     for (col_name, col) in collections {
-        let disk_entries = probe_disk_archive_dirs(ws_path, col, warnings)?;
+        let mut disk_entries = probe_disk_archive_dirs(ws_path, col, warnings)?;
         if let Some(tree_entries) = all_git_entries.as_deref() {
             for entry in tree_entries {
                 validate_and_collect_git_archive_entry(
@@ -311,17 +396,19 @@ pub(crate) fn visit_archived_specs<T>(
             continue;
         }
 
-        for (rel_posix, _) in disk_entries {
+        disk_entries.sort_by_key(|(_, _, placement)| *placement);
+        for (rel_posix, _, placement) in disk_entries {
             if !seen_paths.insert(rel_posix.clone()) {
                 continue;
             }
             let raw = read_confined_utf8(ws_path, &rel_posix)?;
-            if let Some(res) = visitor(col_name, rel_posix, &raw) {
+            if let Some(res) = visitor(col_name, rel_posix, placement, &raw) {
                 return Ok(Some(res));
             }
         }
     }
     if !git_entries.is_empty() {
+        git_entries.sort_by_key(|(_, _, _, placement)| *placement);
         return visit_git_archive_blobs(ws_path, git_entries, warnings, &mut visitor);
     }
     Ok(None)
@@ -329,17 +416,20 @@ pub(crate) fn visit_archived_specs<T>(
 
 fn visit_git_archive_blobs<T>(
     ws_path: &Path,
-    git_entries: Vec<(String, String, String)>,
+    git_entries: Vec<(String, String, String, ArchivePlacement)>,
     warnings: &mut Vec<String>,
-    visitor: &mut impl FnMut(&str, String, &str) -> Option<T>,
+    visitor: &mut impl FnMut(&str, String, ArchivePlacement, &str) -> Option<T>,
 ) -> Result<Option<T>, AcddError> {
-    let oids: Vec<_> = git_entries.iter().map(|(_, _, oid)| oid.as_str()).collect();
+    let oids: Vec<_> = git_entries
+        .iter()
+        .map(|(_, _, oid, _)| oid.as_str())
+        .collect();
     let blobs = read_git_blobs_utf8_batch(ws_path, &oids)
         .map_err(|err| AcddError::new(ErrorCode::ExternalGitDrift, err.to_string()))?;
-    for ((col, path, oid), blob) in git_entries.into_iter().zip(blobs) {
+    for ((col, path, oid, placement), blob) in git_entries.into_iter().zip(blobs) {
         match blob {
             Ok(Some(raw)) => {
-                if let Some(res) = visitor(&col, path, &raw) {
+                if let Some(res) = visitor(&col, path, placement, &raw) {
                     return Ok(Some(res));
                 }
             }
@@ -352,14 +442,32 @@ fn visit_git_archive_blobs<T>(
     Ok(None)
 }
 
-/// Collect all archived spec documents across `collections`, ignoring unparseable legacy frontmatter in archive files.
-pub fn collect_archived_specs(
+fn insert_archived_preferring_direct(
+    out: &mut Vec<ArchivedSpec>,
+    seen_ids: &mut BTreeMap<String, usize>,
+    entry: ArchivedSpec,
+) {
+    if let Some(&idx) = seen_ids.get(&entry.doc.id) {
+        if out[idx].placement == ArchivePlacement::Superseded
+            && entry.placement == ArchivePlacement::Direct
+        {
+            out[idx] = entry;
+        }
+        return;
+    }
+    seen_ids.insert(entry.doc.id.clone(), out.len());
+    out.push(entry);
+}
+
+/// Collect archived spec documents preserving each entry's structural [`ArchivePlacement`].
+pub(crate) fn collect_archived_specs_with_placement(
     ws_path: &Path,
     collections: &BTreeMap<String, SpecConfig>,
     disk_only: bool,
     head_oid: Option<&str>,
-) -> Result<CollectedArchiveScan, AcddError> {
+) -> Result<(Vec<ArchivedSpec>, Vec<String>), AcddError> {
     let mut out = Vec::new();
+    let mut seen_ids = BTreeMap::new();
     let mut io_warnings = Vec::new();
     visit_archived_specs(
         ws_path,
@@ -367,17 +475,141 @@ pub fn collect_archived_specs(
         disk_only,
         head_oid,
         &mut io_warnings,
-        |col_name, rel_posix, raw| {
+        |col_name, rel_posix, placement, raw| {
             let owning = collections
                 .get_key_value(col_name)
                 .map(|(k, v)| (k.as_str(), v));
             let schema = owning.and_then(|o| resolve_spec_schema(None, Some(o), collections).ok()); // allow-discard: fall back to schema-less roadmap parse
                                                                                                     // allow-discard: contract ignores unparseable legacy archive frontmatter
             if let Ok(doc) = parse_spec_for_roadmap(raw, schema.as_ref(), owning, collections) {
-                out.push((col_name.to_owned(), rel_posix, doc));
+                insert_archived_preferring_direct(
+                    &mut out,
+                    &mut seen_ids,
+                    ArchivedSpec {
+                        col_name: col_name.to_owned(),
+                        rel_path: rel_posix,
+                        placement,
+                        doc,
+                    },
+                );
             }
             None::<()>
         },
     )?;
     Ok((out, io_warnings))
+}
+
+/// Collect all archived spec documents across `collections`, ignoring unparseable legacy frontmatter in archive files.
+pub fn collect_archived_specs(
+    ws_path: &Path,
+    collections: &BTreeMap<String, SpecConfig>,
+    disk_only: bool,
+    head_oid: Option<&str>,
+) -> Result<CollectedArchiveScan, AcddError> {
+    let (entries, io_warnings) =
+        collect_archived_specs_with_placement(ws_path, collections, disk_only, head_oid)?;
+    let out = entries
+        .into_iter()
+        .map(|entry| (entry.col_name, entry.rel_path, entry.doc))
+        .collect();
+    Ok((out, io_warnings))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn git_archive_entry_admits_superseded_and_rejects_symlinks_and_nested() {
+        let col = SpecConfig {
+            path: Some("docs/specs".to_owned()),
+            ..SpecConfig::default()
+        };
+        let entry = |raw: &str, mode: &str| GitTreeEntry {
+            mode: mode.to_owned(),
+            oid: "0123456789abcdef0123456789abcdef01234567".to_owned(),
+            raw_path: raw.as_bytes().to_vec(),
+        };
+
+        let mut seen = BTreeSet::new();
+        let mut out = Vec::new();
+        for (raw, mode, expect_ok, expect_kept) in [
+            ("docs/specs/archive/SPEC-001.md", "100644", true, true),
+            (
+                "docs/specs/archive/superseded/SPEC-002.md",
+                "100644",
+                true,
+                true,
+            ),
+            (
+                "docs/specs/archive/superseded/nested/SPEC-003.md",
+                "100644",
+                true,
+                false,
+            ),
+            ("docs/specs/archive/superseded", "120000", false, false),
+            (
+                "docs/specs/archive/superseded/SPEC-004.md",
+                "120000",
+                false,
+                false,
+            ),
+        ] {
+            let before = out.len();
+            let res = validate_and_collect_git_archive_entry(
+                "specs",
+                &col,
+                &entry(raw, mode),
+                &mut seen,
+                &mut out,
+            );
+            assert_eq!(res.is_ok(), expect_ok, "{raw} ({mode}): {res:?}");
+            assert_eq!(
+                out.len() == before + 1,
+                expect_kept,
+                "{raw} ({mode}) admission mismatch"
+            );
+        }
+
+        let completed = parse_spec_for_roadmap(
+            "---\nid: SPEC-DUP\ntitle: Done\nstatus: completed\n---\n",
+            None,
+            None,
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        let cancelled = parse_spec_for_roadmap(
+            "---\nid: SPEC-DUP\ntitle: Old\nstatus: cancelled\ncancellation_reason: superseded\n---\n",
+            None,
+            None,
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        let mut deduped = Vec::new();
+        let mut seen_ids = BTreeMap::new();
+        insert_archived_preferring_direct(
+            &mut deduped,
+            &mut seen_ids,
+            ArchivedSpec {
+                col_name: "specs".to_owned(),
+                rel_path: "docs/specs/archive/superseded/SPEC-DUP.md".to_owned(),
+                placement: ArchivePlacement::Superseded,
+                doc: cancelled,
+            },
+        );
+        insert_archived_preferring_direct(
+            &mut deduped,
+            &mut seen_ids,
+            ArchivedSpec {
+                col_name: "specs".to_owned(),
+                rel_path: "docs/specs/archive/SPEC-DUP.md".to_owned(),
+                placement: ArchivePlacement::Direct,
+                doc: completed,
+            },
+        );
+        assert_eq!(deduped.len(), 1);
+        assert_eq!(deduped[0].rel_path, "docs/specs/archive/SPEC-DUP.md");
+        assert_eq!(deduped[0].placement, ArchivePlacement::Direct);
+        assert_eq!(deduped[0].doc.status, SpecStatus::Completed);
+    }
 }
