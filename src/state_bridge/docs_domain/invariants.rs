@@ -3,11 +3,12 @@
 use super::super::common::{
     truncate_single_line, DOCS_INVARIANT_FALLBACK_ITEM_LIMIT, DOCS_INVARIANT_MAX_RULE_CHARS,
 };
-use super::ranking::{any_glob_matches, is_archived_doc_rel};
+use super::ranking::is_archived_doc_rel;
 use super::walk::collect_matching_worktree_files_where;
 use acdd_core::config::SpecConfig;
 use acdd_core::file_roles::FileRoleClassifier;
-use acdd_core::fs::workspace_paths::is_doc_path;
+use acdd_core::fs::{workspace_paths::is_doc_path, ConfinedDir};
+use acdd_core::path_policy::CompiledGlobSet;
 use acdd_index::db::CodeMapReader;
 use acdd_index::lint_config::LintConfig;
 use anyhow::Result;
@@ -132,12 +133,13 @@ pub(super) fn collect_filesystem_invariants(
     seen: &mut BTreeSet<(String, String)>,
     items: &mut Vec<Value>,
 ) {
+    let Ok(confined) = ConfinedDir::open(worktree) else {
+        return;
+    };
     for (_, rel) in collect_matching_worktree_files_where(worktree, |rel| {
         is_doc_path(rel) && filter.is_eligible(rel)
     }) {
-        let Ok(text) =
-            acdd_core::fs::confined_io::read_confined_utf8(worktree, std::path::Path::new(&rel))
-        else {
+        let Ok(text) = confined.read_utf8(&rel) else {
             continue;
         };
         for (idx, line) in text.lines().enumerate() {
@@ -190,7 +192,7 @@ fn build_invariant_item(
 /// Documentation-lens eligibility inputs shared by every invariant source: lens globs, spec collections, and the
 /// workspace-effective file roles that decide archive membership.
 pub(super) struct InvariantFilter<'a> {
-    pub(super) docs_globs: &'a [String],
+    pub(super) docs_globs: &'a CompiledGlobSet,
     pub(super) effective_cols: &'a BTreeMap<String, SpecConfig>,
     pub(super) roles: &'a FileRoleClassifier,
 }
@@ -198,7 +200,7 @@ pub(super) struct InvariantFilter<'a> {
 impl InvariantFilter<'_> {
     fn is_eligible(&self, rel_path: &str) -> bool {
         !is_archived_doc_rel(self.roles, rel_path)
-            && any_glob_matches(self.docs_globs, rel_path)
+            && self.docs_globs.matches(rel_path)
             && acdd_core::spec::match_spec_collection(self.effective_cols, rel_path).is_none()
     }
 }

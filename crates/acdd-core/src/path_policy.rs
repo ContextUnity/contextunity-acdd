@@ -560,6 +560,67 @@ impl CompiledGlob {
     }
 }
 
+/// Precompiled set of workspace-relative globs with brace expansion and directory-prefix pruning.
+#[derive(Debug, Clone, Default)]
+pub struct CompiledGlobSet {
+    globs: Vec<CompiledGlob>,
+}
+
+impl CompiledGlobSet {
+    /// Compile raw glob patterns once outside per-file loops.
+    pub fn new(patterns: impl IntoIterator<Item = impl AsRef<str>>) -> Self {
+        let globs = patterns
+            .into_iter()
+            .map(|p| CompiledGlob::new(p.as_ref()))
+            .collect();
+        Self { globs }
+    }
+
+    /// Return `true` when `path` normalizes and matches any compiled pattern.
+    pub fn matches(&self, path: &str) -> bool {
+        let Some(norm) = normalize_rel_path(path) else {
+            return false;
+        };
+        let segs: Vec<&str> = norm.split('/').collect();
+        self.globs.iter().any(|glob| glob.matches_segments(&segs))
+    }
+
+    /// Return `true` when `dir_prefix` or one of its descendants can match any compiled pattern.
+    pub fn matches_dir_prefix(&self, dir_prefix: &str) -> bool {
+        let Some(norm) = normalize_rel_path(dir_prefix) else {
+            return false;
+        };
+        let dir_segs: Vec<&str> = norm.split('/').collect();
+        self.globs.iter().any(|glob| {
+            glob.variants
+                .iter()
+                .any(|(pat_segs, wildcard)| dir_prefix_can_match(pat_segs, *wildcard, &dir_segs))
+        })
+    }
+}
+
+fn dir_prefix_can_match(pat_segs: &[String], wildcard: bool, dir_segs: &[&str]) -> bool {
+    if !wildcard {
+        let common = dir_segs.len().min(pat_segs.len());
+        return pat_segs[..common]
+            .iter()
+            .zip(&dir_segs[..common])
+            .all(|(p, d)| p == d);
+    }
+    match_dir_prefix_segments(pat_segs, dir_segs)
+}
+
+fn match_dir_prefix_segments(pat: &[String], dir: &[&str]) -> bool {
+    match (pat.first(), dir.first()) {
+        (_, None) => true,
+        (None, Some(_)) => false,
+        (Some(p), _) if p == "**" => true,
+        (Some(p), Some(d)) => {
+            segment_glob_match(p, d) && match_dir_prefix_segments(&pat[1..], &dir[1..])
+        }
+    }
+}
+
 /// Return `true` if two scope pattern lists can match at least one common normalized path.
 pub fn scopes_overlap(a: &[String], b: &[String]) -> bool {
     for pat_a in a {

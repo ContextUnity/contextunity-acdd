@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use crate::config;
 use crate::fs::path_primitives::path_error;
 use crate::path_policy::{
-    normalize_rel_path, should_skip_walk_dir, CompiledGlob, BUILTIN_SENSITIVE_PATTERNS,
+    normalize_rel_path, should_skip_walk_dir, CompiledGlob, CompiledGlobSet,
+    BUILTIN_SENSITIVE_PATTERNS,
 };
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use ignore::{DirEntry, Walk, WalkBuilder};
@@ -67,7 +68,20 @@ pub fn nested_files_ignoring(
     options: WalkOptions,
     ignored_names: BTreeSet<String>,
 ) -> impl Iterator<Item = PathBuf> {
-    files_ignoring(workspace, root, options, ignored_names).filter_map(Result::ok)
+    files_ignoring(workspace, root, options, ignored_names, None).filter_map(Result::ok)
+}
+
+/// Like [`nested_files_ignoring`], pruning subdirectories during descent whenever
+/// `include_globs.matches_dir_prefix` returns `false`.
+pub fn nested_files_ignoring_for_globs(
+    workspace: &Path,
+    root: &Path,
+    options: WalkOptions,
+    ignored_names: BTreeSet<String>,
+    include_globs: CompiledGlobSet,
+) -> impl Iterator<Item = PathBuf> {
+    files_ignoring(workspace, root, options, ignored_names, Some(include_globs))
+        .filter_map(Result::ok)
 }
 
 /// Like [`workspace_files_ignoring`], but yields traversal errors (for example an unreadable
@@ -77,7 +91,7 @@ pub(crate) fn try_workspace_files_ignoring(
     options: WalkOptions,
     ignored_names: BTreeSet<String>,
 ) -> impl Iterator<Item = Result<PathBuf, ignore::Error>> {
-    files_ignoring(root, root, options, ignored_names)
+    files_ignoring(root, root, options, ignored_names, None)
 }
 
 fn files_ignoring(
@@ -85,12 +99,24 @@ fn files_ignoring(
     root: &Path,
     options: WalkOptions,
     ignored_names: BTreeSet<String>,
+    include_globs: Option<CompiledGlobSet>,
 ) -> impl Iterator<Item = Result<PathBuf, ignore::Error>> {
     let base = workspace.to_path_buf();
     let compiled = CompiledWalkIgnore::new(ignored_names);
     regular_files(workspace_walk(root, options, move |entry| {
-        !compiled.skips_entry(entry, &base)
-            && !(options.prune_acdd_dirs && entry.depth() > 0 && entry.file_name() == ".acdd")
+        if compiled.skips_entry(entry, &base)
+            || (options.prune_acdd_dirs && entry.depth() > 0 && entry.file_name() == ".acdd")
+        {
+            return false;
+        }
+        let Some(globs) = include_globs.as_ref() else {
+            return true;
+        };
+        if entry.depth() == 0 || !entry.file_type().is_some_and(|kind| kind.is_dir()) {
+            return true;
+        }
+        let rel = entry.path().strip_prefix(&base).unwrap_or(entry.path());
+        globs.matches_dir_prefix(&rel.to_string_lossy().replace('\\', "/"))
     }))
 }
 

@@ -10,8 +10,8 @@ use self::invariants::{
     enforced_invariant_ids, InvariantFilter,
 };
 use self::ranking::{
-    any_glob_matches, build_doc_id_tokens, classify_path_candidate, first_markdown_heading,
-    is_archived_doc_rel, rank_and_budget_candidates, RankedDocCandidate,
+    build_doc_id_tokens, classify_path_candidate, first_markdown_heading, is_archived_doc_rel,
+    rank_and_budget_candidates, RankedDocCandidate,
 };
 use self::specs_check::{
     check_required_specs, docs_specs_input_schema, parse_docs_specs_params,
@@ -26,8 +26,8 @@ use acdd_core::config::Adapter;
 use acdd_core::contracts::schema::SchemaDef;
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::format::json::estimate_json_bytes;
-use acdd_core::fs::workspace_paths::is_doc_path;
-use acdd_core::path_policy::expand_glob_braces;
+use acdd_core::fs::{workspace_paths::is_doc_path, ConfinedDir};
+use acdd_core::path_policy::{expand_glob_braces, CompiledGlobSet};
 use acdd_core::ports::{
     CheckCapability, ContextCapability, ContextScopeMode, DomainActionReq, DomainActionResult,
     DomainCapabilities, DomainCheckOutcome, DomainCheckReq, DomainContextReq, DomainProvider,
@@ -214,21 +214,20 @@ impl DocsDomainProvider {
             &req.worktree,
             &resolve_worktree_config(&self.root, &req.worktree, &self.config, &self.lint)?.adapter,
         );
+        let lens_globs = CompiledGlobSet::new(&req.lens_globs);
         let matched = walk::collect_matching_worktree_files_for_globs(
             &req.worktree,
             &req.lens_globs,
             |rel| {
                 !is_archived_doc_rel(&roles, rel)
                     && (name != "adrs" || rel != "docs/adr/README.md")
-                    && any_glob_matches(&req.lens_globs, rel)
+                    && lens_globs.matches(rel)
             },
         );
         let mut candidates = Vec::with_capacity(matched.len());
+        let confined = ConfinedDir::open(&req.worktree).ok(); // allow-discard: skip missing or unreadable worktree root
         for (_, rel) in matched {
-            let Ok(text) = acdd_core::fs::confined_io::read_confined_utf8(
-                &req.worktree,
-                std::path::Path::new(&rel),
-            ) else {
+            let Some(Ok(text)) = confined.as_ref().map(|dir| dir.read_utf8(&rel)) else {
                 continue;
             };
             let meta = parse_frontmatter_metadata(&text);
@@ -336,14 +335,14 @@ impl DocsDomainProvider {
             "AGENTS.md".to_owned(),
             "README.md".to_owned(),
         ];
-        let docs_globs: &[String] = if req.lens_globs.is_empty() {
+        let docs_globs = CompiledGlobSet::new(if req.lens_globs.is_empty() {
             &default_docs_globs
         } else {
-            &req.lens_globs
-        };
+            req.lens_globs.as_slice()
+        });
         let roles = effective_file_role_classifier(&req.worktree, &worktree_adapter);
         let filter = InvariantFilter {
-            docs_globs,
+            docs_globs: &docs_globs,
             effective_cols: &effective_cols,
             roles: &roles,
         };
@@ -616,14 +615,14 @@ impl DomainProvider for DocsDomainProvider {
         req: &DomainContextReq,
     ) -> std::result::Result<Value, AcddError> {
         if let Some(name) = lens.strip_prefix("paths.") {
-            return self.provide_paths_lens(name, req).map_err(|e| {
-                super::to_acdd_err(e, ErrorCode::DomainCapabilityUnavailable)
-            });
+            return self
+                .provide_paths_lens(name, req)
+                .map_err(|e| super::to_acdd_err(e, ErrorCode::DomainCapabilityUnavailable));
         }
         if let Some(name) = lens.strip_prefix("specs.") {
-            return self.provide_specs_lens(name, req).map_err(|e| {
-                super::to_acdd_err(e, ErrorCode::DomainCapabilityUnavailable)
-            });
+            return self
+                .provide_specs_lens(name, req)
+                .map_err(|e| super::to_acdd_err(e, ErrorCode::DomainCapabilityUnavailable));
         }
         match lens {
             "invariants" => self

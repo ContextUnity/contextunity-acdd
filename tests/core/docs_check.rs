@@ -439,3 +439,48 @@ fn archive_exemption_follows_configured_documentation_roots() {
     );
     assert!(errors[0].contains("src/archive/guide.md"), "{errors:?}");
 }
+
+#[test]
+fn compiled_glob_set_matches_and_dir_prefix_matrix() {
+    use acdd_core::path_policy::CompiledGlobSet;
+
+    let set = CompiledGlobSet::new([
+        "**/*.md",
+        "docs/{adr,specs}/*.yaml",
+        "crates/acdd-core/src/lib.rs",
+    ]);
+    for (path, expect_match) in [
+        ("README.md", true),
+        ("docs/adr/0001.md", true),
+        ("docs/adr/index.yaml", true),
+        ("docs/specs/core.yaml", true),
+        ("docs/other/index.yaml", false),
+        ("crates/acdd-core/src/lib.rs", true),
+        ("src/main.rs", false),
+        ("../escape.md", false),
+    ] {
+        assert_eq!(set.matches(path), expect_match, "matches({path:?})");
+    }
+
+    let scoped = CompiledGlobSet::new(["docs/{adr,specs}/**/*.md", "crates/acdd-core/src/lib.rs"]);
+    for (dir_prefix, expect_keep) in [
+        ("docs", true),
+        ("docs/adr", true),
+        ("docs/specs/core", true),
+        ("docs/guides", false),
+        ("crates", true),
+        ("crates/acdd-core", true),
+        ("crates/acdd-index", false),
+        ("src", false),
+        ("../escape", false),
+    ] {
+        assert_eq!(
+            scoped.matches_dir_prefix(dir_prefix),
+            expect_keep,
+            "matches_dir_prefix({dir_prefix:?})"
+        );
+    }
+
+    let deep = CompiledGlobSet::new(["**/*.md"]);
+    assert!(deep.matches_dir_prefix("src/nested"));
+}

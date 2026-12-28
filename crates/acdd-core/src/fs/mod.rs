@@ -1,4 +1,5 @@
 pub mod atomic;
+pub mod confined_dir;
 pub mod confined_dirs;
 pub mod confined_io;
 pub mod database_path;
@@ -8,6 +9,7 @@ pub mod path_primitives;
 pub mod temp;
 pub mod walk;
 pub mod workspace_paths;
+pub use confined_dir::ConfinedDir;
 #[cfg(any(test, feature = "test-support"))]
 pub use executable_identity::test_support;
 pub use executable_identity::{ExecutableDrift, ExecutableIdentity};

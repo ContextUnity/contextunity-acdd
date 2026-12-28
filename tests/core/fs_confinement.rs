@@ -271,3 +271,98 @@ fn symlink_refusal_is_typed_and_independent_of_message_wording() {
     );
     assert!(!is_symlink_error(&lookalike));
 }
+
+#[cfg(unix)]
+#[test]
+fn confined_dir_reads_confined_files_and_rejects_escapes() {
+    use acdd_core::fs::ConfinedDir;
+    use std::io::Read;
+    use std::os::unix::fs::symlink;
+
+    let dir = ScopedTempDir::create("acdd_core_confined_dir").unwrap();
+    let root = dir.path().join("ws");
+    fs::create_dir_all(root.join("docs")).unwrap();
+    fs::write(root.join("docs/guide.md"), "# Guide\n").unwrap();
+    let outside = dir.path().join("secret.md");
+    fs::write(&outside, "secret").unwrap();
+    symlink(&outside, root.join("docs/escape.md")).unwrap();
+
+    // Non-directory and missing roots fail closed.
+    assert!(ConfinedDir::open(root.join("docs/guide.md")).is_err());
+    assert!(ConfinedDir::open(root.join("missing")).is_err());
+
+    let confined = ConfinedDir::open(&root).unwrap();
+    assert_eq!(confined.read_utf8("docs/guide.md").unwrap(), "# Guide\n");
+    assert_eq!(confined.read_bytes("docs/guide.md").unwrap(), b"# Guide\n");
+    let mut ro_buf = String::new();
+    confined
+        .open_ro("docs/guide.md")
+        .unwrap()
+        .read_to_string(&mut ro_buf)
+        .unwrap();
+    assert_eq!(ro_buf, "# Guide\n");
+
+    for (rel, expect_symlink, label) in [
+        ("docs/escape.md", true, "symlink escape"),
+        ("../secret.md", false, "parent traversal"),
+        ("/etc/hosts", false, "absolute path"),
+        ("docs", false, "directory instead of regular file"),
+    ] {
+        let err = confined
+            .read_utf8(rel)
+            .expect_err(&format!("expected failure for {label}"));
+        assert_eq!(
+            is_symlink_error(&err),
+            expect_symlink,
+            "{label}: unexpected error {err}"
+        );
+    }
+}
+
+#[test]
+fn nested_files_ignoring_for_globs_prunes_non_matching_subdirectories() {
+    use acdd_core::fs::walk::{nested_files_ignoring_for_globs, WalkOptions};
+    use acdd_core::path_policy::CompiledGlobSet;
+    use std::collections::BTreeSet;
+
+    let dir = ScopedTempDir::create("acdd_core_glob_walk_prune").unwrap();
+    let ws = dir.path();
+    fs::create_dir_all(ws.join("docs/adr/archive")).unwrap();
+    fs::create_dir_all(ws.join("docs/guides")).unwrap();
+    fs::write(ws.join("docs/adr/0001.md"), "# ADR\n").unwrap();
+    fs::write(ws.join("docs/adr/archive/old.md"), "# Old\n").unwrap();
+    fs::write(ws.join("docs/guides/intro.md"), "# Intro\n").unwrap();
+
+    let collect = |root: &Path, patterns: &[&str]| {
+        let mut rels: Vec<String> = nested_files_ignoring_for_globs(
+            ws,
+            root,
+            WalkOptions::default(),
+            BTreeSet::new(),
+            CompiledGlobSet::new(patterns),
+        )
+        .filter_map(|p| {
+            p.strip_prefix(ws)
+                .ok()
+                .map(|r| r.to_string_lossy().replace('\\', "/"))
+        })
+        .collect();
+        rels.sort();
+        rels
+    };
+
+    assert_eq!(
+        collect(&ws.join("docs/adr"), &["docs/adr/*.md"]),
+        vec!["docs/adr/0001.md"],
+        "docs/adr/archive must be pruned during descent for docs/adr/*.md"
+    );
+    assert_eq!(
+        collect(ws, &["docs/**/*.md"]),
+        vec![
+            "docs/adr/0001.md",
+            "docs/adr/archive/old.md",
+            "docs/guides/intro.md",
+        ],
+        "deep glob docs/**/*.md must preserve all descendants"
+    );
+}

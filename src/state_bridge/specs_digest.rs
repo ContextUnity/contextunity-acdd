@@ -4,6 +4,7 @@ use acdd_core::config::{Adapter, SpecConfig, ACDD_CONFIG_FILE};
 use acdd_core::format::hash::sha256_hex;
 use acdd_core::fs::confined_io::checked_child;
 use acdd_core::fs::walk::{nested_files_ignoring, CompiledWalkIgnore, WalkOptions};
+use acdd_core::fs::ConfinedDir;
 use acdd_core::path_policy::normalize_rel_path;
 use acdd_core::ports::DomainCheckReq;
 use serde_json::{json, Value};
@@ -72,13 +73,12 @@ pub(super) fn compute_specs_digest(
     meta_key: &str,
 ) -> String {
     let mut digests: BTreeMap<String, String> = BTreeMap::new();
+    let confined = ConfinedDir::open(worktree).ok(); // allow-discard: skip missing or unreadable worktree root in specs digest
     let mut record_file = |rel: &str| {
-        // allow-discard: skip unconfined file in specs digest
-        if let Ok(abs) = checked_child(worktree, Path::new(rel)) {
-            if fs::symlink_metadata(&abs).is_ok_and(|m| m.is_file()) {
-                if let Ok(bytes) = fs::read(&abs) {
-                    digests.insert(rel.to_owned(), sha256_hex(&bytes));
-                }
+        // allow-discard: skip unconfined or non-regular file in specs digest
+        if let Some(dir) = confined.as_ref() {
+            if let Ok(bytes) = dir.read_bytes(rel) {
+                digests.insert(rel.to_owned(), sha256_hex(&bytes));
             }
         }
     };

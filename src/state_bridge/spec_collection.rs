@@ -5,7 +5,8 @@ use acdd_core::config::{Adapter, SpecConfig};
 use acdd_core::contracts::ids::DocId;
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::walk::{nested_files_ignoring, WalkOptions};
-use acdd_core::path_policy::{expand_glob_braces, glob_matches, normalize_rel_path};
+use acdd_core::fs::ConfinedDir;
+use acdd_core::path_policy::{normalize_rel_path, CompiledGlobSet};
 use acdd_core::spec::schema::resolve_spec_schema;
 use acdd_core::spec::SpecStatus;
 use acdd_index::db::reader::SymbolSelector;
@@ -146,17 +147,6 @@ pub(super) fn candidate_matches_diff_symbols(
     })
 }
 
-fn any_spec_glob_matches(globs: &[String], rel_path: &str) -> bool {
-    globs.iter().any(|pattern| {
-        expand_glob_braces(pattern).into_iter().any(|variant| {
-            glob_matches(&variant, rel_path)
-                || variant
-                    .strip_prefix("**/")
-                    .is_some_and(|rest| glob_matches(rest, rel_path))
-        })
-    })
-}
-
 fn is_markdown_spec_rel(rel: &str) -> bool {
     Path::new(rel)
         .extension()
@@ -168,10 +158,11 @@ fn collect_matching_spec_files(
     root: &Path,
     ignored_names: &BTreeSet<String>,
     dirs: &BTreeSet<PathBuf>,
-    globs: &[String],
+    glob_set: &CompiledGlobSet,
+    allow_acdd: bool,
     predicate: impl Fn(&str) -> bool,
 ) -> Vec<String> {
-    if globs.is_empty() || !root.is_dir() {
+    if !root.is_dir() {
         return Vec::new();
     }
     let mut matched: Vec<String> = dirs
@@ -188,7 +179,7 @@ fn collect_matching_spec_files(
             ignored_names,
             dirs.iter().map(PathBuf::as_path),
         ))
-        .filter(|rel| is_matching_spec_rel(rel, globs, &predicate))
+        .filter(|rel| is_matching_spec_rel(rel, glob_set, allow_acdd, &predicate))
         .collect();
     matched.sort();
     matched.dedup();
@@ -196,10 +187,13 @@ fn collect_matching_spec_files(
 }
 
 /// Spec-glob match that keeps `.acdd/` out unless a glob names it explicitly.
-fn is_matching_spec_rel(rel: &str, globs: &[String], predicate: impl Fn(&str) -> bool) -> bool {
-    (!rel.starts_with(".acdd/") || globs.iter().any(|g| g.starts_with(".acdd/")))
-        && any_spec_glob_matches(globs, rel)
-        && predicate(rel)
+fn is_matching_spec_rel(
+    rel: &str,
+    glob_set: &CompiledGlobSet,
+    allow_acdd: bool,
+    predicate: impl Fn(&str) -> bool,
+) -> bool {
+    (!rel.starts_with(".acdd/") || allow_acdd) && glob_set.matches(rel) && predicate(rel)
 }
 
 fn collection_dirs(cols: &BTreeMap<String, SpecConfig>, root: &Path) -> BTreeSet<PathBuf> {
@@ -223,12 +217,18 @@ pub(super) fn collect_spec_collection_entries(
         ));
     }
     let mut entries = Vec::new();
+    let mut confined_roots: BTreeMap<PathBuf, Option<ConfinedDir>> = BTreeMap::new();
     for (source_root, rel) in
         spec_collection_sources(workspace_root, worktree, worktree_adapter, &effective_cols)
     {
-        let Ok(text) =
-            acdd_core::fs::confined_io::read_confined_utf8(&source_root, Path::new(&rel))
+        let Some(confined) = confined_roots
+            .entry(source_root)
+            .or_insert_with_key(|root| ConfinedDir::open(root).ok()) // allow-discard: skip missing or unreadable spec source root
+            .as_ref()
         else {
+            continue;
+        };
+        let Ok(text) = confined.read_utf8(&rel) else {
             continue;
         };
         let owning_col_key = acdd_core::spec::match_spec_collection(&effective_cols, &rel);
@@ -271,6 +271,11 @@ fn spec_collection_sources(
         .values()
         .flat_map(|cfg| cfg.patterns().into_iter().map(str::to_owned))
         .collect();
+    if col_globs.is_empty() {
+        return Vec::new();
+    }
+    let glob_set = CompiledGlobSet::new(&col_globs);
+    let allow_acdd = col_globs.iter().any(|g| g.starts_with(".acdd/"));
     let is_active_spec = |rel: &str| {
         is_markdown_spec_rel(rel)
             && effective_cols
@@ -282,7 +287,8 @@ fn spec_collection_sources(
         worktree,
         ignored_names,
         &collection_dirs(effective_cols, worktree),
-        &col_globs,
+        &glob_set,
+        allow_acdd,
         is_active_spec,
     );
     let mut seen_rels: BTreeSet<String> = worktree_matched.iter().cloned().collect();
@@ -298,7 +304,9 @@ fn spec_collection_sources(
     let primary_dirs = collection_dirs(effective_cols, workspace_root);
     let primary_dirs = primary_dirs.iter().map(PathBuf::as_path);
     for rel in gitignored_root_rels(workspace_root, ignored_names, primary_dirs) {
-        if is_matching_spec_rel(&rel, &col_globs, is_active_spec) && seen_rels.insert(rel.clone()) {
+        if is_matching_spec_rel(&rel, &glob_set, allow_acdd, is_active_spec)
+            && seen_rels.insert(rel.clone())
+        {
             sources.push((workspace_root.to_path_buf(), rel));
         }
     }

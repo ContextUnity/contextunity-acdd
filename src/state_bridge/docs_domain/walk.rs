@@ -3,10 +3,11 @@
 use super::super::specs_digest::combine_file_hashes;
 use acdd_core::format::hash::sha256_hex;
 use acdd_core::fs::confined_io::checked_child;
-use acdd_core::fs::walk::{nested_files_ignoring, WalkOptions};
+use acdd_core::fs::walk::{nested_files_ignoring, nested_files_ignoring_for_globs, WalkOptions};
 use acdd_core::fs::workspace_paths::is_doc_path;
+use acdd_core::fs::ConfinedDir;
 use acdd_core::path_policy::{
-    expand_glob_braces, glob_matches, normalize_rel_path, scopes_overlap, WorkspacePathPolicy,
+    expand_glob_braces, normalize_rel_path, scopes_overlap, CompiledGlobSet, WorkspacePathPolicy,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -18,23 +19,26 @@ pub(super) fn compute_docs_digest(
     policy: &WorkspacePathPolicy,
 ) -> String {
     let mut digests: BTreeMap<String, String> = BTreeMap::new();
+    let scope_globs = scope
+        .filter(|list| !list.is_empty())
+        .map(CompiledGlobSet::new);
     let matched = collect_matching_worktree_files_where(root, |rel| {
         if !is_doc_path(rel) {
             return false;
         }
-        if let Some(scope_list) = scope {
-            if !scope_list.is_empty()
-                && !scope_list.iter().any(|pat| glob_matches(pat, rel))
-                && !policy.is_scope_admitted(rel, scope_list)
-            {
+        if let (Some(scope_list), Some(compiled)) = (scope, scope_globs.as_ref()) {
+            if !compiled.matches(rel) && !policy.is_scope_admitted(rel, scope_list) {
                 return false;
             }
         }
         true
     });
-    for (abs, rel) in matched {
-        if let Ok(bytes) = fs::read(&abs) {
-            digests.insert(rel, sha256_hex(&bytes));
+    // allow-discard: missing or unreadable root yields empty docs digest
+    if let Ok(confined) = ConfinedDir::open(root) {
+        for (_, rel) in matched {
+            if let Ok(bytes) = confined.read_bytes(&rel) {
+                digests.insert(rel, sha256_hex(&bytes));
+            }
         }
     }
     combine_file_hashes(&digests)
@@ -70,6 +74,7 @@ where
     if globs.is_empty() {
         return Vec::new();
     }
+    let glob_set = CompiledGlobSet::new(globs);
     let (walk_roots, direct_files) = partition_glob_walk_targets(worktree, globs);
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut out = Vec::new();
@@ -88,7 +93,9 @@ where
     }
     for root_dir in walk_roots {
         for (abs, rel) in
-            collect_matching_worktree_files_under_where(worktree, &root_dir, |r| accept(r))
+            collect_matching_worktree_files_under_where(worktree, &root_dir, Some(&glob_set), |r| {
+                accept(r)
+            })
         {
             if seen.insert(rel.clone()) {
                 out.push((abs, rel));
@@ -135,12 +142,13 @@ pub(super) fn collect_matching_worktree_files_where<F>(
 where
     F: FnMut(&str) -> bool,
 {
-    collect_matching_worktree_files_under_where(worktree, worktree, accept)
+    collect_matching_worktree_files_under_where(worktree, worktree, None, accept)
 }
 
 fn collect_matching_worktree_files_under_where<F>(
     worktree: &Path,
     start_dir: &Path,
+    include_globs: Option<&CompiledGlobSet>,
     mut accept: F,
 ) -> Vec<(PathBuf, String)>
 where
@@ -152,8 +160,20 @@ where
     let ignored_names = acdd_core::config::load_checkout_adapter(worktree)
         .map(|adapter| adapter.ignored_names)
         .unwrap_or_default();
+    let entries: Vec<PathBuf> = match include_globs {
+        Some(globs) => nested_files_ignoring_for_globs(
+            worktree,
+            start_dir,
+            WalkOptions::default(),
+            ignored_names,
+            globs.clone(),
+        )
+        .collect(),
+        None => nested_files_ignoring(worktree, start_dir, WalkOptions::default(), ignored_names)
+            .collect(),
+    };
     let mut out = Vec::new();
-    for entry in nested_files_ignoring(worktree, start_dir, WalkOptions::default(), ignored_names) {
+    for entry in entries {
         let Ok(rel_raw) = entry.strip_prefix(worktree) else {
             continue;
         };
@@ -214,7 +234,7 @@ fn walk_agents_md_root(
     policy: &WorkspacePathPolicy,
     found: &mut BTreeMap<String, bool>,
 ) {
-    for (_, rel) in collect_matching_worktree_files_under_where(worktree, root_dir, |rel| {
+    for (_, rel) in collect_matching_worktree_files_under_where(worktree, root_dir, None, |rel| {
         if rel == "AGENTS.md" || !rel.ends_with("/AGENTS.md") {
             return false;
         }

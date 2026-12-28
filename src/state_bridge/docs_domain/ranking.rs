@@ -4,9 +4,7 @@ use super::super::diff_paths::collect_active_diff_paths;
 use super::super::spec_collection::{candidate_matches_diff_symbols, is_global_wildcard};
 use super::super::worktree_db::open_code_db_readonly_result;
 use acdd_core::file_roles::FileRoleClassifier;
-use acdd_core::path_policy::{
-    expand_glob_braces, glob_matches, scopes_overlap, WorkspacePathPolicy,
-};
+use acdd_core::path_policy::{scopes_overlap, WorkspacePathPolicy};
 use acdd_core::ports::DomainContextReq;
 use acdd_index::db::CodeMapReader;
 use acdd_state::context::budget::pack_json_lens;
@@ -176,17 +174,6 @@ pub(super) fn is_archived_doc_rel(roles: &FileRoleClassifier, rel_path: &str) ->
         || rel_path
             .split('/')
             .any(|seg| seg.starts_with('.') && seg != "." && seg != "..")
-}
-
-pub(super) fn any_glob_matches(globs: &[String], rel_path: &str) -> bool {
-    globs.iter().any(|pattern| {
-        expand_glob_braces(pattern).into_iter().any(|variant| {
-            glob_matches(&variant, rel_path)
-                || variant
-                    .strip_prefix("**/")
-                    .is_some_and(|rest| glob_matches(rest, rel_path))
-        })
-    })
 }
 
 pub(super) fn classify_path_candidate(
