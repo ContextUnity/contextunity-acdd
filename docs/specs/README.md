@@ -10,7 +10,7 @@ Organ-scoped `SpecDocument` commitments in `docs/specs/` define the `v0.10` para
 ## Cutover Baseline & Parallel Multi-Track Topology (`v0.9.5` -> `v0.10.0`)
 
 - Closed monolithic-era milestones (`010..056`, `AC-*`, `AR-*`, `PF-*`, `LS-*`, `LN-*`, `UX-*`, `IN-*`) and completed plans reside in [archive/](archive/README.md); pre-cutover `v0.9.x` planned contracts superseded by the `v0.10` organ split are preserved verbatim in `docs/specs/archive/superseded/` (`status: cancelled`).
-- After the Wave 0 foundation ([CORE-001](core/CORE-001-core-seams-spec-absorption-and-cutover.md), which pre-scaffolds workspace crates, CLI family delegation, dual-glob lint zones, and per-organ rule files), **all organ tracks execute in parallel** across **17 active specifications (120 fan-out/diamond tasks)** in 6 parallel-safe waves (`Wave 0 -> Wave 5`).
+- After the Wave 0 foundation ([CORE-001](core/archive/CORE-001-core-seams-spec-absorption-and-cutover.md), which pre-scaffolds workspace crates, CLI family delegation, dual-glob lint zones, and per-organ rule files), **all organ tracks execute in parallel** across **17 active specifications (120 fan-out/diamond tasks)** in 6 parallel-safe waves (`Wave 0 -> Wave 5`).
 - Deferred post-`v0.10.0` capabilities (`CODE-010..012`, `STATE-010..011`, `SEC-010`, `ADAPT-001`) and exploratory studies (`PLAN-001..004`) live in [backlog/](backlog/README.md) (`roadmap: false`, continuously schema- and link-validated by `acdd validate` and `acdd docs check`).
 
 ## Organ Collections, Tracks, and Active `v0.10` Specifications
