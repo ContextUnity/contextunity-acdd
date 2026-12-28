@@ -3,9 +3,9 @@
 use acdd_core::config::{Adapter, SpecConfig, ACDD_CONFIG_FILE};
 use acdd_core::format::hash::sha256_hex;
 use acdd_core::fs::confined_io::checked_child;
+use acdd_core::fs::walk::{nested_files_ignoring, CompiledWalkIgnore, WalkOptions};
 use acdd_core::path_policy::normalize_rel_path;
 use acdd_core::ports::DomainCheckReq;
-use acdd_index::scanner::{nested_files_ignoring, skips_rel_path, WalkOptions};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -179,13 +179,14 @@ pub(super) fn gitignored_root_rels<'a>(
     if roots.is_empty() {
         return Vec::new();
     }
+    let compiled = CompiledWalkIgnore::new(ignored_names.clone());
     acdd_core::git::collect_gitignored_untracked_files(root)
         .into_iter()
         .filter(|rel| {
             roots.iter().any(|dir| {
                 rel.strip_prefix(dir.as_str())
                     .is_some_and(|below| below.starts_with('/'))
-            }) && !skips_rel_path(rel, ignored_names)
+            }) && !compiled.skips_rel_path(rel)
                 && checked_child(root, Path::new(rel))
                     .is_ok_and(|abs| fs::symlink_metadata(abs).is_ok_and(|meta| meta.is_file()))
         })

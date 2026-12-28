@@ -45,7 +45,7 @@ pub(super) fn check(
 
 fn check_links(root: &Path, adapter: &Adapter, lint: &LintConfig) -> Result<usize> {
     let (files_checked, mut errors) =
-        acdd_index::docs::links::collect_link_errors_with_adapter(root, adapter, None)?;
+        acdd_core::markdown::collect_link_errors_with_adapter(root, adapter, None)?;
     errors.extend(doc_catalog_errors(root, adapter, lint)?);
     if !errors.is_empty() {
         bail!("{}", errors.join("\n"));

@@ -2,14 +2,14 @@ use crate::ast::extract_typed_with_role;
 use crate::db::commitments::{self, read_metadata_optional, MetadataKey};
 use crate::languages;
 use crate::models::Facts;
-use crate::scanner::PathPatterns;
 use crate::typed_facts::TypedFacts;
+pub use acdd_core::fs::walk::check_sensitive_path_with_case;
 use acdd_core::{
     config,
-    fs::path_identity::is_case_insensitive_volume,
+    fs::{path_identity::is_case_insensitive_volume, walk::PathPatterns},
     path_policy::{normalize_rel_path, WorkspacePathPolicy},
 };
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{bail, Context, Result};
 use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::{
@@ -17,47 +17,6 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
 };
-
-/// Built-in reader denials (VCS internals, dotenv secrets, engine SQLite state, debug command logs).
-/// Compiled as a separate matcher that is consulted before user `sensitive` patterns, so configured
-/// `!` negations can add exceptions among user rules but never re-allow a built-in denial.
-const BUILTIN_SENSITIVE_PATTERNS: [&str; 4] = [
-    ".git",
-    ".env*",
-    ".acdd/*.sqlite*",
-    ".acdd/command-log-debug--*",
-];
-
-/// Validates that `path` is not blocked by built-in denials or `adapter.sensitive` under `case_insensitive` matching.
-///
-/// `path` must be a relative plain path (`.` components, repeated and trailing separators are
-/// dropped by the native path parser; filename bytes such as whitespace are preserved exactly).
-/// Rooted, prefixed, or `..` spellings are refused with an ordinary path diagnostic.
-pub fn check_sensitive_path_with_case(
-    adapter: &config::Adapter,
-    path: &str,
-    case_insensitive: bool,
-) -> Result<()> {
-    let plain = Path::new(path);
-    ensure!(
-        acdd_core::fs::workspace_paths::safe_relative(plain),
-        "path must be a relative plain path"
-    );
-    let rel = plain
-        .iter()
-        .filter_map(std::ffi::OsStr::to_str)
-        .filter(|segment| *segment != ".")
-        .collect::<Vec<_>>()
-        .join("/");
-    let builtin = BUILTIN_SENSITIVE_PATTERNS.map(String::from);
-    for patterns in [&builtin[..], &adapter.sensitive[..]] {
-        ensure!(
-            !PathPatterns::gitignore(patterns, case_insensitive)?.matches_path_or_parents(&rel),
-            "SENSITIVE_FILE: blocked by sensitive policy"
-        );
-    }
-    Ok(())
-}
 
 /// Combined canonical sensitive-path and [`WorkspacePathPolicy`] exposure filter for Git diagnostics.
 pub(crate) struct PathExposureFilter {

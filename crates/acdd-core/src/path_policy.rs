@@ -4,6 +4,15 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 const MAX_BRACE_EXPANSIONS: usize = 64;
 
+/// Built-in reader denials (VCS internals, dotenv secrets, engine SQLite state, debug command logs).
+/// Consulted before user `sensitive` patterns so configured `!` negations can never re-allow them.
+pub(crate) const BUILTIN_SENSITIVE_PATTERNS: [&str; 4] = [
+    ".git",
+    ".env*",
+    ".acdd/*.sqlite*",
+    ".acdd/command-log-debug--*",
+];
+
 /// Normalized pure workspace path policy implementing the four non-conflated predicates from `ADR-0002`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

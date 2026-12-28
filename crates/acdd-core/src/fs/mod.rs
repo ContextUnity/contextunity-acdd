@@ -6,6 +6,7 @@ mod executable_identity;
 pub mod path_identity;
 pub mod path_primitives;
 pub mod temp;
+pub mod walk;
 pub mod workspace_paths;
 #[cfg(any(test, feature = "test-support"))]
 pub use executable_identity::test_support;

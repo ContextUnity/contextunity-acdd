@@ -117,13 +117,10 @@ impl DocsDomainProvider {
                     execution_digest_salt: Some(format!("docs_live={live_digest}")),
                 });
             }
-            LinksScope::FullRepo => {
-                acdd_index::docs::links::collect_link_errors(&req.worktree, None)?
+            LinksScope::FullRepo => acdd_core::markdown::collect_link_errors(&req.worktree, None)?,
+            LinksScope::Scoped(patterns) => {
+                acdd_core::markdown::collect_link_errors(&req.worktree, Some(patterns.as_slice()))?
             }
-            LinksScope::Scoped(patterns) => acdd_index::docs::links::collect_link_errors(
-                &req.worktree,
-                Some(patterns.as_slice()),
-            )?,
         };
 
         if errors.is_empty() {

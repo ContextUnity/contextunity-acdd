@@ -3,11 +3,11 @@
 use super::super::specs_digest::combine_file_hashes;
 use acdd_core::format::hash::sha256_hex;
 use acdd_core::fs::confined_io::checked_child;
+use acdd_core::fs::walk::{nested_files_ignoring, WalkOptions};
 use acdd_core::fs::workspace_paths::is_doc_path;
 use acdd_core::path_policy::{
     expand_glob_braces, glob_matches, normalize_rel_path, scopes_overlap, WorkspacePathPolicy,
 };
-use acdd_index::scanner::{nested_files_ignoring, WalkOptions};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};

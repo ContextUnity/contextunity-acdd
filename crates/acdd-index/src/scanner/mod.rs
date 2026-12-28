@@ -25,10 +25,7 @@ use acdd_core::config::schema::SpecConfig;
 pub use acdd_core::config::schema::{Adapter, LinkedWorkspace};
 use admission::{admit_cached_entry, admit_cold_path, AdmissionOutcome};
 pub use admission::{diff_inventory_paths, watched_paths, SkippedFile};
-pub use traverse::{
-    nested_files_ignoring, skips_rel_path, try_workspace_files_ignoring, workspace_files,
-    workspace_files_ignoring, PathPatterns, WalkOptions,
-};
+pub use traverse::{workspace_files, workspace_files_ignoring, PathPatterns, WalkOptions};
 pub(crate) use walk::is_doc_language;
 pub use walk::{dependency_manifests_for_build, is_rel_path_ignored, IgnoreCache};
 use walk::{error, language, walk_candidate_paths, WatchedEntries};
