@@ -191,7 +191,11 @@ pub(super) fn dispatch(
         } => {
             state_ctx.require_spec_subsystem()?;
             let roadmap_cfg = &state_ctx.services.adapter().roadmap;
-            let effective_group_by = group_by.or_else(|| roadmap_cfg.group_by.clone());
+            let effective_group_by = group_by
+                .as_deref()
+                .map(str::parse::<acdd_core::config::schema::RoadmapGroupBy>)
+                .transpose()?
+                .or_else(|| roadmap_cfg.group_by.clone());
             let no_color_active = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
             let render_opts = format::RoadmapRenderOptions {
                 ansi_color: resolve_ansi_color(

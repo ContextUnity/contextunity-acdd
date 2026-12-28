@@ -1,8 +1,8 @@
 //! Adapter schema definitions and validation.
 
 use super::constants::{
-    DEFAULT_LINT_DIR, DEFAULT_RETAIN_TRACES, DEFAULT_SPECS_DIR, DEFAULT_STATE_DB,
-    DEFAULT_STATE_STORE, DEFAULT_WORKFLOWS_DIR,
+    DEFAULT_FRAMEWORKS_DIR, DEFAULT_LINT_DIR, DEFAULT_RETAIN_TRACES, DEFAULT_SPECS_DIR,
+    DEFAULT_STATE_DB, DEFAULT_STATE_STORE, DEFAULT_WORKFLOWS_DIR,
 };
 use super::hooks::HooksConfig;
 use crate::response::ResponsePolicy;
@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 
 pub use super::limits::ScannerLimits;
 pub use super::specs::{
-    default_specs, ensure_not_blank, RoadmapColorMode, RoadmapDisplayConfig, SpecConfig,
-    SpecItemConfig,
+    default_specs, ensure_not_blank, RoadmapColorMode, RoadmapDisplayConfig, RoadmapGroupBy,
+    SpecConfig, SpecItemConfig,
 };
 pub(super) use super::specs::{
     deserialize_optional_spec_fields, normalize_spec_collection_path, validate_and_normalize_specs,
@@ -30,6 +30,68 @@ pub(super) fn default_workflows_dirs() -> Vec<String> {
 
 pub(super) fn default_lint_dirs() -> Vec<String> {
     vec![DEFAULT_LINT_DIR.into()]
+}
+
+pub(super) fn default_frameworks_dirs() -> Vec<String> {
+    vec![DEFAULT_FRAMEWORKS_DIR.into()]
+}
+
+fn deserialize_optional_scalar_string<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct OptScalarStringVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for OptScalarStringVisitor {
+        type Value = Option<String>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a string, number, boolean, or null")
+        }
+
+        fn visit_none<E>(self) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_unit<E>(self) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_some<D>(self, deserializer: D) -> std::result::Result<Self::Value, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            deserializer.deserialize_any(self)
+        }
+
+        fn visit_str<E>(self, v: &str) -> std::result::Result<Self::Value, E> {
+            Ok(Some(v.to_owned()))
+        }
+
+        fn visit_string<E>(self, v: String) -> std::result::Result<Self::Value, E> {
+            Ok(Some(v))
+        }
+
+        fn visit_i64<E>(self, v: i64) -> std::result::Result<Self::Value, E> {
+            Ok(Some(v.to_string()))
+        }
+
+        fn visit_u64<E>(self, v: u64) -> std::result::Result<Self::Value, E> {
+            Ok(Some(v.to_string()))
+        }
+
+        fn visit_f64<E>(self, v: f64) -> std::result::Result<Self::Value, E> {
+            Ok(Some(v.to_string()))
+        }
+
+        fn visit_bool<E>(self, v: bool) -> std::result::Result<Self::Value, E> {
+            Ok(Some(v.to_string()))
+        }
+    }
+
+    deserializer.deserialize_option(OptScalarStringVisitor)
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -53,7 +115,8 @@ pub struct AdapterFile {
     /// Optional scanner limits.
     pub limits: Option<ScannerLimits>,
     /// Optional adapter version.
-    pub adapter_version: Option<serde_json::Value>,
+    #[serde(default, deserialize_with = "deserialize_optional_scalar_string")]
+    pub adapter_version: Option<String>,
     /// Optional roots list.
     pub roots: Option<Vec<String>>,
     /// Optional ignore list.
@@ -73,6 +136,9 @@ pub struct AdapterFile {
     /// Directories searched for externalized lint/architecture rules (`lint_dirs:`).
     #[serde(default)]
     pub lint_dirs: Option<Vec<String>>,
+    /// Directories searched for framework definitions (`frameworks_dirs:`).
+    #[serde(default)]
+    pub frameworks_dirs: Option<Vec<String>>,
     /// Optional CLI roadmap display settings (`roadmap:`).
     #[serde(default)]
     pub roadmap: Option<RoadmapDisplayConfig>,
@@ -93,8 +159,6 @@ pub struct AdapterFile {
     pub file_roles: crate::file_roles::FileRolePatterns,
     /// Optional linked workspaces configuration.
     pub linked_workspaces: Option<Vec<LinkedWorkspaceConfig>>,
-    /// Optional workspaces alias.
-    pub workspaces: Option<Vec<LinkedWorkspaceConfig>>,
     /// Optional owners map.
     pub owners: Option<BTreeMap<String, String>>,
     /// Optional aliases map.
@@ -249,6 +313,8 @@ pub struct Adapter {
     pub workflows_dirs: Vec<String>,
     /// Directories searched for externalized lint/architecture rules (`lint_dirs:`).
     pub lint_dirs: Vec<String>,
+    /// Directories searched for framework definitions (`frameworks_dirs:`).
+    pub frameworks_dirs: Vec<String>,
     /// Resolved CLI roadmap display settings (`roadmap:`).
     pub roadmap: RoadmapDisplayConfig,
     /// Resolved PreToolUse hook settings (`hooks:`); not persisted with the index.
@@ -322,6 +388,7 @@ impl Default for Adapter {
             specs_dirs: default_specs_dirs(),
             workflows_dirs: default_workflows_dirs(),
             lint_dirs: default_lint_dirs(),
+            frameworks_dirs: default_frameworks_dirs(),
             roadmap: RoadmapDisplayConfig::default(),
             hooks: HooksConfig::default(),
             state_store: DEFAULT_STATE_STORE.into(),

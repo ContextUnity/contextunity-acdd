@@ -3,6 +3,7 @@
 use super::constants::{
     ACDD_CONFIG_FILE, DEFAULT_CODE_DB, DEFAULT_STATE_DB, WORKSPACE_MANIFEST_NAMES,
 };
+use super::env::AcddEnv;
 use super::schema::Adapter;
 use crate::errors::{AcddError, ErrorCode};
 use crate::fs::confined_io::checked_child;
@@ -231,11 +232,15 @@ fn has_multiple_git_subdirs(root: &Path) -> Option<usize> {
 
 /// Checks root scope against filesystem roots, system directories, user home directories, and multi-repository containers.
 pub fn check_root_scope(root: &Path, allow_broad: bool) -> std::io::Result<()> {
-    if allow_broad
-        || std::env::var("ACDD_ALLOW_BROAD_ROOT")
-            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-            .unwrap_or(false)
-    {
+    check_root_scope_with_env(root, allow_broad, &AcddEnv::from_process())
+}
+
+pub(crate) fn check_root_scope_with_env(
+    root: &Path,
+    allow_broad: bool,
+    env: &AcddEnv,
+) -> std::io::Result<()> {
+    if allow_broad || env.allow_broad_root {
         return Ok(());
     }
 

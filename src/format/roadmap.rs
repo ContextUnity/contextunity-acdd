@@ -1,5 +1,6 @@
 //! Markdown presentation for `StateQuery::Roadmap` (`RoadmapResp`).
 
+use acdd_core::config::schema::RoadmapGroupBy;
 use acdd_core::spec::types::{RoadmapBadge, RoadmapGroup};
 use acdd_state::usecases::{
     RoadmapDepEntry, RoadmapResp, RoadmapSpecEntry, RoadmapTaskEntry, RoadmapWave,
@@ -12,7 +13,7 @@ pub struct RoadmapRenderOptions {
     /// Emit ANSI SGR color sequences (resolved upstream from `--color`, `NO_COLOR`, TTY, and config).
     pub ansi_color: bool,
     /// Optional grouping axis override (`wave`, `spec`, or custom schema field).
-    pub group_by: Option<String>,
+    pub group_by: Option<RoadmapGroupBy>,
 }
 
 fn paint(ansi: bool, code: &str, text: &str) -> String {
@@ -81,18 +82,16 @@ fn render_overview(resp: &RoadmapResp, options: &RoadmapRenderOptions) -> String
     let title = paint(ansi, "1;36", "# Roadmap");
     let opt_axis = options
         .group_by
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+        .as_ref()
+        .filter(|g| !g.as_str().trim().is_empty());
     let resp_axis = resp
         .group_by
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+        .as_ref()
+        .filter(|g| !g.as_str().trim().is_empty());
     let effective_axis = opt_axis.or(resp_axis);
     let group_meta = effective_axis
-        .filter(|&a| a != "wave")
-        .map(|a| format!(" | _grouped by_: **{a}**"))
+        .filter(|&a| *a != RoadmapGroupBy::Wave)
+        .map(|a| format!(" | _grouped by_: **{}**", a.as_str()))
         .unwrap_or_default();
     let mut out = format!(
         "{title}\n\n_in progress_: **{}** | _waves_: **{wave_count}** | _archived_: **{}**{group_meta}\n",
@@ -100,13 +99,14 @@ fn render_overview(resp: &RoadmapResp, options: &RoadmapRenderOptions) -> String
         resp.archived_count,
     );
 
-    let use_groups = effective_axis.is_some_and(|a| a != "wave")
+    let use_groups = effective_axis.is_some_and(|a| *a != RoadmapGroupBy::Wave)
         || (effective_axis.is_none() && !resp.groups.is_empty());
     let reuse_resp_groups = use_groups
         && !resp.groups.is_empty()
         && (opt_axis.is_none() || effective_axis == resp_axis);
+    let default_axis = RoadmapGroupBy::Field("group".to_owned());
     let regrouped: Vec<RoadmapGroup> = if use_groups && !reuse_resp_groups {
-        acdd_core::spec::roadmap::group_roadmap_resp(resp, effective_axis.unwrap_or("group"))
+        acdd_core::spec::roadmap::group_roadmap_resp(resp, effective_axis.unwrap_or(&default_axis))
     } else {
         Vec::new()
     };
@@ -117,7 +117,12 @@ fn render_overview(resp: &RoadmapResp, options: &RoadmapRenderOptions) -> String
     };
 
     if use_groups {
-        render_grouped_roadmap(&mut out, groups, effective_axis.unwrap_or("group"), ansi);
+        render_grouped_roadmap(
+            &mut out,
+            groups,
+            effective_axis.map_or("group", RoadmapGroupBy::as_str),
+            ansi,
+        );
         append_warnings_and_cycles(&mut out, resp, ansi);
         return out;
     }
@@ -512,7 +517,7 @@ mod tests {
             satisfied: false,
         }];
         let grouped = RoadmapResp {
-            group_by: Some("priority".into()),
+            group_by: Some(RoadmapGroupBy::Field("priority".into())),
             groups: vec![RoadmapGroup {
                 group: "high".into(),
                 specs: vec![badged.clone()],
@@ -528,7 +533,7 @@ mod tests {
             false,
             &RoadmapRenderOptions {
                 ansi_color: false,
-                group_by: Some("priority".into()),
+                group_by: Some(RoadmapGroupBy::Field("priority".into())),
             },
         );
         assert!(grouped_md.contains("## priority: high"));
@@ -540,7 +545,7 @@ mod tests {
             false,
             &RoadmapRenderOptions {
                 ansi_color: false,
-                group_by: Some("wave".into()),
+                group_by: Some(RoadmapGroupBy::Wave),
             },
         );
         assert!(wave_override_md.contains("## Wave 1 — Blocked"));
@@ -551,7 +556,7 @@ mod tests {
             false,
             &RoadmapRenderOptions {
                 ansi_color: false,
-                group_by: Some("spec".into()),
+                group_by: Some(RoadmapGroupBy::Spec),
             },
         );
         assert!(spec_override_md.contains("## spec: milestones"));
@@ -560,7 +565,7 @@ mod tests {
         let mut active_spec = spec("AC-000", vec![]);
         active_spec.status = "in_progress".into();
         let ws_grouped = RoadmapResp {
-            group_by: Some("priority".into()),
+            group_by: Some(RoadmapGroupBy::Field("priority".into())),
             groups: vec![RoadmapGroup {
                 group: "high".into(),
                 specs: vec![active_spec, badged.clone()],
@@ -572,7 +577,7 @@ mod tests {
             false,
             &RoadmapRenderOptions {
                 ansi_color: false,
-                group_by: Some("   ".into()),
+                group_by: Some(RoadmapGroupBy::Field("   ".into())),
             },
         );
         assert!(ws_md.contains("## priority: high"));

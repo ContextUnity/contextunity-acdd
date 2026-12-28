@@ -1,6 +1,7 @@
 //! Workspace adapter configuration, scanner limits, and path resolution.
 
 pub mod constants;
+pub mod env;
 mod external_spec;
 pub mod hooks;
 pub mod limits;
@@ -19,6 +20,7 @@ pub use constants::{
     ACDD_CONFIG_FILE, ACDD_DIR, CLAIM_TRAILER_KEY, DEFAULT_CODE_DB, DEFAULT_RETAIN_TRACES,
     DEFAULT_STATE_DB, ENGINE_SCHEMA_VERSION, MAX_FILE_BYTES, SNAPSHOT_REF_PREFIX, WORKTREES_DIR,
 };
+pub use env::AcddEnv;
 pub use linked::workspace_path;
 pub use loader::{
     load_adapter, load_adapter_index_only, load_adapter_report, load_checkout_adapter,

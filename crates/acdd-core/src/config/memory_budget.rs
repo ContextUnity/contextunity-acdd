@@ -1,5 +1,6 @@
 //! Transient working-memory budget resolution from configuration, environment, or host memory.
 
+use super::env::AcddEnv;
 use super::schema::ScannerLimits;
 use crate::platform::sys::{memory_budget_bytes, UNLIMITED_MEMORY_BUDGET_BYTES};
 
@@ -9,19 +10,26 @@ fn budget_invalid_input(message: impl Into<String>) -> std::io::Error {
 
 /// Resolves the transient working-memory budget from YAML, environment, or available memory.
 pub fn resolve_memory_budget_bytes(limits: &ScannerLimits) -> std::io::Result<u64> {
+    resolve_memory_budget_bytes_with_env(limits, &AcddEnv::from_process())
+}
+
+pub(crate) fn resolve_memory_budget_bytes_with_env(
+    limits: &ScannerLimits,
+    env: &AcddEnv,
+) -> std::io::Result<u64> {
     if let Some(mebibytes) = limits.memory_budget_mb {
         return bytes_from_mebibytes(mebibytes);
     }
-    let environment = match std::env::var("ACDD_MEMORY_BUDGET_MB") {
-        Ok(value) => Some(value),
-        Err(std::env::VarError::NotPresent) => None,
-        Err(std::env::VarError::NotUnicode(_)) => {
+    let environment = match &env.memory_budget_mb {
+        Some(Ok(value)) => Some(value.as_str()),
+        None => None,
+        Some(Err(_)) => {
             return Err(budget_invalid_input(
                 "ACDD_MEMORY_BUDGET_MB must be valid UTF-8",
             ));
         }
     };
-    let configured_mb = memory_budget_mb_from_sources(None, environment.as_deref())?;
+    let configured_mb = memory_budget_mb_from_sources(None, environment)?;
     let Some(mebibytes) = configured_mb else {
         return Ok(memory_budget_bytes());
     };

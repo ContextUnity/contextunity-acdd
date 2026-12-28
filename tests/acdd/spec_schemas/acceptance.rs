@@ -442,7 +442,9 @@ evidence:
         RoadmapReq {
             tags: vec!["billing".to_owned()],
             fields: vec!["priority=high".to_owned()],
-            group_by: Some("priority".to_owned()),
+            group_by: Some(acdd_core::config::schema::RoadmapGroupBy::Field(
+                "priority".to_owned(),
+            )),
             badges: adapter.roadmap.badges.clone(),
             ..RoadmapReq::default()
         },
@@ -468,7 +470,9 @@ evidence:
         false,
         &contextunity_acdd::format::RoadmapRenderOptions {
             ansi_color: false,
-            group_by: Some("priority".to_owned()),
+            group_by: Some(acdd_core::config::schema::RoadmapGroupBy::Field(
+                "priority".to_owned(),
+            )),
         },
     );
     assert!(

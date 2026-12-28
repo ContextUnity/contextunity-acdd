@@ -64,7 +64,10 @@ pub(super) struct HookEnv<'a> {
 
 /// `false` before any I/O when hooks are switched off by `ACDD_HOOKS=off` or the workspace has no `acdd.yaml`.
 pub(super) fn is_active(root: &Path) -> bool {
-    std::env::var("ACDD_HOOKS").map_or(true, |v| !v.trim().eq_ignore_ascii_case("off"))
+    acdd_core::config::AcddEnv::from_process()
+        .hooks
+        .as_deref()
+        .is_none_or(|v| !v.trim().eq_ignore_ascii_case("off"))
         && root.join(ACDD_CONFIG_FILE).is_file()
 }
 

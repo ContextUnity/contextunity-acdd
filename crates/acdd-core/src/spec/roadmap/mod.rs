@@ -42,7 +42,11 @@ fn validate_roadmap_req(req: &RoadmapReq) -> Result<(), AcddError> {
             ));
         }
     }
-    if req.group_by.as_deref().is_some_and(|g| g.trim().is_empty()) {
+    if req
+        .group_by
+        .as_ref()
+        .is_some_and(|g| g.as_str().trim().is_empty())
+    {
         return Err(AcddError::new(
             ErrorCode::WorkflowSchemaInvalid,
             "roadmap --group-by axis must not be empty",

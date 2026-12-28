@@ -205,10 +205,10 @@ pub struct RoadmapReq {
     pub fields: Vec<String>,
     /// Optional grouping axis (`wave`, `spec`, or custom schema field name).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub group_by: Option<String>,
+    pub group_by: Option<crate::config::specs::RoadmapGroupBy>,
     /// Ordered badge field/readiness keys projected onto each [`RoadmapSpecEntry`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub badges: Vec<String>,
+    pub badges: Vec<crate::config::specs::RoadmapBadgeKey>,
     /// Show only Wave 0 ready specs.
     #[serde(default)]
     pub ready_only: bool,
@@ -405,7 +405,7 @@ pub struct RoadmapResp {
     pub cycles: Vec<Vec<String>>,
     /// Effective grouping axis applied to this response (`wave`, `spec`, or field name).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub group_by: Option<String>,
+    pub group_by: Option<crate::config::specs::RoadmapGroupBy>,
     /// Specs grouped by `group_by` when `group_by` is set to a non-`"wave"` axis.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<RoadmapGroup>,

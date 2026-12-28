@@ -2,7 +2,8 @@
 
 use super::super::support::init_git_repo_on_branch;
 use crate::common::cli::run_acdd_with_root;
-use acdd_core::config::schema::{RoadmapColorMode, RoadmapDisplayConfig};
+use acdd_core::config::schema::{RoadmapColorMode, RoadmapDisplayConfig, RoadmapGroupBy};
+use acdd_core::config::specs::RoadmapBadgeKey;
 use acdd_core::config::{
     default_specs, load_adapter, load_adapter_report, policy, read_policy_from_value, SpecConfig,
 };
@@ -139,11 +140,11 @@ roadmap:
         adapter.roadmap,
         RoadmapDisplayConfig {
             badges: vec![
-                "services".to_owned(),
-                "priority".to_owned(),
-                "readiness".to_owned(),
+                RoadmapBadgeKey::Field("services".to_owned()),
+                RoadmapBadgeKey::Field("priority".to_owned()),
+                RoadmapBadgeKey::Readiness,
             ],
-            group_by: Some("wave".to_owned()),
+            group_by: Some(RoadmapGroupBy::Wave),
             color: RoadmapColorMode::Always,
         }
     );

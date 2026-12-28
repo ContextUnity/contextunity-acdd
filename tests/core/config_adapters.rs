@@ -1008,3 +1008,34 @@ fn linked_workspace_paths_anchor_to_primary_worktree_and_keep_confinement_matrix
         );
     }
 }
+
+#[test]
+fn adapter_frameworks_scalar_version_and_workspaces_contract() {
+    let ws = Workspace::new();
+    let root = ws.root();
+    assert_eq!(Adapter::default().frameworks_dirs, vec![".acdd/frameworks"]);
+    for (yaml, expected_ver) in [
+        ("adapter_version: 1\n", Some("1")),
+        ("adapter_version: 2\n", Some("2")),
+        ("adapter_version: \"v3\"\n", Some("v3")),
+        ("owners:\n  src: core\naliases:\n  a: b\n", None),
+    ] {
+        std::fs::write(root.join(ACDD_CONFIG_FILE), yaml).unwrap();
+        let adapter = load_adapter(root, None).expect(yaml);
+        assert_eq!(adapter.adapter_version.as_deref(), expected_ver, "{yaml}");
+        assert_eq!(adapter.frameworks_dirs, vec![".acdd/frameworks"]);
+        if yaml.contains("owners:") {
+            assert_eq!(adapter.owners.get("src").map(String::as_str), Some("core"));
+            assert_eq!(adapter.aliases.get("a").map(String::as_str), Some("b"));
+        }
+    }
+    for bad in [
+        "adapter_version: [\"v1\"]\n",
+        "frameworks_dirs: [\"../escape\"]\n",
+        "workspaces:\n  - name: x\n    path: x\n",
+    ] {
+        std::fs::write(root.join(ACDD_CONFIG_FILE), bad).unwrap();
+        assert!(load_adapter(root, None).is_err(), "must reject: {bad}");
+    }
+    let _env = acdd_core::config::AcddEnv::from_process();
+}

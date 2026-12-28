@@ -8,6 +8,7 @@ use super::waves::{
     apply_spec_overlaps, apply_task_overlaps, compute_spec_waves, compute_task_waves,
     compute_unblocks_counts,
 };
+use crate::config::specs::{RoadmapBadgeKey, RoadmapGroupBy};
 use crate::errors::AcddError;
 use crate::spec::deps::ParsedDepSyntax;
 use crate::spec::document::{SpecDocument, SpecStatus};
@@ -197,12 +198,11 @@ pub(super) fn assemble_roadmap_output(
 
     let group_by = req
         .group_by
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-    let groups = match group_by.as_deref() {
-        Some(axis) if axis != "wave" => build_roadmap_groups(
+        .as_ref()
+        .filter(|g| !g.as_str().trim().is_empty())
+        .cloned();
+    let groups = match &group_by {
+        Some(axis) if *axis != RoadmapGroupBy::Wave => build_roadmap_groups(
             axis,
             &in_progress_entries,
             &waves_out,
@@ -452,12 +452,12 @@ fn project_badges(
     info: &SpecInfo,
     effective_spec: &str,
     status: &str,
-    badge_names: &[String],
+    badge_names: &[RoadmapBadgeKey],
 ) -> Vec<RoadmapBadge> {
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
-    for raw in badge_names {
-        let key = raw.trim();
+    for badge in badge_names {
+        let key = badge.as_str().trim();
         if key.is_empty() || !seen.insert(key.to_owned()) {
             continue;
         }
@@ -473,7 +473,7 @@ fn project_badges(
 
 /// Group all entries in a [`RoadmapResp`] along `axis` (`spec`, `status`, `doc_type`,
 /// `readiness`, or a projected badge name), placing entries without a value into `(none)`.
-pub fn group_roadmap_resp(resp: &RoadmapResp, axis: &str) -> Vec<RoadmapGroup> {
+pub fn group_roadmap_resp(resp: &RoadmapResp, axis: &RoadmapGroupBy) -> Vec<RoadmapGroup> {
     group_roadmap_entries_with(
         axis,
         &resp.in_progress,
@@ -484,7 +484,7 @@ pub fn group_roadmap_resp(resp: &RoadmapResp, axis: &str) -> Vec<RoadmapGroup> {
 }
 
 fn group_roadmap_entries_with<F>(
-    axis: &str,
+    axis: &RoadmapGroupBy,
     in_progress: &[RoadmapSpecEntry],
     waves: &[RoadmapWave],
     archived: &[RoadmapSpecEntry],
@@ -502,15 +502,16 @@ where
 
     for entry in all_entries {
         let group_val = match axis {
-            "spec" => Some(entry.spec.clone()),
-            "status" => Some(entry.status.clone()),
-            "doc_type" => Some(entry.doc_type.clone()),
-            "readiness" => Some(readiness_label(&entry.status).to_owned()),
-            other => resolve_custom(entry, other).or_else(|| {
+            RoadmapGroupBy::Spec => Some(entry.spec.clone()),
+            RoadmapGroupBy::Status => Some(entry.status.clone()),
+            RoadmapGroupBy::DocType => Some(entry.doc_type.clone()),
+            RoadmapGroupBy::Readiness => Some(readiness_label(&entry.status).to_owned()),
+            RoadmapGroupBy::Wave => None,
+            RoadmapGroupBy::Field(other) => resolve_custom(entry, other).or_else(|| {
                 entry
                     .badges
                     .iter()
-                    .find(|b| b.name == other)
+                    .find(|b| b.name == *other)
                     .map(|b| b.value.clone())
             }),
         };
@@ -543,7 +544,7 @@ where
 }
 
 fn build_roadmap_groups(
-    axis: &str,
+    axis: &RoadmapGroupBy,
     in_progress: &[RoadmapSpecEntry],
     waves: &[RoadmapWave],
     archived: &[RoadmapSpecEntry],
@@ -607,7 +608,7 @@ fn build_spec_entry(
     active_run: Option<&RuntimeActiveRun>,
     deps: &DependencyGraphData,
     unblocks_counts: &BTreeMap<String, (usize, usize)>,
-    badge_names: &[String],
+    badge_names: &[RoadmapBadgeKey],
     tasks: Vec<RoadmapTaskEntry>,
 ) -> RoadmapSpecEntry {
     let effective_spec = &info.effective_spec;

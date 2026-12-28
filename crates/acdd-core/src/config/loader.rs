@@ -2,16 +2,17 @@
 
 use super::constants::{
     ACDD_CONFIG_FILE, DEFAULT_IGNORED_NAMES, DEFAULT_RETAIN_TRACES, DEFAULT_SPEC_DIGITS,
-    DEFAULT_STATE_DB, STATE_STORE_URL_ENV,
+    DEFAULT_STATE_DB,
 };
+use super::env::AcddEnv;
 use super::external_spec::ExternalSpecFile;
 use super::linked::resolve_linked_workspaces;
 use super::paths::resolve_state_store_and_db;
 use super::refs::resolve_and_read_confined_ref;
 use super::schema::{
-    default_lint_dirs, default_specs, default_specs_dirs, default_workflows_dirs,
-    validate_and_normalize_specs, Adapter, AdapterFile, LinkedWorkspace, RoadmapDisplayConfig,
-    ScannerLimits, SpecConfig, StrictAdapterReport,
+    default_frameworks_dirs, default_lint_dirs, default_specs, default_specs_dirs,
+    default_workflows_dirs, validate_and_normalize_specs, Adapter, AdapterFile, LinkedWorkspace,
+    RoadmapDisplayConfig, ScannerLimits, SpecConfig, StrictAdapterReport,
 };
 use crate::errors::{AcddError, ErrorCode};
 use crate::fs::confined_io::checked_child;
@@ -222,7 +223,6 @@ fn adapter_index_identity(
             "linked_workspaces",
             raw.linked_workspaces.as_ref(),
         )?;
-        insert_if_some(&mut map, "workspaces", raw.workspaces.as_ref())?;
         insert_if_some(&mut map, "owners", raw.owners.as_ref())?;
         insert_if_some(&mut map, "aliases", raw.aliases.as_ref())?;
         if raw.file_roles != Default::default() {
@@ -324,11 +324,8 @@ fn load_adapter_inner(
     let selected = adapter_path.or(default_path.as_deref());
     let (raw, explicit_adapter_path, raw_yaml) =
         parse_adapter_config_file(&canonical_root, adapter_path, selected, checkout_only, mode)?;
-    let adapter_version = raw.adapter_version.as_ref().map(|v| match v {
-        Value::Number(n) => n.to_string(),
-        Value::String(s) => s.clone(),
-        other => other.to_string(),
-    });
+    let env = AcddEnv::from_process();
+    let adapter_version = raw.adapter_version.clone();
     raw.response
         .validate()
         .map_err(|e| AcddError::new(ErrorCode::WorkflowSchemaInvalid, e.to_string()))?;
@@ -357,6 +354,15 @@ fn load_adapter_inner(
     )?;
     let lint_dirs = raw.lint_dirs.clone().unwrap_or_else(default_lint_dirs);
     validate_confined_search_dirs(&lint_dirs, "lint_dirs", ErrorCode::WorkflowSchemaInvalid)?;
+    let frameworks_dirs = raw
+        .frameworks_dirs
+        .clone()
+        .unwrap_or_else(default_frameworks_dirs);
+    validate_confined_search_dirs(
+        &frameworks_dirs,
+        "frameworks_dirs",
+        ErrorCode::WorkflowSchemaInvalid,
+    )?;
 
     let mut specs = raw.specs.clone().unwrap_or_else(default_specs);
     resolve_specs_refs(
@@ -366,11 +372,10 @@ fn load_adapter_inner(
         raw_yaml.as_deref(),
     )?;
     validate_and_normalize_specs(&mut specs)?;
-    let env_state_store = std::env::var(STATE_STORE_URL_ENV).ok();
     let (state_store, state_db) = resolve_state_store_and_db(
         raw.state_store.as_deref(),
         raw.state_db.as_deref(),
-        env_state_store.as_deref(),
+        env.state_store_url.as_deref(),
     )?;
     let retain_traces = raw.retain_traces.unwrap_or(DEFAULT_RETAIN_TRACES);
     if retain_traces == 0 {
@@ -409,7 +414,7 @@ fn load_adapter_inner(
     let raw_docs = raw.docs.unwrap_or_default();
     let roots = resolve_adapter_roots(root, raw_roots, &raw_docs)?;
 
-    let configs = raw.linked_workspaces.or(raw.workspaces).unwrap_or_default();
+    let configs = raw.linked_workspaces.unwrap_or_default();
     let (linked_workspaces, linked_workspace_errors) =
         resolve_linked_workspaces(&canonical_root, configs);
 
@@ -449,16 +454,14 @@ fn load_adapter_inner(
             specs_dirs,
             workflows_dirs,
             lint_dirs,
+            frameworks_dirs,
             roadmap,
             hooks: raw.hooks,
             state_store,
             state_db,
             retain_traces,
             index_zones: BTreeMap::new(),
-            debug: raw.debug
-                || std::env::var("ACDD_DEBUG")
-                    .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-                || std::env::var("DEBUG").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true")),
+            debug: raw.debug || env.debug,
         },
         linked_workspace_errors,
     })
@@ -553,6 +556,7 @@ pub fn policy(root: &Path, adapter: &Adapter) -> Value {
         "specs_dirs": adapter.specs_dirs,
         "workflows_dirs": adapter.workflows_dirs,
         "lint_dirs": adapter.lint_dirs,
+        "frameworks_dirs": adapter.frameworks_dirs,
         "roadmap": adapter.roadmap,
         "state_db": adapter.state_db,
         "retain_traces": adapter.retain_traces,
@@ -675,6 +679,13 @@ pub fn read_policy_from_value(
     )?;
     let lint_dirs: Vec<String> = parse_persisted_or(value, "lint_dirs", default_lint_dirs)?;
     validate_confined_search_dirs(&lint_dirs, "lint_dirs", ErrorCode::WorkflowSchemaInvalid)?;
+    let frameworks_dirs: Vec<String> =
+        parse_persisted_or(value, "frameworks_dirs", default_frameworks_dirs)?;
+    validate_confined_search_dirs(
+        &frameworks_dirs,
+        "frameworks_dirs",
+        ErrorCode::WorkflowSchemaInvalid,
+    )?;
     let roadmap: RoadmapDisplayConfig =
         parse_persisted_or(value, "roadmap", RoadmapDisplayConfig::default)?;
     roadmap.validate()?;
@@ -712,6 +723,7 @@ pub fn read_policy_from_value(
         specs_dirs,
         workflows_dirs,
         lint_dirs,
+        frameworks_dirs,
         roadmap,
         hooks: Default::default(),
         state_store,

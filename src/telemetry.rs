@@ -74,8 +74,8 @@ impl SpanGuard {
         operation: &str,
         retain_traces: usize,
     ) -> Self {
-        let env_parent = std::env::var("TRACEPARENT")
-            .ok()
+        let env_parent = acdd_core::config::AcddEnv::from_process()
+            .traceparent
             .and_then(|raw| TraceParent::parse(raw.trim()).ok()); // allow-discard: ignore malformed TRACEPARENT env var
         let (trace_id, parent_span_id) = match (ctx, env_parent) {
             (Some(c), Some(tp)) if c.trace_id == tp.trace_id => (tp.trace_id, Some(tp.span_id)),

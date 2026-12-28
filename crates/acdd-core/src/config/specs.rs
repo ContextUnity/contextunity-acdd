@@ -46,16 +46,138 @@ pub enum RoadmapColorMode {
     Never,
 }
 
+/// Typed badge selector key projected onto roadmap entries (`roadmap.badges`).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum RoadmapBadgeKey {
+    /// Derived readiness label (`ready`, `blocked`, `in_progress`, `archived`).
+    Readiness,
+    /// Spec collection name.
+    Spec,
+    /// Entry lifecycle status.
+    Status,
+    /// Spec document type (`contract`, `plan`, etc.).
+    DocType,
+    /// Bound workflow name.
+    Workflow,
+    /// Spec ID.
+    Id,
+    /// Joined spec tags.
+    Tags,
+    /// Custom frontmatter/schema field name.
+    Field(String),
+}
+
+/// Typed grouping axis for roadmap rendering (`roadmap.group_by` and `--group-by`).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum RoadmapGroupBy {
+    /// Topological dependency wave ordering (default).
+    Wave,
+    /// Group by spec collection name.
+    Spec,
+    /// Group by entry status.
+    Status,
+    /// Group by document type.
+    DocType,
+    /// Group by derived readiness label.
+    Readiness,
+    /// Group by custom schema field or projected badge name.
+    Field(String),
+}
+
+macro_rules! impl_roadmap_key {
+    ($ty:ident, $label:expr, { $($lit:literal => $variant:ident),+ $(,)? }) => {
+        impl $ty {
+            /// Returns the canonical string form of this key.
+            pub fn as_str(&self) -> &str {
+                match self {
+                    $(Self::$variant => $lit,)+
+                    Self::Field(name) => name.as_str(),
+                }
+            }
+        }
+
+        impl std::str::FromStr for $ty {
+            type Err = AcddError;
+
+            fn from_str(raw: &str) -> std::result::Result<Self, Self::Err> {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    return Err(AcddError::new(
+                        ErrorCode::WorkflowSchemaInvalid,
+                        format!("{} must not be empty", $label),
+                    ));
+                }
+                Ok(match trimmed {
+                    $($lit => Self::$variant,)+
+                    other => Self::Field(other.to_owned()),
+                })
+            }
+        }
+
+        impl std::fmt::Display for $ty {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(self.as_str())
+            }
+        }
+
+        impl Serialize for $ty {
+            fn serialize<S: serde::Serializer>(
+                &self,
+                serializer: S,
+            ) -> std::result::Result<S::Ok, S::Error> {
+                serializer.serialize_str(self.as_str())
+            }
+        }
+
+        impl<'de> Deserialize<'de> for $ty {
+            fn deserialize<D: serde::Deserializer<'de>>(
+                deserializer: D,
+            ) -> std::result::Result<Self, D::Error> {
+                let raw = String::deserialize(deserializer)?;
+                raw.parse().map_err(serde::de::Error::custom)
+            }
+        }
+
+        impl schemars::JsonSchema for $ty {
+            fn schema_name() -> std::borrow::Cow<'static, str> {
+                std::borrow::Cow::Borrowed(stringify!($ty))
+            }
+
+            fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+                String::json_schema(generator)
+            }
+        }
+    };
+}
+
+impl_roadmap_key!(RoadmapBadgeKey, "roadmap.badges entry", {
+    "readiness" => Readiness,
+    "spec" => Spec,
+    "status" => Status,
+    "doc_type" => DocType,
+    "workflow" => Workflow,
+    "id" => Id,
+    "tags" => Tags,
+});
+
+impl_roadmap_key!(RoadmapGroupBy, "roadmap.group_by axis", {
+    "wave" => Wave,
+    "spec" => Spec,
+    "status" => Status,
+    "doc_type" => DocType,
+    "readiness" => Readiness,
+});
+
 /// Workspace CLI roadmap display configuration (`roadmap:` in `acdd.yaml`).
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct RoadmapDisplayConfig {
-    /// Ordered field/readiness badge names projected on roadmap entries.
+    /// Ordered field/readiness badge keys projected on roadmap entries.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub badges: Vec<String>,
+    pub badges: Vec<RoadmapBadgeKey>,
     /// Default grouping axis (`wave`, `spec`, or custom schema field name).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub group_by: Option<String>,
+    pub group_by: Option<RoadmapGroupBy>,
     /// Default ANSI color policy (`auto | always | never`).
     #[serde(default)]
     pub color: RoadmapColorMode,
@@ -65,11 +187,11 @@ impl RoadmapDisplayConfig {
     /// Validate roadmap display settings.
     pub fn validate(&self) -> std::result::Result<(), AcddError> {
         for badge in &self.badges {
-            ensure_not_blank(badge, "roadmap.badges entries must not be empty")?;
+            ensure_not_blank(badge.as_str(), "roadmap.badges entries must not be empty")?;
         }
         if let Some(group_by) = &self.group_by {
             ensure_not_blank(
-                group_by,
+                group_by.as_str(),
                 "roadmap.group_by must not be empty when specified",
             )?;
         }
