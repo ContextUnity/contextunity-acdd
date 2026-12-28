@@ -5,11 +5,11 @@ Read [root instructions](../../AGENTS.md), [source router](../../src/AGENTS.md),
 ## Local Rules & Ownership
 
 - Enforce `INV-STATE-NO-INDEX`, `INV-STATE-PURE-MACHINE`, `INV-STATE-SQLITE-CONFINED`, and `INV-STATE-SINGLE-VALIDATOR`:
-  - Depend only on `acdd-core` and `acdd-spec`. Never depend on `acdd-lint`, including dev-dependencies.
+  - Depend only on `acdd-core`. Never depend on `acdd-lint`, including dev-dependencies.
   - Keep `machine/` free of filesystem/SQLite/Git/clock/subprocess calls.
   - Confine `rusqlite` strictly to `src/store/sqlite/`.
   - Route persistence through `&dyn StateBackend` (`exec_tx_dyn`).
-- Reuse `acdd_core::{config, errors, path_policy, fs, git, format, platform::{lock, sys, telemetry}}` and `acdd_spec` (`INV-SINGLE-OWNER`, `INV-GIT-SINGLE-OWNER`).
+- Reuse `acdd_core::{config, errors, path_policy, fs, git, format, platform::{lock, sys, telemetry}, spec}` (`INV-SINGLE-OWNER`, `INV-GIT-SINGLE-OWNER`).
 - Keep validation in `validate.rs` + `usecases/deps/`. Keep `when:` in `workflow/when.rs`.
 - Preload query snapshots in `roadmap/`/`deps/`/`validate.rs` without `N+1` archive fallbacks.
 - Pass DB/worktree paths through `confined_database_open_path`, `canonicalize_macos_var`, and `check_ancestors_no_symlinks`.
@@ -21,6 +21,6 @@ Read [root instructions](../../AGENTS.md), [source router](../../src/AGENTS.md),
 
 ```bash
 cargo clippy -p acdd-state --all-targets --all-features -- -D warnings
-cargo test -p acdd-state
+cargo test -p acdd-state --features test-support,failpoints
 cargo test --test acdd
 ```

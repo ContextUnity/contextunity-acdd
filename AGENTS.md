@@ -231,7 +231,7 @@ When every task in the run is completed or cancelled:
    - Commit all working-tree polish in the run worktree. Then run `acdd verify run_tests`.
    - The command executes `check_full_repo` from `.acdd/workflows/default.yaml` via `./scripts/check-full-repo.sh`.
    - The script first runs `commitment_integrity`, workspace strict Clippy, `docs check`, and `validate` sequentially.
-   - The script then runs `cargo test --workspace --all-targets --all-features` on Linux and `./scripts/test-macos-ssh.sh` on the configured macOS SSH host in parallel.
+   - The script then runs `cargo test --workspace --all-targets --features acdd/test-support,acdd/failpoints,acdd-state/test-support,acdd-state/failpoints` on Linux and `./scripts/test-macos-ssh.sh` on the configured macOS SSH host in parallel.
    - `polish` runs fast `polish_check` without duplicating full Linux + macOS test suites.
    - Verify `/tmp/contextunity-test-*` `BEFORE == AFTER` locally. Remote macOS leak checks run inside `scripts/test-macos-ssh.sh`.
    - Never assemble manual `ssh`/`rsync` commands for macOS verification. Always invoke `acdd verify run_tests` or `./scripts/test-macos-ssh.sh`.

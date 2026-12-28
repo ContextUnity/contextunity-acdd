@@ -47,6 +47,7 @@ pub(crate) struct CachedConnection {
     pub(super) inventory_checked_at: Option<Instant>,
     pub(super) freshness: Option<Freshness>,
     pub(super) diagnostics: Vec<String>,
+    pub(super) linked_primary: Option<(PathBuf, Identity)>,
 }
 
 /// Guarded optional reader slot shared across MCP query invocations.

@@ -90,8 +90,8 @@ rules:
     owner_paths:
       - "crates/acdd-core/src/fs/**"
       - "crates/acdd-index/src/scanner/**"
-    message: "walkdir traversal and ignore-crate walks or gitignore/override matchers are confined to the canonical scanner owner (acdd_index::scanner: workspace_files, workspace_files_ignoring, PathPatterns)"
-    fix: "Delegate directory traversal to acdd_index::scanner (workspace_files_ignoring) instead of calling walkdir or building an ignore::WalkBuilder."
+    message: "walkdir traversal and ignore-crate walks or gitignore/override matchers are confined to the canonical walk owners (acdd_core::fs::walk and acdd_index::scanner: workspace_files, workspace_files_ignoring, PathPatterns)"
+    fix: "Delegate directory traversal to acdd_core::fs::walk (workspace_files_ignoring) instead of calling walkdir or building an ignore::WalkBuilder."
     examples:
       fail:
         - name: walkdir
@@ -136,8 +136,8 @@ rules:
     ast_pattern:
       any_of: ["std::fs::read_dir($P)", "fs::read_dir($P)"]
       inside: "while let Some($DIR) = $STACK.pop() { $$$ }"
-    message: "Stack-driven recursive read_dir walkers belong to the canonical walk owners (scanner, and the pure should_skip_walk_dir walkers in acdd-core::spec discovery and acdd-state workflow glob warnings)"
-    fix: "Walk through acdd_index::scanner::workspace_files_ignoring, or apply acdd_core::path_policy::should_skip_walk_dir in a pure-crate walker."
+    message: "Stack-driven recursive read_dir walkers belong to the canonical walk owners (acdd_core::fs::walk, scanner, and the pure should_skip_walk_dir walkers in acdd-core::spec discovery and acdd-state workflow glob warnings)"
+    fix: "Walk through acdd_core::fs::walk::workspace_files_ignoring, or apply acdd_core::path_policy::should_skip_walk_dir in a pure-crate walker."
     examples:
       fail:
         - path: "src/cli/sample.rs"

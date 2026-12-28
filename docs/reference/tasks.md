@@ -7,11 +7,11 @@ title: State, tasks & lifecycle
 
 A single declarative `Run` + `WorkflowDef` state engine in
 [`crates/acdd-state`](../../crates/acdd-state/src/lib.rs), declarative spec
-parsing/validation/roadmap in [`crates/acdd-spec`](../../crates/acdd-spec/src/lib.rs),
+parsing/validation/roadmap in [`crates/acdd-core/src/spec/`](../../crates/acdd-core/src/spec/mod.rs),
 and leaf contracts in [`crates/acdd-core`](../../crates/acdd-core/src/lib.rs)
 ([ADR 0003](../adr/0003-unified-profile-graph-and-state-machine.md)).
 Domain-specific code/docs hooks (`call:`, `checks:`, `context:`, and `<domain>_<name>`
-plugin tools) connect through [`DomainProvider`](../../crates/acdd-core/src/ports/mod.rs)
+plugin tools) connect through [`DomainProvider`](../../crates/acdd-core/src/ports/domain.rs)
 implementations in [`src/state_bridge/`](../../src/state_bridge/mod.rs)
 ([ADR 0004](../adr/0004-domain-provider-spi-and-plugin-tools.md)).
 
@@ -53,7 +53,7 @@ scope:
 status: planned
 ```
 
-For full field parsing rules, see [`crates/acdd-spec/src/spec/mod.rs`](../../crates/acdd-spec/src/spec/mod.rs)
+For full field parsing rules, see [`crates/acdd-core/src/spec/document/mod.rs`](../../crates/acdd-core/src/spec/document/mod.rs)
 and the example feature plan in [example-feature-plan.md](example-feature-plan.md).
 
 ---

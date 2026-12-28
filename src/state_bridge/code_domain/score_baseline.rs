@@ -126,7 +126,7 @@ fn lint_config_digest(lint: &LintConfig, min_delta: f64) -> Result<String> {
 
 #[cfg(not(feature = "lint"))]
 fn lint_config_digest(_lint: &LintConfig, min_delta: f64) -> Result<String> {
-    sha256_serde_json_hex(&json!({ "min_delta": min_delta }))
+    Ok(sha256_serde_json_hex(&json!({ "min_delta": min_delta }))?)
 }
 
 fn score_freshness_salt(

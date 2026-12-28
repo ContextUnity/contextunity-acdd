@@ -281,12 +281,21 @@ impl StdioClient {
     }
 
     pub fn request(&mut self, method: &str, params: Value) -> StdioResult<(usize, Value)> {
+        self.request_with_timeout(method, params, RESPONSE_TIMEOUT)
+    }
+
+    pub fn request_with_timeout(
+        &mut self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> StdioResult<(usize, Value)> {
         self.id += 1;
         let request_id = self.id;
         self.write_message(
             json!({"jsonrpc":"2.0", "id":request_id, "method":method, "params":params}),
         )?;
-        let deadline = std::time::Instant::now() + RESPONSE_TIMEOUT;
+        let deadline = std::time::Instant::now() + timeout;
         loop {
             let line = match self
                 .output
@@ -322,6 +331,16 @@ impl StdioClient {
 
     pub fn request_value(&mut self, method: &str, params: Value) -> StdioResult<Value> {
         self.request(method, params).map(|(_, response)| response)
+    }
+
+    pub fn request_value_with_timeout(
+        &mut self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> StdioResult<Value> {
+        self.request_with_timeout(method, params, timeout)
+            .map(|(_, response)| response)
     }
 
     pub fn child(&self) -> &Child {

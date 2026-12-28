@@ -251,9 +251,10 @@ mod binary_identity_guard {
 
         let deadline = Instant::now() + Duration::from_secs(25);
         let post_reload = loop {
-            match client.request_value(
+            match client.request_value_with_timeout(
                 "tools/call",
                 json!({ "name": "acdd_search", "arguments": { "query": "after_drift" } }),
+                Duration::from_secs(3),
             ) {
                 Ok(resp) if !resp.to_string().contains("BINARY_DRIFT_RELOAD") => break resp,
                 Ok(_) | Err(_) if Instant::now() < deadline => {

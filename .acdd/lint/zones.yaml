@@ -13,6 +13,8 @@ zones:
     - "crates/acdd-core/src/contracts/schema.rs"
     - "crates/acdd-core/src/subsystems.rs"
     - "crates/acdd-core/src/config/schema.rs"
+    - "crates/acdd-core/src/config/limits.rs"
+    - "crates/acdd-core/src/config/specs.rs"
   lint:
     - "crates/acdd-lint/src/**"
     - "crates/acdd-code/src/lint_contract/**"
@@ -89,3 +91,6 @@ zones:
   host_mcp:
     - "src/mcp/**"
     - "crates/acdd/src/mcp/**"
+  host_tests:
+    - "tests/**"
+    - "crates/acdd/tests/**"

@@ -1,9 +1,9 @@
 //! Batched Git blob readers (`cat-file --batch`) and worktree-against-rev file diffs.
 
+use super::error::{GitError, Result};
 use super::exec::{run_git_raw, run_git_stdout};
 use super::history::parse_ls_tree_z_record;
 use super::repo::validate_git_rev;
-use super::error::{GitError, Result};
 use crate::contracts::ids::GitOid;
 use std::path::Path;
 

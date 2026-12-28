@@ -7,7 +7,7 @@ Read [root instructions](../../AGENTS.md), [source router](../../src/AGENTS.md),
 - Enforce `INV-LINT-CONTRACT-CRATE` (rule `INV-LINT-CONTRACT-CRATE`):
   - Depend strictly on `acdd-core` within the workspace.
   - Depend strictly on workspace-inherited `serde`, `serde_json`, `serde_yaml`, and `schemars` externally.
-  - Never import `acdd-spec`, `acdd-index`, `acdd-state`, `src/`, `rusqlite`, `tree-sitter`, or `pulldown-cmark`.
+  - Never import `acdd-index`, `acdd-state`, `src/`, `rusqlite`, `tree-sitter`, or `pulldown-cmark`.
 - Own every lint contract and its configuration here (`INV-SINGLE-OWNER`):
   - Closed enums, rule and selector contracts, `ast_pattern`, rule examples, and the allow file.
   - Built-in rule declarations and the `settings/` resolver: `decl.rs` declarations, `common.rs` overrides and resolver, `mod.rs` decoding and the single `RuleSettings::validate`.

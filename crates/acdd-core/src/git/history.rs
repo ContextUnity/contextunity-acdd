@@ -1,8 +1,8 @@
 //! Bounded Git history (`git log --name-status`), rename-aware status diffs, and tree listing.
 
+use super::error::{GitError, Result};
 use super::exec::{base_git_command, format_git_failure, git_stdout, run_git_raw, run_git_stdout};
 use super::repo::{git_head_oid, validate_git_rev};
-use super::error::{GitError, Result};
 use crate::contracts::ids::CommitOid;
 use crate::contracts::ids::GitOid;
 use std::io::Read;

@@ -1132,9 +1132,15 @@ mod tests {
 
         for raw in ["*", "T1"] {
             let p = DepTaskTarget::from_str(raw).unwrap();
-            assert_eq!(serde_json::from_str::<DepTaskTarget>(&serde_json::to_string(&p).unwrap()).unwrap(), p);
+            assert_eq!(
+                serde_json::from_str::<DepTaskTarget>(&serde_json::to_string(&p).unwrap()).unwrap(),
+                p
+            );
         }
         assert!(DepTaskTarget::from_str("bad ref!").is_err());
-        assert_eq!(schemars::schema_for!(DepTaskTarget).as_object().unwrap()["type"], "string");
+        assert_eq!(
+            schemars::schema_for!(DepTaskTarget).as_object().unwrap()["type"],
+            "string"
+        );
     }
 }

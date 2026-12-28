@@ -19,28 +19,6 @@ use std::{
 
 const INVENTORY_FRESHNESS_TTL: std::time::Duration = std::time::Duration::from_secs(5);
 
-fn linked_primary_bindings(
-) -> &'static std::sync::Mutex<std::collections::HashMap<usize, (PathBuf, Identity)>> {
-    static BINDINGS: std::sync::OnceLock<
-        std::sync::Mutex<std::collections::HashMap<usize, (PathBuf, Identity)>>,
-    > = std::sync::OnceLock::new();
-    BINDINGS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
-}
-
-fn store_linked_primary_binding(slot_key: usize, primary_db: PathBuf, primary_id: Identity) {
-    if let Ok(mut map) = linked_primary_bindings().lock() {
-        map.insert(slot_key, (primary_db, primary_id));
-    }
-}
-
-fn take_linked_primary_binding(slot_key: usize) -> Option<(PathBuf, Identity)> {
-    linked_primary_bindings()
-        .lock()
-        .ok()?
-        .get(&slot_key)
-        .cloned()
-}
-
 fn same_request_adapter(left: &scanner::Adapter, right: &scanner::Adapter) -> bool {
     left.digest == right.digest
         && left.adapter_path == right.adapter_path
@@ -166,6 +144,7 @@ impl Server {
             inventory_checked_at: None,
             freshness: None,
             diagnostics,
+            linked_primary: None,
         });
         Ok(identity)
     }
@@ -296,7 +275,7 @@ impl Server {
     }
 
     fn linked_overlay_primary_unchanged(
-        slot_key: usize,
+        linked_primary: Option<&(PathBuf, Identity)>,
         primary_db: &Path,
         overlay_path: &Path,
         cached_identity: &Identity,
@@ -305,7 +284,7 @@ impl Server {
         let Ok(_lock) = cache::shared_lock(primary_db) else {
             return false;
         };
-        let Some((bound_primary, bound_primary_id)) = take_linked_primary_binding(slot_key) else {
+        let Some((bound_primary, bound_primary_id)) = linked_primary else {
             return false;
         };
         if bound_primary != primary_db {
@@ -314,7 +293,7 @@ impl Server {
         // allow-discard: treat unreadable primary identity as cache miss forcing refresh
         let primary_ok = cache::identity(primary_db)
             .ok()
-            .is_some_and(|id| id == bound_primary_id);
+            .is_some_and(|id| id == *bound_primary_id);
         if !primary_ok {
             return false;
         }
@@ -353,10 +332,9 @@ impl Server {
         } else {
             primary_db.clone()
         };
-        let slot_key = Arc::as_ptr(&self.connection) as usize;
         if let Some(cached) = slot.as_ref() {
             let primary_unchanged = Self::linked_overlay_primary_unchanged(
-                slot_key,
+                cached.linked_primary.as_ref(),
                 &primary_db,
                 &overlay_path,
                 &cached.identity,
@@ -396,7 +374,6 @@ impl Server {
             primary_db.clone()
         };
         let identity = cache::identity(&active_db)?;
-        store_linked_primary_binding(slot_key, primary_db.clone(), primary_identity);
         let connection = if overlay_exists {
             let conn = CodeMapReader::open_with_overlay(&primary_db, &overlay_path)?;
             ReaderTx::idle(conn).activate()?
@@ -432,6 +409,7 @@ impl Server {
             inventory_checked_at: Some(Instant::now()),
             freshness: Some(freshness.clone()),
             diagnostics: Vec::new(),
+            linked_primary: Some((primary_db, primary_identity)),
         });
         Ok(freshness)
     }
@@ -534,8 +512,10 @@ impl Server {
             .map(|c| c.database_path.clone())
             .unwrap_or_else(|| self.db.clone());
         idle::register_idle_reader(&active_db, &self.reader_evictor)?;
-        let slot_key = Arc::as_ptr(&self.connection) as usize;
-        let linked_primary = take_linked_primary_binding(slot_key).filter(|(p, _)| *p != active_db);
+        let linked_primary = slot
+            .as_ref()
+            .and_then(|c| c.linked_primary.clone())
+            .filter(|(p, _)| *p != active_db);
         // Match admit_linked_overlay lock order: primary shared lock before overlay shared lock.
         let _primary_lock = linked_primary
             .as_ref()

@@ -16,7 +16,7 @@ Usage: test-macos-ssh.sh [OPTIONS] [-- EXTRA_TEST_ARGS...]
 
 Run Clippy and Rust tests on the remote macOS SSH host against the current workspace.
 With no target/scope options, runs full workspace verification:
-  cargo clippy --workspace --all-targets --all-features -- -D warnings && cargo test --workspace --all-targets --all-features
+  cargo clippy --workspace --all-targets --all-features -- -D warnings && cargo test --workspace --all-targets --features acdd/test-support,acdd/failpoints,acdd-state/test-support,acdd-state/failpoints
 
 Options:
   --scope <path>      Resolve a workspace file/dir path to its Cargo target args (repeatable),
@@ -469,14 +469,33 @@ for tgt in "${targets[@]}"; do
     fi
 
     test_cmd=(cargo test "${tgt_words[@]}")
-    case " ${tgt_words[*]} " in
+    tgt_padded=" ${tgt_words[*]} "
+    case "$tgt_padded" in
         *" --workspace "*)
-            test_cmd+=(--all-features)
+            test_cmd+=(--features acdd/test-support,acdd/failpoints,acdd-state/test-support,acdd-state/failpoints)
             ;;
-        *" --package acdd-state "*" --test state_integration "*)
-            test_cmd+=(--features test-support,failpoints)
+        *" --package acdd-state "*)
+            case "$tgt_padded" in
+                *" --test state_integration "*|*" --all-targets "*)
+                    test_cmd+=(--features test-support,failpoints)
+                    ;;
+            esac
             ;;
-        *" --package "*" --lib "*)
+        *" --package acdd "*)
+            case "$tgt_padded" in
+                *" --lib "*|*" --bin acdd "*|*" --test acdd "*|*" --test core "*|*" --test languages "*|*" --test linker "*|*" --test mcp "*|*" --test query_context "*|*" --all-targets "*)
+                    test_cmd+=(--features test-support)
+                    ;;
+            esac
+            ;;
+        *" --package acdd-core "*|*" --package acdd-index "*)
+            case "$tgt_padded" in
+                *" --all-targets "*)
+                    test_cmd+=(--features test-support)
+                    ;;
+            esac
+            ;;
+        *" --package "*)
             ;;
         *" --lib "*|*" --bin acdd "*|*" --test acdd "*|*" --test core "*|*" --test languages "*|*" --test linker "*|*" --test mcp "*|*" --test query_context "*|*" --all-targets "*)
             test_cmd+=(--features test-support)

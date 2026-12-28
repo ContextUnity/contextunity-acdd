@@ -15,8 +15,8 @@ Run the focused test command required by the admitted task contract (e.g. `cargo
 
 For Rust task builds and reviews, run strict Clippy alongside the focused test:
 `cargo clippy <scope_target> --all-features -- -D warnings` (or workspace-wide `cargo clippy --workspace --all-targets --all-features -- -D warnings`). Record its exact command and exit code with the build evidence; Clippy contributes no test count.
-The repository workflow (`.acdd/workflows/default.yaml`) registers `rust-check-and-test` as `cargo clippy {scope_target} --all-features -- -D warnings && cargo test {scope_target} {test_filter} && cargo test --test commitment_integrity`.
-Claim context (`acdd_claim` / `acdd claim`) supplies `ClaimResp` (`guidance`, `contract`, and `context_lenses` with the contract seam and indexed covering-test targets); use the scoped command matching the task proof (with `--test <filter>`) and record its exact string. Full unfiltered suite execution (`cargo test --workspace --all-targets`) is deferred to the terminal verification gate.
+The repository workflow (`.acdd/workflows/default.yaml`) registers `rust-check-and-test` with strict Clippy (`cargo clippy {scope_target} --all-features -- -D warnings`), scoped `cargo test {scope_target}` (passing `--features test-support` for root `src/**` / `tests/**` targets and `--features test-support,failpoints` for `crates/acdd-state/**`, with `{test_filter}`), and `cargo test --test commitment_integrity`.
+Claim context (`acdd_claim` / `acdd claim`) supplies `ClaimResp` (`guidance`, `contract`, and `context_lenses` with the contract seam and indexed covering-test targets); use the scoped command matching the task proof (with `--test <filter>`) and record its exact string. Full unfiltered suite execution (`cargo test --workspace --all-targets --features acdd/test-support,acdd/failpoints,acdd-state/test-support,acdd-state/failpoints`) is deferred to the terminal verification gate.
 
 ## Milestone handoff gate
 
@@ -25,14 +25,20 @@ Before terminal `handoff`, run the repository's `run_tests` gate (`acdd verify r
 0. `cargo fmt --all -- --check && bash -o pipefail -c "git ls-files -z -- '*.rs' | xargs -0 rustfmt --edition 2021 --check --"` (run under `pipefail` so a failing `git ls-files` fails the check; the per-file `rustfmt` pass covers modules `cargo fmt` never visits, such as build-script `include!` targets, and matches the pre-commit hook)
 1. `cargo test --test commitment_integrity`
 2. `cargo clippy --workspace --all-targets --all-features -- -D warnings`
-3. `cargo test -p acdd-core --lib && cargo test -p acdd-spec --lib && cargo test -p acdd-state --lib` (and `cargo test --workspace --lib` covering all 5 library crates `acdd-core`, `acdd-lint`, `acdd-spec`, `acdd-index`, `acdd-state`, and root `--lib`)
-4. `cargo test --workspace --all-targets`
+3. `cargo test -p acdd-core --lib && cargo test -p acdd-state --lib` (and `cargo test --workspace --lib` covering all 4 library crates `acdd-core`, `acdd-lint`, `acdd-index`, `acdd-state`, and root `--lib`)
+4. `cargo test --workspace --all-targets --features acdd/test-support,acdd/failpoints,acdd-state/test-support,acdd-state/failpoints`
 5. `cargo run -- docs check && cargo run -- validate`
 6. `./scripts/test-macos-ssh.sh` (non-interactive remote macOS SSH verification on `ACDD_MACOS_SSH_HOST`, default `maxos`, syncing current `HEAD` + working tree into an isolated remote directory and running Clippy, `--workspace --all-targets`, and tempdir leak checks; supports `--scope <path> [--filter <pattern>] [--exact] [--no-clippy]` and `--target "<cargo_args>"` for fast targeted macOS test runs)
 
 Also verify temporary directory cleanup across test runs: compare `/tmp/contextunity-test-*` counts immediately before and after executing tests so shared fixtures (`PersistedSnapshot`, local `Workspace` drops, `RunHarness`, child processes) leave zero leaked directories (`BEFORE == AFTER`).
 
-The root package's `--all-targets` run without `--workspace` does not execute workspace member library unit tests (`acdd-core`, `acdd-spec`, `acdd-index`, `acdd-state`). Record the workspace library result (`cargo test --workspace --lib` and/or `cargo test -p acdd-core --lib && cargo test -p acdd-spec --lib && cargo test -p acdd-state --lib`) alongside the integration suite result.
+The root package's `--all-targets` run without `--workspace` does not execute workspace member library unit tests (`acdd-core`, `acdd-index`, `acdd-state`). Record the workspace library result (`cargo test --workspace --lib` and/or `cargo test -p acdd-core --lib && cargo test -p acdd-state --lib`) alongside the integration suite result.
+
+## Mutation Proof in Review
+
+During `impl_review` / `arch_review`, verify that the task's tests genuinely catch the claimed defect or contract violation rather than passing vacuously:
+- For any gate or invariant whose failure mode is non-obvious, confirm the test fails when the guarded condition is inverted or removed, and passes with the production fix in place.
+- Do not commit temporary mutations; inspect or run the check in a clean scratch state and restore the candidate tree before submitting review.
 
 Follow the documentation-agent scan in [AGENTS.md](AGENTS.md#documentation-scan-before-handoff) before final verification. The repository workflow's `check_full_repo` (bound to gate `run_tests` via `./scripts/check-full-repo.sh`) runs fast fail-closed pre-checks (`commitment_integrity`, workspace strict Clippy, `docs check`, `validate`) sequentially so compilation or doc errors stop immediately, and then runs Linux `cargo test --workspace --all-targets` and `./scripts/test-macos-ssh.sh` in parallel (`polish` uses `polish_check` so full suites do not run twice back-to-back). Never hand-craft ad-hoc `ssh` / `rsync` commands for macOS testing; invoke `acdd verify run_tests` or `./scripts/test-macos-ssh.sh` directly. Follow [Cross-Platform Boundaries](docs/architecture/cross-platform.md) whenever modifying paths, worktrees, or temp-dir assertions (`/var` -> `/private/var`). Obtain independent review against the settled diff and target base; any source or documentation change after review invalidates prior verification and requires fresh verification and review.
 
@@ -57,7 +63,7 @@ To prevent test-suite bloat, redundant execution storms, and synthetic masking, 
    - OS-level binary execution (`std::process::Command::new(env!("CARGO_BIN_EXE_..."))`) is restricted exclusively to dedicated CLI smoke tests (1–2 per subcommand) to verify CLI argument parsing and exit codes. Never drive domain matrix permutations through subprocess spawning.
 
 4. **In-Memory Store First & Subprocess Boundary**:
-   - Pure state-machine logic, gate transitions, DAG wave ordering, dependency blocking, and blackboard routing must run against in-memory SQLite stores (`RunHarness::in_memory()`) in `< 5ms` without disk files, Git worktrees, or external subprocesses (full `cargo test --test acdd` runs in `< 15s`).
+   - Pure state-machine logic, gate transitions, DAG wave ordering, dependency blocking, and blackboard routing must run against in-memory SQLite stores (`RunHarness::in_memory()`) in `< 5ms` without disk files, Git worktrees, or external subprocesses (full `cargo test --test acdd --features test-support` runs in `< 15s`).
    - Reserve Git worktrees and child-process runner tests (`runner_and_waves.rs`) strictly for tests asserting subprocess lifecycle, signal/timeout cancellation, process recovery, or concurrent worktree filesystem isolation.
 
 5. **Universal Declarative Test Harnesses (`<Domain>Harness`)**:
@@ -117,7 +123,7 @@ When writing or extending tests in this repository, agents MUST follow the **Pro
 | `McpTestHarness` | MCP JSON-RPC protocol, tool routing, response compaction | Real Workspace files, SQLite, and workspace-local extraction cache | Production RMCP server over an in-process duplex stream |
 
 Run the unified ACDD state-engine integration suite with
-`cargo test --test acdd` (`< 15s` total across `fixtures_matrix`, `profiles_and_inheritance`, `lifecycle_and_state`, `blackboard`, `verification_and_git`, and `runner_and_waves`).
+`cargo test --test acdd --features test-support` (`< 15s` total across `fixtures_matrix`, `profiles_and_inheritance`, `lifecycle_and_state`, `blackboard`, `verification_and_git`, and `runner_and_waves`).
 
 ---
 
@@ -184,7 +190,7 @@ When a new subsystem emerges (e.g. a new `DomainProvider` or `StateBackend` cons
 
 ## Test lanes
 
-Run the workspace repository suite with `cargo test --workspace --all-targets`.
+Run the workspace repository suite with `cargo test --workspace --all-targets --features acdd/test-support,acdd/failpoints,acdd-state/test-support,acdd-state/failpoints`.
 All current registered scenarios, including Git/history and scale cases, stay
 in this lane. The current Rust tree has no `#[ignore]` tests or
 `ACDD_TESTS_GIT` / `ACDD_EXTENDED_TESTS` test switches, so there is no separate
@@ -196,8 +202,8 @@ Run the core and state-engine library unit tests with:
 workspace member libraries together via `cargo test --workspace --lib`).
 
 The unified `acdd` integration suite lives in `tests/acdd/` (`< 15s` total).
-Run all modules with `cargo test --test acdd`, or select a single module:
-`cargo test --test acdd <module>::` (`fixtures_matrix`,
+Run all modules with `cargo test --test acdd --features test-support`, or select a single module:
+`cargo test --test acdd --features test-support <module>::` (`fixtures_matrix`,
 `profiles_and_inheritance`, `lifecycle_and_state`, `blackboard`,
 `verification_and_git`, `runner_and_waves`).
 
@@ -227,8 +233,8 @@ The boundary failure matrix includes the following independent seams:
 Verify fixture teardown and preservation assertions alongside each failure case;
 the existence of a test alone does not establish that it passed on a given host.
 The MCP freshness modules are nested under `freshness::freshness_and_admission`;
-use `cargo test --test mcp freshness::freshness_and_admission::admission::` and
-`cargo test --test mcp freshness::freshness_and_admission::incremental_freshness::`
+use `cargo test --test mcp --features test-support freshness::freshness_and_admission::admission::` and
+`cargo test --test mcp --features test-support freshness::freshness_and_admission::incremental_freshness::`
 to select those cases. The shorter `freshness::admission::` and
 `freshness::incremental_freshness::` filters select no tests.
 

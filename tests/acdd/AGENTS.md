@@ -9,7 +9,7 @@ using `acdd_state::harness::RunHarness`. Keep these suite limits:
 - Zero `/tmp/contextunity-test-*` leaks.
 
 Exhaustive `acdd-state` engine/machine/git_ops/runner integration tests live in
-`crates/acdd-state/tests/state_integration.rs` (`cargo test -p acdd-state`).
+`crates/acdd-state/tests/state_integration.rs` (`cargo test -p acdd-state --features test-support,failpoints`).
 
 ## Modules
 

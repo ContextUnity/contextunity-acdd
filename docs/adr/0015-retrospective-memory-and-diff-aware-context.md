@@ -47,7 +47,7 @@ Accepted.
 
 ### 3. Agnostic Declarative `retrospective` Spec & Lifecycle (Zero Crate Hardcoding)
 
-- Only `contract` and `memory` remain embedded engine bases (`crates/acdd-spec/src/embedded/`); `retrospective` is authored purely declaratively in `.acdd/specs/retrospective.yaml` (shipped alongside reusable examples in `skills/acdd/references/acdd-spec-examples/retrospective.yaml`) and bound via `acdd.yaml` `specs.retrospectives` (`ref: retrospective`).
+- Only `contract` and `memory` remain embedded engine bases (`crates/acdd-core/src/spec/embedded/`); `retrospective` is authored purely declaratively in `.acdd/specs/retrospective.yaml` (shipped alongside reusable examples in `skills/acdd/references/acdd-spec-examples/retrospective.yaml`) and bound via `acdd.yaml` `specs.retrospectives` (`ref: retrospective`).
 - A pre-`handoff` gate (while run state is live in SQLite) invokes one agent to write `docs/memories/.retro/<workflow>/<spec_or_run>.md` (works identically for spec-backed runs and ephemeral `--goal` runs; gitignored so `claim_tree` and `immutable: true` remain intact).
 - `run_tombstones` stays unchanged (`rejections_total` / `claims_by_outcome` remain aggregate-only; zero schema bloat).
 - `.acdd/specs/retrospective.yaml` enforces closed minimal fields (`additionalProperties: false`):
@@ -65,7 +65,7 @@ Accepted.
 
 ### 5. Unified `ContextRef` + `ContextCapability` SPI & Diff-Aware Ranking
 
-- **Single `ContextRef` & `ContextCapability` SPI (`crates/acdd-core/src/ports/mod.rs`)**:
+- **Single `ContextRef` & `ContextCapability` SPI (`crates/acdd-core/src/ports/`)**:
   - Every `context:` entry (string shorthand or `{ context, with }` object symmetric with `checks:`) parses into `ContextRef::Paths(name) | ContextRef::Specs(name) | ContextRef::Domain { domain, name }`.
   - `DomainCapabilities` declares typed `ContextCapability { name, scope_mode: Admitted | NodeOnly, default_paths_key, input_schema }` plus `supports_collection_context: bool`, eliminating hardcoded `"code.symbols"`, `"code.tests"`, `"docs.invariants"`, and `paths`/`specs` domain-redirect hacks from `ports.rs` and `acdd-state/src/context/tiers.rs`.
   - `specs.<selector>` in `scope:` and `context:` resolves both literal collection keys (`specs.memories`) and built-in base selectors (`specs.memory`), keeping embedded `gate_templates.memory_synthesis` collection-name agnostic.

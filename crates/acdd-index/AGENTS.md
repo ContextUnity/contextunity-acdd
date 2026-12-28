@@ -6,13 +6,13 @@ Read [root instructions](../../AGENTS.md), [source router](../../src/AGENTS.md),
 
 ### Dependencies and module ownership
 
-- Depend only on `acdd-core`, `acdd-lint`, and `acdd-spec`:
+- Depend only on `acdd-core` and `acdd-lint`:
   - `acdd-lint` supplies lint contracts and configuration (`INV-LINT-CONTRACT-CRATE`).
-  - `acdd-spec` supplies `acdd_spec::frontmatter` via `ARCH-INDEX-SPEC-ENTRY`.
+  - `acdd_core::spec::frontmatter` supplies frontmatter extraction via `ARCH-INDEX-SPEC-ENTRY`.
   - Never depend on `acdd-state` or `src/`.
-- Reuse `acdd_core::{config, errors, file_roles, format, fs, git, path_policy, platform::{lock, sys, telemetry}}` (`INV-SINGLE-OWNER`, `INV-GIT-SINGLE-OWNER`).
+- Reuse `acdd_core::{config, errors, file_roles, format, fs, git, markdown, path_policy, platform::{lock, sys, telemetry}}` (`INV-SINGLE-OWNER`, `INV-GIT-SINGLE-OWNER`).
 - This crate owns these modules:
-  - `ast/`, `languages/`, `linker/`, `scanner/`, `pipeline/` (`CodeMapStore`), `reader/` (`acdd_read_tool`), `docs/{mod,links}.rs`, `models/`, `semantic/`, `typed_facts/`, `interner.rs`, and `commitments.rs`.
+  - `ast/`, `languages/`, `linker/`, `scanner/`, `pipeline/` (`CodeMapStore`), `reader/` (`acdd_read_tool`), `docs/mod.rs` (link checking lives in `acdd_core::markdown`; `acdd_core::fs::walk` owns pure file walks), `models/`, `semantic/`, `typed_facts/`, `interner.rs`, and `commitments.rs`.
   - `db/{facade/{codemap_handle,codemap,read_facade,pipeline_facade},ast_search,reader,symbols,traversal/cycles,lint/{catalog,hygiene,design_depth},cache,commitments,paging,schema,source,writer,analyze}` (`CodeMapReader`, `LockedCodeMapSession`, `IndexError`).
 - Confine all `rusqlite` usage strictly inside `db/` (`ARCH-INDEX-SQLITE-CONFINED`).
 

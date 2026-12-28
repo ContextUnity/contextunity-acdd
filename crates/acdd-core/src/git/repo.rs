@@ -1,7 +1,7 @@
 //! Git repository root validation and revision/commit/tree OID resolution.
 
-use super::exec::{git_command, run_git_raw};
 use super::error::{GitError, Result};
+use super::exec::{git_command, run_git_raw};
 use std::path::{Path, PathBuf};
 
 pub(super) fn bytes_to_path_exact(raw: &[u8]) -> Result<PathBuf> {

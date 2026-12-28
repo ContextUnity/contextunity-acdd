@@ -36,7 +36,7 @@ Every `.rs` file directly under `tests/` is a separate Cargo test binary.
 - Register new test modules under one of the seven canonical domain binaries (`acdd.rs`, `core.rs`,
   `languages.rs`, `linker.rs`, `mcp.rs`, `query_context.rs`, `commitment_integrity.rs`).
 - Exception: place `acdd-state` integration suites in crate-local
-  `crates/acdd-state/tests/state_integration.rs` (`cargo test -p acdd-state`).
+  `crates/acdd-state/tests/state_integration.rs` (`cargo test -p acdd-state --features test-support,failpoints`).
 
 Use coherent domain modules:
 
@@ -67,12 +67,12 @@ Subtree `AGENTS.md` files own local partitioning:
 Focused commands:
 
 ```bash
-cargo test --test languages manifests::<module>::
-cargo test --test languages html::<module>::
-cargo test --test languages typescript::frameworks::<module>::
-cargo test --test linker rust::
-cargo test --test linker python::
-cargo test --test linker value_flow::
+cargo test --test languages --features test-support manifests::<module>::
+cargo test --test languages --features test-support html::<module>::
+cargo test --test languages --features test-support typescript::frameworks::<module>::
+cargo test --test linker --features test-support rust::
+cargo test --test linker --features test-support python::
+cargo test --test linker --features test-support value_flow::
 ```
 
 Use tables for permutations. Put shared setup in `tests/common/` or the suite

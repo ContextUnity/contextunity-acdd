@@ -34,6 +34,9 @@ specs_dirs:
   - .acdd/specs
 lint_dirs:
   - .acdd/lint
+frameworks_dirs:
+  - .acdd/frameworks
+state_store: sqlite://.acdd/state.sqlite
 state_db: .acdd/state.sqlite
 retain_traces: 20
 ignore:
@@ -233,6 +236,8 @@ linked_workspaces:
 
 ## State storage and module toggles
 
+- **`frameworks_dirs`**: relative directories searched for framework definitions (default `[".acdd/frameworks"]`).
+- **`state_store`**: URI for state storage (default `"sqlite://.acdd/state.sqlite"`). Override via the `ACDD_STATE_STORE_URL` environment variable without writing credentials into `acdd.yaml`. Precedence is `ACDD_STATE_STORE_URL` > `state_store` > `sqlite://<state_db>` > defaults.
 - **`state_db`**: SQLite path for runs and gates (defaults to `<primary_worktree>/.acdd/state.sqlite`; see [state, tasks & lifecycle](tasks.md)).
 - **`retain_traces`**: number of run trace folders kept under `<primary_worktree>/.acdd/run/<run_id>/` (`>= 1`, default `20`).
 - **Standalone index**: code and docs indexing work normally even if state execution is never used.
