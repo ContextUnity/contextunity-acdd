@@ -21,8 +21,8 @@ category: architecture
 severity: high
 status: active
 discovered_at: "2026-12-28"
-owner_spec: STATE-001-impulse-bus-and-gate-optics
-owner_task: feature-gated-store-sqlite-and-mvcc-cas-seam
+owner_spec: STATE-005-fold-acdd-state-into-root-control-plane
+owner_task: type-diag-codes-and-validation-diagnostics
 affected_paths:
   - crates/acdd-core/src/errors.rs
   - src/main.rs
@@ -34,7 +34,7 @@ locations:
   - src/cli/
   - crates/acdd-spec/src/types.rs
 summary: "Errors tunnel through anyhow::bail!, AcddError::from_anyhow, and Result<_, String>; CLI calls std::process::exit() (bypassing SpanGuard::drop); ValidateDiagnostic.status is a raw String; and --format json commands emit duplicate stdout+stderr error noise."
-remediation: "Centralize ErrorCode/DiagCode/DiagnosticStatus/ValidateWarning + ErrorCode::{exit_code,http_status,is_retryable,to_wire_envelope} + render_cli_error -> ExitCode (single JSON ErrorEnvelope on --format json) across all 5 binaries."
+remediation: "Phased closure with zero Wave 1/2 conflicts: add ErrorCode::StorageError in STATE-001; land host ErrorCode variants + ErrorCode::{http_status,is_retryable,to_wire_envelope} + core_host acdd_core::platform::sys::render_cli_error -> ExitCode (single JSON ErrorEnvelope on --format json) in STATE-002; and execute the atomic cross-crate DiagCode / DiagnosticStatus / ValidateWarning cutover in STATE-005."
 lint_guard:
   kind: rule
   rules:
@@ -105,20 +105,20 @@ severity: high
 status: active
 discovered_at: "2026-12-28"
 owner_spec: STATE-001-impulse-bus-and-gate-optics
-owner_task: state-store-factory-anyhow-cleanup-and-e2e
+owner_task: state-store-factory-clock-and-typed-contracts
 affected_paths:
   - crates/acdd-state/src/observability/digest.rs
   - crates/acdd-state/src/usecases/submit/post_save.rs
   - crates/acdd-state/src/machine/submit/parallel/findings.rs
   - crates/acdd-state/src/machine/submit/proofs.rs
-  - crates/acdd-state/src/usecases/lifecycle/archive_notes.rs
+  - crates/acdd-state/src/usecases/archive_notes.rs
 locations:
   - crates/acdd-state/src/observability/digest.rs:76
   - crates/acdd-state/src/observability/digest.rs:127
   - crates/acdd-state/src/usecases/submit/post_save.rs:601
   - crates/acdd-state/src/machine/submit/parallel/findings.rs:35-104
   - crates/acdd-state/src/machine/submit/proofs.rs:144
-  - crates/acdd-state/src/usecases/lifecycle/archive_notes.rs:50
+  - crates/acdd-state/src/usecases/archive_notes.rs:50
   - crates/acdd-state/src/usecases/commands/run_ops.rs:403
 summary: "State persistence artifacts (GateReportArtifact, RunTombstoneSummary, FindingsArtifact, AcceptedSnapshotArtifact, ArchiveMetricsSummary) are assembled via raw json! and mutated as Value, and findings.rs drops trace_row_id on deserialization."
 remediation: "Replace all raw json! state artifacts with derived schema_version: 1 #[serde(deny_unknown_fields)] structs and fix dropped trace_row_id."

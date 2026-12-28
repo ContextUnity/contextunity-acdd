@@ -121,7 +121,7 @@ subtasks:
 
 ```yaml
 task_ref: spawner-env-allowlist-scrubbing
-target: "Strip *_KEY, *_TOKEN, *_SECRET, and *_PASSWORD host env vars unconditionally before Command::spawn in both runner/spawner.rs and runner/command.rs using AcddEnv registry constants unless exact-listed in AgentDef/CommandDef env_allowlist, reject wildcard * in schema validation, replace the stale 13-key hardcoded ACDD_* scrub list in runner/command.rs with dynamic ACDD_* scrubbing (covering ACDD_RUN, ACDD_RUN_ID, ACDD_NODE_CURSOR, ACDD_WORKTREE, ACDD_HOOKS so child cargo tests never fail with RUN_SELECTOR_AMBIGUOUS), and implement multi-language TestRunnerKind summary observers (CargoLibtest, Pytest, Vitest, Jest, GoTest, PhpUnit, JunitXml, Custom) behind CommandRunnerPort returning typed CommandExecOutcome + TestExecutionObservation without mutating exit_code"
+target: "Strip *_KEY, *_TOKEN, *_SECRET, and *_PASSWORD host env vars unconditionally before Command::spawn in both runner/spawner.rs and runner/command.rs using AcddEnv registry constants unless exact-listed in AgentDef/CommandDef env_allowlist, reject wildcard * in schema validation, replace the stale 13-key hardcoded ACDD_* scrub list in runner/command.rs with dynamic ACDD_* scrubbing (covering ACDD_RUN, ACDD_RUN_ID, ACDD_NODE_CURSOR, ACDD_WORKTREE, ACDD_HOOKS so child cargo tests never fail with RUN_SELECTOR_AMBIGUOUS), add declarative test_runner: Option<TestRunnerKind> (CargoLibtest, Pytest, Vitest, Jest, GoTest, PhpUnit, JunitXml, Custom) on DetailedCommandDef and PatternCommandEntry in workflow/schema/commands_proofs.rs, and implement multi-language TestRunnerKind summary observers behind CommandRunnerPort returning typed CommandExecOutcome + TestExecutionObservation::{NotApplicable, Observed, Unparsed} evaluated uniformly in machine/gate/resonator.rs and usecases/verify/ without mutating exit_code"
 max_net_loc: 300
 contract_revision: 2
 depends_on:
@@ -132,6 +132,9 @@ scope:
   - crates/acdd-state/src/runner/spawner.rs
   - crates/acdd-state/src/runner/command.rs
   - crates/acdd-state/src/workflow/schema/agents.rs
+  - crates/acdd-state/src/workflow/schema/commands_proofs.rs
+  - crates/acdd-state/src/machine/gate/resonator.rs
+  - crates/acdd-state/src/usecases/verify/
   - crates/acdd-state/tests/state_integration/runner_env/
 invariants:
   - 'INV-SECRET-ISOLATION: Secret scrubbing runs unconditionally before `Command::spawn` with an explicit safe default env and rejects wildcard `*` in `env_allowlist`.'

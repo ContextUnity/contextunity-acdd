@@ -243,7 +243,7 @@ subtasks:
 
 ```yaml
 task_ref: gw-sock-daemon-ssh-bridge-and-docs
-target: "Wire acdd-gw daemon loop (0600 ~/.acdd/gw.sock + L4 TCP listener + HTTP perimeter, returning std::process::ExitCode from main.rs via acdd_core::errors::render_cli_error with typed GwError -> AcddError and zero std::process::exit()), add acdd-gw describe-manifest (publishing the Class 3 BinaryManifestBundle ExtensionManifest for gw + binary-gated gw: config_schema per ADR 0023), keyless ssh <host> acdd gw bridge stdio tunnel, CLI integration, transport integration tests, rewrite crates/acdd-gw/AGENTS.md under L4 Switchboard + ADR 0023, and gateway transport docs/runbooks"
+target: "Wire acdd-gw daemon loop (0600 ~/.acdd/gw.sock + L4 TCP listener + HTTP perimeter, returning std::process::ExitCode from main.rs with typed GwError -> AcddError and zero std::process::exit() (switching to shared acdd_core::platform::sys::render_cli_error in Wave 3 GW-002 after STATE-002 lands)), add acdd-gw describe-manifest (publishing the Class 3 BinaryManifestBundle ExtensionManifest for gw + binary-gated gw: config_schema per ADR 0023), keyless ssh <host> acdd gw bridge stdio tunnel, CLI integration, transport integration tests, rewrite crates/acdd-gw/AGENTS.md under L4 Switchboard + ADR 0023, and gateway transport docs/runbooks"
 contract_revision: 1
 depends_on:
   - workspaces-yaml-topology-and-registry

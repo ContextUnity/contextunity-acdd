@@ -170,7 +170,7 @@ subtasks:
 
 ```yaml
 task_ref: gate-receipt-sealing-and-transcript-chunk-streaming
-target: "Establish crates/acdd-state/src/usecases/submit/receipt.rs (keeping usecases/ <= 15) as the state.sqlite GateReceipt v1 URI persistence owner (binding ConfigEpoch and TestExecutionObservation into acdd.gate_receipt.v1 and exposing CasDomainProvider cas.receipt_sealed check + cas.tail_log context lens + acdd-cas describe-manifest publishing the Class 3 BinaryManifestBundle for cas + cas: config_schema in crates/acdd-cas/src/cli/ per ADR 0023) invoking acdd-cas CLI strictly through acdd_state::runner (via acdd_core::platform::process::SiblingBinary obeying ARCH-SUBPROCESS-CONFINED), update crates/acdd-cas/AGENTS.md, and stream scrubbed ACP session/update chunks in src/acp/transcript.rs"
+target: "Establish crates/acdd-state/src/usecases/submit/receipt.rs (keeping usecases/ <= 15) as the state.sqlite GateReceipt v1 URI persistence owner (binding ConfigEpoch and TestExecutionObservation into acdd.gate_receipt.v1 and exposing CasDomainProvider cas.receipt_sealed check + cas.tail_log context lens + acdd-cas describe-manifest publishing the Class 3 BinaryManifestBundle for cas + cas: config_schema in crates/acdd-cas/src/cli/ per ADR 0023) invoking acdd-cas CLI strictly through acdd_state::runner (via acdd_core::platform::sys::SiblingBinary obeying ARCH-SUBPROCESS-CONFINED), update crates/acdd-cas/AGENTS.md, and stream scrubbed ACP session/update chunks in src/acp/transcript.rs"
 max_net_loc: 440
 contract_revision: 4
 depends_on:

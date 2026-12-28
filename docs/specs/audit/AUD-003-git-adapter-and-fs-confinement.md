@@ -22,7 +22,7 @@ severity: high
 status: active
 discovered_at: "2026-12-28"
 owner_spec: STATE-001-impulse-bus-and-gate-optics
-owner_task: feature-gated-store-sqlite-and-mvcc-cas-seam
+owner_task: core-git-hardening-and-state-git-ops-consolidation
 affected_paths:
   - crates/acdd-core/src/git/
 locations:
@@ -48,7 +48,7 @@ severity: high
 status: active
 discovered_at: "2026-12-28"
 owner_spec: STATE-001-impulse-bus-and-gate-optics
-owner_task: state-store-factory-anyhow-cleanup-and-e2e
+owner_task: core-git-hardening-and-state-git-ops-consolidation
 affected_paths:
   - crates/acdd-state/src/git_ops/
 locations:
@@ -103,7 +103,7 @@ severity: medium
 status: active
 discovered_at: "2026-12-28"
 owner_spec: STATE-001-impulse-bus-and-gate-optics
-owner_task: state-store-factory-anyhow-cleanup-and-e2e
+owner_task: core-git-hardening-and-state-git-ops-consolidation
 affected_paths:
   - crates/acdd-core/src/git/repo.rs
   - crates/acdd-state/src/git_ops/
@@ -134,7 +134,7 @@ severity: high
 status: active
 discovered_at: "2026-12-28"
 owner_spec: STATE-001-impulse-bus-and-gate-optics
-owner_task: state-store-factory-anyhow-cleanup-and-e2e
+owner_task: core-git-hardening-and-state-git-ops-consolidation
 affected_paths:
   - crates/acdd-state/src/git_ops/task_snapshot.rs
   - crates/acdd-index/src/pipeline/cold.rs
@@ -144,7 +144,7 @@ locations:
   - crates/acdd-index/src/pipeline/cold.rs:159
   - crates/acdd-state/src/usecases/lifecycle/io.rs:245
 summary: "task_snapshot.rs calls raw fs::copy after symlink_metadata (TOCTOU symlink-follow window); pipeline/cold.rs and usecases/lifecycle/io.rs call unconfined fs::remove_dir_all."
-remediation: "Route task_snapshot.rs copies through ConfinedDir / clone_or_copy_confined (O_NOFOLLOW) and confine remove_dir_all in io.rs (STATE-001) and cold.rs (CODE-002)."
+remediation: "Route task_snapshot.rs copies through ConfinedDir O_NOFOLLOW copy/write (zero Wave 1 dependency on CAS-001 clone_or_copy_confined) and confine remove_dir_all in io.rs (STATE-001) and cold.rs (CODE-002)."
 lint_guard:
   kind: rule
   rules:
@@ -161,7 +161,7 @@ severity: high
 status: active
 discovered_at: "2026-12-28"
 owner_spec: STATE-001-impulse-bus-and-gate-optics
-owner_task: feature-gated-store-sqlite-and-mvcc-cas-seam
+owner_task: core-git-hardening-and-state-git-ops-consolidation
 affected_paths:
   - crates/acdd-core/src/path_policy.rs
 locations:
@@ -183,7 +183,7 @@ severity: medium
 status: active
 discovered_at: "2026-12-28"
 owner_spec: STATE-001-impulse-bus-and-gate-optics
-owner_task: feature-gated-store-sqlite-and-mvcc-cas-seam
+owner_task: core-git-hardening-and-state-git-ops-consolidation
 affected_paths:
   - crates/acdd-core/src/fs/confined_io.rs
   - crates/acdd-core/src/config/refs.rs

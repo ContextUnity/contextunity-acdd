@@ -20,6 +20,11 @@ owners:
   - Cargo.lock
   - acdd.yaml
   - crates/acdd-core/src/config/
+  - crates/acdd-core/src/errors.rs
+  - crates/acdd-core/src/lib.rs
+  - crates/acdd-core/src/contracts/schema.rs
+  - crates/acdd-core/src/ports/
+  - crates/acdd-core/src/spec/
   - crates/acdd-core/src/response.rs
   - crates/acdd-core/src/platform/telemetry/
   - crates/acdd/Cargo.toml
@@ -100,6 +105,7 @@ tags:
 scope:
   - Cargo.toml
   - Cargo.lock
+  - crates/acdd-core/src/lib.rs
   - crates/acdd-core/src/response.rs
   - crates/acdd-core/src/platform/telemetry/
   - crates/acdd/Cargo.toml
@@ -124,6 +130,34 @@ subtasks:
     title: "Create crates/acdd/Cargo.toml (doc = false, store-sqlite/test-support/failpoints features), convert root Cargo.toml to a pure virtual [workspace] with default-members = [\"crates/acdd\"], and rewire imports/Cargo.lock"
 ```
 
+### task: type-diag-codes-and-validation-diagnostics
+
+```yaml
+task_ref: type-diag-codes-and-validation-diagnostics
+target: "Execute the atomic cross-crate error & validation diagnostic typing cutover across crates/acdd-core and consolidated crates/acdd: replace AcddError.diag_code: Option<String> and DIAG_* string constants with closed DiagCode enum (including ZeroTestsMatched), migrate ValidateDiagnostic.status: String -> DiagnosticStatus::{Pass,Warn,Fail} and ValidateResp.warnings: Vec<Value> -> Vec<ValidateWarning> (updating all callers across acdd-core/src/{errors,contracts/schema,ports,spec} and crates/acdd/src/{mcp,state_bridge,cli,state/validate,state/git_ops,state/usecases}), closing AUD-004-01 with zero Wave 1/2 conflicts"
+max_net_loc: 380
+contract_revision: 1
+depends_on:
+  - consolidate-control-plane-into-crates-acdd
+tags:
+  - default
+scope:
+  - crates/acdd-core/src/errors.rs
+  - crates/acdd-core/src/contracts/schema.rs
+  - crates/acdd-core/src/ports/
+  - crates/acdd-core/src/spec/
+  - crates/acdd/src/
+  - crates/acdd/tests/
+invariants:
+  - 'INV-CORE-LEAF: `AcddError.diag_code`, `ValidateDiagnostic.status`, and `ValidateResp.warnings` use closed enums/structs (`DiagCode`, `DiagnosticStatus`, `ValidateWarning`) across `acdd-core` and `crates/acdd` with zero `DIAG_*` string constants or `Option<String>` diagnostic codes.'
+acceptance_criteria:
+  - 'AC-1: `cargo test --workspace --all-targets --features acdd/test-support,acdd/failpoints` passes with zero raw `DIAG_*` string constants or stringly-typed `ValidateDiagnostic.status` checks.'
+status: planned
+subtasks:
+  - subtask_ref: closed-diag-code-and-validation-types
+    title: "Migrate AcddError.diag_code -> Option<DiagCode>, ValidateDiagnostic.status -> DiagnosticStatus, and ValidateResp.warnings -> Vec<ValidateWarning> atomically across acdd-core and crates/acdd"
+```
+
 ### task: retire-transitional-zones-fences-and-workflow-patterns
 
 ```yaml
@@ -132,7 +166,7 @@ target: "Execute the atomic acdd.yaml version: 2 binary-gated config cutover acr
 max_net_loc: 460
 contract_revision: 5
 depends_on:
-  - consolidate-control-plane-into-crates-acdd
+  - type-diag-codes-and-validation-diagnostics
 tags:
   - default
 scope:

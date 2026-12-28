@@ -160,16 +160,16 @@ agents:
       max_reuses: 1
       max_context_tokens: 200000
     models:
-      - claude-opus-4-6
+      - claude-opus-4-6-high
       - gemini-4-neon-high
-    guidance: "Run the Mutation Proof in Review procedure from `TESTS.md` (4-8 targeted single-rule mutations against scoped `cargo test`, copy-aside/restore with `sha256sum` verification, never `git checkout`/`restore`/`stash`; a surviving mutation is a blocking finding). Report each mutation as `file:line`, change, and failing test."
+    guidance: "Run AFTER arch_review has passed. Check `blackboard` (`topic: notes`) for any minor local non-architectural polish items handed off from `arch_review` and fold verified ones together with your own small local findings into a single `minor_defect -> quick_fix -> deliver` pass if needed. Run the Mutation Proof in Review procedure from `TESTS.md` (4-8 targeted single-rule mutations against scoped `cargo test`, copy-aside/restore with `sha256sum` verification, never `git checkout`/`restore`/`stash`; a surviving mutation is a blocking finding). Report each mutation as `file:line`, change, and failing test."
   arch_reviewer:
     mode: subagent
     reuse: never
     models:
+      - gemini-4-neon-low
       - gemini-4-neon-high
-      - gemini-4-neon-xhigh
-    guidance: "Run AFTER impl_review has passed. Audit ONLY architecture quality, domain-block cohesion, layer boundaries, single-owner seams (INV-SINGLE-OWNER), ADR compliance, crate AGENTS.md co-evolution, lint zone/rule preservation across split or moved files (`pre_edit_shield`), and ARCH-V010-* migration ratchet discipline. Do NOT duplicate impl_review's line-by-line correctness audit. Search sibling crates/modules for duplicate functionality. Reject procedural spaghetti, new serde_json::Value or anyhow leaks across typed seams, derived `JsonSchema` mismatches on custom `Serialize`/`Deserialize` types, un-updated crate AGENTS.md or dropped `.acdd/lint/` zone globs after structural changes, or parallel shadow mechanisms duplicating `SinglePassExtractor`, `ScopeAnalysis`, `CallableRoles`, or `Liveness` via `architectural_drift`."
+    guidance: "Run FIRST right after build (before impl_review). Audit ONLY architecture quality, domain-block cohesion, layer boundaries, single-owner seams (INV-SINGLE-OWNER), ADR compliance, crate AGENTS.md co-evolution, lint zone/rule preservation across split or moved files (`pre_edit_shield`), and ARCH-V010-* migration ratchet discipline. Do NOT duplicate impl_review's line-by-line correctness audit. Search sibling crates/modules for duplicate functionality. Reject structural violations (procedural spaghetti, new serde_json::Value or anyhow leaks across typed seams, derived `JsonSchema` mismatches on custom `Serialize`/`Deserialize` types, un-updated crate AGENTS.md or dropped `.acdd/lint/` zone globs after structural changes, or parallel shadow mechanisms duplicating `SinglePassExtractor`, `ScopeAnalysis`, `CallableRoles`, or `Liveness`) via `architectural_drift` or `defect`. If architecture is sound and you spot only a tiny local non-architectural polish item, pass `arch_review` and post a concise note on `blackboard` (`topic: notes`) so `impl_review` can bundle it into one `minor_defect -> quick_fix -> deliver` pass instead of triggering a full rebuild."
   integration_reviewer:
     mode: subagent
     models:
@@ -280,16 +280,16 @@ gates_patch:
         max_interventions: 3
       gates:
         - review: null
-        - id: impl_review
+        - id: arch_review
           after: build
-          agent: impl_reviewer
+          agent: arch_reviewer
           proof: review
           max_attempts: 3
           independent_from:
             - build
           need:
             - build
-          pass: arch_review
+          pass: impl_review
           on_exhausted: rearchitect
           fail:
             architectural_drift:
@@ -297,37 +297,6 @@ gates_patch:
               reset_context: true
             defect: build
             minor_defect: build
-          contours:
-            - paths
-            - claims
-            - concurrency
-          save:
-            readonly:
-              immutable: true
-          guidance: [task.review, core.review, code.principles, code.tools, repo.domain_architecture, repo.rust, repo.tests, hitl.pro]
-          context:
-            - paths.instructions
-            - docs.invariants
-            - specs.memories
-            - code.review_signals
-            - code.symbols
-            - code.tests
-        - id: arch_review
-          after: impl_review
-          agent: arch_reviewer
-          proof: review
-          independent_from:
-            - build
-          need:
-            - impl_review
-          pass: deliver
-          on_exhausted: rearchitect
-          fail:
-            architectural_drift:
-              to: rearchitect
-              reset_context: true
-            defect: build
-            minor_defect: quick_fix
           contours:
             - architecture
             - project_isolation
@@ -352,8 +321,40 @@ gates_patch:
             - code.review_signals
             - code.symbols
             - code.external_callers
+        - id: impl_review
+          after: arch_review
+          agent: impl_reviewer
+          proof: review
+          max_attempts: 3
+          independent_from:
+            - build
+          need:
+            - arch_review
+          pass: deliver
+          on_exhausted: rearchitect
+          fail:
+            architectural_drift:
+              to: rearchitect
+              reset_context: true
+            defect: build
+            minor_defect: quick_fix
+          contours:
+            - paths
+            - claims
+            - concurrency
+          save:
+            readonly:
+              immutable: true
+          guidance: [task.review, core.review, code.principles, code.tools, repo.domain_architecture, repo.rust, repo.tests, hitl.pro]
+          context:
+            - paths.instructions
+            - docs.invariants
+            - specs.memories
+            - code.review_signals
+            - code.symbols
+            - code.tests
   - id: tasks.build
-    pass: impl_review
+    pass: arch_review
     checks:
       - check: lint.lint
         with:
@@ -401,7 +402,7 @@ gates_patch:
   - id: tasks.deliver
     need:
       - any_of:
-          - arch_review
+          - impl_review
           - quick_fix
   - id: reconcile
     command: reconcile_check

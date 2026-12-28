@@ -16,13 +16,11 @@ owners:
   - crates/acdd-core/src/fs/confined_dir.rs
   - crates/acdd-core/src/fs/confined_io.rs
   - crates/acdd-core/src/path_policy.rs
-  - crates/acdd-core/src/ports/capabilities.rs
   - crates/acdd-core/src/git/
   - crates/acdd-core/src/platform/mod.rs
   - crates/acdd-core/src/platform/lock.rs
   - crates/acdd-core/src/platform/sys.rs
   - crates/acdd-core/src/platform/styx.rs
-  - crates/acdd-core/src/platform/process.rs
   - crates/acdd-state/AGENTS.md
   - crates/acdd-state/src/
   - crates/acdd-state/tests/state_integration.rs
@@ -46,7 +44,7 @@ linked_to: []
 
 # STATE-001: `Impulse` transition bus, four gate optics (`Lens`, `Membrane`, `Resonator`, `Prism`), two-phase `PreparedSubmit`, and parallel `retry: failed_only`
 
-`STATE-001` launches **Track `state` in Wave 1** concurrently with `CODE-001`, `CAS-001`, and `SEC-001` over a strictly disjoint `crates/acdd-state/` + `docs/reference/workflows.md` write scope ([ADR 0018](../../adr/0018-five-binary-six-crate-workspace-and-native-harness-plugin.md)). It replaces cross-cutting procedural flags across `submit/`, `verify/`, `claim.rs`, and `barrier.rs` with one deterministic `Impulse` event bus, a versioned `TransitionEvent` log with passive `TelemetryTap` and `OutboxTap` ports, four single-owner gate optics, and crash-safe two-phase commit finalization.
+`STATE-001` launches **Track `state` in Wave 1** concurrently with `CODE-001`, `CAS-001`, and `SEC-001` over a strictly disjoint `crates/acdd-state/` + selected `crates/acdd-core/` leaf files + `docs/reference/workflows.md` write scope ([ADR 0018](../../adr/0018-five-binary-six-crate-workspace-and-native-harness-plugin.md)). Every new public API introduced in `acdd-core` ships in the same vertical task as its live production consumer in `acdd-state` (`dead_tails = 0`); host/CLI/MCP-only APIs (`SiblingBinary`, `render_cli_error`, `ExtensionManifest`, `DrainGuard`/`SignalGuard`/`ReloadEpoch`) land with their first live consumers in Wave 2 `STATE-002`, and workspace-wide `DiagCode`/`DiagnosticStatus`/`ValidateWarning` + physical `pack_knapsack_indices` relocation land atomically in Wave 5 `STATE-005`.
 
 ## Quantified Baseline and Target
 
@@ -66,7 +64,7 @@ linked_to: []
 | Decision | Constraint for this specification |
 |---|---|
 | [ADR 0003](../../adr/0003-unified-profile-graph-and-state-machine.md) | Preserves `INV-STATE-PURE-MACHINE` and extends `INV-STATE-SQLITE-CONFINED` to `INV-STATE-STORE-CONFINED`: `Impulse` reduction is a pure deterministic function over state snapshots; `rusqlite` is gated behind `store-sqlite = ["dep:rusqlite"]`; `TelemetryTap` and `OutboxTap` observe versioned committed events passively. |
-| [ADR 0018](../../adr/0018-five-binary-six-crate-workspace-and-native-harness-plugin.md) | Establishes the four gate optics (`Lens`, `Membrane`, `Resonator`, `Prism`) and keeps `STATE-001` strictly inside `crates/acdd-state/` (+ `docs/reference/workflows.md`) in Wave 1 so it runs conflict-free alongside `CODE-001` before `STATE-005` consolidates `src/` + `crates/acdd-state/` into `crates/acdd/`. |
+| [ADR 0018](../../adr/0018-five-binary-six-crate-workspace-and-native-harness-plugin.md) | Establishes the four gate optics (`Lens`, `Membrane`, `Resonator`, `Prism`) and keeps `STATE-001` strictly disjoint from concurrent Wave 1 `CODE-001`, `CAS-001`, and `SEC-001` before `STATE-005` consolidates `src/` + `crates/acdd-state/` into `crates/acdd/`. |
 
 ## Tasks in this milestone
 
@@ -74,24 +72,16 @@ linked_to: []
 
 ```yaml
 task_ref: feature-gated-store-sqlite-and-mvcc-cas-seam
-target: "Wire cfg(feature = \"store-sqlite\") gating (pre-declared in crates/acdd-state/Cargo.toml by CORE-001 so STATE-001 has zero Cargo.toml/Cargo.lock overlap with Wave 1 CODE-001) across lib.rs, store/mod.rs (incl. rusqlite-backed helper macros), store/sqlite/**, store/memory.rs, harness.rs, and SQLite-dependent unit tests in machine/tests.rs so pure machine/types/workflow/observability/store::traits compile cleanly with --no-default-features, land the centralized 5-binary error & validation diagnostic taxonomy in crates/acdd-core/src/errors.rs (ErrorCode::{InvalidInput,ConfigInvalid,ConfigCollectionOverlap,ExtensionNotEnabled,StorageError,IndexUnavailable,QueryBudgetExceeded,SchemaVersionSkew,Unauthorized,Forbidden,PayloadTooLarge,RateLimited,NotFound}, closed DiagCode enum incl. ZeroTestsMatched retiring Option<String> + DIAG_* string constants, closed DiagnosticStatus::{Pass,Warn,Fail} + DiagnosticEntry + typed ValidateWarning, ErrorCode::{http_status,is_retryable,to_wire_envelope}, and shared render_cli_error -> std::process::ExitCode), memoize match_segments and collapse consecutive '**' segments in crates/acdd-core/src/path_policy.rs (fixing exponential Glob ReDoS), bound confined_io.rs helper reads with explicit take(MAX) byte caps and extend CORE-001's read-only ConfinedDir in crates/acdd-core/src/fs/confined_dir.rs with atomic_write, ensure_dir, and lock_file (consumed live in store/sqlite/backup.rs and TelemetryTap so dead_tails = 0), introduce Styx/Charon lifecycle & signal runtime in crates/acdd-core/src/platform/styx.rs (ShutdownToken, ReloadEpoch, DrainGuard, SignalGuard for SIGINT/SIGTERM/SIGHUP + SIGPIPE ignore), typed LockRank { Repo=1, Overlay=2, Backup=3, StateSnapshot=4, HooksInstall=5, Traces=6 } + bounded acquire_ranked() in platform/lock.rs (replacing unbounded acquire_exclusive() across repo.lock/backup.lock/traces.lock/state-snapshot.lock and adding bounded jittered SQLite BUSY retry), single SiblingBinary + BoundedSubprocess owner in platform/process.rs, centralized POSIX/Darwin platform helpers in platform/sys.rs (real macOS RSS via task_info/rusage fixing exceeds_memory_budget() == true bug, native sysctl/proc_pidinfo replacing macOS ps subprocess, plus current_euid(), process enumeration/signaling for reload.rs, and POSIX fd/wait helpers for runner/process.rs so scattered unsafe FFI consolidates into acdd-core::platform), and extend CORE-001's initial GitWorktree adapter in crates/acdd-core/src/git/ (enforcing GIT_TERMINAL_PROMPT=0, LC_ALL=C, GIT_OPTIONAL_LOCKS=0 on read-only ops, full STRIPPED_GIT_ENV_VARS incl. GIT_CONFIG_PARAMETERS/GIT_CONFIG_COUNT/GIT_EXTERNAL_DIFF/GIT_DIFF_OPTS/GIT_PAGER/GIT_LITERAL_PATHSPECS/GIT_NO_REPLACE_OBJECTS/GIT_SSH_COMMAND, --end-of-options/--/--literal-pathspecs injection guards, bounded stdout/blob caps + timeout + ShutdownToken on run_git_raw/git/blobs.rs and fallible Err instead of writer.join().expect() in git/exec.rs; fixing repo.rs:106 manual hex/SHA-256 OID validation and unbounded rev-list HEAD RAM load via is_ancestor; and exposing typed DiffTarget::{WorkingTree,Staged,RevToWorktree,TreeToTree} + RenamePolicy + DiffFilter diff_name_status/diff_numstat/diff_hunks/diff_untracked with -c core.quotePath=false -c diff.noprefix=false --no-ext-diff alongside check_ignore, grep_files_literal, list_tracked_files, list_untracked_files, read_blobs_bytes_batch, read_staged_blobs_batch, is_ancestor, current_branch, toplevel/git_dir/git_common_dir, is_clean/paths_clean_against_head, diff_tree_paths/diff_tree_raw, tree_entry_at/ls_tree, commits_batch, ref_exists, for_each_ref, and read_config), enforce PRAGMA trusted_schema = OFF, uniform busy_timeout, and 0o600 permissions on state.sqlite & backups in store/sqlite/{mod,backup}.rs, replace WorkflowSchemaInvalid misattributions in store/sqlite/ with ErrorCode::StorageError (ARCH-V010-STORE-NO-WORKFLOW-SCHEMA-ERROR), introduce StateStoreFactory (open_backend/open_reader with custom userinfo-redacting Debug/Display on StateStoreUrl), and enforce explicit MVCC-safe atomic CAS/upsert predicates in StateBackend/StateTx"
-max_net_loc: 460
-contract_revision: 6
+target: "Wire cfg(feature = \"store-sqlite\") gating (pre-declared in crates/acdd-state/Cargo.toml by CORE-001 so STATE-001 has zero Cargo.toml/Cargo.lock overlap with Wave 1 CODE-001) across lib.rs, store/mod.rs (incl. rusqlite-backed helper macros), store/sqlite/**, store/memory.rs, harness.rs, and SQLite-dependent unit tests in machine/tests.rs so pure machine/types/workflow/observability/store::traits compile cleanly with --no-default-features; add ErrorCode::StorageError in crates/acdd-core/src/errors.rs and immediately consume it in store/sqlite/ to replace WorkflowSchemaInvalid misattributions (burning ARCH-V010-STORE-NO-WORKFLOW-SCHEMA-ERROR to 0 without touching AcddError.diag_code or adding std::process to core_pure); extend CORE-001's ConfinedDir in crates/acdd-core/src/fs/confined_dir.rs with atomic_write, ensure_dir, and lock_file; add typed LockRank { Repo=1, Overlay=2, Backup=3, StateSnapshot=4, HooksInstall=5, Traces=6 } + bounded acquire_ranked() in crates/acdd-core/src/platform/lock.rs (consumed immediately by store/sqlite/backup.rs via LockRank::Backup + ConfinedDir::lock_file so dead_tails = 0); enforce PRAGMA trusted_schema = OFF, uniform busy_timeout, bounded jittered SQLite BUSY retry, and 0o600 permissions on state.sqlite & backups in store/sqlite/{mod,backup}.rs; and enforce explicit MVCC-safe atomic CAS/upsert predicates in StateBackend/StateTx (StateStoreFactory ships with its live usecases/ callers in state-store-factory-clock-and-typed-contracts so every new public API has immediate production callers)"
+max_net_loc: 400
+contract_revision: 7
 depends_on: []
 tags:
   - default
 scope:
   - crates/acdd-core/src/errors.rs
   - crates/acdd-core/src/fs/confined_dir.rs
-  - crates/acdd-core/src/fs/confined_io.rs
-  - crates/acdd-core/src/path_policy.rs
-  - crates/acdd-core/src/git/
-  - crates/acdd-core/src/platform/mod.rs
   - crates/acdd-core/src/platform/lock.rs
-  - crates/acdd-core/src/platform/sys.rs
-  - crates/acdd-core/src/platform/styx.rs
-  - crates/acdd-core/src/platform/process.rs
-  - crates/acdd-state/AGENTS.md
   - crates/acdd-state/src/lib.rs
   - crates/acdd-state/src/harness.rs
   - crates/acdd-state/src/machine/tests.rs
@@ -100,32 +90,94 @@ scope:
   - crates/acdd-state/src/store/memory.rs
   - crates/acdd-state/src/store/sqlite/
 invariants:
-  - 'INV-STATE-STORE-CONFINED: DB driver imports live strictly under `store/<driver>/**` behind `store-sqlite = ["dep:rusqlite"]`, `--no-default-features` compiles `machine/`, `types/`, `workflow/`, `observability/`, and `store/traits.rs` with zero `rusqlite` types, and claim/reclamation/inbox mutations use explicit atomic CAS/upsert predicates without relying on SQLite-global `BEGIN IMMEDIATE` serialization.'
+  - 'INV-STATE-STORE-CONFINED: DB driver imports live strictly under `store/<driver>/**` behind `store-sqlite = ["dep:rusqlite"]`, `--no-default-features` compiles `machine/`, `types/`, `workflow/`, `observability/`, and `store/traits.rs` with zero `rusqlite` types, `store/sqlite/` uses `ErrorCode::StorageError` + `PRAGMA trusted_schema = OFF` + `0o600` permissions + `LockRank::Backup`, and claim/reclamation/inbox mutations use explicit atomic CAS/upsert predicates without relying on SQLite-global `BEGIN IMMEDIATE` serialization.'
 acceptance_criteria:
-  - 'AC-1: `cargo check -p acdd-state --no-default-features` succeeds with zero `rusqlite` types; `StateStoreFactory` exposes `open_backend`/`open_reader`; and `StateBackend`/`StateTx` CAS/upsert contract tests pass under default features.'
+  - 'AC-1: `cargo check -p acdd-state --no-default-features` succeeds with zero `rusqlite` types; `StateBackend`/`StateTx` CAS/upsert contract tests pass under default features; and `dead_tails` reports zero unused public APIs.'
 status: planned
 subtasks:
   - subtask_ref: gate-store-sqlite-feature-and-no-default-build
     title: "Gate rusqlite behind default store-sqlite = [\"dep:rusqlite\"] (with cfg-gated store/sqlite, store/memory, harness) and prove --no-default-features compilation"
-  - subtask_ref: mvcc-cas-upsert-contracts-and-store-factory
-    title: "Implement StateStoreFactory and explicit MVCC-safe CAS/upsert predicates across store/{mod,traits,memory,sqlite}/"
+  - subtask_ref: mvcc-cas-upsert-contracts-and-sqlite-hardening
+    title: "Add ErrorCode::StorageError, ConfinedDir write/lock ops, LockRank + bounded acquire_ranked, PRAGMA trusted_schema = OFF + 0o600 backups, and explicit MVCC-safe CAS/upsert predicates in StateBackend/StateTx"
+```
+
+### task: platform-sys-ffi-consolidation-and-runner-hygiene
+
+```yaml
+task_ref: platform-sys-ffi-consolidation-and-runner-hygiene
+target: "Introduce minimal ShutdownToken (Arc<AtomicBool> cancellation handle; ReloadEpoch/DrainGuard/SignalGuard land with their live CLI/MCP callers in Wave 2 STATE-002) in crates/acdd-core/src/platform/styx.rs (wired via pub mod styx; in platform/mod.rs) and consume it live in crates/acdd-state/src/runner/process.rs; fix the macOS RSS bug in existing acdd_core::platform::sys::exceeds_memory_budget() via real task_info/rusage (zero new unused APIs) and move ONLY the POSIX unsafe FFI helpers immediately consumed by crates/acdd-state/src/runner/process.rs and crates/acdd-state/src/usecases/lifecycle/io.rs (gethostname, process-group spawn/wait/kill, is_local_pid_alive) into crates/acdd-core/src/platform/sys.rs (zero unsafe left in runner/process.rs and usecases/lifecycle/io.rs, zero unused platform::sys APIs); fix early-? acdd-stdin-writer / ManagedChild leaks and enforce 0o600 permissions on run log files in runner/process.rs; confine remove_dir_all via ConfinedDir and apply LockRank::Repo / LockRank::Traces on repo.lock / traces.lock in usecases/lifecycle/io.rs; and retire serde_json::Value in runner/waves.rs (burning ARCH-V010-RUNNER-NO-VALUE to 0)"
+max_net_loc: 380
+contract_revision: 1
+depends_on:
+  - feature-gated-store-sqlite-and-mvcc-cas-seam
+tags:
+  - default
+scope:
+  - crates/acdd-core/src/platform/mod.rs
+  - crates/acdd-core/src/platform/styx.rs
+  - crates/acdd-core/src/platform/sys.rs
+  - crates/acdd-state/src/runner/process.rs
+  - crates/acdd-state/src/runner/waves.rs
+  - crates/acdd-state/src/usecases/lifecycle/io.rs
+invariants:
+  - 'INV-CORE-LEAF: POSIX/Darwin `unsafe` FFI from `runner/process.rs` and `usecases/lifecycle/io.rs` consolidates strictly inside `acdd_core::platform::sys` alongside live `ShutdownToken` cancellation in `platform::styx`, with zero `unused_public_api` and `0o600` run logs.'
+acceptance_criteria:
+  - 'AC-1: `runner/process.rs` and `usecases/lifecycle/io.rs` contain zero raw `libc::` FFI calls, early-`?` stdin-writer/child leak tests pass, `runner/waves.rs` passes `ARCH-V010-RUNNER-NO-VALUE`, and `dead_tails` reports zero unused public APIs.'
+status: planned
+subtasks:
+  - subtask_ref: shutdown-token-and-sys-ffi-consolidation
+    title: "Add ShutdownToken in platform/styx.rs, fix macOS RSS in platform/sys.rs, and relocate runner/process.rs + usecases/lifecycle/io.rs POSIX FFI into platform/sys.rs"
+  - subtask_ref: runner-process-hygiene-and-typed-waves
+    title: "Fix ManagedChild/stdin-writer leaks with 0o600 logs, confine remove_dir_all + ranked locks in lifecycle/io.rs, and retire Value in runner/waves.rs"
+```
+
+### task: core-git-hardening-and-state-git-ops-consolidation
+
+```yaml
+task_ref: core-git-hardening-and-state-git-ops-consolidation
+target: "Memoize match_segments and collapse consecutive '**' segments in crates/acdd-core/src/path_policy.rs (fixing exponential Glob ReDoS, 0 new pub APIs); bound crates/acdd-core/src/fs/confined_io.rs helper reads with explicit take(MAX) byte caps (0 new pub APIs); harden existing crates/acdd-core/src/git/ operations (GIT_TERMINAL_PROMPT=0, LC_ALL=C, GIT_OPTIONAL_LOCKS=0 on read-only ops, full STRIPPED_GIT_ENV_VARS incl. GIT_CONFIG_PARAMETERS/GIT_CONFIG_COUNT/GIT_EXTERNAL_DIFF/GIT_DIFF_OPTS/GIT_PAGER/GIT_LITERAL_PATHSPECS/GIT_NO_REPLACE_OBJECTS/GIT_SSH_COMMAND, --end-of-options/--/--literal-pathspecs injection guards, bounded stdout/blob caps + timeout + ShutdownToken on run_git_raw/git/blobs.rs, fallible Err instead of writer.join().expect() in git/exec.rs, fixing repo.rs:106 manual hex/SHA-256 OID validation and unbounded rev-list HEAD RAM load via is_ancestor) and add ONLY the exact GitWorktree methods immediately consumed in crates/acdd-state/src/git_ops/ and touched usecases/ in this task (diff_numstat/diff_hunks with -c core.quotePath=false -c diff.noprefix=false --no-ext-diff, commits_batch, read_blobs_bytes_batch, is_clean — code-indexer-only GitWorktree methods land with their live callers in Wave 2 CODE-002 so dead_tails = 0); pull all 3 raw git invocations out of usecases/ (submit/budget.rs run_git_raw -> GitWorktree::diff_numstat/diff_hunks fixing --no-renames inflation, submit/archive.rs git_command, lifecycle/archive_reconcile.rs git_stdout) into git_ops/ backed by GitWorktree (burning ARCH-V010-NO-RAW-GIT-IN-USECASES in crates/acdd-state/ to 0); add --no-gpg-sign / -c commit.gpgsign=false in git_ops/{commit,repack,integrate}.rs, migrate git_ops/{worktree,integrate}.rs onto existing list_owned_worktrees_info and git_ops/repack.rs onto is_clean, eliminate double temp_index.write_tree() in git_ops/commit.rs, replace N+1 show loops with commits_batch, duplicate cat-file --batch framing in git_ops/snapshot.rs with read_blobs_bytes_batch, TOCTOU fs::copy in git_ops/task_snapshot.rs with ConfinedDir O_NOFOLLOW copy/write (zero dependency on Wave 1 CAS-001 clone_or_copy_confined), sort multi-repo locks canonically by git_common_dir in git_ops/ref_cleanup.rs under LockRank::Repo, and type raw &str OID params in touched git_ops/ helpers"
+max_net_loc: 420
+contract_revision: 1
+depends_on:
+  - platform-sys-ffi-consolidation-and-runner-hygiene
+tags:
+  - default
+scope:
+  - crates/acdd-core/src/path_policy.rs
+  - crates/acdd-core/src/fs/confined_io.rs
+  - crates/acdd-core/src/git/
+  - crates/acdd-state/src/git_ops/
+  - crates/acdd-state/src/usecases/submit/budget.rs
+  - crates/acdd-state/src/usecases/submit/archive.rs
+  - crates/acdd-state/src/usecases/lifecycle/archive_reconcile.rs
+invariants:
+  - 'INV-GIT-SINGLE-OWNER: All Git execution in `acdd-state` routes through `git_ops/` backed by hardened `acdd_core::git::GitWorktree` (`ARCH-V010-NO-RAW-GIT-IN-USECASES = 0`), with zero unconsumed `GitWorktree` public methods, memoized ReDoS-safe `path_policy`, bounded `confined_io`, and `O_NOFOLLOW` `ConfinedDir` task-snapshot copies.'
+acceptance_criteria:
+  - 'AC-1: Glob ReDoS regression test completes in `< 10 ms`, `git_ops/` + `submit/{budget,archive}` + `lifecycle/archive_reconcile` pass `ARCH-V010-NO-RAW-GIT-IN-USECASES`, `--no-gpg-sign` and env-scrubbing unit tests pass, and `dead_tails` reports zero unused public APIs.'
+status: planned
+subtasks:
+  - subtask_ref: harden-core-git-path-policy-and-confined-io
+    title: "Memoize path_policy glob matching, bound confined_io reads, harden acdd_core::git env/flags/caps/OID/is_ancestor, and add state-consumed GitWorktree methods"
+  - subtask_ref: consolidate-state-git-ops-and-retire-usecase-git
+    title: "Route submit/{budget,archive} and lifecycle/archive_reconcile through git_ops/, eliminate N+1 show/cat-file/write_tree/GPG-hang/TOCTOU-copy defects, and enforce canonical LockRank::Repo ordering"
 ```
 
 ### task: impulse-transition-event-reducer-and-taps
 
 ```yaml
 task_ref: impulse-transition-event-reducer-and-taps
-target: "Introduce versioned TransitionEvent records, pure Impulse reducer, typed TraceRecord in observability/ (replacing untyped append_trace_event(event: &Value) across all 5 usecases emitters), typed RunTombstoneSummary & RunTombstoneMetrics (schema_version: 1, #[serde(deny_unknown_fields)]) in observability/digest.rs (eliminating raw json! assembly), typed BlackboardPayload (Note | Decision(BudgetOverride | Text) | Finding | Blocker replacing raw JSON string parsing in types/records.rs), TelemetryTap (writing schema_version: 1 confined .acdd/state-metrics.json and .acdd/state-snapshot.json via ConfinedDir::atomic_write + acdd-core::platform::lock LockRank::StateSnapshot on .acdd/state-snapshot.lock with monotonic WriteSeq guard + schema_version: 1 worktree .acdd/run/active-claim.json and schema_version: 1 traces.jsonl, snapshot DTOs owned inside observability/, cfg-gating SQLite-dependent tests in observability/tests.rs behind feature = \"store-sqlite\") and OutboxTap ports, and immediately fold machine/{scope,contention,review_cycles}.rs into machine/gate/{mod,lens,membrane,resonator,prism}.rs (reducing machine/ from 14 -> 13 entries so intermediate tasks never exceed wide_directory <= 15) while preserving Wave 1 public DTO source compatibility on NodeKind/ClaimResp/ShowResp/RunTombstoneRecord so src/format/lifecycle.rs and tests/acdd/ compile untouched (breaking ClaimResp/DTO typing aligns with SQLite v7 in STATE-003)"
-max_net_loc: 460
-contract_revision: 5
+target: "Introduce versioned TransitionEvent records, pure Impulse reducer, typed TraceRecord in observability/ (replacing untyped append_trace_event(event: &Value) across all 5 usecases emitters in scope), typed RunTombstoneSummary & RunTombstoneMetrics (schema_version: 1, #[serde(deny_unknown_fields)]) in observability/digest.rs (eliminating raw json! assembly), typed BlackboardPayload (Note | Decision(BudgetOverride | Text) | Finding | Blocker replacing raw JSON string parsing in types/records.rs), TelemetryTap (writing schema_version: 1 confined .acdd/state-metrics.json and .acdd/state-snapshot.json via ConfinedDir::atomic_write + LockRank::StateSnapshot on .acdd/state-snapshot.lock with monotonic WriteSeq guard + schema_version: 1 worktree .acdd/run/active-claim.json and schema_version: 1 traces.jsonl, snapshot DTOs owned inside observability/, cfg-gating SQLite-dependent tests in observability/tests.rs behind feature = \"store-sqlite\") and OutboxTap ports — wired live into usecases/ lifecycle/claim/submit paths in this task so dead_tails = 0 — and fold machine/{scope,contention,review_cycles}.rs into machine/gate/{mod,lens,membrane,resonator,prism}.rs (reducing machine/ from 15 -> 14 entries under wide_directory <= 15) while updating all 10 importing files in acdd-state and preserving Wave 1 public DTO source compatibility on NodeKind/ClaimResp/ShowResp/RunTombstoneRecord so src/format/lifecycle.rs and tests/acdd/ compile untouched (breaking ClaimResp/DTO typing aligns with SQLite v7 in STATE-003)"
+max_net_loc: 440
+contract_revision: 6
 depends_on:
-  - feature-gated-store-sqlite-and-mvcc-cas-seam
+  - platform-sys-ffi-consolidation-and-runner-hygiene
 tags:
   - default
 scope:
   - crates/acdd-state/src/types/mod.rs
   - crates/acdd-state/src/types/transitions.rs
   - crates/acdd-state/src/types/transition_events.rs
+  - crates/acdd-state/src/types/records.rs
   - crates/acdd-state/src/machine/mod.rs
   - crates/acdd-state/src/machine/impulse/
   - crates/acdd-state/src/machine/gate/mod.rs
@@ -138,87 +190,133 @@ scope:
   - crates/acdd-state/src/machine/review_cycles.rs
   - crates/acdd-state/src/machine/claim.rs
   - crates/acdd-state/src/machine/verify.rs
+  - crates/acdd-state/src/machine/schedule.rs
+  - crates/acdd-state/src/machine/submit/mod.rs
   - crates/acdd-state/src/observability/
+  - crates/acdd-state/src/validate.rs
+  - crates/acdd-state/src/workflow/validate/gates.rs
+  - crates/acdd-state/src/context/mod.rs
+  - crates/acdd-state/src/usecases/overlay.rs
+  - crates/acdd-state/src/usecases/lifecycle/mod.rs
+  - crates/acdd-state/src/usecases/lifecycle/io.rs
+  - crates/acdd-state/src/usecases/lifecycle/workspace.rs
+  - crates/acdd-state/src/usecases/commands/start.rs
+  - crates/acdd-state/src/usecases/commands/claim.rs
+  - crates/acdd-state/src/usecases/verify/mod.rs
+  - crates/acdd-state/src/usecases/submit/mod.rs
+  - crates/acdd-state/src/usecases/submit/evaluation.rs
+  - crates/acdd-state/src/usecases/submit/observations.rs
+  - crates/acdd-state/src/usecases/submit/freshness.rs
   - crates/acdd-state/tests/state_integration.rs
   - crates/acdd-state/tests/state_integration/impulse/
 invariants:
-  - 'INV-STATE-IMPULSE-SINGLE-REDUCER: Versioned `TransitionEvent` records persist deterministically and reduce into `TransitionPlan` through one `Impulse` reducer while `TelemetryTap` atomically writes `.acdd/state-metrics.json` and `.acdd/state-snapshot.json` using `acdd_core::platform::lock` (zero `unsafe` in `observability/`) with a monotonic `WriteSeq` guard preventing parallel-worker rollback plus `.acdd/run/active-claim.json`, and `OutboxTap` observes committed events passively.'
+  - 'INV-STATE-IMPULSE-SINGLE-REDUCER: Versioned `TransitionEvent` records persist deterministically and reduce into `TransitionPlan` through one `Impulse` reducer wired live into `usecases/`, while `TelemetryTap` atomically writes `.acdd/state-metrics.json` and `.acdd/state-snapshot.json` using `LockRank::StateSnapshot` (zero `unsafe` in `observability/`) with a monotonic `WriteSeq` guard preventing parallel-worker rollback plus `.acdd/run/active-claim.json`, and `OutboxTap` observes committed events passively.'
 acceptance_criteria:
-  - 'AC-1: Pure `RunHarness::in_memory()` and concurrency tests verify `TransitionEvent` versioning/persistence, deterministic reduction (`Claimed`, `ScopeAutoAdmitted`, `Verified`, `Passed`, `Rejected`, `BarrierParked`, `Exhausted`, `Settled`, `RunCompleted`), `WriteSeq`-ordered `TelemetryTap` snapshot writes (proving an out-of-order `seq = 10` writer never overwrites `seq = 11`), `.acdd/run/active-claim.json` updates, and `OutboxTap` hook invocation with zero dead stub modules.'
+  - 'AC-1: Pure `RunHarness::in_memory()` and concurrency tests verify `TransitionEvent` versioning/persistence, deterministic reduction (`Claimed`, `ScopeAutoAdmitted`, `Verified`, `Passed`, `Rejected`, `BarrierParked`, `Exhausted`, `Settled`, `RunCompleted`), `WriteSeq`-ordered `TelemetryTap` snapshot writes (proving an out-of-order `seq = 10` writer never overwrites `seq = 11`), `.acdd/run/active-claim.json` updates, `OutboxTap` hook invocation, and zero `dead_tails` or broken `machine::scope`/`contention` imports.'
 status: planned
 subtasks:
-  - subtask_ref: versioned-transition-events-and-reducer
-    title: "Define versioned TransitionEvent records, pure Impulse reducer, and passive TelemetryTap (state-metrics.json, state-snapshot.json, active-claim.json) + OutboxTap observers"
-  - subtask_ref: extract-four-gate-optic-modules
-    title: "Create machine/gate/{mod,lens,membrane,resonator,prism}.rs by relocating existing ScopeBarrierPolicy, digest, retry, and context-budget bridge types"
+  - subtask_ref: versioned-transition-events-reducer-and-taps
+    title: "Define versioned TransitionEvent, Impulse reducer, typed TraceRecord/BlackboardPayload/RunTombstoneSummary, and live-wired TelemetryTap + OutboxTap observers"
+  - subtask_ref: fold-gate-optics-and-update-imports
+    title: "Fold machine/{scope,contention,review_cycles}.rs into machine/gate/{mod,lens,membrane,resonator,prism}.rs and rewire all 10 acdd-state callers"
 ```
 
 ### task: lens-context-budgeter-and-tiers-split
 
 ```yaml
 task_ref: lens-context-budgeter-and-tiers-split
-target: "Consolidate 6-tier ClaimResp budgeting and domain-agnostic repackaging into gate::Lens (24 KiB compact / 48 KiB full ceilings; moving Hirschberg pack_knapsack_indices / KnapsackItem into crates/acdd-state/src/context/pack.rs so Lens packs uniform ContextCandidate items from any domain — code.*, docs.*, specs.*, paths.*, blackboard, rework — in one pass without hardcoded JSON byte-length offsets 23/18/25/16), split context/tiers.rs (924 LOC) along domain seams below 600 prod LOC, fix render_claim_prompt_markdown chained .replace() recursive expansion bug via a single-pass template tokenizer, replace full-log read_to_string in resolve_rework_diagnostics with SeekFrom::End tail reads, remove hardcoded limit: 100 silent blackboard truncation and hardcoded agent == \"builder\" fallback, and invert upward context -> usecases/runner imports (preserving ClaimResp/ShowResp public field compatibility across Wave 1; typed ClaimBrief cutover lands alongside SQLite v7 in STATE-003)"
-max_net_loc: 320
-contract_revision: 2
-depends_on: []
+target: "Consolidate 6-tier ClaimResp budgeting and domain-agnostic repackaging into machine/gate/lens.rs (24 KiB compact / 48 KiB full ceilings; wrapping existing acdd_core::pack_knapsack_indices in uniform ContextCandidate packing inside context/pack.rs without hardcoded JSON byte-length offsets 23/18/25/16 — physical removal of pack_knapsack_indices from crates/acdd-core/src/response.rs + tests/acdd/ lands atomically in Wave 5 STATE-005 so Wave 1 has zero overlap with CODE-001 and zero duplicates.exact), split context/tiers.rs (924 LOC) along domain seams below 600 prod LOC, fix render_claim_prompt_markdown chained .replace() recursive expansion bug via a single-pass template tokenizer, replace full-log read_to_string in resolve_rework_diagnostics with SeekFrom::End tail reads, remove hardcoded limit: 100 silent blackboard truncation and hardcoded agent == \"builder\" fallback, and invert upward context -> usecases/runner imports cleanly (moving ClaimEnvelopeBudget into context/types.rs re-exported by usecases/config.rs, SessionAction into types/ re-exported by runner/waves.rs, and context/slices.rs test helper out of usecases/archive_notes.rs while preserving ClaimResp/ShowResp public field compatibility across Wave 1; typed ClaimBrief cutover lands alongside SQLite v7 in STATE-003)"
+max_net_loc: 360
+contract_revision: 3
+depends_on:
+  - impulse-transition-event-reducer-and-taps
 tags:
   - default
 scope:
+  - crates/acdd-state/src/machine/gate/lens.rs
   - crates/acdd-state/src/context/
+  - crates/acdd-state/src/types/mod.rs
+  - crates/acdd-state/src/usecases/config.rs
+  - crates/acdd-state/src/usecases/archive_notes.rs
+  - crates/acdd-state/src/runner/waves.rs
 invariants:
-  - 'INV-GATE-OPTICS-SINGLE-OWNERS: `Lens` enforces deterministic `24 KiB` compact and `48 KiB` full `ClaimResp` ceilings with fail-closed Tier 1 protection and zero silent contract truncation.'
+  - 'INV-GATE-OPTICS-SINGLE-OWNERS: `Lens` enforces deterministic `24 KiB` compact and `48 KiB` full `ClaimResp` ceilings with fail-closed Tier 1 protection, `SeekFrom::End` tail reads, and zero upward `context -> usecases/runner` imports.'
 acceptance_criteria:
-  - 'AC-1: `context/tiers.rs` splits into modules `<= 600` prod LOC and budget matrices prove `24 KiB` compact and `48 KiB` `detail="full"` tier allocations.'
+  - 'AC-1: `context/tiers.rs` splits into modules `<= 600` prod LOC, `context/` has zero upward imports to `usecases/` or `runner/`, and budget matrices prove `24 KiB` compact and `48 KiB` `detail="full"` tier allocations.'
 status: planned
 subtasks:
-  - subtask_ref: lens-24k-48k-budget-enforcement
-    title: "Align Lens 6-tier budget reservation around 24 KiB compact and 48 KiB full ceilings"
+  - subtask_ref: lens-24k-48k-budget-and-import-inversion
+    title: "Wire gate::Lens 24/48 KiB budgeting over uniform ContextCandidate packing, fix template expansion + tail reads, and invert context -> usecases/runner imports"
   - subtask_ref: split-context-tiers-along-seams
-    title: "Split context/tiers.rs along diagnostic, slice, and knapsack-packing domain seams"
+    title: "Split context/tiers.rs along diagnostic, slice, and knapsack-packing domain seams below 600 prod LOC"
 ```
 
-### task: inputs-and-validate-gates-domain-splits
+### task: workflow-schema-inherit-and-typed-ids
 
 ```yaml
-task_ref: inputs-and-validate-gates-domain-splits
-target: "Collapse machine/inputs.rs (955 LOC) parallel mirror hierarchy onto compiled workflow::{Workflow, GateDef}, define the pure ADR 0023 ExtensionManifest & BinaryManifestBundle contract in crates/acdd-core/src/ports/capabilities.rs (#[serde(deny_unknown_fields)], schema_version: u32, DomainCapabilities.requires: Vec<DomainId>, StorageSlot/StorageScope::{RepoTracked,RepoRuntime,UserData,UserCache}, CoreBindings, PredicateCapability, ActionSideEffect::{ReadOnly,Mutating,Closure} + closure_paths, ExecutorCapability, GuidanceFragment, SearchCapability/SearchHit, ExtensionSurface / DomainCommandDef { args_schema, output_schema, aliases: Vec<CommandAlias>, exposure } with zero serde_json::Value schema fields under ARCH-V010-PORTS-CAPABILITIES-NO-VALUE-SCHEMA) consumed live by workflow/schema/ and workflow/validate/ (normalizing scalar call: <ext>.<action> + with: and ordered list call: [...] CallEntry into GateDef.calls: Vec<CallRef>, adding GateDef.executor: Option<ExecutorRef> and WorkflowDef.extensions: { required, optional }, and replacing hardcoded domain == \"docs\" in workflow/schema/gates.rs with supports_collection_context under ARCH-V010-WORKFLOW-NO-HARDCODED-DOMAIN-BRANCH), add declarative test_runner: Option<TestRunnerKind> (CargoLibtest|Pytest|Vitest|Jest|GoTest|PhpUnit|JunitXml|Custom) on DetailedCommandDef and PatternCommandEntry in workflow/schema/commands_proofs.rs, fix RawGateDef #[serde(skip_serializing)] corruption on ResolvedWorkflow.gate_templates and WorkingGate::expand_template silently dropping children/patches, delete dead ProofDef::ResolvedNamed and legacy REMOVED_REFS table, move CommandDef::deserialize and guidance budgeting out of shell_template.rs, type SwarmSupervisorDef.wake_on enum and stop polluting known_gates with profile.proofs.keys(), replace raw std::fs::symlink_metadata(\".acdd/workflows/default.yaml\") in workflow/inherit.rs with ConfinedDir + DEFAULT_WORKFLOW_PATH (ARCH-V010-NO-HARDCODED-ACDD-DOTDIR), parse workflow dotted IDs once into typed GateId/CommandId/AgentId/DomainCheckId/ContextLensId/GuidanceId/WorkflowTag (retiring .split_once('.') in workflow/inherit/working.rs and workflow/when.rs under ARCH-V010-NO-DOTTED-ID-SPLIT), type WhenEvalContext (SpecWhenView/DiffWhenView/GateStatusMap under ARCH-V010-NO-VALUE-IN-WHEN-CTX), inject workflows_dirs into workflow/inherit.rs (retiring nested load_adapter under ARCH-V010-NO-NESTED-LOAD-ADAPTER), replace synthetic __scope__.rs probe in workflow/shell_template.rs with CompiledGlobSet::matches_dir_prefix (ARCH-V010-NO-SYNTHETIC-GLOB-PROBE), derive ResourceLimits::default().max_metadata_bytes from acdd_core::config::MAX_METADATA_BYTES, replace ValidateWarning Vec<Value> with typed acdd_core::errors::ValidateWarning, and replace machine/inputs.rs -> machine/inputs/mod.rs and workflow/validate/gates.rs -> workflow/validate/gates/mod.rs (physically deleting the flat .rs files so directory + file never coexist under wide_directory <= 15) below 600 prod LOC"
-max_net_loc: 460
-contract_revision: 4
+task_ref: workflow-schema-inherit-and-typed-ids
+target: "Replace hardcoded domain == \"docs\" in workflow/schema/gates.rs using already-existing DomainCapabilities.supports_collection_context (burning ARCH-V010-WORKFLOW-NO-HARDCODED-DOMAIN-BRANCH to 0 with zero edits to crates/acdd-core/src/ports/; full ADR 0023 ExtensionManifest/BinaryManifestBundle ships with live host consumers in Wave 2 STATE-002 and TestRunnerKind ships with CommandRunnerPort in Wave 2 STATE-003), normalize scalar call: <ext>.<action> + with: and ordered list call: [...] CallEntry into GateDef.calls: Vec<CallRef>, add GateDef.executor: Option<ExecutorRef> and WorkflowDef.extensions: { required, optional }, fix RawGateDef #[serde(skip_serializing)] corruption on ResolvedWorkflow.gate_templates and WorkingGate::expand_template silently dropping children/patches, delete dead ProofDef::ResolvedNamed and legacy REMOVED_REFS table, move CommandDef::deserialize and guidance budgeting out of shell_template.rs, type SwarmSupervisorDef.wake_on enum and stop polluting known_gates with profile.proofs.keys(), replace raw std::fs::symlink_metadata(\".acdd/workflows/default.yaml\") in workflow/inherit.rs with ConfinedDir + DEFAULT_WORKFLOW_PATH (ARCH-V010-NO-HARDCODED-ACDD-DOTDIR), parse workflow dotted IDs once into typed GateId/CommandId/AgentId/DomainCheckId/ContextLensId/GuidanceId/WorkflowTag (retiring .split_once('.') in workflow/inherit/working.rs and workflow/when.rs under ARCH-V010-NO-DOTTED-ID-SPLIT), type WhenEvalContext (SpecWhenView/DiffWhenView/GateStatusMap under ARCH-V010-NO-VALUE-IN-WHEN-CTX), inject workflows_dirs into workflow/inherit.rs from usecases/{lifecycle/workspace,commands/start_spec}.rs (retiring nested load_adapter under ARCH-V010-NO-NESTED-LOAD-ADAPTER), replace synthetic __scope__.rs probe in workflow/shell_template.rs with CompiledGlobSet::matches_dir_prefix (ARCH-V010-NO-SYNTHETIC-GLOB-PROBE), derive ResourceLimits::default().max_metadata_bytes from acdd_core::config::MAX_METADATA_BYTES, and replace workflow/validate/gates.rs -> workflow/validate/gates/mod.rs (physically deleting the flat .rs file so directory + file never coexist under wide_directory <= 15) below 600 prod LOC"
+max_net_loc: 420
+contract_revision: 5
 depends_on:
-  - feature-gated-store-sqlite-and-mvcc-cas-seam
+  - impulse-transition-event-reducer-and-taps
 tags:
   - default
 scope:
-  - crates/acdd-core/src/ports/capabilities.rs
-  - crates/acdd-state/src/machine/inputs.rs
-  - crates/acdd-state/src/machine/inputs/
   - crates/acdd-state/src/workflow/schema/
   - crates/acdd-state/src/workflow/when.rs
+  - crates/acdd-state/src/workflow/inherit.rs
   - crates/acdd-state/src/workflow/inherit/
   - crates/acdd-state/src/workflow/shell_template.rs
   - crates/acdd-state/src/workflow/limits.rs
   - crates/acdd-state/src/workflow/validate/mod.rs
   - crates/acdd-state/src/workflow/validate/gates.rs
   - crates/acdd-state/src/workflow/validate/gates/
+  - crates/acdd-state/src/usecases/lifecycle/workspace.rs
+  - crates/acdd-state/src/usecases/commands/start_spec.rs
 invariants:
-  - 'INV-SPLIT-ALONG-DOMAIN-SEAMS: Every module split from `machine/inputs.rs` and `workflow/validate/gates.rs` stays `<= 600` prod LOC and preserves deterministic validation diagnostics.'
+  - 'INV-SPLIT-ALONG-DOMAIN-SEAMS: Every module split from `workflow/validate/gates.rs` stays `<= 600` prod LOC, `workflow/inherit.rs` uses `ConfinedDir` + injected `workflows_dirs`, and workflow schema/validation preserve deterministic diagnostics with zero `acdd-core/src/ports/` collisions.'
 acceptance_criteria:
-  - 'AC-1: All `machine/inputs` and `workflow/validate` modules measure `<= 600` prod LOC with zero behavioral regression in profile/machine unit suites.'
+  - 'AC-1: All `workflow/validate/gates/` modules measure `<= 600` prod LOC, `workflow/schema/` + `inherit.rs` + `when.rs` + `shell_template.rs` burn the 6 touched `ARCH-V010-*` rules cleanly, and profile validation suites pass.'
+status: planned
+subtasks:
+  - subtask_ref: harden-workflow-schema-inherit-and-typed-ids
+    title: "Fix RawGateDef/expand_template bugs, normalize GateDef.calls/executor/extensions, retire hardcoded docs branch + nested load_adapter + dotted splits + Value WhenEvalContext + synthetic glob probe"
+  - subtask_ref: split-validate-gates-by-rule-domain
+    title: "Replace workflow/validate/gates.rs with workflow/validate/gates/{mod,topology,proofs,parallel}.rs below 600 prod LOC"
+```
+
+### task: machine-inputs-domain-split
+
+```yaml
+task_ref: machine-inputs-domain-split
+target: "Replace flat crates/acdd-state/src/machine/inputs.rs (955 LOC) with cohesive domain submodules crates/acdd-state/src/machine/inputs/{mod,claim,verify,submit,lifecycle}.rs below 600 prod LOC (physically deleting machine/inputs.rs so directory + file never coexist under wide_directory <= 15) while preserving public re-exports of MachineProfileInput/MachineGateDef from machine/inputs/mod.rs so all 29 importing files across acdd-state compile untouched with zero blast radius"
+max_net_loc: 280
+contract_revision: 1
+depends_on:
+  - workflow-schema-inherit-and-typed-ids
+tags:
+  - default
+scope:
+  - crates/acdd-state/src/machine/inputs.rs
+  - crates/acdd-state/src/machine/inputs/
+invariants:
+  - 'INV-SPLIT-ALONG-DOMAIN-SEAMS: Every module split from `machine/inputs.rs` stays `<= 600` prod LOC with zero behavioral or API drift across its 29 callers.'
+acceptance_criteria:
+  - 'AC-1: All `machine/inputs/` modules measure `<= 600` prod LOC, flat `machine/inputs.rs` is deleted, and all machine/profile unit tests pass.'
 status: planned
 subtasks:
   - subtask_ref: split-machine-inputs-by-action
-    title: "Decompose machine/inputs.rs into cohesive claim, verify, submit, and lifecycle input submodules"
-  - subtask_ref: split-validate-gates-by-rule-domain
-    title: "Decompose workflow/validate/gates.rs into graph-topology, proof-check, and parallel-barrier validation submodules"
+    title: "Decompose machine/inputs.rs into cohesive claim, verify, submit, and lifecycle input submodules preserving MachineProfileInput/MachineGateDef re-exports"
 ```
 
 ### task: membrane-single-scope-barrier-owner
 
 ```yaml
 task_ref: membrane-single-scope-barrier-owner
-target: "Consolidate ScopeBarrierPolicy assembly into gate::Membrane across machine/gate/membrane.rs (after impulse folds scope.rs/contention.rs), machine/verify.rs, usecases/commands/claim.rs, and usecases/verify/ (leaving submit/{mod,observations,freshness}.rs rewiring to Resonator and PreparedSubmit)"
+target: "Consolidate ScopeBarrierPolicy assembly into gate::Membrane across machine/gate/membrane.rs, machine/verify.rs, usecases/commands/claim.rs, and usecases/verify/ (leaving submit/{mod,observations,freshness}.rs rewiring to Resonator and PreparedSubmit), and retire remaining .split_once('.') dotted-ID splits in machine/verify.rs & usecases/verify/checks.rs and raw json! artifacts in machine/verify.rs & usecases/verify/{claims,mod}.rs"
 max_net_loc: 340
-contract_revision: 3
+contract_revision: 4
 depends_on:
   - impulse-transition-event-reducer-and-taps
 tags:
@@ -237,16 +335,16 @@ subtasks:
   - subtask_ref: membrane-policy-constructor
     title: "Implement unified ScopeBarrierPolicy construction and evaluation inside machine/gate/membrane.rs"
   - subtask_ref: rewire-claim-and-verify-to-membrane
-    title: "Route machine/verify.rs, claim.rs, and usecases/verify/ through Membrane"
+    title: "Route machine/verify.rs, claim.rs, and usecases/verify/ through Membrane and retire raw json!/dotted splits in verify/"
 ```
 
 ### task: resonator-target-node-freshness-and-proof
 
 ```yaml
 task_ref: resonator-target-node-freshness-and-proof
-target: "Move target-node TreeOid, execution_digest_salt, need/any_of, max_net_loc, and typed CommandRunnerPort / TestExecutionObservation proof verification into gate::Resonator (evaluating CommandExecOutcome { exit_status: CommandExitStatus, invocations, test_observation: TestExecutionObservation::{NotApplicable, Observed, Unparsed} } uniformly across both command gates and regular verify gates with DiagCode::ZeroTestsMatched instead of mutating exit_code inside runner/command.rs), rewire usecases/submit/freshness.rs to gate::Membrane, and bind freshness.rs strictly to target-node context"
+target: "Move target-node TreeOid, execution_digest_salt, need/any_of, and max_net_loc proof verification into gate::Resonator (CommandRunnerPort / TestExecutionObservation / multi-language TestRunnerKind stay cleanly in Wave 2 STATE-003 spawner-env-allowlist-scrubbing per AUD-002-05 with zero duplicate scope), type AcceptedSnapshotArtifact (schema_version: 1, #[serde(deny_unknown_fields)]) in machine/submit/proofs.rs, rewire usecases/submit/freshness.rs to gate::Membrane, and bind freshness.rs strictly to target-node context"
 max_net_loc: 320
-contract_revision: 2
+contract_revision: 3
 depends_on:
   - impulse-transition-event-reducer-and-taps
 tags:
@@ -259,11 +357,11 @@ scope:
 invariants:
   - 'INV-GATE-OPTICS-SINGLE-OWNERS: `Resonator` binds `DomainCheckReq` freshness, `TreeOid`, and `execution_digest_salt` strictly to the target node rather than predecessor context.'
 acceptance_criteria:
-  - 'AC-1: Target-node `freshness.rs` and `Resonator` stale-marking tests reject predecessor-bound drift, route scope checks through `Membrane`, and pass salted `TreeOid` verification.'
+  - 'AC-1: Target-node `freshness.rs` and `Resonator` stale-marking tests reject predecessor-bound drift, route scope checks through `Membrane`, emit typed `AcceptedSnapshotArtifact`, and pass salted `TreeOid` verification.'
 status: planned
 subtasks:
   - subtask_ref: resonator-proof-and-salt-owner
-    title: "Implement Resonator target-node proof, need:/any_of, and TreeOid salt verification"
+    title: "Implement Resonator target-node proof, need:/any_of, TreeOid salt verification, and typed AcceptedSnapshotArtifact"
   - subtask_ref: bind-freshness-to-target-node
     title: "Bind usecases/submit/freshness.rs DomainCheckReq construction strictly to target-node context and Membrane"
 ```
@@ -273,11 +371,10 @@ subtasks:
 ```yaml
 task_ref: prism-attempt-ledger-and-failed-only-barrier
 target: "Implement unified AttemptLedger inside gate::Prism as the single internal retry/exhaustion/review-cycle engine (preserving NodeRecord/RunRecord projection fields across Wave 1 so src/format/lifecycle.rs and tests/acdd/ compile untouched until STATE-003 SQLite v7 drops the legacy columns), type FindingsArtifact (schema_version: 1, #[serde(deny_unknown_fields)], fixing dropped trace_row_id and retiring raw json!) in machine/submit/parallel/findings.rs, delete all 4 legacy persisted-workflow JSON rewriters (normalize_legacy_persisted_workflow, normalize_legacy_roles, normalize_legacy_save_policy, normalize_legacy_gate_value), and implement parallel retry: all | failed_only subtree lifecycle without reviving when: false skipped nodes"
-max_net_loc: 450
-contract_revision: 2
+max_net_loc: 420
+contract_revision: 3
 depends_on:
-  - impulse-transition-event-reducer-and-taps
-  - inputs-and-validate-gates-domain-splits
+  - workflow-schema-inherit-and-typed-ids
 tags:
   - default
 scope:
@@ -306,16 +403,20 @@ subtasks:
 
 ```yaml
 task_ref: prepared-submit-two-phase-finalize
-target: "Replace double evaluate_submit and manual TransitionPlan literals across submit/ with two-phase PreparedSubmit -> finalize_with_commit_oid, add domain-agnostic allowed_scope: Vec<String> to SavePolicy::Handoff in workflow/schema/save.rs (keeping SavePolicy::Handoff non-terminal whenever gate.pass.is_some() so handoff can appear anywhere in a workflow and chain into follow-on gates, verifying immutable: true TreeOid equality outside allowed_scope while admitting declared terminal closure paths inside allowed_scope, and rolling back modified/created allowed_scope paths to T_accepted via GitWorktree/ConfinedDir if any mid-chain Closure action fails before commit finalization for strict retry idempotency per ADR 0023, with zero hardcoded close_audits flags), type GateReportArtifact (schema_version: 1, #[serde(deny_unknown_fields)]) in usecases/submit/post_save.rs and retire raw json! assembly in machine/submit/mod.rs, route machine/submit/mod.rs and usecases/submit/observations.rs through gate::Membrane, and verify failpoint crash recovery"
+target: "Replace double evaluate_submit and manual TransitionPlan literals across submit/ with two-phase PreparedSubmit -> finalize_with_commit_oid, add domain-agnostic allowed_scope: Vec<String> to SavePolicy::Handoff in workflow/schema/save.rs (updating HandoffSaveConfig literals in harness.rs and workflow/schema/mod.rs and non-terminal handoff validation in workflow/validate/gates/ so handoff can appear anywhere in a workflow whenever gate.pass.is_some(), verifying immutable: true TreeOid equality outside allowed_scope while admitting declared terminal closure paths inside allowed_scope, and rolling back modified/created allowed_scope paths to T_accepted via GitWorktree/ConfinedDir if any mid-chain Closure action fails before commit finalization for strict retry idempotency per ADR 0023, with zero hardcoded close_audits flags), type GateReportArtifact (schema_version: 1, #[serde(deny_unknown_fields)]) in usecases/submit/post_save.rs and retire raw json! assembly in machine/submit/mod.rs, route machine/submit/mod.rs and usecases/submit/observations.rs through gate::Membrane, and verify failpoint crash recovery"
 max_net_loc: 420
-contract_revision: 2
+contract_revision: 3
 depends_on:
   - membrane-single-scope-barrier-owner
   - resonator-target-node-freshness-and-proof
+  - prism-attempt-ledger-and-failed-only-barrier
 tags:
   - default
 scope:
   - crates/acdd-state/src/workflow/schema/save.rs
+  - crates/acdd-state/src/workflow/schema/mod.rs
+  - crates/acdd-state/src/workflow/validate/gates/
+  - crates/acdd-state/src/harness.rs
   - crates/acdd-state/src/usecases/submit/mod.rs
   - crates/acdd-state/src/usecases/submit/post_save.rs
   - crates/acdd-state/src/usecases/submit/evaluation.rs
@@ -324,13 +425,13 @@ scope:
   - crates/acdd-state/tests/state_integration.rs
   - crates/acdd-state/tests/state_integration/submit_two_phase/
 invariants:
-  - 'INV-SUBMIT-TWO-PHASE-RECOVERY: `evaluate_submit` executes once per submission via `PreparedSubmit -> finalize_with_commit_oid`, zero duplicate `ScopeBarrierPolicy` sites remain across `machine/submit/mod.rs` and `usecases/submit/observations.rs`, and retrying after a crash between Git commit creation and state commit recovers idempotently without orphan commits.'
+  - 'INV-SUBMIT-TWO-PHASE-RECOVERY: `evaluate_submit` executes once per submission via `PreparedSubmit -> finalize_with_commit_oid`, zero duplicate `ScopeBarrierPolicy` sites remain across `machine/submit/mod.rs` and `usecases/submit/observations.rs`, `SavePolicy::Handoff.allowed_scope` is non-terminal when `gate.pass.is_some()`, and retrying after a crash between Git commit creation and state commit recovers idempotently without orphan commits.'
 acceptance_criteria:
-  - 'AC-1: Failpoint-injected crash tests between Git commit creation and `finalize_with_commit_oid` recover cleanly on retry with zero duplicate commits or stale `TransitionPlan` state.'
+  - 'AC-1: Failpoint-injected crash tests between Git commit creation and `finalize_with_commit_oid` recover cleanly on retry with zero duplicate commits or stale `TransitionPlan` state, and non-terminal `handoff.allowed_scope` validation + rollback tests pass.'
 status: planned
 subtasks:
   - subtask_ref: two-phase-prepared-submit-wiring
-    title: "Implement PreparedSubmit -> finalize_with_commit_oid single-evaluation flow across submit/{mod,post_save,evaluation,observations}.rs and machine/submit/mod.rs (wired to Membrane)"
+    title: "Implement PreparedSubmit -> finalize_with_commit_oid, non-terminal HandoffSaveConfig.allowed_scope (incl. harness.rs, workflow/schema/mod.rs, workflow/validate/gates/), and Membrane wiring"
   - subtask_ref: failpoint-crash-recovery-tests
     title: "Add failpoint-gated crash-recovery integration tests proving idempotent recovery between commit creation and finalize"
 ```
@@ -341,8 +442,9 @@ subtasks:
 task_ref: claim-and-run-usecase-splits
 target: "Replace usecases/commands/claim.rs (978 LOC) -> usecases/commands/claim/mod.rs (eliminating triple redundant load_active_run_graph/collect_external_satisfied_deps passes) and usecases/run.rs (874 LOC) -> usecases/run/mod.rs (deleting dead SessionCache, replacing silent 0..1024/0..256 loop exits with explicit diagnostic halt, and tail-reading runner logs instead of full read_to_string; physically deleting flat .rs files so directory + file never coexist under wide_directory <= 15) along domain seams below 600 prod LOC, eliminating their manual TransitionPlan literals via Impulse"
 max_net_loc: 340
-contract_revision: 2
+contract_revision: 3
 depends_on:
+  - lens-context-budgeter-and-tiers-split
   - membrane-single-scope-barrier-owner
 tags:
   - default
@@ -363,35 +465,72 @@ subtasks:
     title: "Split usecases/run.rs into wave dispatch, step execution, and trace/session accounting modules and route transitions through Impulse"
 ```
 
-### task: state-store-factory-anyhow-cleanup-and-e2e
+### task: state-store-factory-clock-and-typed-contracts
 
 ```yaml
-task_ref: state-store-factory-anyhow-cleanup-and-e2e
-target: "Migrate all remaining concrete SqliteStateBackend/SqliteStateReader leaks across usecases/{mod,overlay,queries/readonly,lifecycle/io,deps/syntax,deps/external}.rs onto StateStoreFactory (recovering cleanly from poisoned cache/roadmap Mutexes in usecases/overlay.rs instead of .expect()), pull the 3 raw git invocations out of usecases/ (submit/budget.rs run_git_raw -> GitWorktree::diff_numstat/diff_hunks fixing --no-renames inflation, submit/archive.rs git_command, lifecycle/archive_reconcile.rs git_stdout) into git_ops/ backed by acdd_core::git::GitWorktree (adding --no-gpg-sign on commit-tree/commit --amend and -c commit.gpgsign=false on rebase in git_ops/{commit,repack,integrate}.rs, migrating git_ops/{worktree,integrate}.rs worktree list --porcelain -> GitWorktree::list_owned_worktrees_info -z and git_ops/repack.rs status --porcelain -> GitWorktree::is_clean, eliminating double consecutive temp_index.write_tree() in git_ops/commit.rs, replacing N+1 show -s --format=%B loops in git_ops/{commit,integrate,repack}.rs with GitWorktree::commits_batch, duplicate cat-file --batch framing in git_ops/snapshot.rs with GitWorktree::read_blobs_bytes_batch, and TOCTOU fs::copy in git_ops/task_snapshot.rs with ConfinedDir / clone_or_copy_confined O_NOFOLLOW, sorting multi-repo locks canonically by git_common_dir in git_ops/ref_cleanup.rs under LockRank::Repo, burning down ARCH-V010-NO-RAW-GIT-IN-USECASES in crates/acdd-state/ to 0, wiring constructor-injected StateGit / ConfinedDir / Clock ports through StateEngine/usecases so all 15 now_utc_iso_ms() and unix_epoch_ms() calls route through Clock under ARCH-V010-NO-AMBIENT-CLOCK-IN-STATE, confining remove_dir_all and moving unsafe libc::{gethostname,kill} out of usecases/lifecycle/io.rs, relocating raw POSIX unsafe FFI out of runner/process.rs into acdd_core::platform::sys while fixing early-? acdd-stdin-writer / ManagedChild leaks and enforcing 0o600 permissions on run log files, and typing raw &str OID params in touched git_ops/ helpers), type AcceptedSnapshotArtifact (machine/submit/proofs.rs) and ArchiveMetricsSummary (usecases/lifecycle/archive_notes.rs) with schema_version: 1 + #[serde(deny_unknown_fields)] while retiring raw Value mutation in usecases/commands/run_ops.rs and raw json! in machine/{verify,graph}.rs & usecases/verify/{claims,mod}.rs (burning ARCH-V010-STATE-NO-RAW-JSON-ARTIFACTS to 0), replace remaining append_trace_event(event: &Value) callers with typed TraceRecord, retire remaining nested load_adapter calls in usecases/{lifecycle/workspace.rs,commands/start_spec.rs}, remaining .split_once('.') dotted-ID splits in machine/verify.rs and usecases/verify/checks.rs, raw '@all'/'@agent:...' strings across swarm_ops/swarm/ctx/evaluation/notify via typed BlackboardRecipient (ARCH-V010-NO-RAW-MENTION-STR), and serde_json::Value in runner/waves.rs (ARCH-V010-RUNNER-NO-VALUE), replace internal NodeStatusPatch Option<Option<T>> fields with PatchField<T>, fold usecases/queries.rs into usecases/queries/mod.rs (keeping usecases/ <= 14 under wide_directory), remove TransitionPlan.significant_transition, add parallel retry: failed_only integration suite in crates/acdd-state/tests/state_integration/parallel_retry/, rewrite crates/acdd-state/AGENTS.md under the Control Tower / Impulse / 4 Gate Optics / ADR 0023 Class 1 Core & handoff.allowed_scope architecture, and document retry: all | failed_only, handoff.allowed_scope, and gate optics in docs/reference/workflows.md"
+task_ref: state-store-factory-clock-and-typed-contracts
+target: "Introduce StateStoreFactory (open_backend/open_reader with custom userinfo-redacting Debug/Display on StateStoreUrl) in store/ and immediately migrate all 6 concrete SqliteStateBackend/SqliteStateReader leaks across usecases/{mod,overlay,queries/readonly,lifecycle/io,deps/syntax,deps/external}.rs onto StateStoreFactory (burning ARCH-V010-STATE-NO-CONCRETE-SQLITE-IN-USECASES to 0 with zero dead_tails and recovering cleanly from poisoned cache/roadmap Mutexes in usecases/overlay.rs instead of .expect()); wire constructor-injected Clock across all remaining ambient now_utc_iso_ms()/unix_epoch_ms() calls in usecases/ and machine/ (burning ARCH-V010-NO-AMBIENT-CLOCK-IN-STATE to 0); type ArchiveMetricsSummary (schema_version: 1, #[serde(deny_unknown_fields)]) in crates/acdd-state/src/usecases/archive_notes.rs and retire raw Value mutation in usecases/commands/run_ops.rs & raw json! in machine/graph.rs (burning ARCH-V010-STATE-NO-RAW-JSON-ARTIFACTS to 0); replace raw '@all'/'@agent:...' strings across swarm_ops/swarm/ctx/evaluation/notify with typed BlackboardRecipient (burning ARCH-V010-NO-RAW-MENTION-STR to 0); replace internal NodeStatusPatch Option<Option<T>> fields with PatchField<T>; fold usecases/queries.rs into usecases/queries/mod.rs (reducing usecases/ from 15 -> 14 entries under wide_directory <= 15); and remove TransitionPlan.significant_transition"
 max_net_loc: 420
-contract_revision: 4
+contract_revision: 1
 depends_on:
-  - feature-gated-store-sqlite-and-mvcc-cas-seam
-  - lens-context-budgeter-and-tiers-split
-  - prism-attempt-ledger-and-failed-only-barrier
+  - core-git-hardening-and-state-git-ops-consolidation
+  - machine-inputs-domain-split
   - prepared-submit-two-phase-finalize
   - claim-and-run-usecase-splits
 tags:
   - default
 scope:
+  - crates/acdd-state/src/store/
+  - crates/acdd-state/src/usecases/mod.rs
+  - crates/acdd-state/src/usecases/overlay.rs
+  - crates/acdd-state/src/usecases/queries.rs
+  - crates/acdd-state/src/usecases/queries/
+  - crates/acdd-state/src/usecases/lifecycle/
+  - crates/acdd-state/src/usecases/deps/
+  - crates/acdd-state/src/usecases/archive_notes.rs
+  - crates/acdd-state/src/usecases/commands/run_ops.rs
+  - crates/acdd-state/src/usecases/swarm_ops.rs
+  - crates/acdd-state/src/machine/graph.rs
+  - crates/acdd-state/src/machine/swarm/
+  - crates/acdd-state/src/machine/submit/swarm_transitions.rs
+  - crates/acdd-state/src/machine/sync/patch.rs
+  - crates/acdd-state/src/types/transitions.rs
+invariants:
+  - 'INV-STATE-STORE-CONFINED: Zero concrete `SqliteStateBackend`/`SqliteStateReader` imports remain outside `store/sqlite/` (`ARCH-V010-STATE-NO-CONCRETE-SQLITE-IN-USECASES = 0`), zero ambient clock calls (`ARCH-V010-NO-AMBIENT-CLOCK-IN-STATE = 0`), zero raw JSON state artifacts (`ARCH-V010-STATE-NO-RAW-JSON-ARTIFACTS = 0`), and zero raw mention strings (`ARCH-V010-NO-RAW-MENTION-STR = 0`) remain in `crates/acdd-state`.'
+acceptance_criteria:
+  - 'AC-1: `cargo check -p acdd-state --no-default-features` and `cargo test -p acdd-state --features test-support,failpoints` pass with all 4 `ARCH-V010-*` rules at 0 violations and zero `dead_tails`.'
+status: planned
+subtasks:
+  - subtask_ref: state-store-factory-and-clock-injection
+    title: "Introduce StateStoreFactory and migrate all 6 usecases concrete SQLite callers, recover poisoned Mutexes in overlay.rs, and route all ambient clock reads through Clock"
+  - subtask_ref: typed-archive-notes-mentions-patch-field-and-queries-fold
+    title: "Type ArchiveMetricsSummary in usecases/archive_notes.rs and BlackboardRecipient, introduce PatchField<T>, fold usecases/queries.rs into queries/mod.rs, and drop TransitionPlan.significant_transition"
+```
+
+### task: state-parallel-retry-e2e-and-docs
+
+```yaml
+task_ref: state-parallel-retry-e2e-and-docs
+target: "Add end-to-end parallel retry: failed_only integration suite in crates/acdd-state/tests/state_integration/parallel_retry/ exercising Prism retry: failed_only, Resonator target-node freshness, and PreparedSubmit crash recovery without reviving when: false skipped nodes; rewrite crates/acdd-state/AGENTS.md under the Control Tower / Impulse / 4 Gate Optics / ADR 0023 Class 1 Core & handoff.allowed_scope architecture; and document retry: all | failed_only, handoff.allowed_scope, and gate optics in docs/reference/workflows.md"
+max_net_loc: 320
+contract_revision: 1
+depends_on:
+  - state-store-factory-clock-and-typed-contracts
+tags:
+  - default
+scope:
   - crates/acdd-state/AGENTS.md
-  - crates/acdd-state/src/
   - crates/acdd-state/tests/state_integration.rs
-  - crates/acdd-state/tests/state_integration/
+  - crates/acdd-state/tests/state_integration/parallel_retry/
   - docs/reference/workflows.md
 invariants:
-  - 'INV-STATE-STORE-CONFINED: Zero concrete `SqliteStateBackend`/`SqliteStateReader` imports remain outside `store/sqlite/` (`ARCH-V010-STATE-NO-CONCRETE-SQLITE-IN-USECASES`), zero `anyhow` imports remain in `crates/acdd-state`, and end-to-end `parallel_retry/` workflows exercise `Prism` `retry: failed_only`, `Resonator` target-node freshness, and `PreparedSubmit` without reviving `when: false` nodes.'
+  - 'INV-GATE-OPTICS-SINGLE-OWNERS: End-to-end `parallel_retry/` workflows exercise `Prism` `retry: failed_only`, `Resonator` target-node freshness, and `PreparedSubmit` without reviving `when: false` nodes, and `crates/acdd-state/AGENTS.md` + `docs/reference/workflows.md` match live code.'
 acceptance_criteria:
   - 'AC-2: `cargo check -p acdd-state --no-default-features` and `cargo test -p acdd-state --features test-support,failpoints` pass (including `parallel_retry/`), and `docs/reference/workflows.md` accurately documents `retry: all | failed_only` with zero broken links.'
 status: planned
 subtasks:
-  - subtask_ref: rewire-store-factory-and-patch-field
-    title: "Migrate remaining concrete SqliteStateBackend/SqliteStateReader callers onto StateStoreFactory, pull raw git calls from usecases/{submit/{budget,archive},lifecycle/archive_reconcile}.rs into git_ops/ via GitWorktree, fold usecases/queries.rs into queries/mod.rs, introduce PatchField<T>, and drop TransitionPlan.significant_transition"
-  - subtask_ref: parallel-retry-e2e-and-workflow-docs
-    title: "Add crates/acdd-state/tests/state_integration/parallel_retry/ end-to-end matrices, rewrite crates/acdd-state/AGENTS.md under ADR 0023, and document retry: all | failed_only, handoff.allowed_scope, and gate optics in docs/reference/workflows.md"
+  - subtask_ref: parallel-retry-e2e-matrix
+    title: "Add crates/acdd-state/tests/state_integration/parallel_retry/ end-to-end matrices covering retry: failed_only, Resonator, and PreparedSubmit"
+  - subtask_ref: update-state-agents-and-workflows-docs
+    title: "Rewrite crates/acdd-state/AGENTS.md under ADR 0023 and document retry: all | failed_only, handoff.allowed_scope, and gate optics in docs/reference/workflows.md"
 ```

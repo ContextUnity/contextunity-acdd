@@ -150,8 +150,8 @@ category: architecture
 severity: medium
 status: active
 discovered_at: "2026-12-28"
-owner_spec: STATE-001-impulse-bus-and-gate-optics
-owner_task: lens-context-budgeter-and-tiers-split
+owner_spec: STATE-005-fold-acdd-state-into-root-control-plane
+owner_task: consolidate-control-plane-into-crates-acdd
 affected_paths:
   - crates/acdd-core/src/response.rs
   - crates/acdd-state/src/context/tiers.rs
@@ -159,7 +159,7 @@ locations:
   - crates/acdd-core/src/response.rs:13-22
   - crates/acdd-state/src/context/tiers.rs:149-152
 summary: "Hirschberg knapsack DP (pack_knapsack_indices) is stranded in acdd-core/src/response.rs instead of living inside gate::Lens, and tiers.rs reads entire multi-MiB failed logs into RAM via read_to_string just to slice the trailing bytes."
-remediation: "Move pack_knapsack_indices into crates/acdd-state/src/context/pack.rs inside gate::Lens and use SeekFrom::End bounded tail reads in resolve_rework_diagnostics."
+remediation: "Fix full-log read_to_string via SeekFrom::End bounded tail reads in resolve_rework_diagnostics and wrap uniform ContextCandidate packing in STATE-001 (lens-context-budgeter-and-tiers-split), then physically relocate pack_knapsack_indices/KnapsackItem out of crates/acdd-core/src/response.rs + lib.rs into crates/acdd/src/state/context/pack.rs in STATE-005 (consolidate-control-plane-into-crates-acdd) with zero Wave 1 CODE-001 conflict."
 lint_guard:
   kind: not_lintable
   detail: "Module domain ownership for pure DP helpers and SeekFrom::End tailing vs bounded small-file reads are architectural/behavioral; guarded by Lens budget and large-log tailing tests."
@@ -205,7 +205,7 @@ severity: medium
 status: active
 discovered_at: "2026-12-28"
 owner_spec: STATE-001-impulse-bus-and-gate-optics
-owner_task: state-store-factory-anyhow-cleanup-and-e2e
+owner_task: state-store-factory-clock-and-typed-contracts
 affected_paths:
   - crates/acdd-state/src/usecases/overlay.rs
   - crates/acdd-state/src/store/sqlite/notify.rs
@@ -233,7 +233,7 @@ severity: medium
 status: active
 discovered_at: "2026-12-28"
 owner_spec: STATE-001-impulse-bus-and-gate-optics
-owner_task: state-store-factory-anyhow-cleanup-and-e2e
+owner_task: platform-sys-ffi-consolidation-and-runner-hygiene
 affected_paths:
   - crates/acdd-state/src/runner/process.rs
   - crates/acdd-core/src/platform/sys.rs
@@ -258,7 +258,7 @@ severity: medium
 status: active
 discovered_at: "2026-12-28"
 owner_spec: STATE-001-impulse-bus-and-gate-optics
-owner_task: state-store-factory-anyhow-cleanup-and-e2e
+owner_task: state-store-factory-clock-and-typed-contracts
 affected_paths:
   - crates/acdd-state/src/store/sqlite/
   - crates/acdd-state/src/usecases/

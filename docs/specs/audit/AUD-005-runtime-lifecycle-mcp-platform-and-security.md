@@ -21,8 +21,8 @@ category: reliability
 severity: high
 status: active
 discovered_at: "2026-12-28"
-owner_spec: STATE-001-impulse-bus-and-gate-optics
-owner_task: feature-gated-store-sqlite-and-mvcc-cas-seam
+owner_spec: STATE-002-mcp-split-declarative-hooks-and-native-plugin
+owner_task: thin-stdio-mcp-split-from-serve
 affected_paths:
   - crates/acdd-core/src/platform/
   - src/mcp/server/session.rs
@@ -31,7 +31,7 @@ locations:
   - src/mcp/server/session.rs:70
   - src/mcp/server/session.rs:159
 summary: "Zero SIGINT/SIGTERM/SIGHUP handlers exist across the entire workspace; MCP reload calls std::process::exit(0) or mid-flight exec() without draining active requests, flushing SpanGuard, or tearing down child process groups."
-remediation: "Introduce Styx & Charon (crates/acdd-core/src/platform/styx.rs: ShutdownToken, ReloadEpoch, DrainGuard, SignalGuard) across all 5 binaries and wire graceful drain/re-exec in STATE-002."
+remediation: "Introduce ShutdownToken in STATE-001 (crates/acdd-core/src/platform/styx.rs, live callers in runner/process.rs & git/exec.rs) and land ReloadEpoch/DrainGuard/SignalGuard + graceful drain/re-exec across CLI/MCP in STATE-002."
 lint_guard:
   kind: rule
   rules:
@@ -157,8 +157,8 @@ category: platform
 severity: high
 status: active
 discovered_at: "2026-12-28"
-owner_spec: STATE-001-impulse-bus-and-gate-optics
-owner_task: feature-gated-store-sqlite-and-mvcc-cas-seam
+owner_spec: STATE-002-mcp-split-declarative-hooks-and-native-plugin
+owner_task: thin-stdio-mcp-split-from-serve
 affected_paths:
   - crates/acdd-core/src/platform/sys.rs
   - install.sh
@@ -180,8 +180,8 @@ category: architecture
 severity: medium
 status: active
 discovered_at: "2026-12-28"
-owner_spec: STATE-001-impulse-bus-and-gate-optics
-owner_task: feature-gated-store-sqlite-and-mvcc-cas-seam
+owner_spec: STATE-002-mcp-split-declarative-hooks-and-native-plugin
+owner_task: extension-manifest-cache-and-builtin-domains
 affected_paths:
   - crates/acdd-core/src/platform/
   - crates/acdd-core/src/config/
@@ -194,7 +194,7 @@ locations:
   - src/mcp/server/types.rs:38
   - src/mcp/server/types.rs:183
 summary: "No single owner existed for sibling binary discovery/spawn, composite config cache invalidation, or telemetry retain_traces (global OnceLock<Mutex<HashMap>> cached_retain_traces)."
-remediation: "Add SiblingBinary/BoundedSubprocess in acdd-core::platform::process (STATE-001), composite ConfigEpoch + SchemaVersionRegistry (CODE-001), and constructor-injected TelemetryConfig (STATE-002)."
+remediation: "Add SiblingBinary/BoundedSubprocess in acdd-core::platform::sys (already in ARCH-SUBPROCESS-CONFINED exclude_paths, STATE-002), composite ConfigEpoch + SchemaVersionRegistry (CODE-001), and constructor-injected TelemetryConfig (STATE-002)."
 lint_guard:
   kind: rule
   rules:
