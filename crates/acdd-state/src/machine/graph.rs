@@ -366,24 +366,31 @@ fn collect_intra_run_deps<'a>(
             if dep.depends_on_run_id != *run_id {
                 continue;
             }
-            if dep.depends_on_ref == task.task_ref {
+            let Some(dep_ref) = dep.depends_on_ref.task_ref() else {
+                return Err(AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!(
+                        "task '{}' cannot use whole-spec target for intra-run dependency",
+                        task.task_ref
+                    ),
+                ));
+            };
+            if dep_ref == &task.task_ref {
                 return Err(AcddError::new(
                     ErrorCode::WorkflowSchemaInvalid,
                     format!("task '{}' cannot depend on itself", task.task_ref),
                 ));
             }
-            if !task_refs.contains(&&dep.depends_on_ref) {
+            if !task_refs.contains(&dep_ref) {
                 return Err(AcddError::new(
                     ErrorCode::WorkflowSchemaInvalid,
                     format!(
                         "task '{}' depends on unknown intra-run task '{}'",
-                        task.task_ref, dep.depends_on_ref
+                        task.task_ref, dep_ref
                     ),
                 ));
             }
-            adj.entry(&task.task_ref)
-                .or_default()
-                .push(&dep.depends_on_ref);
+            adj.entry(&task.task_ref).or_default().push(dep_ref);
         }
     }
     Ok(())

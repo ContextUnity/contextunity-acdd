@@ -255,7 +255,7 @@ fn install_one(
         }
         // Staged first, published only over the merged revision (never replacing a file created meanwhile);
         // a concurrent editor's save is re-merged instead.
-        let unchanged = || Ok(read()? == existing);
+        let unchanged = || Ok(read().map_err(std::io::Error::other)? == existing);
         match atomic_write_if(
             &path,
             merged.text()?.as_bytes(),
@@ -264,12 +264,8 @@ fn install_one(
         ) {
             Ok(true) => return Ok((status, Value::Null)),
             Ok(false) => {}
-            Err(err)
-                if err
-                    .downcast_ref::<std::io::Error>()
-                    .map(std::io::Error::kind)
-                    == Some(AlreadyExists) => {}
-            Err(err) => return Err(err),
+            Err(err) if err.kind() == AlreadyExists => {}
+            Err(err) => return Err(err.into()),
         }
     }
     bail!("{config} kept changing while merging")

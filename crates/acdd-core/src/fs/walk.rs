@@ -6,10 +6,10 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use crate::config;
+use crate::fs::path_primitives::path_error;
 use crate::path_policy::{
     normalize_rel_path, should_skip_walk_dir, CompiledGlob, BUILTIN_SENSITIVE_PATTERNS,
 };
-use anyhow::{ensure, Result};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use ignore::{DirEntry, Walk, WalkBuilder};
 
@@ -215,7 +215,7 @@ pub struct PathPatterns {
 
 impl PathPatterns {
     /// Compiles gitignore `lines` (adapter `sensitive` policy) with the requested case semantics.
-    pub fn gitignore(lines: &[String], case_insensitive: bool) -> Result<Self> {
+    pub fn gitignore(lines: &[String], case_insensitive: bool) -> Result<Self, ignore::Error> {
         let mut builder = GitignoreBuilder::new("");
         builder.case_insensitive(case_insensitive)?;
         for line in lines {
@@ -227,7 +227,7 @@ impl PathPatterns {
     }
 
     /// Compiles one search glob, rejecting unclosed character classes.
-    pub fn glob(pattern: &str) -> Result<Self> {
+    pub fn glob(pattern: &str) -> Result<Self, ignore::Error> {
         let mut builder = GitignoreBuilder::new("");
         builder.allow_unclosed_class(false);
         builder.add_line(None, pattern)?;
@@ -259,12 +259,11 @@ pub fn check_sensitive_path_with_case(
     adapter: &config::Adapter,
     path: &str,
     case_insensitive: bool,
-) -> Result<()> {
+) -> std::io::Result<()> {
     let plain = Path::new(path);
-    ensure!(
-        crate::fs::workspace_paths::safe_relative(plain),
-        "path must be a relative plain path"
-    );
+    if !crate::fs::workspace_paths::safe_relative(plain) {
+        return Err(path_error("path must be a relative plain path"));
+    }
     let rel = plain
         .iter()
         .filter_map(OsStr::to_str)
@@ -273,10 +272,11 @@ pub fn check_sensitive_path_with_case(
         .join("/");
     let builtin = BUILTIN_SENSITIVE_PATTERNS.map(String::from);
     for patterns in [&builtin[..], &adapter.sensitive[..]] {
-        ensure!(
-            !PathPatterns::gitignore(patterns, case_insensitive)?.matches_path_or_parents(&rel),
-            "SENSITIVE_FILE: blocked by sensitive policy"
-        );
+        let matcher =
+            PathPatterns::gitignore(patterns, case_insensitive).map_err(std::io::Error::other)?;
+        if matcher.matches_path_or_parents(&rel) {
+            return Err(path_error("SENSITIVE_FILE: blocked by sensitive policy"));
+        }
     }
     Ok(())
 }

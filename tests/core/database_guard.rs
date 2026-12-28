@@ -745,7 +745,10 @@ fn explicit_database_workspace_identity_fails_closed_without_touching_the_file()
 
     let err = acdd_index::db::CodeMapReader::ensure_workspace_identity(&foreign_db, home.root())
         .unwrap_err();
-    let code = acdd_core::errors::AcddError::from_anyhow(&anyhow::Error::new(err)).map(|e| e.code);
+    let code = anyhow::Error::new(err)
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<acdd_core::errors::AcddError>())
+        .map(|e| e.code);
     assert_eq!(code, Some(ErrorCode::DbWorkspaceRootMismatch));
     assert_eq!(std::fs::read(&foreign_db).unwrap(), before);
     for (db, root) in [

@@ -557,7 +557,10 @@ impl Cli {
                 pair
             }
             Err(err) => {
-                let code = AcddError::from_anyhow(&err).map(AcddError::effective_diag_code);
+                let code = err
+                    .chain()
+                    .find_map(|cause| cause.downcast_ref::<AcddError>())
+                    .map(AcddError::effective_diag_code);
                 span.set_error(code, &err.to_string());
                 span.finish_async().await;
                 return Err(err);

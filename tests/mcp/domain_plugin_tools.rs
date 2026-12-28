@@ -43,7 +43,7 @@ impl DomainProvider for MockHttpProvider {
         _params: &Value,
         _idempotency_key: &str,
         _req: &DomainActionReq,
-    ) -> anyhow::Result<DomainActionResult> {
+    ) -> Result<DomainActionResult, acdd_core::errors::AcddError> {
         unreachable!()
     }
     fn run_check(
@@ -51,10 +51,14 @@ impl DomainProvider for MockHttpProvider {
         _check: &str,
         _params: &Value,
         _req: &DomainCheckReq,
-    ) -> anyhow::Result<DomainCheckOutcome> {
+    ) -> Result<DomainCheckOutcome, acdd_core::errors::AcddError> {
         unreachable!()
     }
-    fn provide_context(&self, _lens: &str, _req: &DomainContextReq) -> anyhow::Result<Value> {
+    fn provide_context(
+        &self,
+        _lens: &str,
+        _req: &DomainContextReq,
+    ) -> Result<Value, acdd_core::errors::AcddError> {
         unreachable!()
     }
     fn call_tool(
@@ -62,8 +66,13 @@ impl DomainProvider for MockHttpProvider {
         tool: &str,
         args: &Value,
         _req: &DomainToolReq,
-    ) -> anyhow::Result<DomainToolOutput> {
-        anyhow::ensure!(tool == "probe");
+    ) -> Result<DomainToolOutput, acdd_core::errors::AcddError> {
+        if tool != "probe" {
+            return Err(acdd_core::errors::AcddError::new(
+                acdd_core::errors::ErrorCode::DomainCapabilityUnavailable,
+                format!("unexpected tool '{tool}'"),
+            ));
+        }
         let url = args["url"].as_str().unwrap_or("");
         if args["oversize"].as_bool() == Some(true) {
             return Ok(DomainToolOutput::Markdown("x".repeat(200_000)));

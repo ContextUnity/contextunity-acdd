@@ -119,7 +119,9 @@ pub(crate) fn run_score_with_baseline(
 
 #[cfg(feature = "lint")]
 fn lint_config_digest(lint: &LintConfig, min_delta: f64) -> Result<String> {
-    sha256_serde_json_hex(&json!({ "config": lint, "min_delta": min_delta }))
+    Ok(sha256_serde_json_hex(
+        &json!({ "config": lint, "min_delta": min_delta }),
+    )?)
 }
 
 #[cfg(not(feature = "lint"))]

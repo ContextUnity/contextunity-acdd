@@ -69,14 +69,11 @@ pub(crate) fn suffix(path: &Path, suffix: &str) -> PathBuf {
 
 /// Map a typed bounded-lock timeout (`ErrorKind::TimedOut`) to the busy error; other failures pass through.
 #[cfg(unix)]
-fn busy_on_timeout(error: anyhow::Error) -> anyhow::Error {
-    let timed_out = error
-        .downcast_ref::<std::io::Error>()
-        .is_some_and(|io| io.kind() == std::io::ErrorKind::TimedOut);
-    if timed_out {
+fn busy_on_timeout(error: std::io::Error) -> anyhow::Error {
+    if error.kind() == std::io::ErrorKind::TimedOut {
         anyhow::anyhow!("database generation lock is busy; retry after active readers finish")
     } else {
-        error
+        error.into()
     }
 }
 
@@ -311,16 +308,13 @@ mod tests {
     #[test]
     fn generation_lock_busy_follows_typed_timeout_not_message_text() {
         for (error, busy) in [
+            (Error::new(ErrorKind::TimedOut, "lock wait elapsed"), true),
             (
-                Error::new(ErrorKind::TimedOut, "lock wait elapsed").into(),
-                true,
-            ),
-            (
-                anyhow::anyhow!("timed out acquiring shared lock on 'x'"),
+                Error::other("timed out acquiring shared lock on 'x'"),
                 false,
             ),
             (
-                Error::new(ErrorKind::PermissionDenied, "timed out acquiring").into(),
+                Error::new(ErrorKind::PermissionDenied, "timed out acquiring"),
                 false,
             ),
         ] {

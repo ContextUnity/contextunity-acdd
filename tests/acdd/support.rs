@@ -239,7 +239,7 @@ impl DomainProvider for TestProvider {
         _params: &Value,
         _idempotency_key: &str,
         _req: &DomainActionReq,
-    ) -> anyhow::Result<DomainActionResult> {
+    ) -> Result<DomainActionResult, acdd_core::errors::AcddError> {
         Ok(DomainActionResult {
             summary: "ok".to_owned(),
             output: json!({"ok": true}),
@@ -251,7 +251,7 @@ impl DomainProvider for TestProvider {
         _check: &str,
         _params: &Value,
         _req: &DomainCheckReq,
-    ) -> anyhow::Result<DomainCheckOutcome> {
+    ) -> Result<DomainCheckOutcome, acdd_core::errors::AcddError> {
         Ok(DomainCheckOutcome::Passed {
             summary: "check passed".to_owned(),
             diagnostics: Vec::new(),
@@ -259,7 +259,11 @@ impl DomainProvider for TestProvider {
         })
     }
 
-    fn provide_context(&self, lens: &str, _req: &DomainContextReq) -> anyhow::Result<Value> {
+    fn provide_context(
+        &self,
+        lens: &str,
+        _req: &DomainContextReq,
+    ) -> Result<Value, acdd_core::errors::AcddError> {
         if lens == "workspace_config" {
             Ok(json!({
                 "lens": lens,
@@ -276,7 +280,7 @@ impl DomainProvider for TestProvider {
         _tool: &str,
         args: &Value,
         _req: &DomainToolReq,
-    ) -> anyhow::Result<DomainToolOutput> {
+    ) -> Result<DomainToolOutput, acdd_core::errors::AcddError> {
         Ok(DomainToolOutput::Json(json!({"pong": args})))
     }
 }

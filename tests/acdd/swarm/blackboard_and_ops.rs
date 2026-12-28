@@ -586,7 +586,7 @@ fn operational_swarm_claim_pulse_wait_and_health_hook_matrix() {
             _params: &serde_json::Value,
             _idempotency_key: &str,
             _req: &DomainActionReq,
-        ) -> anyhow::Result<DomainActionResult> {
+        ) -> Result<DomainActionResult, acdd_core::errors::AcddError> {
             unreachable!()
         }
         fn run_check(
@@ -594,21 +594,21 @@ fn operational_swarm_claim_pulse_wait_and_health_hook_matrix() {
             _check: &str,
             _params: &serde_json::Value,
             _req: &DomainCheckReq,
-        ) -> anyhow::Result<DomainCheckOutcome> {
+        ) -> Result<DomainCheckOutcome, acdd_core::errors::AcddError> {
             unreachable!()
         }
         fn provide_context(
             &self,
             _lens: &str,
             _req: &DomainContextReq,
-        ) -> anyhow::Result<serde_json::Value> {
+        ) -> Result<serde_json::Value, acdd_core::errors::AcddError> {
             Ok(serde_json::json!({}))
         }
         fn swarm_health(
             &self,
             _run_id: &str,
             container: Option<&str>,
-        ) -> anyhow::Result<Option<serde_json::Value>> {
+        ) -> Result<Option<serde_json::Value>, acdd_core::errors::AcddError> {
             Ok(Some(
                 serde_json::json!({ "queue_depth": 2, "container": container }),
             ))

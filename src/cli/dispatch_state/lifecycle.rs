@@ -315,18 +315,11 @@ pub(super) fn dispatch(
                     run_id: None,
                     node_cursor: None,
                 };
-                let output = state_ctx
-                    .services
-                    .providers()
-                    .call_tool(&tool_name, &parsed_args, &tool_req)
-                    .map_err(|err| {
-                        AcddError::from_anyhow(&err).cloned().unwrap_or_else(|| {
-                            AcddError::new(
-                                ErrorCode::DomainCapabilityUnavailable,
-                                format!("plugin tool '{tool_name}' failed: {err}"),
-                            )
-                        })
-                    })?;
+                let output = state_ctx.services.providers().call_tool(
+                    &tool_name,
+                    &parsed_args,
+                    &tool_req,
+                )?;
                 let wrapped =
                     StateCommandOutput::CallPluginTool(CallPluginToolResp { tool_name, output });
                 render_cli_state_output(

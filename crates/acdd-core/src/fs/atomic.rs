@@ -6,10 +6,9 @@ use super::{
     path_identity::is_system_root_symlink,
     path_primitives::{normalize_path, path_error, same_file_identity},
 };
-use anyhow::{bail, Context, Result};
 use std::{
     fs::{self, OpenOptions},
-    io::Write,
+    io::{Result, Write},
     path::Path,
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -23,24 +22,21 @@ pub fn write_new_confined(root: &Path, relative: &Path, bytes: &[u8]) -> std::io
     let parent = target
         .parent()
         .ok_or_else(|| path_error("missing parent"))?;
-    ensure_confined_dir_all_abs(parent).map_err(std::io::Error::other)?;
+    ensure_confined_dir_all_abs(parent)?;
     let temporary = parent.join(format!(
         ".acdd-new-{}-{}",
         std::process::id(),
         NONCE.fetch_add(1, Ordering::Relaxed)
     ));
-    commit_atomic_temp(&target, &temporary, bytes, Some(false), false, &|| Ok(true))
-        .map(drop)
-        .map_err(|err| {
-            err.downcast::<std::io::Error>()
-                .unwrap_or_else(std::io::Error::other)
-        })
+    commit_atomic_temp(&target, &temporary, bytes, Some(false), false, &|| Ok(true)).map(drop)
 }
 
 fn ensure_target_not_symlink(absolute: &Path) -> Result<()> {
     match fs::symlink_metadata(absolute) {
-        Ok(meta) if meta.file_type().is_symlink() => bail!("output must not be a symlink"),
-        Ok(meta) if meta.is_dir() => bail!("output must not be a directory"),
+        Ok(meta) if meta.file_type().is_symlink() => {
+            Err(path_error("output must not be a symlink"))
+        }
+        Ok(meta) if meta.is_dir() => Err(path_error("output must not be a directory")),
         Ok(_) => {
             #[cfg(unix)]
             {
@@ -49,14 +45,14 @@ fn ensure_target_not_symlink(absolute: &Path) -> Result<()> {
                 probe.read(true).custom_flags(libc::O_NOFOLLOW);
                 if let Err(err) = probe.open(absolute) {
                     if err.raw_os_error() == Some(libc::ELOOP) {
-                        bail!("output must not be a symlink");
+                        return Err(path_error("output must not be a symlink"));
                     }
                 }
             }
             Ok(())
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(err.into()),
+        Err(err) => Err(err),
     }
 }
 
@@ -94,7 +90,9 @@ fn staging_paths(path: &Path) -> Result<(std::path::PathBuf, std::path::PathBuf)
     } else {
         normalize_path(&std::env::current_dir()?.join(path))
     };
-    let parent = absolute.parent().context("missing parent")?;
+    let parent = absolute
+        .parent()
+        .ok_or_else(|| path_error("missing parent"))?;
     ensure_confined_dir_all_abs(parent)?;
     ensure_target_not_symlink(&absolute)?;
     let temporary = parent.join(format!(
@@ -111,7 +109,7 @@ pub fn atomic_replace(path: &Path, contents: &[u8]) -> Result<()> {
     ensure_target_not_symlink(&absolute)?;
     let name = absolute
         .file_name()
-        .context("milestone filename missing")?
+        .ok_or_else(|| path_error("milestone filename missing"))?
         .to_string_lossy();
     let temporary = absolute.with_file_name(format!(
         ".{name}.{}.{}.tmp",
@@ -192,15 +190,17 @@ fn read_existing_permissions(
         return Ok(None);
     }
     match fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_symlink() => bail!("output must not be a symlink"),
+        Ok(meta) if meta.file_type().is_symlink() => {
+            Err(path_error("output must not be a symlink"))
+        }
         Ok(meta) => Ok(Some(meta.permissions())),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(err.into()),
+        Err(err) => Err(err),
     }
 }
 
 fn open_parent_dir_for_sync(path: &Path) -> Result<fs::File> {
-    let parent = path.parent().context("missing parent")?;
+    let parent = path.parent().ok_or_else(|| path_error("missing parent"))?;
     let mut parent_opts = OpenOptions::new();
     parent_opts.read(true);
     #[cfg(unix)]
@@ -208,7 +208,7 @@ fn open_parent_dir_for_sync(path: &Path) -> Result<fs::File> {
         use std::os::unix::fs::OpenOptionsExt;
         parent_opts.custom_flags(libc::O_NOFOLLOW);
     }
-    Ok(parent_opts.open(parent)?)
+    parent_opts.open(parent)
 }
 
 fn publish_atomic_temp(
@@ -228,7 +228,7 @@ fn publish_atomic_temp(
             #[expect(clippy::let_underscore_must_use, reason = "rollback; error returned")]
             let _ = fs::remove_file(path);
         }
-        return Err(err.into());
+        return Err(err);
     }
     #[expect(clippy::let_underscore_must_use, reason = "linked; temp is redundant")]
     let _ = fs::remove_file(temporary);

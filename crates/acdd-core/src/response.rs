@@ -208,16 +208,17 @@ impl std::fmt::Display for SymbolClassification {
 }
 
 impl std::str::FromStr for SymbolClassification {
-    type Err = anyhow::Error;
+    type Err = crate::errors::AcddError;
 
     fn from_str(raw: &str) -> Result<Self, Self::Err> {
         match raw.trim() {
             "production" => Ok(Self::Production),
             "test" => Ok(Self::Test),
             "documentation" => Ok(Self::Documentation),
-            other => anyhow::bail!(
-                "invalid classification '{other}'; expected one of: production, test, documentation"
-            ),
+            other => Err(crate::errors::AcddError::new(
+                crate::errors::ErrorCode::WorkflowSchemaInvalid,
+                format!("invalid classification '{other}'; expected one of: production, test, documentation"),
+            )),
         }
     }
 }
@@ -274,23 +275,22 @@ impl Default for ResponsePolicy {
 
 impl ResponsePolicy {
     /// Validates `page_size`, `max_output_bytes`, and `source_context` bounds.
-    pub fn validate(&self) -> anyhow::Result<()> {
-        anyhow::ensure!(
-            (1..=MAX_PAGE_SIZE).contains(&self.page_size),
-            "response.page_size must be 1..=100"
-        );
-        anyhow::ensure!(
-            (MIN_OUTPUT_BYTES..=MAX_OUTPUT_BYTES).contains(&self.max_output_bytes),
-            "response.max_output_bytes must be 1024..=98304"
-        );
-        anyhow::ensure!(
-            self.source_context.leading_lines <= 20,
-            "source leading_lines must be 0..=20"
-        );
-        anyhow::ensure!(
-            (1..=500).contains(&self.source_context.max_body_lines),
-            "source max_body_lines must be 1..=500"
-        );
+    pub fn validate(&self) -> Result<(), crate::errors::AcddError> {
+        let invalid = |msg| {
+            crate::errors::AcddError::new(crate::errors::ErrorCode::WorkflowSchemaInvalid, msg)
+        };
+        if !(1..=MAX_PAGE_SIZE).contains(&self.page_size) {
+            return Err(invalid("response.page_size must be 1..=100"));
+        }
+        if !(MIN_OUTPUT_BYTES..=MAX_OUTPUT_BYTES).contains(&self.max_output_bytes) {
+            return Err(invalid("response.max_output_bytes must be 1024..=98304"));
+        }
+        if self.source_context.leading_lines > 20 {
+            return Err(invalid("source leading_lines must be 0..=20"));
+        }
+        if !(1..=500).contains(&self.source_context.max_body_lines) {
+            return Err(invalid("source max_body_lines must be 1..=500"));
+        }
         Ok(())
     }
 }
@@ -316,22 +316,25 @@ impl QueryOptions {
         offset: usize,
         detail: Option<Detail>,
         generation: Option<String>,
-    ) -> anyhow::Result<Self> {
+    ) -> Result<Self, crate::errors::AcddError> {
+        let invalid = |msg| {
+            crate::errors::AcddError::new(crate::errors::ErrorCode::WorkflowSchemaInvalid, msg)
+        };
         let limit = limit.unwrap_or(policy.page_size);
-        anyhow::ensure!(
-            (1..=MAX_PAGE_SIZE).contains(&limit),
-            "limit must be 1..=100"
-        );
-        anyhow::ensure!(
-            offset
-                .checked_add(limit)
-                .is_some_and(|end| i64::try_from(end).is_ok()),
-            "offset is too large"
-        );
-        anyhow::ensure!(
-            offset == 0 || generation.is_some(),
-            "continuation requires generation from the previous page"
-        );
+        if !(1..=MAX_PAGE_SIZE).contains(&limit) {
+            return Err(invalid("limit must be 1..=100"));
+        }
+        if !offset
+            .checked_add(limit)
+            .is_some_and(|end| i64::try_from(end).is_ok())
+        {
+            return Err(invalid("offset is too large"));
+        }
+        if offset != 0 && generation.is_none() {
+            return Err(invalid(
+                "continuation requires generation from the previous page",
+            ));
+        }
         Ok(Self {
             limit,
             offset,
@@ -369,16 +372,18 @@ impl SourceOptions {
         leading_lines: Option<usize>,
         max_body_lines: Option<usize>,
         offset: usize,
-    ) -> anyhow::Result<Self> {
+    ) -> Result<Self, crate::errors::AcddError> {
         let defaults = &policy.source_context;
         let leading_lines = leading_lines.unwrap_or(defaults.leading_lines).min(20);
         let max_body_lines = max_body_lines
             .unwrap_or(defaults.max_body_lines)
             .clamp(1, 500);
-        anyhow::ensure!(
-            offset.checked_add(max_body_lines).is_some(),
-            "source_offset is too large"
-        );
+        if offset.checked_add(max_body_lines).is_none() {
+            return Err(crate::errors::AcddError::new(
+                crate::errors::ErrorCode::WorkflowSchemaInvalid,
+                "source_offset is too large",
+            ));
+        }
         Ok(Self {
             enabled: enabled.unwrap_or(defaults.enabled_by_default),
             leading_lines,
@@ -393,16 +398,18 @@ impl SourceOptions {
         leading_lines: Option<usize>,
         max_body_lines: Option<usize>,
         offset: usize,
-    ) -> anyhow::Result<Self> {
+    ) -> Result<Self, crate::errors::AcddError> {
         let defaults = &policy.source_context;
         let leading_lines = leading_lines.unwrap_or(defaults.leading_lines).min(20);
         let max_body_lines = max_body_lines
             .unwrap_or_else(|| usize::MAX.saturating_sub(offset))
             .max(1);
-        anyhow::ensure!(
-            offset.checked_add(max_body_lines).is_some(),
-            "source_offset is too large"
-        );
+        if offset.checked_add(max_body_lines).is_none() {
+            return Err(crate::errors::AcddError::new(
+                crate::errors::ErrorCode::WorkflowSchemaInvalid,
+                "source_offset is too large",
+            ));
+        }
         Ok(Self {
             enabled: true,
             leading_lines,

@@ -415,19 +415,7 @@ pub(super) fn observe_existing_trace_freshness(
     let mut live_salts = Vec::new();
     for chk in &gate_def.checks {
         let (domain, check_name) = split_qualified_check(&chk.check)?;
-        match provider
-            .observe_freshness(&chk.check, &chk.with, &check_req)
-            .map_err(|err| {
-                AcddError::from_anyhow(&err).cloned().unwrap_or_else(|| {
-                    AcddError::new(
-                        ErrorCode::GateVerificationFailed,
-                        format!(
-                            "domain check '{}' freshness check errored: {err}",
-                            chk.check
-                        ),
-                    )
-                })
-            })? {
+        match provider.observe_freshness(&chk.check, &chk.with, &check_req)? {
             FreshnessObservation::Passed {
                 index_generation,
                 execution_digest_salt,

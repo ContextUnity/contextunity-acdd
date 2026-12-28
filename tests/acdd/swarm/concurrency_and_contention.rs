@@ -230,14 +230,14 @@ fn mixed_save_none_and_mutating_shards_share_gate_level_contention_and_need_call
             _check: &str,
             _params: &serde_json::Value,
             _req: &DomainCheckReq,
-        ) -> anyhow::Result<DomainCheckOutcome> {
+        ) -> Result<DomainCheckOutcome, acdd_core::errors::AcddError> {
             unreachable!()
         }
         fn provide_context(
             &self,
             _lens: &str,
             _req: &DomainContextReq,
-        ) -> anyhow::Result<serde_json::Value> {
+        ) -> Result<serde_json::Value, acdd_core::errors::AcddError> {
             unreachable!()
         }
         fn execute_action(
@@ -246,7 +246,7 @@ fn mixed_save_none_and_mutating_shards_share_gate_level_contention_and_need_call
             _params: &serde_json::Value,
             _idempotency_key: &str,
             _req: &DomainActionReq,
-        ) -> anyhow::Result<DomainActionResult> {
+        ) -> Result<DomainActionResult, acdd_core::errors::AcddError> {
             Ok(DomainActionResult {
                 output: serde_json::json!({"ok": true}),
                 summary: "ok".to_owned(),

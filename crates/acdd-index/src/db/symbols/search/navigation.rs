@@ -371,6 +371,7 @@ fn search_graph_pulse(conn: &Connection, id: &str) -> Value {
         Some(Detail::Compact),
         None,
     )
+    .map_err(anyhow::Error::from)
     .and_then(|page| tests_paged_with_path(conn, id, None, "inbound", &page))
     .map(|result| {
         let method = result["discovery_method"]

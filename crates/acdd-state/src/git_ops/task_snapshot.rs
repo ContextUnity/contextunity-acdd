@@ -288,7 +288,11 @@ fn rollback_snapshot_restore(
     failures
 }
 
-fn rollback_snapshot_path(worktree: &Path, raw: &str, backup: Option<&Path>) -> anyhow::Result<()> {
+fn rollback_snapshot_path(
+    worktree: &Path,
+    raw: &str,
+    backup: Option<&Path>,
+) -> std::io::Result<()> {
     let path = checked_child(worktree, Path::new(raw))?;
     if let Some(backup) = backup {
         if let Some(parent) = path.parent() {

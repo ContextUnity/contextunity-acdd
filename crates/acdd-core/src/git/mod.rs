@@ -1,6 +1,7 @@
 //! Git execution and repository/worktree root resolution helpers.
 
 mod blobs;
+mod error;
 mod exec;
 mod history;
 mod repo;
@@ -10,6 +11,7 @@ pub use blobs::{
     materialize_git_tree, read_git_blob_utf8, read_git_blobs_at_paths_batch,
     read_git_blobs_utf8_batch,
 };
+pub use error::GitError;
 pub use exec::{format_git_failure, git_command, git_stdout, run_git_raw, scrub_git_env};
 pub use history::{
     collect_bounded_log_name_status, git_diff_name_status, list_git_tree_entries_multi,
@@ -18,7 +20,8 @@ pub use history::{
 };
 pub use repo::{ensure_git_repo, git_commits_in_head_ancestry, git_head_oid};
 
-use anyhow::{bail, Result};
+use crate::contracts::ids::GitOid;
+use error::Result;
 use repo::{bytes_to_path_exact, git_rev_parse_path_exact, strip_line_ending};
 use std::path::{Path, PathBuf};
 
@@ -135,10 +138,10 @@ pub fn list_owned_worktrees_info(root: &Path) -> Result<Vec<OwnedWorktreeInfo>> 
     .flatten();
     let output = git_command(root, &["worktree", "list", "--porcelain", "-z"])?;
     if !output.status.success() {
-        bail!(
+        return Err(GitError::msg(format!(
             "ACDD_GIT_ERROR: {}",
             String::from_utf8_lossy(&output.stderr)
-        );
+        )));
     }
     let mut seen = std::collections::BTreeSet::new();
     let mut out = Vec::new();
@@ -190,12 +193,9 @@ fn parse_worktree_porcelain_attrs<'a>(
         if let Some(oid_bytes) = attr.strip_prefix(b"HEAD ") {
             head = std::str::from_utf8(oid_bytes)
                 .ok()
-                .filter(|oid| {
-                    (oid.len() == 40 || oid.len() == 64)
-                        && oid.bytes().all(|b| b.is_ascii_hexdigit())
-                        && !oid.bytes().all(|b| b == b'0')
-                })
-                .map(str::to_owned);
+                .and_then(|oid| GitOid::new(oid).ok())
+                .filter(|oid| !oid.as_str().bytes().all(|b| b == b'0'))
+                .map(|oid| oid.as_str().to_owned());
         } else if let Some(ref_bytes) = attr.strip_prefix(b"branch refs/heads/") {
             branch = std::str::from_utf8(ref_bytes)
                 .ok()

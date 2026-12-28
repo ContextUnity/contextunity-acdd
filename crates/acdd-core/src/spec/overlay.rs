@@ -1,7 +1,7 @@
 //! Read-only runtime overlay boundary (`SpecRuntimeOverlay`) decoupling static spec operations from SQLite state.
 
 use crate::config::SpecConfig;
-use crate::contracts::ids::{RunId, TaskRef};
+use crate::contracts::ids::{DepTaskTarget, RunId, TaskRef};
 use crate::errors::AcddError;
 use crate::spec::types::{RoadmapActiveGateEntry, RoadmapDepEntry};
 use std::collections::{BTreeMap, BTreeSet};
@@ -71,8 +71,8 @@ pub struct RuntimeActiveExternalDep {
     pub target_workspace: String,
     /// Target run ID recorded on the dependency row.
     pub target_run_id: RunId,
-    /// Target task reference (`__spec__` for whole-spec dependencies).
-    pub target_task_ref: TaskRef,
+    /// Target task reference (`WholeSpec` for whole-spec dependencies).
+    pub target_task_ref: DepTaskTarget,
     /// Effective lookup selector for resolving the target run or planned spec.
     pub target_selector: String,
     /// Whether this dependency edge is currently satisfied.

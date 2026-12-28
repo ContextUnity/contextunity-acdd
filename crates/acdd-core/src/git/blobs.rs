@@ -3,7 +3,8 @@
 use super::exec::{run_git_raw, run_git_stdout};
 use super::history::parse_ls_tree_z_record;
 use super::repo::validate_git_rev;
-use anyhow::{bail, Context, Result};
+use super::error::{GitError, Result};
+use crate::contracts::ids::GitOid;
 use std::path::Path;
 
 /// Reads a Git blob at `{rev}:{rel_path}` as UTF-8 text.
@@ -14,12 +15,14 @@ use std::path::Path;
 pub fn read_git_blob_utf8(worktree: &Path, rev: &str, rel_path: &str) -> Result<Option<String>> {
     let spec = rev_path_spec(rev, rel_path)?;
     if spec.contains('\n') {
-        bail!("invalid relative git path '{rel_path}'");
+        return Err(GitError::msg(format!(
+            "invalid relative git path '{rel_path}'"
+        )));
     }
     // Newline-delimited `cat-file --batch` (no `-Z`) keeps Git 2.30 compatibility.
     let mut blobs = read_git_blob_specs_batch(worktree, &[&spec], false, &[])?;
     let blob = blobs.pop().expect("one spec yields one result");
-    blob.with_context(|| format!("git blob '{spec}' is not valid UTF-8"))
+    blob.map_err(|e| GitError::msg(format!("git blob '{spec}' is not valid UTF-8: {e}")))
 }
 
 /// `{rev}:./{path}` object spec for a validated revision and the literal (untrimmed) workspace-relative path.
@@ -31,7 +34,7 @@ fn rev_path_spec(rev: &str, path: &str) -> Result<String> {
         validate_git_rev(rev)?
     };
     let path = crate::path_policy::normalize_rel_path_exact(path)
-        .with_context(|| format!("invalid relative git path '{path}'"))?;
+        .ok_or_else(|| GitError::msg(format!("invalid relative git path '{path}'")))?;
     Ok(format!("{rev}:./{path}"))
 }
 
@@ -42,7 +45,7 @@ pub fn read_git_blobs_utf8_batch(
 ) -> Result<Vec<std::result::Result<Option<String>, std::string::FromUtf8Error>>> {
     for oid in oids {
         if oid.is_empty() || !oid.bytes().all(|b| b.is_ascii_hexdigit()) {
-            bail!("invalid git blob oid '{oid}'");
+            return Err(GitError::msg(format!("invalid git blob oid '{oid}'")));
         }
     }
     read_git_blob_specs_batch(worktree, oids, false, &[])
@@ -69,7 +72,7 @@ pub fn read_git_blobs_at_paths_batch(
             Ok(_) => blobs
                 .next()
                 .expect("batch preserves input length")
-                .map_err(anyhow::Error::from),
+                .map_err(GitError::from),
             Err(err) => Err(err),
         })
         .collect())
@@ -82,7 +85,10 @@ pub fn git_paths_clean_against_head(worktree: &Path, paths: &[&str]) -> Result<b
     }
     let norm: Vec<String> = paths
         .iter()
-        .map(|p| crate::path_policy::normalize_rel_path(p).context("invalid relative Git path"))
+        .map(|p| {
+            crate::path_policy::normalize_rel_path(p)
+                .ok_or_else(|| GitError::msg("invalid relative Git path"))
+        })
         .collect::<Result<_>>()?;
     let mut args = vec![
         "status",
@@ -117,10 +123,10 @@ pub fn git_object_ids_at_paths_batch(
         Some(&input),
     )?;
     if !out.status.success() {
-        bail!(
+        return Err(GitError::msg(format!(
             "git cat-file --batch-check failed: {}",
             String::from_utf8_lossy(&out.stderr)
-        );
+        )));
     }
     let records: Vec<_> = out
         .stdout
@@ -128,7 +134,9 @@ pub fn git_object_ids_at_paths_batch(
         .filter(|s| !s.is_empty())
         .collect();
     if records.len() != paths.len() {
-        bail!("git batch-check returned an unexpected number of records");
+        return Err(GitError::msg(
+            "git batch-check returned an unexpected number of records",
+        ));
     }
     records
         .into_iter()
@@ -139,13 +147,10 @@ pub fn git_object_ids_at_paths_batch(
             let oid = record
                 .split(|&b| b == b' ')
                 .next()
-                .context("missing Git object ID")?;
+                .ok_or_else(|| GitError::msg("missing Git object ID"))?;
             let oid = std::str::from_utf8(oid)?;
-            if !(oid.len() == 40 || oid.len() == 64) || !oid.bytes().all(|b| b.is_ascii_hexdigit())
-            {
-                bail!("invalid Git object ID");
-            }
-            Ok(Some(oid.to_owned()))
+            let validated = GitOid::new(oid).map_err(|_| GitError::msg("invalid Git object ID"))?;
+            Ok(Some(validated.as_str().to_owned()))
         })
         .collect()
 }
@@ -171,11 +176,11 @@ fn read_git_blob_bytes_batch(
     }
     let output = run_git_raw(worktree, args, None, env, Some(&stdin_bytes))?;
     if !output.status.success() {
-        bail!(
+        return Err(GitError::msg(format!(
             "git cat-file --batch failed: stderr: {}; stdout: {}",
             String::from_utf8_lossy(&output.stderr),
             String::from_utf8_lossy(&output.stdout)
-        );
+        )));
     }
     let mut remaining = output.stdout.as_slice();
     let mut results = Vec::with_capacity(oids.len());
@@ -183,30 +188,34 @@ fn read_git_blob_bytes_batch(
         let header_end = remaining
             .iter()
             .position(|&b| b == delim)
-            .context("missing git batch header newline")?;
-        let header =
-            std::str::from_utf8(&remaining[..header_end]).context("invalid git batch header")?;
+            .ok_or_else(|| GitError::msg("missing git batch header newline"))?;
+        let header = std::str::from_utf8(&remaining[..header_end])
+            .map_err(|e| GitError::msg(format!("invalid git batch header: {e}")))?;
         remaining = &remaining[header_end + 1..];
         if header.ends_with(" missing") {
             results.push(None);
             continue;
         }
         let mut parts = header.split_whitespace();
-        parts.next().context("missing git batch object")?;
-        let kind = parts.next().context("missing git batch object kind")?;
+        parts
+            .next()
+            .ok_or_else(|| GitError::msg("missing git batch object"))?;
+        let kind = parts
+            .next()
+            .ok_or_else(|| GitError::msg("missing git batch object kind"))?;
         let size: usize = parts
             .next()
-            .context("missing git batch object size")?
+            .ok_or_else(|| GitError::msg("missing git batch object size"))?
             .parse()
-            .context("invalid git batch object size")?;
+            .map_err(|e| GitError::msg(format!("invalid git batch object size: {e}")))?;
         let data = remaining
             .get(..size)
-            .context("truncated git batch object")?;
+            .ok_or_else(|| GitError::msg("truncated git batch object"))?;
         results.push((kind == "blob").then(|| data.to_vec()));
         remaining = remaining
             .get(size..)
             .and_then(|rest| rest.strip_prefix(delim_slice))
-            .context("missing git batch object terminator")?;
+            .ok_or_else(|| GitError::msg("missing git batch object terminator"))?;
     }
     Ok(results)
 }
@@ -238,7 +247,7 @@ pub fn diff_worktree_file_against_rev(
 ) -> Result<String> {
     let rev = validate_git_rev(baseline_rev)?;
     let norm_rel = crate::path_policy::normalize_rel_path_exact(rel_path)
-        .with_context(|| format!("invalid relative delta path '{rel_path}'"))?;
+        .ok_or_else(|| GitError::msg(format!("invalid relative delta path '{rel_path}'")))?;
     let live_path = crate::fs::confined_io::checked_child(worktree, Path::new(&norm_rel))?;
 
     let tree_spec = format!("{rev}^{{tree}}");
@@ -249,16 +258,20 @@ pub fn diff_worktree_file_against_rev(
         &[],
         None,
     )
-    .context("delta baseline must resolve to a valid git commit or tree")?;
+    .map_err(|e| {
+        GitError::msg(format!(
+            "delta baseline must resolve to a valid git commit or tree: {e}"
+        ))
+    })?;
     let unified_arg = format!("--unified={context_lines}");
 
     let live_meta = match std::fs::symlink_metadata(&live_path) {
         Ok(meta) => {
             if meta.file_type().is_symlink() || !meta.is_file() {
-                bail!(
+                return Err(GitError::msg(format!(
                     "delta path '{}' must name a regular file",
                     live_path.display()
-                );
+                )));
             }
             Some(meta)
         }
@@ -282,11 +295,11 @@ pub fn diff_worktree_file_against_rev(
             None,
         )?;
         if !untracked.status.success() {
-            bail!(
+            return Err(GitError::msg(format!(
                 "git ls-files failed in '{}': {}",
                 worktree.display(),
                 String::from_utf8_lossy(&untracked.stderr).trim()
-            );
+            )));
         }
         !untracked.stdout.is_empty()
     } else {
@@ -312,34 +325,39 @@ pub fn diff_worktree_file_against_rev(
             None,
         )?;
         if !out.status.success() {
-            bail!(
+            return Err(GitError::msg(format!(
                 "git delta failed in '{}': {}",
                 worktree.display(),
                 String::from_utf8_lossy(&out.stderr).trim()
-            );
+            )));
         }
-        return String::from_utf8(out.stdout)
-            .with_context(|| format!("git delta output for '{norm_rel}' is not valid UTF-8"));
+        return String::from_utf8(out.stdout).map_err(|e| {
+            GitError::msg(format!(
+                "git delta output for '{norm_rel}' is not valid UTF-8: {e}"
+            ))
+        });
     }
 
     let live_meta = live_meta.expect("untracked file must exist on disk");
     let abs_str = live_path
         .to_str()
-        .context("delta file path is not valid UTF-8")?;
+        .ok_or_else(|| GitError::msg("delta file path is not valid UTF-8"))?;
     let baseline_entry = baseline_blob_entry(worktree, &tree_oid, &norm_rel)?;
     let Some((baseline_mode, blob_oid)) = baseline_entry else {
         let out = run_no_index_diff(worktree, &unified_arg, None, abs_str)?;
-        return String::from_utf8(out).with_context(|| {
-            format!("git untracked delta output for '{norm_rel}' is not valid UTF-8")
+        return String::from_utf8(out).map_err(|e| {
+            GitError::msg(format!(
+                "git untracked delta output for '{norm_rel}' is not valid UTF-8: {e}"
+            ))
         });
     };
 
     let baseline_blob = run_git_raw(worktree, &["cat-file", "blob", &blob_oid], None, &[], None)?;
     if !baseline_blob.status.success() {
-        bail!(
+        return Err(GitError::msg(format!(
             "git cat-file baseline blob failed: {}",
             String::from_utf8_lossy(&baseline_blob.stderr).trim()
-        );
+        )));
     }
     let current_bytes = std::fs::read(&live_path)?;
     #[cfg(unix)]
@@ -368,10 +386,14 @@ pub fn diff_worktree_file_against_rev(
 
     let tmp_dir = crate::fs::temp::ScopedTempDir::create("contextunity-delta")?;
     let tmp_path = tmp_dir.write_private_file("baseline", &baseline_blob.stdout)?;
-    let tmp_str = tmp_path.to_str().context("temp delta path is not UTF-8")?;
+    let tmp_str = tmp_path
+        .to_str()
+        .ok_or_else(|| GitError::msg("temp delta path is not UTF-8"))?;
     let raw = run_no_index_diff(worktree, &unified_arg, Some(tmp_str), abs_str)?;
-    let text = String::from_utf8(raw).with_context(|| {
-        format!("git baseline untracked delta output for '{norm_rel}' is not UTF-8")
+    let text = String::from_utf8(raw).map_err(|e| {
+        GitError::msg(format!(
+            "git baseline untracked delta output for '{norm_rel}' is not valid UTF-8: {e}"
+        ))
     })?;
     Ok(normalize_no_index_mode_headers(
         &text,
@@ -439,7 +461,7 @@ fn run_no_index_diff(
                 _empty_guard
                     .as_ref()
                     .and_then(|(_, p)| p.to_str())
-                    .context("empty delta path is not UTF-8")?
+                    .ok_or_else(|| GitError::msg("empty delta path is not UTF-8"))?
             }
         }
     };
@@ -461,11 +483,11 @@ fn run_no_index_diff(
         None,
     )?;
     if !matches!(out.status.code(), Some(0 | 1)) {
-        bail!(
+        return Err(GitError::msg(format!(
             "git no-index delta failed in '{}': {}",
             worktree.display(),
             String::from_utf8_lossy(&out.stderr).trim()
-        );
+        )));
     }
     Ok(out.stdout)
 }
@@ -525,33 +547,40 @@ pub fn materialize_git_tree(
     let oid = super::history::resolve_git_tree_or_commit(worktree, rev)?;
     let ls = run_git_raw(worktree, &["ls-tree", "-r", "-z", &oid], None, &[], None)?;
     if !ls.status.success() {
-        bail!(
+        return Err(GitError::msg(format!(
             "git ls-tree failed for '{rev}': {}",
             String::from_utf8_lossy(&ls.stderr).trim()
-        );
+        )));
     }
     let mut entries: Vec<(String, String)> = Vec::new();
     for rec in ls.stdout.split(|&b| b == 0).filter(|r| !r.is_empty()) {
-        let (mode, kind, obj_oid, raw_path) =
-            parse_ls_tree_z_record(rec).context("malformed git ls-tree record")?;
-        let rel = std::str::from_utf8(raw_path).context("non-UTF-8 path in baseline tree")?;
+        let (mode, kind, obj_oid, raw_path) = parse_ls_tree_z_record(rec)
+            .ok_or_else(|| GitError::msg("malformed git ls-tree record"))?;
+        let rel = std::str::from_utf8(raw_path)
+            .map_err(|e| GitError::msg(format!("non-UTF-8 path in baseline tree: {e}")))?;
         let rel_path = Path::new(rel);
         if !crate::fs::workspace_paths::is_normalized_relative(rel_path) || rel == ".git" {
-            bail!("BASELINE_PATH_REJECTED: unsafe path '{rel}' in baseline ref '{rev}'");
+            return Err(GitError::msg(format!(
+                "BASELINE_PATH_REJECTED: unsafe path '{rel}' in baseline ref '{rev}'"
+            )));
         }
         if mode == "120000" {
             if skip_symlinks {
                 continue;
             }
-            bail!("BASELINE_SYMLINK_REJECTED: baseline ref '{rev}' contains a symlink entry");
+            return Err(GitError::msg(format!(
+                "BASELINE_SYMLINK_REJECTED: baseline ref '{rev}' contains a symlink entry"
+            )));
         }
         if mode == "160000" {
-            bail!("BASELINE_SUBMODULE_REJECTED: baseline ref '{rev}' contains a submodule entry '{raw_path:?}'");
+            return Err(GitError::msg(format!(
+                "BASELINE_SUBMODULE_REJECTED: baseline ref '{rev}' contains a submodule entry '{raw_path:?}'"
+            )));
         }
         if kind != "blob" {
-            bail!(
+            return Err(GitError::msg(format!(
                 "BASELINE_NON_BLOB_REJECTED: baseline ref '{rev}' contains non-blob entry ({kind})"
-            );
+            )));
         }
         entries.push((rel.to_owned(), obj_oid));
     }
@@ -560,7 +589,9 @@ pub fn materialize_git_tree(
     let blobs = read_git_blob_bytes_batch(worktree, &oid_refs, false, &[])?;
     for ((rel, obj_oid), blob) in entries.iter().zip(blobs) {
         let Some(bytes) = blob else {
-            bail!("BASELINE_BLOB_MISSING: baseline ref '{rev}' is missing blob '{obj_oid}' for '{rel}'");
+            return Err(GitError::msg(format!(
+                "BASELINE_BLOB_MISSING: baseline ref '{rev}' is missing blob '{obj_oid}' for '{rel}'"
+            )));
         };
         crate::fs::atomic::write_new_confined(tmp.path(), Path::new(rel), &bytes)?;
     }

@@ -19,7 +19,6 @@ dependencies = [
 name = "acdd-core"
 version = "0.9.5"
 dependencies = [
- "anyhow",
  "hex",
  "ignore",
  "libc",
@@ -126,7 +125,6 @@ version = "0.9.5"
 dependencies = [
  "acdd-core",
  "acdd-state",
- "anyhow",
  "chrono",
  "hex",
  "libc",

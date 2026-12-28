@@ -80,6 +80,30 @@ pub fn open_confined(
     options.open(target)
 }
 
+/// Opens `target` with `options` using `O_NOFOLLOW | extra_flags` on Unix and verifies the opened
+/// descriptor refers to a regular file.
+pub(crate) fn open_regular_nofollow(
+    target: &Path,
+    options: &mut OpenOptions,
+    extra_flags: i32,
+) -> std::io::Result<fs::File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | extra_flags);
+    }
+    #[cfg(not(unix))]
+    let _ = extra_flags;
+    let file = options.open(target)?;
+    if !file.metadata()?.is_file() {
+        return Err(path_error(format!(
+            "path must be a regular file: {}",
+            target.display()
+        )));
+    }
+    Ok(file)
+}
+
 /// Opens an existing regular file confined within `root` read-only, rejecting symlinks
 /// (`O_NOFOLLOW`) and non-regular files such as FIFOs/sockets without blocking (`O_NONBLOCK`).
 pub fn open_confined_regular_readonly(root: &Path, relative: &Path) -> std::io::Result<fs::File> {
@@ -94,18 +118,10 @@ pub fn open_confined_regular_readonly(root: &Path, relative: &Path) -> std::io::
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    let file = options.open(&target)?;
-    if !file.metadata()?.is_file() {
-        return Err(path_error(format!(
-            "path must be a regular file: {}",
-            target.display()
-        )));
-    }
-    Ok(file)
+    let extra = libc::O_NONBLOCK;
+    #[cfg(not(unix))]
+    let extra = 0;
+    open_regular_nofollow(&target, &mut options, extra)
 }
 
 /// Reads an existing regular UTF-8 file confined within `root` without following symlinks or blocking on FIFOs.

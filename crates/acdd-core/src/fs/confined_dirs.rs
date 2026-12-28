@@ -2,7 +2,6 @@ use super::{
     path_identity::{canonicalize_macos_var, is_system_root_symlink},
     path_primitives::{normalize_path, path_error},
 };
-use anyhow::Result;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -21,7 +20,7 @@ pub(super) fn reject_parent_dir_components(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-pub(super) fn resolve_confined_abs(path: &Path) -> Result<PathBuf> {
+pub(super) fn resolve_confined_abs(path: &Path) -> std::io::Result<PathBuf> {
     reject_parent_dir_components(path)?;
     let absolute = if path.is_absolute() {
         normalize_path(path)

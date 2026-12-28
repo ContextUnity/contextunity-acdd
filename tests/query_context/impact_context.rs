@@ -31,13 +31,13 @@ fn database() -> Result<Connection> {
 }
 
 fn options(limit: usize, offset: usize, detail: Detail) -> Result<QueryOptions> {
-    QueryOptions::resolve(
+    Ok(QueryOptions::resolve(
         &ResponsePolicy::default(),
         Some(limit),
         offset,
         Some(detail),
         (offset > 0).then(|| "test-generation".into()),
-    )
+    )?)
 }
 
 fn impact_calls(

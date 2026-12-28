@@ -8,7 +8,7 @@ fn target_context_resolves_only_routes_in_declared_workspace_scope() {
     scoped.write(
         "acdd.yaml",
         &format!(
-            "roots: [.]\nexcluded_directory_names: [service]\nlinked_workspaces:\n  - name: service\n    path: '{}'\n    roots: [.]\n",
+            "roots: [.]\nignore: [service]\nlinked_workspaces:\n  - name: service\n    path: '{}'\n    roots: [.]\n",
             scoped.path("service").display()
         ),
     );

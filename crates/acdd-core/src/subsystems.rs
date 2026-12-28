@@ -367,7 +367,7 @@ impl fmt::Display for SubsystemId {
 }
 
 impl FromStr for SubsystemId {
-    type Err = anyhow::Error;
+    type Err = crate::errors::AcddError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         SUBSYSTEMS
@@ -376,9 +376,12 @@ impl FromStr for SubsystemId {
             .map(|decl| decl.id)
             .ok_or_else(|| {
                 let known = SUBSYSTEMS.iter().map(|decl| decl.name).collect::<Vec<_>>();
-                anyhow::anyhow!(
-                    "unknown ACDD subsystem '{s}' (declared: {})",
-                    known.join(", ")
+                crate::errors::AcddError::new(
+                    crate::errors::ErrorCode::WorkflowSchemaInvalid,
+                    format!(
+                        "unknown ACDD subsystem '{s}' (declared: {})",
+                        known.join(", ")
+                    ),
                 )
             })
     }

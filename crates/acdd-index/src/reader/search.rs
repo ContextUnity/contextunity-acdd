@@ -160,7 +160,7 @@ pub(super) fn check_scope_sensitive(
     if let Some(prefix) = linked_prefix {
         sensitive_with_case(adapter, &format!("{prefix}{rel}"), base_ci)?;
     }
-    sensitive_with_case(adapter, rel, base_ci)
+    Ok(sensitive_with_case(adapter, rel, base_ci)?)
 }
 
 /// Linked owner of a searched subtree other than the search base: canonical root, `[name]/`
@@ -219,7 +219,7 @@ fn resolve_glob_walk_dir(
     };
     let matcher = acdd_core::path_policy::normalize_rel_path(rel_spec)
         .context("search glob pattern must name a workspace-relative path")
-        .and_then(|pattern| PathPatterns::glob(&pattern))
+        .and_then(|pattern| Ok(PathPatterns::glob(&pattern)?))
         .with_context(|| format!("invalid search glob pattern '{raw_path}'"))?;
     Ok(Some((walk_dir, Some(matcher))))
 }

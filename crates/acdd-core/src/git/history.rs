@@ -2,8 +2,9 @@
 
 use super::exec::{base_git_command, format_git_failure, git_stdout, run_git_raw, run_git_stdout};
 use super::repo::{git_head_oid, validate_git_rev};
+use super::error::{GitError, Result};
 use crate::contracts::ids::CommitOid;
-use anyhow::{bail, Context, Result};
+use crate::contracts::ids::GitOid;
 use std::io::Read;
 use std::path::Path;
 use std::process::{Output, Stdio};
@@ -44,11 +45,21 @@ fn run_git_stdout_bounded(worktree: &Path, args: &[&str], max_bytes: usize) -> R
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = cmd
-        .spawn()
-        .with_context(|| format!("failed to spawn git {:?} in '{}'", args, worktree.display()))?;
-    let mut stdout = child.stdout.take().context("missing git stdout pipe")?;
-    let stderr = child.stderr.take().context("missing git stderr pipe")?;
+    let mut child = cmd.spawn().map_err(|e| {
+        GitError::msg(format!(
+            "failed to spawn git {:?} in '{}': {e}",
+            args,
+            worktree.display()
+        ))
+    })?;
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| GitError::msg("missing git stdout pipe"))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| GitError::msg("missing git stderr pipe"))?;
     let mut buf = Vec::new();
     let mut chunk = [0u8; 8192];
     let mut overflowed = false;
@@ -75,7 +86,9 @@ fn run_git_stdout_bounded(worktree: &Path, args: &[&str], max_bytes: usize) -> R
     })?;
     let status = child.wait()?;
     if overflowed {
-        bail!("Git output exceeds the {max_bytes}-byte work budget");
+        return Err(GitError::msg(format!(
+            "Git output exceeds the {max_bytes}-byte work budget"
+        )));
     }
     if !status.success() {
         let output = Output {
@@ -83,7 +96,7 @@ fn run_git_stdout_bounded(worktree: &Path, args: &[&str], max_bytes: usize) -> R
             stdout: buf,
             stderr: stderr_bytes,
         };
-        bail!("{}", format_git_failure(args, worktree, &output));
+        return Err(GitError::msg(format_git_failure(args, worktree, &output)));
     }
     Ok(buf)
 }
@@ -101,7 +114,7 @@ pub fn collect_bounded_log_name_status(
     let head_oid = git_head_oid(worktree)?
         .map(CommitOid::new)
         .transpose()
-        .context("invalid HEAD commit OID")?;
+        .map_err(|e| GitError::msg(format!("invalid HEAD commit OID: {e}")))?;
     let base_oid = base
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -162,7 +175,7 @@ fn parse_log_name_status_z(bytes: &[u8]) -> Result<Vec<GitLogCommit>> {
                 commits.push(commit);
             }
             let oid = std::str::from_utf8(oid_bytes)
-                .context("Git log commit OID must be valid UTF-8")?
+                .map_err(|e| GitError::msg(format!("Git log commit OID must be valid UTF-8: {e}")))?
                 .trim()
                 .to_owned();
             current = Some(GitLogCommit {
@@ -172,7 +185,7 @@ fn parse_log_name_status_z(bytes: &[u8]) -> Result<Vec<GitLogCommit>> {
             continue;
         }
         let status = std::str::from_utf8(trimmed)
-            .context("Git log status must be valid UTF-8")?
+            .map_err(|e| GitError::msg(format!("Git log status must be valid UTF-8: {e}")))?
             .trim();
         if status.is_empty() {
             continue;
@@ -196,9 +209,9 @@ fn parse_name_status_entry<'a>(
     let mut next_path = || -> Result<String> {
         let raw = fields
             .next()
-            .context("Git returned an incomplete NUL-delimited path entry")?;
+            .ok_or_else(|| GitError::msg("Git returned an incomplete NUL-delimited path entry"))?;
         Ok(std::str::from_utf8(raw)
-            .context("Git path must be valid UTF-8")?
+            .map_err(|e| GitError::msg(format!("Git path must be valid UTF-8: {e}")))?
             .to_owned())
     };
     let first = next_path()?;
@@ -229,7 +242,8 @@ pub fn git_diff_name_status(worktree: &Path, rev: &str) -> Result<Vec<GitLogFile
     let mut fields = out.split(|&b| b == 0).filter(|f| !f.is_empty());
     let mut changes = Vec::new();
     while let Some(status) = fields.next() {
-        let status = std::str::from_utf8(status).context("Git status must be valid UTF-8")?;
+        let status = std::str::from_utf8(status)
+            .map_err(|e| GitError::msg(format!("Git status must be valid UTF-8: {e}")))?;
         changes.push(parse_name_status_entry(status, &mut fields)?);
     }
     Ok(changes)
@@ -344,8 +358,8 @@ pub fn list_git_tree_entries_multi(
         }
         dir_prefixes.push(format!("{stripped}/"));
     }
-    let is_hex_oid = (trimmed.len() == 40 || trimmed.len() == 64)
-        && trimmed.bytes().all(|b| b.is_ascii_hexdigit());
+    let is_hex_oid =
+        GitOid::new(trimmed).is_ok() || GitOid::new(trimmed.to_ascii_lowercase()).is_ok();
     if !is_hex_oid {
         resolve_git_tree_oid(worktree, tree_or_commit)?;
     }

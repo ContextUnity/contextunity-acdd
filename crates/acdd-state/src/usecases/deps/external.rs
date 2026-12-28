@@ -90,7 +90,7 @@ fn verify_archived_task_completed(
 pub fn collect_external_satisfied_deps(
     config: &StateEngineConfig,
     graph: &RunGraphSnapshot,
-) -> Result<Vec<(String, RunId, TaskRef)>, AcddError> {
+) -> Result<Vec<(String, RunId, acdd_core::contracts::ids::DepTaskTarget)>, AcddError> {
     collect_external_satisfied_deps_with_owned(config, graph, None)
 }
 
@@ -98,7 +98,7 @@ pub(crate) fn collect_external_satisfied_deps_with_owned(
     config: &StateEngineConfig,
     graph: &RunGraphSnapshot,
     owned: Option<&[PathBuf]>,
-) -> Result<Vec<(String, RunId, TaskRef)>, AcddError> {
+) -> Result<Vec<(String, RunId, acdd_core::contracts::ids::DepTaskTarget)>, AcddError> {
     collect_external_satisfied_deps_cached(config, graph, owned, &mut BTreeMap::new())
 }
 
@@ -166,7 +166,7 @@ pub(crate) fn collect_external_satisfied_deps_cached(
     graph: &RunGraphSnapshot,
     owned: Option<&[PathBuf]>,
     contexts: &mut ExternalDepCache,
-) -> Result<Vec<(String, RunId, TaskRef)>, AcddError> {
+) -> Result<Vec<(String, RunId, acdd_core::contracts::ids::DepTaskTarget)>, AcddError> {
     let needs_eval = graph.dependencies.iter().any(|dep| {
         dep.depends_on_run_id != graph.run.run_id
             && (!dep.satisfied || Path::new(&dep.depends_on_workspace) != Path::new("."))
@@ -402,15 +402,11 @@ fn is_external_task_satisfied(
     ws_path: &Path,
     collections: &BTreeMap<String, SpecConfig>,
     target_run_id: &RunId,
-    target_task_ref: &TaskRef,
+    target_task_ref: &acdd_core::contracts::ids::DepTaskTarget,
     run_checkout: Option<&Path>,
     preloaded: &PreloadedDepContext<'_>,
 ) -> Result<bool, AcddError> {
-    let task_sel = if target_task_ref.is_whole_spec() {
-        None
-    } else {
-        Some(target_task_ref.as_str())
-    };
+    let task_sel = target_task_ref.task_ref().map(TaskRef::as_str);
     let persisted = preloaded.runs.iter().find(|r| r.run_id == *target_run_id);
     let target = checkout_scoped_target_selector(persisted, target_run_id.as_str(), run_checkout);
     let overlay = ReaderRuntimeOverlay {

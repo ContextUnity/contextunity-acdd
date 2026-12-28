@@ -170,12 +170,11 @@ fn assemble_state_engine_config(
 pub(crate) fn unsupported_domain_action(
     domain: &str,
     action: &str,
-) -> anyhow::Result<DomainActionResult> {
+) -> std::result::Result<DomainActionResult, AcddError> {
     Err(AcddError::new(
         ErrorCode::DomainCapabilityUnavailable,
         format!("{domain} domain does not expose action '{action}'"),
-    )
-    .into())
+    ))
 }
 
 /// Execute a read-only [`StateQuery`] against the workspace state query engine (`SQLITE_OPEN_READ_ONLY`)

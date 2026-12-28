@@ -8,7 +8,7 @@ use crate::usecases::config::StateEngineConfig;
 use crate::usecases::lifecycle::{list_all_runs, list_all_tombstones};
 use acdd_core::config::load_checkout_adapter;
 use acdd_core::config::{resolve_effective_state_db_path, resolve_state_db_path, SpecConfig};
-use acdd_core::contracts::ids::{RunId, TaskRef};
+use acdd_core::contracts::ids::{DepTaskTarget, RunId, TaskRef};
 use acdd_core::errors::AcddError;
 use acdd_core::fs::workspace_paths::canonical_root;
 use acdd_core::spec::deps::{parse_dep_syntax, ParsedDepSyntax};
@@ -29,7 +29,7 @@ pub(crate) fn parse_task_dependency_with_db(
         ParsedDepSyntax::LocalTask(t_ref) => Ok(MachineTaskDep {
             depends_on_workspace: current_workspace.to_owned(),
             depends_on_run_id: current_run_id.clone(),
-            depends_on_ref: TaskRef::new(&t_ref)?,
+            depends_on_ref: DepTaskTarget::Task(TaskRef::new(&t_ref)?),
         }),
         ParsedDepSyntax::LocalSpec {
             spec_id,
@@ -43,8 +43,8 @@ pub(crate) fn parse_task_dependency_with_db(
                 false,
             )?;
             let tref = match task_ref.or(item_ref) {
-                Some(t) => TaskRef::new(&t)?,
-                None => TaskRef::whole_spec(),
+                Some(t) => DepTaskTarget::Task(TaskRef::new(&t)?),
+                None => DepTaskTarget::WholeSpec,
             };
             Ok(MachineTaskDep {
                 depends_on_workspace: ".".to_owned(),
@@ -72,8 +72,8 @@ pub(crate) fn parse_task_dependency_with_db(
             });
             let rid = resolve_external_run_id(&canon_ws, spec_id.as_str(), local_db, scoped)?;
             let tref = match task_ref.or(item_ref) {
-                Some(t) => TaskRef::new(&t)?,
-                None => TaskRef::whole_spec(),
+                Some(t) => DepTaskTarget::Task(TaskRef::new(&t)?),
+                None => DepTaskTarget::WholeSpec,
             };
             Ok(MachineTaskDep {
                 depends_on_workspace: canon_ws.to_string_lossy().into_owned(),

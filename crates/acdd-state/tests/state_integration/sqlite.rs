@@ -389,7 +389,9 @@ fn sqlite_v1_to_v2_migration_and_readonly_wal_without_shm() {
             task_ref: TaskRef::new("T1").unwrap(),
             depends_on_workspace: "/ext".to_owned(),
             depends_on_run_id: RunId::new("ext-run").unwrap(),
-            depends_on_ref: TaskRef::new("E1").unwrap(),
+            depends_on_ref: acdd_core::contracts::ids::DepTaskTarget::Task(
+                TaskRef::new("E1").unwrap(),
+            ),
             satisfied: false,
         });
         b_backend

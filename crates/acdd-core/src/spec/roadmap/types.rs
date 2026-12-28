@@ -1,7 +1,7 @@
 //! Shared data structures for roadmap synthesis, discovery, graph resolution, and wave computation.
 
 use crate::config::SpecConfig;
-use crate::contracts::ids::{RunId, TaskRef};
+use crate::contracts::ids::{DepTaskTarget, RunId, TaskRef};
 use crate::spec::deps::ParsedDepSyntax;
 use crate::spec::document::SpecDocument;
 use crate::spec::overlay::RuntimeActiveRun;
@@ -299,14 +299,14 @@ impl DependencyGraphData {
         &mut self,
         checkout: &Path,
         spec_id: &str,
-        task_ref: &TaskRef,
+        task_ref: &DepTaskTarget,
         label: &str,
     ) {
         let key = (checkout.to_path_buf(), spec_id.to_owned());
         self.scoped_planned.insert(key.clone());
-        if !task_ref.is_whole_spec() {
+        if let Some(tref) = task_ref.task_ref() {
             self.scoped_task_blocks
-                .entry((key.0.clone(), key.1.clone(), task_ref.to_string()))
+                .entry((key.0.clone(), key.1.clone(), tref.to_string()))
                 .or_default()
                 .insert(label.to_owned());
         }

@@ -248,7 +248,7 @@ pub const DIAG_ITEM_DEPENDENCY_UNKNOWN: &str = "ITEM_DEPENDENCY_UNKNOWN";
 /// `AcddError::diag_code` for a plugin tool whose owning domain is disabled (distinct from unregistered).
 pub const DIAG_PLUGIN_DOMAIN_DISABLED: &str = "PLUGIN_DOMAIN_DISABLED";
 /// `AcddError::diag_code` / scan diagnostic for spec discovery refused by path confinement or symlink policy.
-pub const DIAG_SPEC_CONFINEMENT: &str = "SPEC_CONFINEMENT";
+pub(crate) const DIAG_SPEC_CONFINEMENT: &str = "SPEC_CONFINEMENT";
 /// `AcddError::diag_code` for a linked-worktree overlay whose base anchor no longer matches the primary index.
 pub const DIAG_OVERLAY_STALE_ANCHOR: &str = "OVERLAY_STALE_ANCHOR";
 /// `AcddError::diag_code` for an unreadable or unopenable code-map index database.
@@ -303,12 +303,6 @@ impl AcddError {
     /// Return the CLI exit code associated with `self.code`.
     pub const fn exit_code(&self) -> i32 {
         self.code.exit_code()
-    }
-
-    /// Extract a `&AcddError` from an `anyhow::Error` chain if present.
-    pub fn from_anyhow(err: &anyhow::Error) -> Option<&Self> {
-        err.chain()
-            .find_map(|cause| cause.downcast_ref::<AcddError>())
     }
 }
 
@@ -458,12 +452,12 @@ mod tests {
         let err = AcddError::new(ErrorCode::CommandUnbound, "command 'test' is unbound")
             .with_hint("bind 'test' in .acdd/workflows/default.yaml");
         assert_eq!(err.exit_code(), 2);
+        assert_eq!(err.effective_diag_code(), "COMMAND_UNBOUND");
         assert_eq!(
             err.to_string(),
             "COMMAND_UNBOUND: command 'test' is unbound (hint: bind 'test' in .acdd/workflows/default.yaml)"
         );
-
-        let wrapped = anyhow::Error::new(err.clone()).context("while validating gate");
-        assert_eq!(AcddError::from_anyhow(&wrapped), Some(&err));
+        let overridden = err.with_diag_code("CUSTOM_DIAG");
+        assert_eq!(overridden.effective_diag_code(), "CUSTOM_DIAG");
     }
 }

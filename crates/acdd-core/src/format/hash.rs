@@ -36,7 +36,7 @@ pub(crate) fn sha256_reader<R: io::Read>(reader: &mut R) -> io::Result<[u8; 32]>
 }
 
 /// Streams `val` directly as compact JSON into a lowercase hexadecimal SHA-256 digest.
-pub fn sha256_serde_json_hex<T: Serialize + ?Sized>(val: &T) -> anyhow::Result<String> {
+pub fn sha256_serde_json_hex<T: Serialize + ?Sized>(val: &T) -> serde_json::Result<String> {
     let mut hasher = Sha256::new();
     serde_json::to_writer(&mut hasher, val)?;
     Ok(hex::encode(hasher.finalize()))

@@ -50,8 +50,11 @@ impl DomainProvider for StaticLensProvider {
         _params: &Value,
         _idempotency_key: &str,
         _req: &DomainActionReq,
-    ) -> anyhow::Result<DomainActionResult> {
-        anyhow::bail!("unused")
+    ) -> Result<DomainActionResult, acdd_core::errors::AcddError> {
+        Err(acdd_core::errors::AcddError::new(
+            acdd_core::errors::ErrorCode::DomainCapabilityUnavailable,
+            "unused",
+        ))
     }
 
     fn run_check(
@@ -59,15 +62,24 @@ impl DomainProvider for StaticLensProvider {
         _check: &str,
         _params: &Value,
         _req: &DomainCheckReq,
-    ) -> anyhow::Result<DomainCheckOutcome> {
-        anyhow::bail!("unused")
+    ) -> Result<DomainCheckOutcome, acdd_core::errors::AcddError> {
+        Err(acdd_core::errors::AcddError::new(
+            acdd_core::errors::ErrorCode::DomainCapabilityUnavailable,
+            "unused",
+        ))
     }
 
-    fn provide_context(&self, lens: &str, _req: &DomainContextReq) -> anyhow::Result<Value> {
-        self.lenses
-            .get(lens)
-            .cloned()
-            .ok_or_else(|| anyhow::anyhow!("missing lens '{lens}'"))
+    fn provide_context(
+        &self,
+        lens: &str,
+        _req: &DomainContextReq,
+    ) -> Result<Value, acdd_core::errors::AcddError> {
+        self.lenses.get(lens).cloned().ok_or_else(|| {
+            acdd_core::errors::AcddError::new(
+                acdd_core::errors::ErrorCode::DomainCapabilityUnavailable,
+                format!("missing lens '{lens}'"),
+            )
+        })
     }
 }
 

@@ -34,7 +34,7 @@ fn dead_tails_declarative_manifests_exports_planned_seams_and_python_callables()
     let workspace = FrameworkHarness::published(&[
         (
             "acdd.yaml",
-            "roots: [src, app, fixtures]\ndoc_roots: [docs, archive]\n",
+            "roots: [src, app, fixtures]\ndocs: [docs, archive]\n",
         ),
         (
             ".acdd/frameworks/custom.toml",
@@ -337,7 +337,7 @@ overrides = ["save", "clean_*"]
 #[test]
 fn convention_rules_and_public_surface_matrix() {
     let workspace = FrameworkHarness::published(&[
-        ("acdd.yaml", "roots: [pkg, app, tests]\ndoc_roots: [docs]\n"),
+        ("acdd.yaml", "roots: [pkg, app, tests]\ndocs: [docs]\n"),
         (
             "pyproject.toml",
             "[project]\nname = 'conv'\ndependencies = ['django>=5', 'pydantic>=2', 'sqlalchemy>=2']\n",
@@ -803,7 +803,7 @@ fn assert_negative_driver_isolation(page: &QueryOptions) {
     // Isolated negative probe: shadowed driver and unimported CliRunner.invoke must draw NO
     // reach edges to workspace entrypoints (proving both in docs.invariant_without_test_reach).
     let neg_ws = FrameworkHarness::published(&[
-        ("acdd.yaml", "roots: [app, tests]\ndoc_roots: [docs]\n"),
+        ("acdd.yaml", "roots: [app, tests]\ndocs: [docs]\n"),
         (
             "pyproject.toml",
             "[project]\nname = 'neg'\ndependencies = ['django>=5']\n",

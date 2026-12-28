@@ -167,7 +167,9 @@ fn acdd_read_validates_ranges_and_argument_names_at_the_mcp_seam() {
     )
     .unwrap_err();
     assert_eq!(
-        acdd_core::errors::AcddError::from_anyhow(&disabled_build)
+        disabled_build
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<acdd_core::errors::AcddError>())
             .expect("FeatureDisabled AcddError")
             .code,
         acdd_core::errors::ErrorCode::FeatureDisabled

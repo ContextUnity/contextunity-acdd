@@ -322,11 +322,9 @@ fn record_external_active_dep(
     graph: &mut DependencyGraphData,
 ) {
     if &dep.target_run_id == source_run {
-        graph.block_active_task(
-            &dep.target_run_id,
-            &dep.target_task_ref,
-            dep.source_task_ref.as_ref(),
-        );
+        if let Some(tref) = dep.target_task_ref.task_ref() {
+            graph.block_active_task(&dep.target_run_id, tref, dep.source_task_ref.as_ref());
+        }
         return;
     }
     let checkout_raw = PathBuf::from(&dep.target_workspace);
@@ -367,10 +365,13 @@ fn record_external_active_dep(
             })
         });
     let (target_spec, completed) = if let Some((target_spec, target)) = target {
-        if !dep.target_task_ref.is_whole_spec() {
-            graph.block_active_task(&target.run_id, &dep.target_task_ref, &label);
+        if let Some(tref) = dep.target_task_ref.task_ref() {
+            graph.block_active_task(&target.run_id, tref, &label);
         }
-        let completed = target.completed_task_refs.contains(&dep.target_task_ref);
+        let completed = dep
+            .target_task_ref
+            .task_ref()
+            .is_some_and(|tref| target.completed_task_refs.contains(tref));
         graph.block_active_spec(&target.run_id, &label);
         (target_spec.clone(), completed)
     } else if let Some((target_spec, _)) = discovered
@@ -378,8 +379,7 @@ fn record_external_active_dep(
         .get_key_value(selector)
         .filter(|(_, info)| checkout.as_path() == Path::new(".") || info.checkout == checkout)
     {
-        let target_task =
-            (!dep.target_task_ref.is_whole_spec()).then(|| dep.target_task_ref.to_string());
+        let target_task = dep.target_task_ref.task_ref().map(ToString::to_string);
         graph.block_spec(target_spec, target_task.as_deref(), &label);
         (target_spec.clone(), false)
     } else if let Some(spec_id) =

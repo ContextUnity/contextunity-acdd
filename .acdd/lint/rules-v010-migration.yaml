@@ -9,7 +9,7 @@ rules:
   # =========================================================================
 
   - id: ARCH-V010-FOUNDATION-NO-ANYHOW
-    severity: warn
+    severity: error
     kind: forbid_dependency
     from:
       zones: [core, lint, state]
@@ -108,7 +108,7 @@ rules:
             pub fn outside() -> &'static str { TaskRef::WHOLE_SPEC }
 
   - id: ARCH-V010-NO-MANUAL-HEX-OID-CHECK
-    severity: warn
+    severity: error
     kind: ast_pattern
     from:
       zones: [core, lint, index, state]

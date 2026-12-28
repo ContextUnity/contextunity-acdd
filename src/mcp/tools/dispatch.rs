@@ -480,7 +480,10 @@ impl PreparedCall {
         operation: OperationKind,
         tool_name: &str,
     ) -> Self {
-        let code = acdd_core::errors::AcddError::from_anyhow(&error).map(|e| e.code);
+        let code = error
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<acdd_core::errors::AcddError>())
+            .map(|e| e.code);
         let message = error.to_string();
         Self {
             target_root: server.root.clone(),
@@ -544,7 +547,10 @@ fn prepare_tool_call_blocking(
         }
         Err(error) => (
             RequestAdapter::Failed {
-                code: acdd_core::errors::AcddError::from_anyhow(&error).map(|e| e.code),
+                code: error
+                    .chain()
+                    .find_map(|cause| cause.downcast_ref::<acdd_core::errors::AcddError>())
+                    .map(|e| e.code),
                 message: error.to_string(),
             },
             None,
@@ -703,12 +709,15 @@ async fn execute_plugin_tool_route(
             };
             Ok(CallToolResult::success(vec![ContentBlock::text(text)]).into())
         }
-        Ok(Err(err)) => {
-            Ok(
-                response::result_for(Err(err), policy, output_format, operation, tool_name, None)
-                    .into(),
-            )
-        }
+        Ok(Err(err)) => Ok(response::result_for(
+            Err(err.into()),
+            policy,
+            output_format,
+            operation,
+            tool_name,
+            None,
+        )
+        .into()),
         Err(join_err) => Err(rmcp::ErrorData::internal_error(
             format!("plugin tool blocking task failed: {join_err}"),
             None,

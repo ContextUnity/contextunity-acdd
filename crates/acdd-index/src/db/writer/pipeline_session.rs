@@ -919,7 +919,7 @@ pub(crate) fn probe_schema_and_adapter(
     let adapter_path = raw_policy
         .map(|raw| {
             let value: Value = serde_json::from_str(&raw)?;
-            config::persisted_adapter_path(root, &value)
+            Ok::<_, anyhow::Error>(config::persisted_adapter_path(root, &value)?)
         })
         .transpose()?
         .flatten();

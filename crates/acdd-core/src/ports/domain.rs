@@ -3,11 +3,12 @@ use super::validation::{ConfigScope, ConfigValidation};
 use crate::contracts::ids::{GateId, NodeCursor, RunId, TaskRef, TreeOid, WorkerId};
 use crate::errors::{AcddError, ErrorCode};
 use crate::path_policy::WorkspacePathPolicy;
-use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+
+type Result<T> = std::result::Result<T, AcddError>;
 
 /// Request context passed to `DomainProvider::execute_action`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -286,8 +287,7 @@ pub trait DomainProvider: Send + Sync {
                 "domain '{}' does not implement plugin tools",
                 self.domain_id()
             ),
-        )
-        .into())
+        ))
     }
 }
 
@@ -330,8 +330,7 @@ impl DomainProvider for NoopDomainProvider {
                 "action '{}.{}' is unavailable on noop domain provider",
                 self.domain_id, action
             ),
-        )
-        .into())
+        ))
     }
 
     fn run_check(
@@ -346,8 +345,7 @@ impl DomainProvider for NoopDomainProvider {
                 "check '{}.{}' is unavailable on noop domain provider",
                 self.domain_id, check
             ),
-        )
-        .into())
+        ))
     }
 
     fn provide_context(&self, lens: &str, _req: &DomainContextReq) -> Result<Value> {
@@ -357,7 +355,6 @@ impl DomainProvider for NoopDomainProvider {
                 "context lens '{}.{}' is unavailable on noop domain provider",
                 self.domain_id, lens
             ),
-        )
-        .into())
+        ))
     }
 }

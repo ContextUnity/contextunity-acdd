@@ -170,18 +170,100 @@ define_ident_newtype!(
     "task_ref"
 );
 
-impl TaskRef {
-    /// Internal sentinel representing a whole-spec external dependency (`<spec_id>` or `<ws>/<spec_id>`).
-    const WHOLE_SPEC: &'static str = "*";
+/// Target of a task dependency edge: either an entire spec/run (`"*"` sentinel) or a validated [`TaskRef`].
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum DepTaskTarget {
+    /// Whole-spec external dependency (`<spec_id>` or `<ws>/<spec_id>`), persisted as `"*"`.
+    WholeSpec,
+    /// Dependency targeting a specific task reference.
+    Task(TaskRef),
+}
 
-    /// Construct the whole-spec dependency sentinel `TaskRef`.
-    pub fn whole_spec() -> Self {
-        Self(Self::WHOLE_SPEC.to_owned())
+impl DepTaskTarget {
+    /// Persisted/wire sentinel representing a whole-spec dependency.
+    const WHOLE_SPEC_SENTINEL: &'static str = "*";
+
+    /// Parse a persisted or wire dependency target (`"*"` -> `WholeSpec`, otherwise validated [`TaskRef`]).
+    pub fn parse(raw: impl Into<String>) -> Result<Self, IdError> {
+        let s = raw.into();
+        if s == Self::WHOLE_SPEC_SENTINEL {
+            Ok(Self::WholeSpec)
+        } else {
+            TaskRef::new(s).map(Self::Task)
+        }
     }
 
-    /// Return `true` if this `TaskRef` represents a whole-spec dependency rather than a specific task.
-    pub fn is_whole_spec(&self) -> bool {
-        self.0 == Self::WHOLE_SPEC
+    /// Return the string representation (`"*"` for whole-spec, or the task ref).
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::WholeSpec => Self::WHOLE_SPEC_SENTINEL,
+            Self::Task(t) => t.as_str(),
+        }
+    }
+
+    /// Return the inner [`TaskRef`] when this targets a specific task.
+    pub fn task_ref(&self) -> Option<&TaskRef> {
+        match self {
+            Self::WholeSpec => None,
+            Self::Task(t) => Some(t),
+        }
+    }
+}
+
+impl fmt::Display for DepTaskTarget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl From<TaskRef> for DepTaskTarget {
+    fn from(task_ref: TaskRef) -> Self {
+        Self::Task(task_ref)
+    }
+}
+
+impl PartialEq<TaskRef> for DepTaskTarget {
+    fn eq(&self, other: &TaskRef) -> bool {
+        matches!(self, Self::Task(t) if t == other)
+    }
+}
+
+impl PartialEq<DepTaskTarget> for TaskRef {
+    fn eq(&self, other: &DepTaskTarget) -> bool {
+        matches!(other, DepTaskTarget::Task(t) if t == self)
+    }
+}
+
+impl Serialize for DepTaskTarget {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for DepTaskTarget {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(deserializer)?;
+        Self::parse(s).map_err(serde::de::Error::custom)
+    }
+}
+
+impl FromStr for DepTaskTarget {
+    type Err = IdError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse(s)
+    }
+}
+
+impl schemars::JsonSchema for DepTaskTarget {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        std::borrow::Cow::Borrowed("DepTaskTarget")
+    }
+    fn inline_schema() -> bool {
+        true
+    }
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        String::json_schema(generator)
     }
 }
 define_ident_newtype!(
@@ -229,24 +311,12 @@ define_ident_newtype!(
     "domain_id"
 );
 define_ident_newtype!(
-    /// Validated configured command slot identifier (e.g. `build_check`, `verify_all`).
+    /// Validated configured command slot identifier (e.g. `build_check`, `verify_all`, `lint.fast`).
     CommandId,
-    "command_id"
+    "command_id",
+    64,
+    b"_.-"
 );
-
-impl CommandId {
-    /// Decode a previously persisted `gate_traces.command_id`, preserving legacy non-empty keys
-    /// such as `lint.fast` while new workflow definitions stay restricted to [`Self::new`].
-    pub fn from_persisted(raw: impl Into<String>) -> Result<Self, IdError> {
-        let s = raw.into();
-        if s.is_empty() || s.trim().is_empty() || s.chars().any(char::is_control) {
-            return Err(IdError(format!(
-                "command_id '{s}' must be non-blank and free of control characters"
-            )));
-        }
-        Ok(Self(s))
-    }
-}
 define_ident_newtype!(
     /// Validated domain action identifier (`<domain>.<action>`, up to `64 + '.' + 64 = 129` chars).
     ActionId,
@@ -1059,5 +1129,12 @@ mod tests {
         );
         let over_max_action = format!("{}.{}", "d".repeat(64), "a".repeat(65));
         assert!(ActionId::from_str(&over_max_action).is_err());
+
+        for raw in ["*", "T1"] {
+            let p = DepTaskTarget::from_str(raw).unwrap();
+            assert_eq!(serde_json::from_str::<DepTaskTarget>(&serde_json::to_string(&p).unwrap()).unwrap(), p);
+        }
+        assert!(DepTaskTarget::from_str("bad ref!").is_err());
+        assert_eq!(schemars::schema_for!(DepTaskTarget).as_object().unwrap()["type"], "string");
     }
 }

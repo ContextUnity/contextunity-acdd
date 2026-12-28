@@ -348,6 +348,111 @@ subtasks:
     title: "Replace TaskRef::WHOLE_SPEC with DepTaskTarget, remove CommandId::from_persisted across acdd-core/acdd-state/tests, and replace manual hex OID checks in git/{blobs,history,mod}.rs"
 ```
 
+### task: core-compiled-globs-and-confined-dir
+
+```yaml
+task_ref: core-compiled-globs-and-confined-dir
+target: "Add compiled CompiledGlobSet (with matches and matches_dir_prefix wired live in docs_domain/walk.rs) in crates/acdd-core/src/path_policy.rs deleting duplicated any_glob_matches / any_spec_glob_matches clones in src/state_bridge/{docs_domain/{ranking,invariants,mod}.rs,spec_collection.rs}, introduce a typed ConfinedDir(CanonicalPath) facade in crates/acdd-core/src/fs/ with live-consumed confined read operations (open_ro backing read_utf8 — consumed live by docs_domain/spec_collection/specs_digest so unused_public_api and dead_tails = 0; write/dir/lock methods deferred to their first consuming specs), and verify via tests/core/{fs_confinement,docs_check}.rs"
+max_net_loc: 420
+contract_revision: 2
+depends_on:
+  - core-pure-typing-and-anyhow-removal
+tags:
+  - default
+scope:
+  - crates/acdd-core/src/path_policy.rs
+  - crates/acdd-core/src/fs/
+  - src/state_bridge/docs_domain/mod.rs
+  - src/state_bridge/docs_domain/ranking.rs
+  - src/state_bridge/docs_domain/invariants.rs
+  - src/state_bridge/docs_domain/walk.rs
+  - src/state_bridge/spec_collection.rs
+  - src/state_bridge/specs_digest.rs
+  - src/cli/docs_check.rs
+  - tests/core/fs_confinement.rs
+  - tests/core/docs_check.rs
+invariants:
+  - 'INV-CORE-PURE-FS-SEAMS: `CompiledGlobSet` in `crates/acdd-core/src/path_policy.rs` is the sole canonical owner of glob matching and directory-prefix probes (zero `any_glob_matches` / `any_spec_glob_matches` clones), and `ConfinedDir(CanonicalPath)` in `crates/acdd-core/src/fs/` binds confined reads to a canonical root with zero `unused_public_api` or `dead_tails`.'
+acceptance_criteria:
+  - 'AC-2: `CompiledGlobSet` replaces `any_glob_matches` and `any_spec_glob_matches` (with `matches_dir_prefix` wired live in `docs_domain/walk.rs`), `ConfinedDir` (`open_ro`/`read_utf8`) is consumed live by `docs_domain`/`spec_collection`/`specs_digest`, `crates/acdd-core/src/` remains at 15/15 entries, and `tests/core/{fs_confinement,docs_check}.rs` + `acdd lint` pass with 0 errors.'
+status: planned
+subtasks:
+  - subtask_ref: compiled-glob-set-and-clone-removal
+    title: "Add CompiledGlobSet (with matches_dir_prefix) in crates/acdd-core/src/path_policy.rs and delete any_glob_matches / any_spec_glob_matches clones in src/state_bridge"
+  - subtask_ref: confined-dir-facade-and-live-consumers
+    title: "Add ConfinedDir(CanonicalPath) read facade (open_ro, read_utf8) in crates/acdd-core/src/fs/ and wire live consumers in docs_domain, spec_collection, and specs_digest"
+```
+
+### task: core-env-layout-and-config-typing
+
+```yaml
+task_ref: core-env-layout-and-config-typing
+target: "Introduce constructor-injected AcddEnv (AcddEnv::from_process() in crates/acdd-core/src/config/env.rs consolidating ACDD_DEBUG/DEBUG, ACDD_MEMORY_BUDGET_MB, ACDD_ALLOW_BROAD_ROOT, ACDD_STATE_STORE_URL, ACDD_HOOKS, ACDD_RUN, ACDD_WORKSPACE_ROOT, TRACEPARENT, HOSTNAME and wired live into config/{loader,memory_budget,paths}.rs plus cross-crate consumers src/telemetry.rs and src/cli/hooks/mod.rs so unused_public_api and over_wide_visibility = 0), add pub(crate) DEFAULT_FRAMEWORKS_DIR + Adapter.frameworks_dirs (canonical layout constants in config/constants.rs), replace adapter_version Option<Value> -> Option<String> (with scalar-to-string deserialize_with for integer YAML compat), type RoadmapDisplayConfig.{badges,group_by} (updating spec/types.rs, spec/roadmap/, src/format/roadmap.rs, src/cli/dispatch_state/lifecycle.rs, and tests), and delete dead AdapterFile.workspaces (preserving live Adapter.{owners,aliases} used by acdd-index docs reader)"
+max_net_loc: 460
+contract_revision: 2
+depends_on:
+  - core-pure-typing-and-anyhow-removal
+tags:
+  - default
+scope:
+  - crates/acdd-core/src/config/
+  - crates/acdd-core/src/spec/types.rs
+  - crates/acdd-core/src/spec/roadmap/
+  - src/format/roadmap.rs
+  - src/telemetry.rs
+  - src/cli/hooks/mod.rs
+  - src/cli/dispatch_state/lifecycle.rs
+  - tests/core/config_adapters.rs
+  - tests/acdd/spec_schemas/roadmap.rs
+  - tests/acdd/spec_schemas/config.rs
+  - tests/acdd/spec_schemas/acceptance.rs
+invariants:
+  - 'INV-CORE-PORTS-MODULAR: Environment access in `crates/acdd-core/src/config/`, `src/telemetry.rs`, and `src/cli/hooks/mod.rs` flows through constructor-injected `AcddEnv`, layout paths derive from canonical `config/constants.rs` (`DEFAULT_FRAMEWORKS_DIR` + `Adapter.frameworks_dirs`), `adapter_version` and `RoadmapDisplayConfig.{badges,group_by}` are strictly typed, and dead `AdapterFile.workspaces` is deleted with zero `unused_public_api` or `over_wide_visibility`.'
+acceptance_criteria:
+  - 'AC-3: `AcddEnv::from_process()` is wired live into `config/{loader,memory_budget,paths}.rs`, `src/telemetry.rs`, and `src/cli/hooks/mod.rs`; `Adapter.frameworks_dirs` + `DEFAULT_FRAMEWORKS_DIR` + typed `adapter_version` / `RoadmapDisplayConfig` + dead `AdapterFile.workspaces` removal compile and pass `tests/core/config_adapters.rs` and `tests/acdd/spec_schemas/{roadmap,config,acceptance}.rs` with 0 lint errors.'
+status: planned
+subtasks:
+  - subtask_ref: acdd-env-and-layout-constants
+    title: "Add AcddEnv in crates/acdd-core/src/config/env.rs wired into config/{loader,memory_budget,paths}.rs, src/telemetry.rs, and src/cli/hooks/mod.rs, plus DEFAULT_FRAMEWORKS_DIR + Adapter.frameworks_dirs"
+  - subtask_ref: type-adapter-version-roadmap-display-and-drop-dead-fields
+    title: "Replace AdapterFile.adapter_version Option<Value> -> Option<String>, type RoadmapDisplayConfig.{badges,group_by} across consumers, and delete dead AdapterFile.workspaces"
+```
+
+### task: core-git-worktree-and-clock-seams
+
+```yaml
+task_ref: core-git-worktree-and-clock-seams
+target: "Introduce a lightweight typed GitWorktree facade in crates/acdd-core/src/git/ with live-consumed CommitOid/TreeOid/GitError methods (head_oid, resolve_commit, resolve_tree, diff_z, plus list_owned_worktrees_info; consumed live by crates/acdd-state/src/git_ops/ and migrating src/mcp/server/worktree.rs off manual git worktree list --porcelain -z so unused_public_api and dead_tails = 0; is_tracked/last_commit_for_path deferred to first consumers) and a constructor-injected Clock trait (SystemClock + cfg(any(test, feature = \"test-support\")) FakeClock in crates/acdd-core/src/platform/clock.rs, held on StateEngine in acdd-state/src/usecases/mod.rs via StateEngine::open preserving 4-arg execute_on compat for harness.rs and cfg-gating test-only clock constructors, wired live into acdd-state/src/usecases/{run.rs,commands/{start,task_ops,claim,run_ops}.rs} so ambient wall-clock reads are eliminated in state commands)"
+max_net_loc: 440
+contract_revision: 3
+depends_on:
+  - core-pure-typing-and-anyhow-removal
+tags:
+  - default
+scope:
+  - crates/acdd-core/src/git/
+  - crates/acdd-core/src/platform/
+  - crates/acdd-state/src/git_ops/
+  - crates/acdd-state/src/usecases/mod.rs
+  - crates/acdd-state/src/usecases/run.rs
+  - crates/acdd-state/src/usecases/commands/start.rs
+  - crates/acdd-state/src/usecases/commands/task_ops.rs
+  - crates/acdd-state/src/usecases/commands/claim.rs
+  - crates/acdd-state/src/usecases/commands/run_ops.rs
+  - src/mcp/server/worktree.rs
+  - tests/core/git_worktrees.rs
+invariants:
+  - 'INV-CORE-LEAF: `GitWorktree` in `crates/acdd-core/src/git/` provides typed `CommitOid`/`TreeOid`/`GitError` operations consumed live by `crates/acdd-state/src/git_ops/` and `src/mcp/server/worktree.rs`, and `Clock`/`SystemClock`/`FakeClock` in `crates/acdd-core/src/platform/clock.rs` replaces ambient wall-clock reads in `crates/acdd-state/src/usecases/commands/` with zero `unused_public_api`.'
+acceptance_criteria:
+  - 'AC-3: `GitWorktree` is consumed live by `crates/acdd-state/src/git_ops/`, `src/mcp/server/worktree.rs` uses `list_owned_worktrees_info` with zero manual `git worktree list`, `Clock` (`SystemClock` + `FakeClock`) is wired live into `crates/acdd-state/src/usecases/commands/`, and `tests/core/git_worktrees.rs` + `acdd-state` tests + `acdd lint` pass with 0 errors.'
+status: planned
+subtasks:
+  - subtask_ref: git-worktree-facade-and-mcp-migration
+    title: "Add typed GitWorktree facade in crates/acdd-core/src/git/, wire into crates/acdd-state/src/git_ops/, and migrate src/mcp/server/worktree.rs onto list_owned_worktrees_info"
+  - subtask_ref: clock-trait-and-state-command-wiring
+    title: "Add Clock/SystemClock/FakeClock in crates/acdd-core/src/platform/clock.rs and wire live into crates/acdd-state/src/usecases/commands/"
+```
+
 ### task: split-spec-deps-and-roadmap-render
 
 ```yaml
@@ -356,7 +461,9 @@ target: "Split absorbed crates/acdd-core/src/spec/deps.rs (998 LOC) and roadmap/
 max_net_loc: 380
 contract_revision: 2
 depends_on:
-  - core-pure-typing-and-anyhow-removal
+  - core-compiled-globs-and-confined-dir
+  - core-env-layout-and-config-typing
+  - core-git-worktree-and-clock-seams
 tags:
   - default
 scope:
@@ -384,7 +491,9 @@ target: "Eliminate cyclic path = \".\" self dev-dependencies via required-featur
 max_net_loc: 380
 contract_revision: 2
 depends_on:
-  - core-pure-typing-and-anyhow-removal
+  - core-compiled-globs-and-confined-dir
+  - core-env-layout-and-config-typing
+  - core-git-worktree-and-clock-seams
 tags:
   - default
 scope:

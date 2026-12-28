@@ -18,20 +18,16 @@ fn lock_guards_acquire_and_release_cleanly() {
     let lock_path = dir.join("nested/repo.lock");
 
     assert_eq!(
-        try_acquire_existing_shared(&lock_path)
-            .unwrap_err()
-            .downcast_ref::<std::io::Error>()
-            .map(std::io::Error::kind),
-        Some(std::io::ErrorKind::NotFound)
+        try_acquire_existing_shared(&lock_path).unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
     );
 
     let guard = acquire_exclusive(&lock_path).unwrap();
     assert_eq!(
         acquire_exclusive_bounded(&lock_path, Duration::ZERO, Duration::ZERO)
             .unwrap_err()
-            .downcast_ref::<std::io::Error>()
-            .map(std::io::Error::kind),
-        Some(std::io::ErrorKind::TimedOut)
+            .kind(),
+        std::io::ErrorKind::TimedOut
     );
     assert_eq!(
         try_acquire_existing_shared(&lock_path).unwrap().map(|_| ()),
@@ -43,9 +39,8 @@ fn lock_guards_acquire_and_release_cleanly() {
     assert_eq!(
         acquire_exclusive_bounded(&lock_path, Duration::ZERO, Duration::ZERO)
             .unwrap_err()
-            .downcast_ref::<std::io::Error>()
-            .map(std::io::Error::kind),
-        Some(std::io::ErrorKind::TimedOut)
+            .kind(),
+        std::io::ErrorKind::TimedOut
     );
     drop(shared_existing);
 
@@ -59,9 +54,8 @@ fn lock_guards_acquire_and_release_cleanly() {
     assert_eq!(
         acquire_shared_bounded(&lock_path, SHORT, POLL)
             .unwrap_err()
-            .downcast_ref::<std::io::Error>()
-            .map(std::io::Error::kind),
-        Some(std::io::ErrorKind::TimedOut)
+            .kind(),
+        std::io::ErrorKind::TimedOut
     );
     drop(reacquired);
 
@@ -69,9 +63,8 @@ fn lock_guards_acquire_and_release_cleanly() {
     assert_eq!(
         acquire_exclusive_bounded(&lock_path, SHORT, POLL)
             .unwrap_err()
-            .downcast_ref::<std::io::Error>()
-            .map(std::io::Error::kind),
-        Some(std::io::ErrorKind::TimedOut)
+            .kind(),
+        std::io::ErrorKind::TimedOut
     );
     drop(bounded_shared);
 
@@ -92,8 +85,5 @@ fn bounded_lock_timeout_is_a_typed_timed_out_error() {
     let lock_path = cleanup.root().join("typed-timeout.lock");
     let _held = acquire_exclusive(&lock_path).unwrap();
     let err = acquire_shared_bounded(&lock_path, SHORT, POLL).unwrap_err();
-    let kind = err
-        .downcast_ref::<std::io::Error>()
-        .map(std::io::Error::kind);
-    assert_eq!(kind, Some(std::io::ErrorKind::TimedOut), "{err}");
+    assert_eq!(err.kind(), std::io::ErrorKind::TimedOut, "{err}");
 }

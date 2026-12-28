@@ -5,7 +5,7 @@ use super::enums::{
     IsolationMode, NodeKind, NodeStatus, RunStatus, TerminalStatus, TraceStatus,
 };
 use acdd_core::contracts::ids::{
-    CommitOid, RunId, RunName, SubtaskRef, TaskRef, TreeOid, WorkerId,
+    CommitOid, DepTaskTarget, RunId, RunName, SubtaskRef, TaskRef, TreeOid, WorkerId,
 };
 use acdd_core::platform::telemetry::{SpanId, TraceId};
 use acdd_core::spec::{ExtendedScopeEntry, InvariantsState, SubtaskStatus};
@@ -207,8 +207,8 @@ pub struct TaskDependencyRecord {
     pub depends_on_workspace: String,
     /// Prerequisite run identifier.
     pub depends_on_run_id: RunId,
-    /// Prerequisite task reference.
-    pub depends_on_ref: TaskRef,
+    /// Prerequisite task target (`WholeSpec` for whole-spec dependencies).
+    pub depends_on_ref: DepTaskTarget,
     /// Whether this dependency edge has been satisfied (`completed`).
     pub satisfied: bool,
 }
@@ -513,7 +513,7 @@ impl RunGraphSnapshot {
     }
 
     /// Marks every dependency satisfied that matches an externally confirmed `(workspace, run, task)`.
-    pub fn satisfy_external_deps(&mut self, external: &[(String, RunId, TaskRef)]) {
+    pub fn satisfy_external_deps(&mut self, external: &[(String, RunId, DepTaskTarget)]) {
         for dep in &mut self.dependencies {
             if external.iter().any(|(ws, rid, tref)| {
                 ws == &dep.depends_on_workspace

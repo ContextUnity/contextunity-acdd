@@ -830,7 +830,7 @@ fn seam_verify_post_command_index_refresh_matrix() {
             _params: &Value,
             _idempotency_key: &str,
             _req: &DomainActionReq,
-        ) -> anyhow::Result<DomainActionResult> {
+        ) -> Result<DomainActionResult, acdd_core::errors::AcddError> {
             assert_eq!(action, "act");
             self.action_calls.fetch_add(1, Ordering::SeqCst);
             Ok(DomainActionResult {
@@ -843,7 +843,7 @@ fn seam_verify_post_command_index_refresh_matrix() {
             &self,
             _action: &str,
             _idempotency_key: &str,
-        ) -> anyhow::Result<Option<DomainActionResult>> {
+        ) -> Result<Option<DomainActionResult>, acdd_core::errors::AcddError> {
             Ok(None)
         }
 
@@ -852,7 +852,7 @@ fn seam_verify_post_command_index_refresh_matrix() {
             check: &str,
             _params: &Value,
             req: &DomainCheckReq,
-        ) -> anyhow::Result<DomainCheckOutcome> {
+        ) -> Result<DomainCheckOutcome, acdd_core::errors::AcddError> {
             assert_eq!(check, self.check_name);
             self.run_check_calls.fetch_add(1, Ordering::SeqCst);
             if req.worktree.join(".acdd/lint-fail").exists() {
@@ -875,7 +875,7 @@ fn seam_verify_post_command_index_refresh_matrix() {
             check: &str,
             _params: &Value,
             req: &DomainCheckReq,
-        ) -> anyhow::Result<FreshnessObservation> {
+        ) -> Result<FreshnessObservation, acdd_core::errors::AcddError> {
             assert_eq!(check, self.check_name);
             let gen = Self::gen_for(req);
             Ok(FreshnessObservation::Passed {
@@ -884,8 +884,15 @@ fn seam_verify_post_command_index_refresh_matrix() {
             })
         }
 
-        fn provide_context(&self, lens: &str, _req: &DomainContextReq) -> anyhow::Result<Value> {
-            anyhow::bail!("unsupported lens '{lens}'")
+        fn provide_context(
+            &self,
+            lens: &str,
+            _req: &DomainContextReq,
+        ) -> Result<Value, acdd_core::errors::AcddError> {
+            Err(acdd_core::errors::AcddError::new(
+                acdd_core::errors::ErrorCode::DomainCapabilityUnavailable,
+                format!("unsupported lens '{lens}'"),
+            ))
         }
     }
 

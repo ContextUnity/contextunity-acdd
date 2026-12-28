@@ -175,16 +175,19 @@ fn git_common_dir_and_primary_worktree_resolve_in_repo_and_linked_worktree() {
         Some("alt\n")
     );
     for (oids, expect_error) in cases {
-        let batch: Result<Vec<_>> = read_git_blobs_utf8_batch(&repo, oids).and_then(|items| {
-            items
-                .into_iter()
-                .map(|item| item.map_err(anyhow::Error::from))
-                .collect()
-        });
+        let batch: Result<Vec<_>> = read_git_blobs_utf8_batch(&repo, oids)
+            .map_err(anyhow::Error::from)
+            .and_then(|items| {
+                items
+                    .into_iter()
+                    .map(|item| item.map_err(anyhow::Error::from))
+                    .collect()
+            });
         let individual: Result<Vec<_>> = oids
             .iter()
             .map(|oid| {
                 read_git_blobs_utf8_batch(&repo, &[*oid])
+                    .map_err(anyhow::Error::from)
                     .and_then(|mut items| items.remove(0).map_err(anyhow::Error::from))
             })
             .collect();

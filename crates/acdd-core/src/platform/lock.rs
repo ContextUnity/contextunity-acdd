@@ -1,8 +1,9 @@
 //! Blocking and bounded-retry OS file locks with symlink confinement (`ADR-0002`).
 
 use crate::fs::confined_dirs::ensure_confined_dir_all_abs;
-use anyhow::{bail, Context, Result};
+use crate::fs::path_primitives::path_error;
 use std::fs::{self, File, OpenOptions};
+use std::io::Result;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -27,7 +28,7 @@ impl Drop for FileLockGuard {
 
 fn resolve_confined_lock_target(path: &Path) -> Result<(PathBuf, PathBuf)> {
     if path.as_os_str().is_empty() || path == Path::new(":memory:") {
-        bail!("file lock requires a filesystem path");
+        return Err(path_error("file lock requires a filesystem path"));
     }
     let absolute = if path.is_absolute() {
         path.to_path_buf()
@@ -36,7 +37,7 @@ fn resolve_confined_lock_target(path: &Path) -> Result<(PathBuf, PathBuf)> {
     };
     let parent = absolute
         .parent()
-        .context("file lock path requires a parent directory")?
+        .ok_or_else(|| path_error("file lock path requires a parent directory"))?
         .to_path_buf();
     Ok((absolute, parent))
 }
@@ -45,20 +46,19 @@ fn open_confined_lock_file(path: &Path) -> Result<File> {
     let (absolute, parent) = resolve_confined_lock_target(path)?;
     ensure_confined_dir_all_abs(&parent)?;
     if fs::symlink_metadata(&absolute).is_ok_and(|meta| meta.file_type().is_symlink()) {
-        bail!("file lock must not be a symlink: {}", absolute.display());
+        return Err(path_error(format!(
+            "file lock must not be a symlink: {}",
+            absolute.display()
+        )));
     }
     let mut options = OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        options.mode(0o600);
     }
-    let file = options.open(&absolute)?;
-    if !file.metadata()?.is_file() {
-        bail!("file lock must be a regular file: {}", absolute.display());
-    }
-    Ok(file)
+    crate::fs::confined_io::open_regular_nofollow(&absolute, &mut options, 0)
 }
 
 fn acquire_bounded(
@@ -90,8 +90,7 @@ fn acquire_bounded(
                             lock_path.display(),
                             timeout
                         ),
-                    )
-                    .into());
+                    ));
                 }
                 let remaining = timeout.saturating_sub(elapsed);
                 if poll_interval.is_zero() {
@@ -105,7 +104,7 @@ fn acquire_bounded(
             {
                 continue;
             }
-            Err(std::fs::TryLockError::Error(err)) => return Err(err.into()),
+            Err(std::fs::TryLockError::Error(err)) => return Err(err),
         }
     }
 }
@@ -141,11 +140,11 @@ pub fn try_acquire_existing_shared(path: &Path) -> Result<Option<FileLockGuard>>
     crate::fs::confined_dirs::check_ancestors_no_symlinks_abs(&absolute)?;
     let name = absolute
         .file_name()
-        .context("file lock path requires a file name")?;
+        .ok_or_else(|| path_error("file lock path requires a file name"))?;
     let file = crate::fs::confined_io::open_confined_regular_readonly(&parent, Path::new(name))?;
     match file.try_lock_shared() {
         Ok(()) => Ok(Some(FileLockGuard { file })),
         Err(std::fs::TryLockError::WouldBlock) => Ok(None),
-        Err(std::fs::TryLockError::Error(err)) => Err(err.into()),
+        Err(std::fs::TryLockError::Error(err)) => Err(err),
     }
 }

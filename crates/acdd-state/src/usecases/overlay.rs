@@ -284,7 +284,11 @@ impl RoadmapRuntimeReader for StateRuntimeOverlay<'_> {
                         .dependencies
                         .iter()
                         .filter(|d| d.depends_on_run_id == graph.run.run_id)
-                        .map(|d| (d.depends_on_ref.clone(), d.task_ref.clone()))
+                        .filter_map(|d| {
+                            d.depends_on_ref
+                                .task_ref()
+                                .map(|t| (t.clone(), d.task_ref.clone()))
+                        })
                         .collect();
                     let has_ext = graph
                         .dependencies

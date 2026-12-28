@@ -4,8 +4,7 @@ use super::constants::{
     DEFAULT_MAX_FILES, DEFAULT_MAX_FILE_BYTES, DEFAULT_MAX_METADATA_BYTES, DEFAULT_MAX_TOTAL_BYTES,
     MAX_METADATA_BYTES,
 };
-use crate::errors::AcddError;
-use anyhow::Result;
+use crate::errors::{AcddError, ErrorCode};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -57,17 +56,21 @@ pub struct ScannerLimits {
 
 impl ScannerLimits {
     /// Validates scanner and metadata limits against authoritative ceilings.
-    pub fn validate(&self) -> Result<()> {
-        anyhow::ensure!(
-            (1..=MAX_METADATA_BYTES).contains(&self.max_metadata_bytes),
-            "limits.max_metadata_bytes must be 1..={MAX_METADATA_BYTES}"
-        );
+    pub fn validate(&self) -> Result<(), AcddError> {
+        if !(1..=MAX_METADATA_BYTES).contains(&self.max_metadata_bytes) {
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("limits.max_metadata_bytes must be 1..={MAX_METADATA_BYTES}"),
+            ));
+        }
         if self.max_snapshot_file_bytes == Some(0) {
-            anyhow::bail!("limits.max_snapshot_file_bytes must be >= 1");
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                "limits.max_snapshot_file_bytes must be >= 1",
+            ));
         }
         if let Some(ref exts) = self.allowed_binary_extensions {
-            crate::path_policy::normalize_binary_extensions(exts)
-                .map_err(|err| anyhow::Error::msg(err.message))?;
+            crate::path_policy::normalize_binary_extensions(exts)?;
         }
         Ok(())
     }

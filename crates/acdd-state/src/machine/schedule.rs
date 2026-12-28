@@ -51,7 +51,9 @@ pub(crate) fn is_dep_satisfied_against_statuses(
     obs: &ValidatedObservations,
 ) -> bool {
     if &dep.depends_on_run_id == run_id {
-        is_intra_run_completed(&dep.depends_on_ref)
+        dep.depends_on_ref
+            .task_ref()
+            .is_some_and(is_intra_run_completed)
     } else {
         (dep.satisfied && !obs.external_deps_authoritative)
             || obs.external_satisfied_deps.iter().any(|(ws, rid, tref)| {

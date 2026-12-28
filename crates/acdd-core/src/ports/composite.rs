@@ -11,10 +11,11 @@ use super::validation::{ConfigDiagnostic, ConfigScope, ConfigValidation};
 use crate::contracts::ids::DomainId;
 use crate::contracts::schema::{AdditionalPropertiesDef, SchemaDef};
 use crate::errors::{AcddError, ErrorCode, DIAG_PLUGIN_DOMAIN_DISABLED};
-use anyhow::Result;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::Arc;
+
+type Result<T> = std::result::Result<T, AcddError>;
 
 /// Return `true` if `name` matches a built-in static MCP tool declared by the subsystem registry.
 pub fn is_builtin_mcp_tool(name: &str) -> bool {
@@ -389,8 +390,7 @@ impl CompositeDomainProvider {
             return Err(AcddError::new(
                 ErrorCode::DomainCapabilityUnavailable,
                 format!("plugin tool '{full_name}' is not registered"),
-            )
-            .into());
+            ));
         };
         let entry = self.active_provider(tool.domain_id.as_str())?;
         tool.def
@@ -415,13 +415,7 @@ impl CompositeDomainProvider {
                 Err(err) => ConfigValidation {
                     diagnostics: vec![ConfigDiagnostic {
                         path: path.to_owned(),
-                        code: err
-                            .downcast_ref::<AcddError>()
-                            .map_or(
-                                ErrorCode::DomainCapabilityUnavailable.as_str(),
-                                AcddError::effective_diag_code,
-                            )
-                            .to_owned(),
+                        code: err.effective_diag_code().to_owned(),
                         message: format!("domain '{domain_id}' config validation failed: {err}"),
                         passed: false,
                     }],

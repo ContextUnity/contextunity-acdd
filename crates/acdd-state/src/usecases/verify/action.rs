@@ -39,18 +39,15 @@ pub(super) fn mark_trace_failed_if_contract_error(
     layout: Option<&RepoWorktreeLayout>,
     trace_row_id: i64,
     candidate_tree_before: &TreeOid,
-    err: &anyhow::Error,
+    err: &AcddError,
 ) -> Result<(), AcddError> {
-    let Some(se) = AcddError::from_anyhow(err) else {
-        return Ok(());
-    };
     if !matches!(
-        se.code,
+        err.code,
         ErrorCode::DomainCapabilityUnavailable | ErrorCode::WorkflowSchemaInvalid
     ) {
         return Ok(());
     }
-    let mut primary = se.clone();
+    let mut primary = err.clone();
     match acquire_repo_lock(layout) {
         Ok(fail_lock) => {
             if let Err(tx_err) = exec_tx_with(backend, |tx| {
@@ -97,9 +94,8 @@ mod tests {
         let primary = AcddError::new(ErrorCode::DomainCapabilityUnavailable, "missing cap")
             .with_diag_code("CUSTOM_CAP_DIAG")
             .with_hint("register the capability");
-        let anyhow_err = anyhow::Error::new(primary);
         let tree = TreeOid::new("0".repeat(40)).unwrap();
-        let err = mark_trace_failed_if_contract_error(&backend, None, 999_999, &tree, &anyhow_err)
+        let err = mark_trace_failed_if_contract_error(&backend, None, 999_999, &tree, &primary)
             .unwrap_err();
         assert_eq!(err.code, ErrorCode::DomainCapabilityUnavailable);
         assert_eq!(err.diag_code.as_deref(), Some("CUSTOM_CAP_DIAG"));

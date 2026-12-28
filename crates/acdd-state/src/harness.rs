@@ -346,7 +346,9 @@ impl RunHarness {
                 .map(|d| MachineTaskDep {
                     depends_on_workspace: "/repo".to_owned(),
                     depends_on_run_id: run_id.clone(),
-                    depends_on_ref: TaskRef::new(*d).expect("valid dep task_ref"),
+                    depends_on_ref: acdd_core::contracts::ids::DepTaskTarget::Task(
+                        TaskRef::new(*d).expect("valid dep task_ref"),
+                    ),
                 })
                 .collect(),
             subtasks: vec![MachineSubtaskInput {

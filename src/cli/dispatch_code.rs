@@ -43,7 +43,13 @@ pub(super) fn resolve_cli_adapter_path(
 }
 
 fn cli_page(limit: usize) -> Result<QueryOptions> {
-    QueryOptions::resolve(&ResponsePolicy::default(), Some(limit), 0, None, None)
+    Ok(QueryOptions::resolve(
+        &ResponsePolicy::default(),
+        Some(limit),
+        0,
+        None,
+        None,
+    )?)
 }
 
 fn cli_page_with_offset(
@@ -51,17 +57,23 @@ fn cli_page_with_offset(
     offset: usize,
     generation: Option<String>,
 ) -> Result<QueryOptions> {
-    QueryOptions::resolve(
+    Ok(QueryOptions::resolve(
         &ResponsePolicy::default(),
         Some(limit),
         offset,
         None,
         generation,
-    )
+    )?)
 }
 
 fn cli_source(enabled: bool) -> Result<SourceOptions> {
-    SourceOptions::resolve(&ResponsePolicy::default(), Some(enabled), None, None, 0)
+    Ok(SourceOptions::resolve(
+        &ResponsePolicy::default(),
+        Some(enabled),
+        None,
+        None,
+        0,
+    )?)
 }
 
 fn dispatch_delta(ctx: &CliCodeCtx<'_>, modified_files: &[PathBuf]) -> Result<Value> {

@@ -32,9 +32,7 @@ pub(crate) fn try_lock_secondary_repo(
     )
     .map(Some)
     .map_err(|err| {
-        let timed_out = err
-            .downcast_ref::<std::io::Error>()
-            .is_some_and(|io| io.kind() == std::io::ErrorKind::TimedOut);
+        let timed_out = err.kind() == std::io::ErrorKind::TimedOut;
         let msg = if timed_out {
             format!(
                 "repository lock is busy: '{}'",

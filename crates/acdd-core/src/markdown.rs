@@ -507,23 +507,23 @@ fn decode(value: &str) -> String {
     String::from_utf8_lossy(&decoded).into_owned()
 }
 
-fn load(root: &std::path::Path, path: &std::path::Path) -> anyhow::Result<MarkdownDocument> {
-    use anyhow::Context;
+fn load(root: &std::path::Path, path: &std::path::Path) -> std::io::Result<MarkdownDocument> {
     let rel = path.strip_prefix(root).unwrap_or(path);
     let text = crate::fs::confined_io::read_confined_utf8(root, rel)
-        .with_context(|| format!("reading {}", path.display()))?;
+        .map_err(|e| std::io::Error::new(e.kind(), format!("reading {}: {e}", path.display())))?;
     Ok(parse(&text))
 }
 
-fn line_range(anchor: &str) -> Option<anyhow::Result<(usize, usize)>> {
-    use anyhow::Context;
+fn line_range(anchor: &str) -> Option<std::io::Result<(usize, usize)>> {
     let (start, end) = anchor.split_once('-').unwrap_or((anchor, anchor));
-    let parse_num = |part: &str| -> Option<anyhow::Result<usize>> {
+    let parse_num = |part: &str| -> Option<std::io::Result<usize>> {
         let digits = part.strip_prefix('L')?;
         if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }
-        Some(digits.parse::<usize>().context("line number overflow"))
+        Some(digits.parse::<usize>().map_err(|e| {
+            crate::fs::path_primitives::path_error(format!("line number overflow: {e}"))
+        }))
     };
     match (parse_num(start), parse_num(end)) {
         (Some(Ok(s)), Some(Ok(e))) => Some(Ok((s, e))),
@@ -536,17 +536,20 @@ fn collect_doc_files(
     root: &std::path::Path,
     ignored_names: std::collections::BTreeSet<String>,
     scoped_rel_paths: Option<&[String]>,
-) -> anyhow::Result<Vec<std::path::PathBuf>> {
-    use anyhow::Context;
-    std::fs::metadata(root)
-        .with_context(|| format!("failed to read docs check root {}", root.display()))?;
+) -> std::io::Result<Vec<std::path::PathBuf>> {
+    std::fs::metadata(root).map_err(|e| {
+        std::io::Error::new(
+            e.kind(),
+            format!("failed to read docs check root {}: {e}", root.display()),
+        )
+    })?;
     let options = crate::fs::walk::WalkOptions {
         prune_acdd_dirs: true,
         ..Default::default()
     };
     let mut files = Vec::new();
     for path in crate::fs::walk::try_workspace_files_ignoring(root, options, ignored_names) {
-        let path = path?;
+        let path = path.map_err(std::io::Error::other)?;
         if !crate::fs::workspace_paths::is_doc_path(&path.to_string_lossy()) {
             continue;
         }
@@ -637,8 +640,7 @@ fn check_link_target(
     link: &Link,
     documents: &mut std::collections::HashMap<std::path::PathBuf, MarkdownDocument>,
     errors: &mut Vec<String>,
-) -> anyhow::Result<()> {
-    use anyhow::Context;
+) -> std::io::Result<()> {
     let destination = link.target.as_str();
     if has_external_scheme(destination) || destination == "#" {
         return Ok(());
@@ -670,8 +672,9 @@ fn check_link_target(
         match range_res {
             Ok((start, end)) => {
                 let rel = target.strip_prefix(root).unwrap_or(&target);
-                let text = crate::fs::confined_io::read_confined_utf8(root, rel)
-                    .with_context(|| format!("reading {}", target.display()))?;
+                let text = crate::fs::confined_io::read_confined_utf8(root, rel).map_err(|e| {
+                    std::io::Error::new(e.kind(), format!("reading {}: {e}", target.display()))
+                })?;
                 let count = text.lines().count();
                 if start == 0 || end < start || end > count {
                     errors.push(format!(
@@ -706,7 +709,7 @@ fn check_link_target(
 pub fn collect_link_errors(
     root: &std::path::Path,
     scoped_rel_paths: Option<&[String]>,
-) -> anyhow::Result<(usize, Vec<String>)> {
+) -> std::io::Result<(usize, Vec<String>)> {
     // allow-discard: fall back to default adapter when checkout config is unavailable
     let adapter = crate::config::load_checkout_adapter(root).unwrap_or_default();
     collect_link_errors_with_adapter(root, &adapter, scoped_rel_paths)
@@ -717,7 +720,7 @@ pub fn collect_link_errors_with_adapter(
     root: &std::path::Path,
     adapter: &crate::config::Adapter,
     scoped_rel_paths: Option<&[String]>,
-) -> anyhow::Result<(usize, Vec<String>)> {
+) -> std::io::Result<(usize, Vec<String>)> {
     let files = collect_doc_files(root, adapter.ignored_names.clone(), scoped_rel_paths)?;
     let files_checked = files.len();
     let mut documents: std::collections::HashMap<std::path::PathBuf, MarkdownDocument> =

@@ -609,7 +609,9 @@ fn publish_prepared_claim_snapshot(
     };
     let target = abs_dir.join(file_name);
     let published = acdd_core::fs::atomic::atomic_write_if(&target, md.as_bytes(), false, &|| {
-        let latest = backend.load_run_graph(run_id)?;
+        let latest = backend
+            .load_run_graph(run_id)
+            .map_err(std::io::Error::other)?;
         Ok(latest.is_some_and(|snap| {
             snap.nodes.iter().any(|n| {
                 n.node_id.as_str() == node_id

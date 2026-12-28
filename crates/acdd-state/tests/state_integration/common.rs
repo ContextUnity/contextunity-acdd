@@ -3,7 +3,7 @@ use acdd_core::contracts::ids::{
     CommitOid, RunId, RunName, SubtaskRef, TaskRef, TreeOid, WorkerId,
 };
 use acdd_core::contracts::schema::{AdditionalPropertiesDef, SchemaDef};
-use acdd_core::errors::AcddError;
+use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::git::git_command;
 use acdd_core::ports::{
     ActionCapability, CheckCapability, CompositeDomainProvider, ContextCapability, DomainActionReq,
@@ -27,7 +27,6 @@ use acdd_state::usecases::dto::{
 };
 use acdd_state::usecases::{StateCommand, StateCommandOutput, StateEngine, StateEngineConfig};
 use acdd_state::workflow::{resolve_optional_workflow_ref_with_dirs, CommandDef};
-use anyhow::Result;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
@@ -66,7 +65,7 @@ impl DomainProvider for StubDomainProvider {
         _params: &Value,
         _idempotency_key: &str,
         _req: &DomainActionReq,
-    ) -> anyhow::Result<DomainActionResult> {
+    ) -> Result<DomainActionResult, AcddError> {
         Ok(DomainActionResult {
             summary: "ok".to_owned(),
             output: json!({}),
@@ -78,7 +77,7 @@ impl DomainProvider for StubDomainProvider {
         _check: &str,
         _params: &Value,
         _req: &DomainCheckReq,
-    ) -> anyhow::Result<DomainCheckOutcome> {
+    ) -> Result<DomainCheckOutcome, AcddError> {
         Ok(DomainCheckOutcome::Passed {
             summary: "ok".to_owned(),
             diagnostics: Vec::new(),
@@ -86,7 +85,7 @@ impl DomainProvider for StubDomainProvider {
         })
     }
 
-    fn provide_context(&self, _lens: &str, _req: &DomainContextReq) -> anyhow::Result<Value> {
+    fn provide_context(&self, _lens: &str, _req: &DomainContextReq) -> Result<Value, AcddError> {
         Ok(json!({}))
     }
 
@@ -95,7 +94,7 @@ impl DomainProvider for StubDomainProvider {
         _tool: &str,
         _args: &Value,
         _req: &DomainToolReq,
-    ) -> anyhow::Result<DomainToolOutput> {
+    ) -> Result<DomainToolOutput, AcddError> {
         Ok(DomainToolOutput::Json(json!({"ok": true})))
     }
 }
@@ -273,7 +272,7 @@ impl DomainProvider for MockHttpProvider {
         params: &Value,
         idempotency_key: &str,
         _req: &DomainActionReq,
-    ) -> Result<DomainActionResult> {
+    ) -> Result<DomainActionResult, AcddError> {
         self.action_calls.fetch_add(1, Ordering::SeqCst);
         Ok(DomainActionResult {
             summary: format!("http.{action} executed"),
@@ -285,7 +284,7 @@ impl DomainProvider for MockHttpProvider {
         &self,
         action: &str,
         idempotency_key: &str,
-    ) -> Result<Option<DomainActionResult>> {
+    ) -> Result<Option<DomainActionResult>, AcddError> {
         self.lookup_calls.fetch_add(1, Ordering::SeqCst);
         if let Some(lock_path) = self.assert_repo_lock_free.lock().unwrap().as_ref() {
             let guard = acdd_core::platform::lock::acquire_exclusive_bounded(
@@ -315,7 +314,7 @@ impl DomainProvider for MockHttpProvider {
         check: &str,
         _params: &Value,
         req: &DomainCheckReq,
-    ) -> Result<DomainCheckOutcome> {
+    ) -> Result<DomainCheckOutcome, AcddError> {
         if check == "bump_gen" {
             self.index_gen.fetch_add(1, Ordering::SeqCst);
         }
@@ -327,7 +326,7 @@ impl DomainProvider for MockHttpProvider {
         check: &str,
         _params: &Value,
         req: &DomainCheckReq,
-    ) -> Result<acdd_core::ports::FreshnessObservation> {
+    ) -> Result<acdd_core::ports::FreshnessObservation, AcddError> {
         let idx = self.index_gen.load(Ordering::SeqCst);
         let index_generation = (idx > 0).then(|| format!("gen-{idx}"));
         match self.observe_check(check, req) {
@@ -344,11 +343,16 @@ impl DomainProvider for MockHttpProvider {
         }
     }
 
-    fn provide_context(&self, lens: &str, _req: &DomainContextReq) -> Result<Value> {
+    fn provide_context(&self, lens: &str, _req: &DomainContextReq) -> Result<Value, AcddError> {
         Ok(json!({ "lens": lens, "status": "ok" }))
     }
 
-    fn call_tool(&self, tool: &str, args: &Value, req: &DomainToolReq) -> Result<DomainToolOutput> {
+    fn call_tool(
+        &self,
+        tool: &str,
+        args: &Value,
+        req: &DomainToolReq,
+    ) -> Result<DomainToolOutput, AcddError> {
         self.tool_calls.fetch_add(1, Ordering::SeqCst);
         let mut obj = serde_json::Map::new();
         obj.insert("tool".to_owned(), json!(tool));
@@ -463,8 +467,11 @@ impl DomainProvider for StubCodeClaimsProvider {
         _params: &Value,
         _idempotency_key: &str,
         _req: &DomainActionReq,
-    ) -> anyhow::Result<DomainActionResult> {
-        anyhow::bail!("unsupported stub code action '{action}'")
+    ) -> Result<DomainActionResult, AcddError> {
+        Err(AcddError::new(
+            ErrorCode::DomainCapabilityUnavailable,
+            format!("unsupported stub code action '{action}'"),
+        ))
     }
 
     fn run_check(
@@ -472,9 +479,12 @@ impl DomainProvider for StubCodeClaimsProvider {
         check: &str,
         params: &Value,
         _req: &DomainCheckReq,
-    ) -> anyhow::Result<DomainCheckOutcome> {
+    ) -> Result<DomainCheckOutcome, AcddError> {
         if check != "claims" {
-            anyhow::bail!("unsupported stub code check '{check}'");
+            return Err(AcddError::new(
+                ErrorCode::DomainCapabilityUnavailable,
+                format!("unsupported stub code check '{check}'"),
+            ));
         }
         let held: Vec<String> = params
             .get("symbols")
@@ -509,15 +519,18 @@ impl DomainProvider for StubCodeClaimsProvider {
         _check: &str,
         _params: &Value,
         _req: &DomainCheckReq,
-    ) -> anyhow::Result<acdd_core::ports::FreshnessObservation> {
+    ) -> Result<acdd_core::ports::FreshnessObservation, AcddError> {
         Ok(acdd_core::ports::FreshnessObservation::Passed {
             index_generation: None,
             execution_digest_salt: None,
         })
     }
 
-    fn provide_context(&self, lens: &str, _req: &DomainContextReq) -> anyhow::Result<Value> {
-        anyhow::bail!("unsupported stub code lens '{lens}'")
+    fn provide_context(&self, lens: &str, _req: &DomainContextReq) -> Result<Value, AcddError> {
+        Err(AcddError::new(
+            ErrorCode::DomainCapabilityUnavailable,
+            format!("unsupported stub code lens '{lens}'"),
+        ))
     }
 }
 
@@ -548,8 +561,11 @@ impl DomainProvider for StubDocsSpecsProvider {
         _params: &Value,
         _idempotency_key: &str,
         _req: &DomainActionReq,
-    ) -> anyhow::Result<DomainActionResult> {
-        anyhow::bail!("unsupported stub docs action '{action}'")
+    ) -> Result<DomainActionResult, AcddError> {
+        Err(AcddError::new(
+            ErrorCode::DomainCapabilityUnavailable,
+            format!("unsupported stub docs action '{action}'"),
+        ))
     }
 
     fn run_check(
@@ -557,9 +573,12 @@ impl DomainProvider for StubDocsSpecsProvider {
         check: &str,
         _params: &Value,
         _req: &DomainCheckReq,
-    ) -> anyhow::Result<DomainCheckOutcome> {
+    ) -> Result<DomainCheckOutcome, AcddError> {
         if check != "specs" {
-            anyhow::bail!("unsupported stub docs check '{check}'");
+            return Err(AcddError::new(
+                ErrorCode::DomainCapabilityUnavailable,
+                format!("unsupported stub docs check '{check}'"),
+            ));
         }
         Ok(DomainCheckOutcome::Passed {
             summary: "stub docs.specs passed".to_owned(),
@@ -573,15 +592,18 @@ impl DomainProvider for StubDocsSpecsProvider {
         _check: &str,
         _params: &Value,
         _req: &DomainCheckReq,
-    ) -> anyhow::Result<acdd_core::ports::FreshnessObservation> {
+    ) -> Result<acdd_core::ports::FreshnessObservation, AcddError> {
         Ok(acdd_core::ports::FreshnessObservation::Passed {
             index_generation: None,
             execution_digest_salt: None,
         })
     }
 
-    fn provide_context(&self, lens: &str, _req: &DomainContextReq) -> anyhow::Result<Value> {
-        anyhow::bail!("unsupported stub docs lens '{lens}'")
+    fn provide_context(&self, lens: &str, _req: &DomainContextReq) -> Result<Value, AcddError> {
+        Err(AcddError::new(
+            ErrorCode::DomainCapabilityUnavailable,
+            format!("unsupported stub docs lens '{lens}'"),
+        ))
     }
 }
 
@@ -961,7 +983,9 @@ pub fn build_rich_graph(
             task_ref: t2,
             depends_on_workspace: "default".to_owned(),
             depends_on_run_id: run_id.clone(),
-            depends_on_ref: TaskRef::new("t1").unwrap(),
+            depends_on_ref: acdd_core::contracts::ids::DepTaskTarget::Task(
+                TaskRef::new("t1").unwrap(),
+            ),
             satisfied: false,
         }],
         subtasks: vec![SubtaskRecord {

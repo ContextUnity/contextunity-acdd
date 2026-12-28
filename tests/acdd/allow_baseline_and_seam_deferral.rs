@@ -301,7 +301,10 @@ fn allow_baseline_suppresses_accepted_allows_removal_fails_new_and_isolates_adap
     let bad_err =
         db_lint::allow::load_allow_file(root, Some(Path::new(".acdd/lint/bad_allow.yaml")))
             .unwrap_err();
-    let bad_acdd = acdd_core::errors::AcddError::from_anyhow(&bad_err).unwrap();
+    let bad_acdd = bad_err
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<acdd_core::errors::AcddError>())
+        .unwrap();
     assert_eq!(bad_acdd.code, ErrorCode::WorkflowSchemaInvalid);
 
     assert!(db_lint::allow::load_allow_file(root, Some(Path::new("../escape.yaml"))).is_err());

@@ -42,7 +42,9 @@ fn run_in_process_blocking(argv: &[&str]) -> Output {
                 };
                 (exit_status_from_code(clap_err.exit_code()), out, err)
             } else {
-                let code = acdd_core::errors::AcddError::from_anyhow(&error)
+                let code = error
+                    .chain()
+                    .find_map(|cause| cause.downcast_ref::<acdd_core::errors::AcddError>())
                     .map_or(1, |err| err.exit_code());
                 (
                     exit_status_from_code(code),

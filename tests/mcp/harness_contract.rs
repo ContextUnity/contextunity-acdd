@@ -568,7 +568,7 @@ fn mcp_relative_worktrees_custom_dbs_and_extra_providers_contract() {
             _: &Value,
             _: &str,
             _: &DomainActionReq,
-        ) -> anyhow::Result<DomainActionResult> {
+        ) -> Result<DomainActionResult, acdd_core::errors::AcddError> {
             unreachable!()
         }
         fn run_check(
@@ -576,8 +576,13 @@ fn mcp_relative_worktrees_custom_dbs_and_extra_providers_contract() {
             c: &str,
             _: &Value,
             r: &DomainCheckReq,
-        ) -> anyhow::Result<DomainCheckOutcome> {
-            anyhow::ensure!(c == "ping");
+        ) -> Result<DomainCheckOutcome, acdd_core::errors::AcddError> {
+            if c != "ping" {
+                return Err(acdd_core::errors::AcddError::new(
+                    acdd_core::errors::ErrorCode::DomainCapabilityUnavailable,
+                    format!("unexpected check '{c}'"),
+                ));
+            }
             Ok(DomainCheckOutcome::Passed {
                 summary: r.worktree.display().to_string(),
                 diagnostics: Vec::new(),
@@ -589,15 +594,29 @@ fn mcp_relative_worktrees_custom_dbs_and_extra_providers_contract() {
             c: &str,
             _: &Value,
             _: &DomainCheckReq,
-        ) -> anyhow::Result<FreshnessObservation> {
-            anyhow::ensure!(c == "ping");
+        ) -> Result<FreshnessObservation, acdd_core::errors::AcddError> {
+            if c != "ping" {
+                return Err(acdd_core::errors::AcddError::new(
+                    acdd_core::errors::ErrorCode::DomainCapabilityUnavailable,
+                    format!("unexpected check '{c}'"),
+                ));
+            }
             Ok(FreshnessObservation::Passed {
                 index_generation: None,
                 execution_digest_salt: Some("v1".into()),
             })
         }
-        fn provide_context(&self, l: &str, r: &DomainContextReq) -> anyhow::Result<Value> {
-            anyhow::ensure!(l == "status");
+        fn provide_context(
+            &self,
+            l: &str,
+            r: &DomainContextReq,
+        ) -> Result<Value, acdd_core::errors::AcddError> {
+            if l != "status" {
+                return Err(acdd_core::errors::AcddError::new(
+                    acdd_core::errors::ErrorCode::DomainCapabilityUnavailable,
+                    format!("unexpected lens '{l}'"),
+                ));
+            }
             Ok(json!({ "ok": true, "worktree": r.worktree.display().to_string() }))
         }
         fn call_tool(
@@ -605,7 +624,7 @@ fn mcp_relative_worktrees_custom_dbs_and_extra_providers_contract() {
             _: &str,
             _: &Value,
             _: &DomainToolReq,
-        ) -> anyhow::Result<DomainToolOutput> {
+        ) -> Result<DomainToolOutput, acdd_core::errors::AcddError> {
             unreachable!()
         }
     }

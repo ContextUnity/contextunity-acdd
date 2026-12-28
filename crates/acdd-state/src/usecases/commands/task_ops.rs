@@ -836,16 +836,7 @@ pub(crate) fn handle_call_plugin_tool_dyn(
         node_cursor,
     };
 
-    let output = provider
-        .call_tool(&req.tool_name, &req.args, &tool_req)
-        .map_err(|err| {
-            AcddError::from_anyhow(&err).cloned().unwrap_or_else(|| {
-                AcddError::new(
-                    ErrorCode::DomainCapabilityUnavailable,
-                    format!("plugin tool '{}' failed: {err}", req.tool_name),
-                )
-            })
-        })?;
+    let output = provider.call_tool(&req.tool_name, &req.args, &tool_req)?;
 
     Ok(CallPluginToolResp {
         tool_name: req.tool_name,

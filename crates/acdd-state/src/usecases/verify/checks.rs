@@ -201,14 +201,9 @@ fn observe_check_freshness(
     }
 }
 
-/// Preserves a typed provider error, else reports `context` as a gate verification failure.
-fn provider_error(err: &anyhow::Error, context: &str) -> AcddError {
-    AcddError::from_anyhow(err).cloned().unwrap_or_else(|| {
-        AcddError::new(
-            ErrorCode::GateVerificationFailed,
-            format!("{context}: {err}"),
-        )
-    })
+/// Preserves a typed provider error verbatim.
+fn provider_error(err: &AcddError, _context: &str) -> AcddError {
+    err.clone()
 }
 
 /// Join non-empty check observation salts or index generations deterministically (`None` if empty).

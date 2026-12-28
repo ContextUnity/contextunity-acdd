@@ -1,9 +1,10 @@
 use super::{
     confined_dirs::resolve_confined_abs, path_identity::resolve_path_with_existing_prefix,
+    path_primitives::path_error,
 };
-use anyhow::{bail, Context, Result};
 use std::{
     fs,
+    io::Result,
     path::{Path, PathBuf},
 };
 
@@ -26,15 +27,19 @@ pub fn confined_database_create_path(path: &Path) -> Result<PathBuf> {
 fn confined_sqlite_open_path(path: &Path, allow_missing: bool) -> Result<PathBuf> {
     let absolute = resolve_confined_abs(path)?;
     match fs::symlink_metadata(&absolute) {
-        Ok(meta) if meta.file_type().is_symlink() => bail!("database must not be a symlink"),
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(path_error("database must not be a symlink"));
+        }
         Ok(_) => {}
         Err(err) if allow_missing && err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(err) => return Err(err.into()),
+        Err(err) => return Err(err),
     }
-    let parent = absolute.parent().context("database path needs a parent")?;
+    let parent = absolute
+        .parent()
+        .ok_or_else(|| path_error("database path needs a parent"))?;
     let file_name = absolute
         .file_name()
-        .context("database path needs a file name")?;
+        .ok_or_else(|| path_error("database path needs a file name"))?;
     let resolved_parent = if parent.exists() {
         super::path_identity::canonicalize_path(parent)?
     } else {

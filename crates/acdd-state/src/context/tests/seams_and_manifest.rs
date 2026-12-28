@@ -381,8 +381,11 @@ fn domain_context_req_forwards_graph_metadata_and_shard_baseline_fallback() {
             _params: &Value,
             _idempotency_key: &str,
             _req: &DomainActionReq,
-        ) -> anyhow::Result<DomainActionResult> {
-            anyhow::bail!("unused")
+        ) -> Result<DomainActionResult, AcddError> {
+            Err(AcddError::new(
+                ErrorCode::DomainCapabilityUnavailable,
+                "unused",
+            ))
         }
 
         fn run_check(
@@ -390,11 +393,14 @@ fn domain_context_req_forwards_graph_metadata_and_shard_baseline_fallback() {
             _check: &str,
             _params: &Value,
             _req: &DomainCheckReq,
-        ) -> anyhow::Result<DomainCheckOutcome> {
-            anyhow::bail!("unused")
+        ) -> Result<DomainCheckOutcome, AcddError> {
+            Err(AcddError::new(
+                ErrorCode::DomainCapabilityUnavailable,
+                "unused",
+            ))
         }
 
-        fn provide_context(&self, lens: &str, req: &DomainContextReq) -> anyhow::Result<Value> {
+        fn provide_context(&self, lens: &str, req: &DomainContextReq) -> Result<Value, AcddError> {
             self.0.lock().unwrap().push((lens.to_owned(), req.clone()));
             Ok(json!({
                 "round_deltas": [{ "round": 1, "net_loc": 3 }],

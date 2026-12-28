@@ -159,7 +159,7 @@ impl DomainProvider for SpecDomainProvider {
         _params: &Value,
         _idempotency_key: &str,
         _req: &DomainActionReq,
-    ) -> Result<DomainActionResult> {
+    ) -> std::result::Result<DomainActionResult, AcddError> {
         unsupported_domain_action(SubsystemId::Spec.as_str(), action)
     }
 
@@ -168,10 +168,15 @@ impl DomainProvider for SpecDomainProvider {
         check: &str,
         params: &Value,
         req: &DomainCheckReq,
-    ) -> Result<DomainCheckOutcome> {
+    ) -> std::result::Result<DomainCheckOutcome, AcddError> {
         match check {
-            "deltas_applied" => self.run_deltas_applied_check(params, req),
-            _ => Err(unknown_spec_check(check)),
+            "deltas_applied" => self
+                .run_deltas_applied_check(params, req)
+                .map_err(|e| super::to_acdd_err(e, ErrorCode::GateVerificationFailed)),
+            _ => Err(super::to_acdd_err(
+                unknown_spec_check(check),
+                ErrorCode::DomainCapabilityUnavailable,
+            )),
         }
     }
 
@@ -180,19 +185,27 @@ impl DomainProvider for SpecDomainProvider {
         check: &str,
         params: &Value,
         req: &DomainCheckReq,
-    ) -> Result<FreshnessObservation> {
+    ) -> std::result::Result<FreshnessObservation, AcddError> {
         match check {
-            "deltas_applied" => self.observe_deltas_freshness(params, req),
-            _ => Err(unknown_spec_check(check)),
+            "deltas_applied" => self
+                .observe_deltas_freshness(params, req)
+                .map_err(|e| super::to_acdd_err(e, ErrorCode::GateVerificationFailed)),
+            _ => Err(super::to_acdd_err(
+                unknown_spec_check(check),
+                ErrorCode::DomainCapabilityUnavailable,
+            )),
         }
     }
 
-    fn provide_context(&self, lens: &str, _req: &DomainContextReq) -> Result<Value> {
+    fn provide_context(
+        &self,
+        lens: &str,
+        _req: &DomainContextReq,
+    ) -> std::result::Result<Value, AcddError> {
         Err(AcddError::new(
             ErrorCode::DomainCapabilityUnavailable,
             format!("unknown spec context lens 'spec.{lens}'"),
-        )
-        .into())
+        ))
     }
 
     fn call_tool(
@@ -200,12 +213,11 @@ impl DomainProvider for SpecDomainProvider {
         tool: &str,
         _args: &Value,
         _req: &DomainToolReq,
-    ) -> Result<DomainToolOutput> {
+    ) -> std::result::Result<DomainToolOutput, AcddError> {
         Err(AcddError::new(
             ErrorCode::DomainCapabilityUnavailable,
             format!("spec domain does not expose tool '{tool}'"),
-        )
-        .into())
+        ))
     }
 }
 

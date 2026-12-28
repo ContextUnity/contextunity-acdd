@@ -171,7 +171,9 @@ fn init_hooks_merges_idempotently_dry_runs_and_isolates_malformed_configs() {
     let fresh = ws.root().join(".gemini/fresh.json");
     for (path, create) in [(&settings, false), (&fresh, true)] {
         let published = acdd_core::fs::atomic::atomic_write_if(path, b"{}\n", create, &|| {
-            editor_save(path).map(|_| create)
+            editor_save(path)
+                .map(|_| create)
+                .map_err(std::io::Error::other)
         });
         assert_eq!(published.is_err(), create, "{path:?}");
         assert!(!published.unwrap_or_default());

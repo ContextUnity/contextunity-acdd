@@ -33,7 +33,7 @@ pub fn git_blobs_at_paths(
     wt: &Path,
     specs: &[(&str, &str)],
     alt_object_dir: Option<&Path>,
-) -> anyhow::Result<Vec<anyhow::Result<Option<String>>>> {
+) -> Result<Vec<Result<Option<String>, acdd_core::git::GitError>>, acdd_core::git::GitError> {
     let alt_dir = alt_object_dir.map(crate::git_ops::temp_index::format_git_alternate_object_dir);
     let env = alternate_objects_env(alt_dir.as_deref());
     read_git_blobs_at_paths_batch(wt, specs, &env)

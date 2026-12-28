@@ -157,7 +157,7 @@ fn every_surface_reports_the_persisted_role_of_a_configured_workspace() {
     let workspace = Workspace::with_files(&[
         (
             "acdd.yaml",
-            "roots: [src, tests, fixtures, web, py, handbook]\ndoc_roots: [docs, handbook]\nfile_roles:\n  production: [src/protocol/test/encoder.rs, src/handwritten.gen.rs, web/test/prod.ts, py/tests/prod.py, py/keep.pyi]\n  test: [src/manual_spec]\n  generated: [src/stubs]\n",
+            "roots: [src, tests, fixtures, web, py, handbook]\ndocs: [docs, handbook]\nfile_roles:\n  production: [src/protocol/test/encoder.rs, src/handwritten.gen.rs, web/test/prod.ts, py/tests/prod.py, py/keep.pyi]\n  test: [src/manual_spec]\n  generated: [src/stubs]\n",
         ),
         ("web/test/prod.ts", "export function tsProd() { return 1; }\n"),
         ("py/tests/prod.py", "def test_prod():\n    return 1\n"),

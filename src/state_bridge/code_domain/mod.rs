@@ -97,7 +97,7 @@ impl DomainProvider for CodeDomainProvider {
         _params: &Value,
         _idempotency_key: &str,
         _req: &DomainActionReq,
-    ) -> Result<DomainActionResult> {
+    ) -> std::result::Result<DomainActionResult, AcddError> {
         super::common::unsupported_domain_action(SubsystemId::Code.as_str(), action)
     }
 
@@ -106,19 +106,21 @@ impl DomainProvider for CodeDomainProvider {
         check: &str,
         params: &Value,
         req: &DomainCheckReq,
-    ) -> Result<DomainCheckOutcome> {
+    ) -> std::result::Result<DomainCheckOutcome, AcddError> {
         match check {
             "seam" => self.run_seam_check(params, req),
             "signature_scope" => self.run_signature_scope_check(req),
             "claims" => self.run_claims_check(params, req),
             "score" => self.run_score_check(params, req),
             "diff_bounds" => diff_bounds::run_diff_bounds_check(params, req),
-            _ => Err(AcddError::new(
-                ErrorCode::DomainCapabilityUnavailable,
-                format!("unknown code check 'code.{check}'"),
-            )
-            .into()),
+            _ => {
+                return Err(AcddError::new(
+                    ErrorCode::DomainCapabilityUnavailable,
+                    format!("unknown code check 'code.{check}'"),
+                ));
+            }
         }
+        .map_err(|e| super::to_acdd_err(e, ErrorCode::GateVerificationFailed))
     }
 
     fn observe_freshness(
@@ -126,52 +128,61 @@ impl DomainProvider for CodeDomainProvider {
         check: &str,
         params: &Value,
         req: &DomainCheckReq,
-    ) -> Result<FreshnessObservation> {
-        match check {
-            "seam" => {
-                let state = self.prepare_seam_state(req)?;
+    ) -> std::result::Result<FreshnessObservation, AcddError> {
+        let res: Result<FreshnessObservation> = match check {
+            "seam" => self.prepare_seam_state(req).map(|state| {
                 let salt = state.salt();
-                Ok(FreshnessObservation::Passed {
+                FreshnessObservation::Passed {
                     index_generation: Some(state.index_gen),
                     execution_digest_salt: Some(salt),
-                })
-            }
+                }
+            }),
             "signature_scope" => {
-                let (_, index_gen, _, live_digest) = self.observe_signature_scope_state(req)?;
-                let salt = format!("index_generation={index_gen};live_files_digest={live_digest}");
-                Ok(FreshnessObservation::Passed {
+                self.observe_signature_scope_state(req)
+                    .map(|(_, index_gen, _, live_digest)| {
+                        let salt =
+                            format!("index_generation={index_gen};live_files_digest={live_digest}");
+                        FreshnessObservation::Passed {
+                            index_generation: Some(index_gen),
+                            execution_digest_salt: Some(salt),
+                        }
+                    })
+            }
+            "claims" => self.observe_claims_freshness(req).map(|(index_gen, salt)| {
+                FreshnessObservation::Passed {
                     index_generation: Some(index_gen),
                     execution_digest_salt: Some(salt),
-                })
-            }
-            "claims" => {
-                let (index_gen, salt) = self.observe_claims_freshness(req)?;
-                Ok(FreshnessObservation::Passed {
-                    index_generation: Some(index_gen),
-                    execution_digest_salt: Some(salt),
-                })
-            }
+                }
+            }),
             "score" => self.observe_score_freshness(params, req),
             "diff_bounds" => diff_bounds::observe_diff_bounds_freshness(params, req),
-            _ => Err(AcddError::new(
-                ErrorCode::DomainCapabilityUnavailable,
-                format!("unknown code check 'code.{check}'"),
-            )
-            .into()),
-        }
+            _ => {
+                return Err(AcddError::new(
+                    ErrorCode::DomainCapabilityUnavailable,
+                    format!("unknown code check 'code.{check}'"),
+                ));
+            }
+        };
+        res.map_err(|e| super::to_acdd_err(e, ErrorCode::GateVerificationFailed))
     }
 
-    fn provide_context(&self, lens: &str, req: &DomainContextReq) -> Result<Value> {
+    fn provide_context(
+        &self,
+        lens: &str,
+        req: &DomainContextReq,
+    ) -> std::result::Result<Value, AcddError> {
         match lens {
             "symbols" => self.provide_symbols(req),
             "tests" => self.provide_tests(req),
             "external_callers" => self.provide_external_callers(req),
             "review_signals" => Ok(self.provide_review_signals(req)),
-            _ => Err(AcddError::new(
-                ErrorCode::DomainCapabilityUnavailable,
-                format!("unknown code context lens 'code.{lens}'"),
-            )
-            .into()),
+            _ => {
+                return Err(AcddError::new(
+                    ErrorCode::DomainCapabilityUnavailable,
+                    format!("unknown code context lens 'code.{lens}'"),
+                ));
+            }
         }
+        .map_err(|e| super::to_acdd_err(e, ErrorCode::DomainCapabilityUnavailable))
     }
 }

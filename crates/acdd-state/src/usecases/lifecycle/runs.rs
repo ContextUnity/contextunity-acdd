@@ -252,10 +252,12 @@ fn is_transitively_dependent<'a>(
         }
         for dep in &snapshot.dependencies {
             if dep.task_ref == *cur && dep.depends_on_run_id == snapshot.run.run_id {
-                if &dep.depends_on_ref == ancestor {
-                    return true;
+                if let Some(tref) = dep.depends_on_ref.task_ref() {
+                    if tref == ancestor {
+                        return true;
+                    }
+                    stack.push(tref);
                 }
-                stack.push(&dep.depends_on_ref);
             }
         }
     }

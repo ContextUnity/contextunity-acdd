@@ -25,11 +25,12 @@ mod tests {
     use crate::contracts::schema::{AdditionalPropertiesDef, SchemaDef};
     use crate::errors::{AcddError, ErrorCode, DIAG_PLUGIN_DOMAIN_DISABLED};
     use crate::path_policy::WorkspacePathPolicy;
-    use anyhow::Result;
     use serde_json::{json, Value};
     use std::collections::BTreeMap;
     use std::path::PathBuf;
     use std::sync::Arc;
+
+    type Result<T> = std::result::Result<T, AcddError>;
 
     struct MockProvider {
         domain: String,
@@ -408,7 +409,7 @@ mod tests {
         ));
 
         // Fail-closed matrix (no NotApplicable!)
-        let fail_cases: &[(&str, anyhow::Result<()>, ErrorCode)] = &[
+        let fail_cases: &[(&str, Result<()>, ErrorCode)] = &[
             (
                 "disabled_domain_action",
                 composite
@@ -461,8 +462,7 @@ mod tests {
         ];
 
         for (label, res, expected_code) in fail_cases {
-            let err = res.as_ref().unwrap_err();
-            let acdd_err = AcddError::from_anyhow(err).expect("expected AcddError");
+            let acdd_err = res.as_ref().unwrap_err();
             assert_eq!(acdd_err.code, *expected_code, "{label}: {acdd_err}");
         }
 
@@ -485,10 +485,7 @@ mod tests {
         let noop = NoopDomainProvider::default();
         assert_eq!(noop.domain_id(), "noop");
         let noop_err = noop.run_check("x", &json!({}), &check_req).unwrap_err();
-        assert_eq!(
-            AcddError::from_anyhow(&noop_err).unwrap().code,
-            ErrorCode::DomainCapabilityUnavailable
-        );
+        assert_eq!(noop_err.code, ErrorCode::DomainCapabilityUnavailable);
     }
 
     #[test]
@@ -527,11 +524,11 @@ mod tests {
                     &action_req,
                 )
                 .map(|_| ())
-                .map_err(|e| AcddError::from_anyhow(&e).unwrap().code);
+                .map_err(|e| e.code);
             let lookup_res = composite
                 .lookup_action_result(qualified, "k1")
                 .map(|_| ())
-                .map_err(|e| AcddError::from_anyhow(&e).unwrap().code);
+                .map_err(|e| e.code);
             assert_eq!(val_res, expected, "validate_action_ref({qualified})");
             assert_eq!(cap_res, expected, "action_capability({qualified})");
             assert_eq!(exec_res, expected, "execute_action({qualified})");
@@ -553,11 +550,11 @@ mod tests {
             let run_res = composite
                 .run_check(qualified, &json!({}), &check_req)
                 .map(|_| ())
-                .map_err(|e| AcddError::from_anyhow(&e).unwrap().code);
+                .map_err(|e| e.code);
             let obs_res = composite
                 .observe_freshness(qualified, &json!({}), &check_req)
                 .map(|_| ())
-                .map_err(|e| AcddError::from_anyhow(&e).unwrap().code);
+                .map_err(|e| e.code);
             assert_eq!(val_res, expected, "validate_check_ref({qualified})");
             assert_eq!(run_res, expected, "run_check({qualified})");
             assert_eq!(obs_res, expected, "observe_freshness({qualified})");
@@ -647,9 +644,6 @@ mod tests {
         let missing_url_err = composite
             .provide_context("http.endpoints", &ctx_req)
             .unwrap_err();
-        assert_eq!(
-            AcddError::from_anyhow(&missing_url_err).unwrap().code,
-            ErrorCode::WorkflowSchemaInvalid
-        );
+        assert_eq!(missing_url_err.code, ErrorCode::WorkflowSchemaInvalid);
     }
 }

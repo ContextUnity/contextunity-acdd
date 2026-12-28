@@ -18,15 +18,13 @@ use acdd_core::ports::{
     DomainProvider, FreshnessObservation,
 };
 use acdd_core::subsystems::SubsystemId;
-use anyhow::Result;
 use serde_json::Value;
 
-fn unknown(kind: &str, name: &str) -> anyhow::Error {
+fn unknown(kind: &str, name: &str) -> AcddError {
     AcddError::new(
         ErrorCode::DomainCapabilityUnavailable,
         format!("unknown lint {kind} 'lint.{name}'"),
     )
-    .into()
 }
 
 impl DomainProvider for LintDomainProvider {
@@ -63,7 +61,7 @@ impl DomainProvider for LintDomainProvider {
         _params: &Value,
         _idempotency_key: &str,
         _req: &DomainActionReq,
-    ) -> Result<DomainActionResult> {
+    ) -> std::result::Result<DomainActionResult, AcddError> {
         super::common::unsupported_domain_action(SubsystemId::Lint.as_str(), action)
     }
 
@@ -72,9 +70,11 @@ impl DomainProvider for LintDomainProvider {
         check: &str,
         params: &Value,
         req: &DomainCheckReq,
-    ) -> Result<DomainCheckOutcome> {
+    ) -> std::result::Result<DomainCheckOutcome, AcddError> {
         match check {
-            "lint" => self.run_lint_check(params, req),
+            "lint" => self
+                .run_lint_check(params, req)
+                .map_err(|e| super::to_acdd_err(e, ErrorCode::GateVerificationFailed)),
             _ => Err(unknown("check", check)),
         }
     }
@@ -84,20 +84,32 @@ impl DomainProvider for LintDomainProvider {
         check: &str,
         params: &Value,
         req: &DomainCheckReq,
-    ) -> Result<FreshnessObservation> {
+    ) -> std::result::Result<FreshnessObservation, AcddError> {
         match check {
-            "lint" => self.observe_lint_freshness(params, req),
+            "lint" => self
+                .observe_lint_freshness(params, req)
+                .map_err(|e| super::to_acdd_err(e, ErrorCode::GateVerificationFailed)),
             _ => Err(unknown("check", check)),
         }
     }
 
-    fn validate_config(&self, scope: &ConfigScope<'_>) -> Result<Option<ConfigValidation>> {
+    fn validate_config(
+        &self,
+        scope: &ConfigScope<'_>,
+    ) -> std::result::Result<Option<ConfigValidation>, AcddError> {
         self.validate_config_scope(scope)
+            .map_err(|e| super::to_acdd_err(e, ErrorCode::DomainCapabilityUnavailable))
     }
 
-    fn provide_context(&self, lens: &str, req: &DomainContextReq) -> Result<Value> {
+    fn provide_context(
+        &self,
+        lens: &str,
+        req: &DomainContextReq,
+    ) -> std::result::Result<Value, AcddError> {
         match lens {
-            "edit_pulse" => self.provide_edit_pulse(req),
+            "edit_pulse" => self
+                .provide_edit_pulse(req)
+                .map_err(|e| super::to_acdd_err(e, ErrorCode::DomainCapabilityUnavailable)),
             _ => Err(unknown("context lens", lens)),
         }
     }

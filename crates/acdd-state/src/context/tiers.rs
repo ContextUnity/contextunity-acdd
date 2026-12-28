@@ -15,7 +15,7 @@ use crate::types::{
 use crate::workflow::GateDef;
 use acdd_core::config::ACDD_DIR;
 use acdd_core::contracts::ids::{GateId, NodeCursor};
-use acdd_core::errors::{AcddError, ErrorCode};
+use acdd_core::errors::AcddError;
 use acdd_core::format::json::{estimate_json_bytes, utf8_tail};
 use acdd_core::fs::confined_io::open_confined;
 use acdd_core::ports::{CompositeDomainProvider, ContextRef, ContextScopeMode, DomainContextReq};
@@ -740,16 +740,7 @@ fn fetch_context_lens_value(
         citation_text: shared.citation_text.clone(),
         params: with_reference_patterns(params, cap, req.pre_task_slice.as_ref()),
     };
-    provider
-        .provide_context(qualified_lens, &ctx_req)
-        .map_err(|err| {
-            AcddError::from_anyhow(&err).cloned().unwrap_or_else(|| {
-                AcddError::new(
-                    ErrorCode::DomainCapabilityUnavailable,
-                    format!("context lens '{qualified_lens}' failed: {err}"),
-                )
-            })
-        })
+    provider.provide_context(qualified_lens, &ctx_req)
 }
 
 pub(super) fn apply_tier6_context_lenses(

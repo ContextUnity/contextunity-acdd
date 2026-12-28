@@ -473,7 +473,7 @@ fn validate_workspace(conn: &Connection, root: &Path) -> Result<()> {
 pub fn read_policy(root: &Path, conn: &Connection) -> Result<acdd_core::config::Adapter> {
     let raw = read_metadata(conn, MetadataKey::Adapter)?;
     let value: serde_json::Value = serde_json::from_str(&raw)?;
-    acdd_core::config::read_policy_from_value(root, &value)
+    Ok(acdd_core::config::read_policy_from_value(root, &value)?)
 }
 
 /// Reports whether the persisted index at `db_path` needs a full rebuild for `current_adapter`.

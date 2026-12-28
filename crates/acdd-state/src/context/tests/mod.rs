@@ -71,8 +71,11 @@ impl DomainProvider for LensMockProvider {
         _params: &Value,
         _idempotency_key: &str,
         _req: &DomainActionReq,
-    ) -> anyhow::Result<DomainActionResult> {
-        anyhow::bail!("unused")
+    ) -> Result<DomainActionResult, AcddError> {
+        Err(AcddError::new(
+            ErrorCode::DomainCapabilityUnavailable,
+            "unused",
+        ))
     }
 
     fn run_check(
@@ -80,15 +83,20 @@ impl DomainProvider for LensMockProvider {
         _check: &str,
         _params: &Value,
         _req: &DomainCheckReq,
-    ) -> anyhow::Result<DomainCheckOutcome> {
-        anyhow::bail!("unused")
+    ) -> Result<DomainCheckOutcome, AcddError> {
+        Err(AcddError::new(
+            ErrorCode::DomainCapabilityUnavailable,
+            "unused",
+        ))
     }
 
-    fn provide_context(&self, lens: &str, _req: &DomainContextReq) -> anyhow::Result<Value> {
-        self.lenses
-            .get(lens)
-            .cloned()
-            .ok_or_else(|| anyhow::anyhow!("missing lens '{lens}'"))
+    fn provide_context(&self, lens: &str, _req: &DomainContextReq) -> Result<Value, AcddError> {
+        self.lenses.get(lens).cloned().ok_or_else(|| {
+            AcddError::new(
+                ErrorCode::DomainCapabilityUnavailable,
+                format!("missing lens '{lens}'"),
+            )
+        })
     }
 }
 

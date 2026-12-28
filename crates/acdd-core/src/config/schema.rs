@@ -58,9 +58,7 @@ pub struct AdapterFile {
     pub roots: Option<Vec<String>>,
     /// Optional ignore list.
     pub ignore: Option<Vec<String>>,
-    /// Optional eligible roots list.
-    pub eligible_roots: Option<Vec<String>>,
-    #[serde(default, alias = "doc_roots")]
+    #[serde(default)]
     /// Optional documentation roots.
     pub docs: Option<Vec<String>>,
     /// Configured spec collections (`specs:`).
@@ -90,10 +88,6 @@ pub struct AdapterFile {
     /// Number of retained trace files under `.acdd/run/`.
     #[serde(default)]
     pub retain_traces: Option<usize>,
-    /// Optional excluded directory names.
-    pub excluded_directory_names: Option<Vec<String>>,
-    /// Optional excluded file names.
-    pub excluded_file_names: Option<Vec<String>>,
     /// Declared file-role overrides (`file_roles:` with `production`, `test`, `generated` pattern lists).
     #[serde(default)]
     pub file_roles: crate::file_roles::FileRolePatterns,
@@ -188,7 +182,7 @@ pub struct LinkedWorkspaceConfig {
     #[serde(default)]
     /// Optional source root overrides for the linked workspace.
     pub roots: Option<Vec<String>>,
-    #[serde(default, alias = "doc_roots")]
+    #[serde(default)]
     /// Optional documentation root overrides for the linked workspace.
     pub docs: Option<Vec<String>>,
     #[serde(default)]

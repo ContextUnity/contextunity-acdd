@@ -709,7 +709,7 @@ fn key_basis(
 
 /// The cache key of the unfiltered full 6-category workspace superset report.
 fn superset_key(basis: &KeyBasis, request: &LintRequest<'_>, persisted: bool) -> Result<String> {
-    sha256_serde_json_hex(&json!({
+    Ok(sha256_serde_json_hex(&json!({
         "kind": "superset",
         "generation": basis.generation,
         "baseline": basis.baseline,
@@ -717,7 +717,7 @@ fn superset_key(basis: &KeyBasis, request: &LintRequest<'_>, persisted: bool) ->
         "architecture": request.architecture,
         "workspace_root": request.workspace_root,
         "engine": persisted.then(engine_build),
-    }))
+    }))?)
 }
 
 /// The single cache key of a lint report request; `persisted` keys also bind the engine build.
@@ -727,7 +727,7 @@ fn report_key(
     diff: Option<&LintDiffContext<'_>>,
     persisted: bool,
 ) -> Result<String> {
-    sha256_serde_json_hex(&json!({
+    Ok(sha256_serde_json_hex(&json!({
         "generation": basis.generation,
         "baseline": basis.baseline,
         "target": request.target,
@@ -739,7 +739,7 @@ fn report_key(
         "workspace_root": request.workspace_root,
         "diff": diff.map(|d| json!([d.diff_paths, d.baseline_ref, d.deferred_public_seams, d.custom_allow_path, d.no_baseline, d.staged])),
         "engine": persisted.then(engine_build),
-    }))
+    }))?)
 }
 
 /// The package version and running executable's size and modification time.

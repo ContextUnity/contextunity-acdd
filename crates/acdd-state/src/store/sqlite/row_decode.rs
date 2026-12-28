@@ -6,8 +6,8 @@ use crate::types::{
     TaskDependencyRecord,
 };
 use acdd_core::contracts::ids::{
-    ActionId, CommandId, CommitOid, NodeGateId, NodeId, ProfileId, RunId, RunName, SessionId,
-    SpecId, SubtaskRef, TaskRef, ThreadId, TreeOid, WorkerId,
+    ActionId, CommandId, CommitOid, DepTaskTarget, NodeGateId, NodeId, ProfileId, RunId, RunName,
+    SessionId, SpecId, SubtaskRef, TaskRef, ThreadId, TreeOid, WorkerId,
 };
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::platform::telemetry::{SpanId, TraceId};
@@ -351,15 +351,11 @@ impl FromRow for TaskDependencyRecord {
             task_ref: col_id(row, 1, TaskRef::new, "task_dependencies.task_ref")?,
             depends_on_workspace: col(row, 2, "task_dependencies.depends_on_workspace")?,
             depends_on_run_id: col_id(row, 3, RunId::new, "task_dependencies.depends_on_run_id")?,
-            depends_on_ref: if depends_on_ref_raw == TaskRef::whole_spec().as_str() {
-                TaskRef::whole_spec()
-            } else {
-                parse_id(
-                    depends_on_ref_raw,
-                    TaskRef::new,
-                    "task_dependencies.depends_on_ref",
-                )?
-            },
+            depends_on_ref: parse_id(
+                depends_on_ref_raw,
+                DepTaskTarget::parse,
+                "task_dependencies.depends_on_ref",
+            )?,
             satisfied: col_bool(row, 5, "task_dependencies.satisfied")?,
         })
     }
@@ -416,7 +412,7 @@ impl FromRow for GateTraceRecord {
             contract_revision: col_u32(row, 4, "gate_traces.contract_revision")?,
             execution_digest: col(row, 5, "gate_traces.execution_digest")?,
             idempotency_key: col(row, 6, "gate_traces.idempotency_key")?,
-            command_id: col_opt_id(row, 7, CommandId::from_persisted, "gate_traces.command_id")?,
+            command_id: col_opt_id(row, 7, CommandId::new, "gate_traces.command_id")?,
             command_line: col(row, 8, "gate_traces.command_line")?,
             action_id: col_opt_id(row, 9, ActionId::new, "gate_traces.action_id")?,
             test_target: col(row, 10, "gate_traces.test_target")?,

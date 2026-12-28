@@ -1,7 +1,7 @@
 //! Pure W3C Trace Context identifiers (`TraceId`, `SpanId`, `TraceParent`).
 
 use crate::contracts::ids::RunId;
-use anyhow::{bail, ensure};
+use crate::errors::{AcddError, ErrorCode};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 use std::fmt;
@@ -61,23 +61,25 @@ fn next_entropy_digest() -> [u8; 32] {
     hasher.finalize().into()
 }
 
-fn decode_lowercase_hex<const N: usize>(raw: &str, label: &str) -> anyhow::Result<[u8; N]> {
-    ensure!(
-        raw.len() == N * 2,
-        "{label} must be {} hex characters, got {}",
-        N * 2,
-        raw.len()
-    );
-    ensure!(
-        raw.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
-        "{label} must contain only lowercase hexadecimal characters"
-    );
+fn decode_lowercase_hex<const N: usize>(raw: &str, label: &str) -> Result<[u8; N], AcddError> {
+    let invalid = |msg: String| AcddError::new(ErrorCode::WorkflowSchemaInvalid, msg);
+    if raw.len() != N * 2 {
+        return Err(invalid(format!(
+            "{label} must be {} hex characters, got {}",
+            N * 2,
+            raw.len()
+        )));
+    }
+    if !raw.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return Err(invalid(format!(
+            "{label} must contain only lowercase hexadecimal characters"
+        )));
+    }
     let mut bytes = [0u8; N];
-    hex::decode_to_slice(raw, &mut bytes).map_err(|e| anyhow::anyhow!("invalid {label}: {e}"))?;
-    ensure!(
-        bytes.iter().any(|&b| b != 0),
-        "{label} must not be all zeros"
-    );
+    hex::decode_to_slice(raw, &mut bytes).map_err(|e| invalid(format!("invalid {label}: {e}")))?;
+    if !bytes.iter().any(|&b| b != 0) {
+        return Err(invalid(format!("{label} must not be all zeros")));
+    }
     Ok(bytes)
 }
 
@@ -124,7 +126,7 @@ impl fmt::Display for TraceId {
 }
 
 impl FromStr for TraceId {
-    type Err = anyhow::Error;
+    type Err = AcddError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         Ok(Self(decode_lowercase_hex(s, "trace_id")?))
@@ -188,7 +190,7 @@ impl fmt::Display for SpanId {
 }
 
 impl FromStr for SpanId {
-    type Err = anyhow::Error;
+    type Err = AcddError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         Ok(Self(decode_lowercase_hex(s, "span_id")?))
@@ -247,7 +249,7 @@ impl TraceParent {
     }
 
     /// Parses a W3C `traceparent` string (`<version>-<trace_id>-<span_id>-<flags>`).
-    pub fn parse(raw: &str) -> anyhow::Result<Self> {
+    pub fn parse(raw: &str) -> Result<Self, AcddError> {
         raw.parse()
     }
 }
@@ -263,15 +265,23 @@ impl fmt::Display for TraceParent {
 }
 
 impl FromStr for TraceParent {
-    type Err = anyhow::Error;
+    type Err = AcddError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let parts: Vec<&str> = s.split('-').collect();
         if parts.len() != 4 {
-            bail!("traceparent must have 4 dash-separated segments");
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                "traceparent must have 4 dash-separated segments",
+            ));
         }
         let version = decode_hex_byte(parts[0], "traceparent version")?;
-        ensure!(version != 0xff, "traceparent version 0xff is invalid");
+        if version == 0xff {
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                "traceparent version 0xff is invalid",
+            ));
+        }
         let trace_id = TraceId::from_str(parts[1])?;
         let span_id = SpanId::from_str(parts[2])?;
         let trace_flags = decode_hex_byte(parts[3], "traceparent flags")?;
@@ -284,14 +294,18 @@ impl FromStr for TraceParent {
     }
 }
 
-fn decode_hex_byte(raw: &str, label: &str) -> anyhow::Result<u8> {
-    ensure!(raw.len() == 2, "{label} must be 2 hex characters");
-    ensure!(
-        raw.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
-        "{label} must contain only lowercase hexadecimal characters"
-    );
+fn decode_hex_byte(raw: &str, label: &str) -> Result<u8, AcddError> {
+    let invalid = |msg: String| AcddError::new(ErrorCode::WorkflowSchemaInvalid, msg);
+    if raw.len() != 2 {
+        return Err(invalid(format!("{label} must be 2 hex characters")));
+    }
+    if !raw.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return Err(invalid(format!(
+            "{label} must contain only lowercase hexadecimal characters"
+        )));
+    }
     let mut out = [0u8; 1];
-    hex::decode_to_slice(raw, &mut out).map_err(|e| anyhow::anyhow!("invalid {label}: {e}"))?;
+    hex::decode_to_slice(raw, &mut out).map_err(|e| invalid(format!("invalid {label}: {e}")))?;
     Ok(out[0])
 }
 

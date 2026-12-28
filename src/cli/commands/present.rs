@@ -43,7 +43,10 @@ pub(crate) fn non_empty_env_path(key: &str) -> Option<PathBuf> {
 }
 
 pub(crate) fn exit_on_cli_error(error: anyhow::Error) -> Result<()> {
-    if let Some(acdd_err) = AcddError::from_anyhow(&error) {
+    if let Some(acdd_err) = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<AcddError>())
+    {
         eprintln!("{error:#}");
         std::process::exit(acdd_err.exit_code());
     }

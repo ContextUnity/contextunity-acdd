@@ -635,7 +635,7 @@ fn sync_dependency_removal_promotes_pending_task_and_post_task_roots() {
         task_ref: t("T2"),
         depends_on_workspace: "/repo".to_owned(),
         depends_on_run_id: snap.run.run_id.clone(),
-        depends_on_ref: t("T1"),
+        depends_on_ref: acdd_core::contracts::ids::DepTaskTarget::Task(t("T1")),
         satisfied: false,
     });
     let sync_promote = plan_sync(
@@ -698,7 +698,7 @@ fn transitive_cascade_reopen_keeps_downstream_task_blocked_until_dependency_comp
         task_ref: t4.clone(),
         depends_on_workspace: "/repo".to_owned(),
         depends_on_run_id: run_id,
-        depends_on_ref: t("T2"),
+        depends_on_ref: acdd_core::contracts::ids::DepTaskTarget::Task(t("T2")),
         satisfied: true,
     });
     let chain_cascade = reopen_t1(&chain_snap, &obs, true, Some("reopen root")).unwrap();

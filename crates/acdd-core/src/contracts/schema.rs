@@ -460,7 +460,7 @@ fn unknown_field_error<'a>(
 }
 
 /// Suggest the closest matching declared identifier using bounded Damerau-Levenshtein distance.
-pub fn suggest_similar_key<'a>(
+pub(crate) fn suggest_similar_key<'a>(
     unknown_key: &str,
     candidates: impl Iterator<Item = &'a str>,
 ) -> Option<&'a str> {

@@ -9,7 +9,7 @@ use crate::workflow::schema::{FailRouting, NeedRequirement};
 use crate::workflow::{GateDef, ProofDef, ProofKind, ResolvedWorkflow, SavePolicy};
 use acdd_core::config::SpecConfig;
 use acdd_core::contracts::ids::{
-    CommitOid, GateId, NodeCursor, RunId, SubtaskRef, TaskRef, TreeOid, WorkerId,
+    CommitOid, DepTaskTarget, GateId, NodeCursor, RunId, SubtaskRef, TaskRef, TreeOid, WorkerId,
 };
 use acdd_core::contracts::schema::SchemaDef;
 use acdd_core::errors::{AcddError, ErrorCode};
@@ -323,8 +323,8 @@ pub struct MachineTaskDep {
     pub depends_on_workspace: String,
     /// Prerequisite run ID (equals the current run ID for intra-run dependencies).
     pub depends_on_run_id: RunId,
-    /// Prerequisite task reference.
-    pub depends_on_ref: TaskRef,
+    /// Prerequisite task target (`WholeSpec` for whole-spec dependencies).
+    pub depends_on_ref: DepTaskTarget,
 }
 
 /// Pure subtask specification input.

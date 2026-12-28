@@ -1,6 +1,6 @@
 //! Scrubbed Git subprocess execution primitives (`INV-GIT-SINGLE-OWNER`).
 
-use anyhow::{bail, Context, Result};
+use super::error::{GitError, Result};
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
@@ -29,10 +29,10 @@ pub fn scrub_git_env(cmd: &mut Command) {
 /// Builds a `git` [`Command`] bound to `worktree` with inherited Git override variables cleared.
 pub(super) fn base_git_command(worktree: &Path) -> Result<Command> {
     if !worktree.exists() {
-        bail!(
+        return Err(GitError::msg(format!(
             "TASK_GIT_WORKTREE_MISSING: worktree '{}' does not exist on disk",
             worktree.display()
-        );
+        )));
     }
     let mut cmd = Command::new("git");
     cmd.current_dir(worktree);
@@ -60,40 +60,44 @@ pub fn run_git_raw(
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let mut child = cmd.spawn().with_context(|| {
-            format!("failed to spawn git {:?} in '{}'", args, worktree.display())
+        let mut child = cmd.spawn().map_err(|e| {
+            GitError::msg(format!(
+                "failed to spawn git {:?} in '{}': {e}",
+                args,
+                worktree.display()
+            ))
         })?;
         let stdin = child.stdin.take();
         std::thread::scope(|scope| {
             let writer = scope.spawn(|| -> Result<()> {
                 if let Some(mut stdin) = stdin {
-                    stdin.write_all(bytes).with_context(|| {
-                        format!(
-                            "failed to write stdin to git {:?} in '{}'",
+                    stdin.write_all(bytes).map_err(|e| {
+                        GitError::msg(format!(
+                            "failed to write stdin to git {:?} in '{}': {e}",
                             args,
                             worktree.display()
-                        )
+                        ))
                     })?;
                 }
                 Ok(())
             });
-            let output = child.wait_with_output().with_context(|| {
-                format!(
-                    "failed waiting on git {:?} in '{}'",
+            let output = child.wait_with_output().map_err(|e| {
+                GitError::msg(format!(
+                    "failed waiting on git {:?} in '{}': {e}",
                     args,
                     worktree.display()
-                )
+                ))
             });
             writer.join().expect("git stdin writer panicked")?;
             output
         })
     } else {
-        cmd.output().with_context(|| {
-            format!(
-                "failed to execute git {:?} in '{}'",
+        cmd.output().map_err(|e| {
+            GitError::msg(format!(
+                "failed to execute git {:?} in '{}': {e}",
                 args,
                 worktree.display()
-            )
+            ))
         })
     }
 }
@@ -120,7 +124,7 @@ pub(super) fn run_git_stdout(
 ) -> Result<String> {
     let output = run_git_raw(worktree, args, index_file, extra_env, stdin_bytes)?;
     if !output.status.success() {
-        bail!("{}", format_git_failure(args, worktree, &output));
+        return Err(GitError::msg(format_git_failure(args, worktree, &output)));
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
@@ -134,11 +138,14 @@ pub fn git_command(worktree: &Path, args: &[&str]) -> Result<Output> {
 pub fn git_stdout(worktree: &Path, args: &[&str], error_code: &str) -> Result<String> {
     let output = git_command(worktree, args)?;
     if !output.status.success() {
-        bail!("{error_code}: {}", String::from_utf8_lossy(&output.stderr));
+        return Err(GitError::msg(format!(
+            "{error_code}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        )));
     }
     let value = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     if value.is_empty() {
-        bail!("{error_code}: empty Git response");
+        return Err(GitError::msg(format!("{error_code}: empty Git response")));
     }
     Ok(value)
 }

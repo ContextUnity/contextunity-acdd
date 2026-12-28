@@ -29,6 +29,16 @@ pub(crate) use services::lint_not_compiled;
 pub use services::{
     active_node_context, build_domain_providers, compiled_subsystems, WorkspaceServices,
 };
+
+pub(super) fn to_acdd_err(
+    err: anyhow::Error,
+    fallback: acdd_core::errors::ErrorCode,
+) -> acdd_core::errors::AcddError {
+    err.chain()
+        .find_map(|cause| cause.downcast_ref::<acdd_core::errors::AcddError>())
+        .cloned()
+        .unwrap_or_else(|| acdd_core::errors::AcddError::new(fallback, format!("{err:#}")))
+}
 pub(crate) use worktree_db::open_strict_readonly_code_snapshot;
 
 use acdd_core::config::Adapter;

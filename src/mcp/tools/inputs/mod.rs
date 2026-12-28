@@ -126,13 +126,13 @@ impl PageInput {
         policy: &ResponsePolicy,
         default_detail: Option<Detail>,
     ) -> anyhow::Result<QueryOptions> {
-        QueryOptions::resolve(
+        Ok(QueryOptions::resolve(
             policy,
             self.limit,
             self.offset,
             self.detail.or(default_detail),
             self.generation.clone(),
-        )
+        )?)
     }
 }
 #[derive(Default, Deserialize, JsonSchema)]

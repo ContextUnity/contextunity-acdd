@@ -488,7 +488,9 @@ fn shard_dependencies(
                 task_ref: task_ref.clone(),
                 depends_on_workspace: ".".to_owned(),
                 depends_on_run_id: run_id.clone(),
-                depends_on_ref: id_to_task_ref.get(dep).expect("topo_sort_shards").clone(),
+                depends_on_ref: acdd_core::contracts::ids::DepTaskTarget::Task(
+                    id_to_task_ref.get(dep).expect("topo_sort_shards").clone(),
+                ),
                 satisfied: completed_empty_shards.contains(dep),
             })
             .collect();

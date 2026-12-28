@@ -365,7 +365,7 @@ pub struct ValidatedObservations {
     /// Tasks whose scoped deltas are missing from `run_worktree` (`TASK_NOT_INTEGRATED`).
     pub unintegrated_tasks: Vec<TaskRef>,
     /// External cross-workspace dependencies confirmed completed (`(workspace, run_id, task_ref)`).
-    pub external_satisfied_deps: Vec<(String, RunId, TaskRef)>,
+    pub external_satisfied_deps: Vec<(String, RunId, acdd_core::contracts::ids::DepTaskTarget)>,
     /// Whether external dependency observations replace persisted satisfaction flags.
     #[serde(default)]
     pub external_deps_authoritative: bool,

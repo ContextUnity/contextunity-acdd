@@ -21,7 +21,7 @@ use crate::usecases::lifecycle::{
 };
 use crate::workflow::{resolve_optional_workflow_ref_with_dirs, ResolvedWorkflow};
 use acdd_core::config::{Adapter, ACDD_CONFIG_FILE, ACDD_DIR, WORKTREES_DIR};
-use acdd_core::contracts::ids::{RunId, RunName, TaskRef};
+use acdd_core::contracts::ids::{RunId, RunName};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::atomic::atomic_write;
 use acdd_core::fs::confined_io::checked_child;
@@ -606,7 +606,7 @@ fn verify_created_managed_worktree(
     profile_json: &str,
     graph: &mut RunGraphSnapshot,
     primary_str: &str,
-    source_satisfied_deps: &[(String, RunId, TaskRef)],
+    source_satisfied_deps: &[(String, RunId, acdd_core::contracts::ids::DepTaskTarget)],
 ) -> Result<(), AcddError> {
     if graph.run.is_ephemeral {
         return Ok(());
@@ -649,7 +649,7 @@ fn verify_created_managed_worktree(
 
 fn apply_initial_external_dep_satisfaction(
     graph: &mut RunGraphSnapshot,
-    ext_satisfied: &[(String, RunId, TaskRef)],
+    ext_satisfied: &[(String, RunId, acdd_core::contracts::ids::DepTaskTarget)],
 ) {
     if ext_satisfied.is_empty() {
         return;

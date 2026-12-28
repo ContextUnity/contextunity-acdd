@@ -552,7 +552,7 @@ impl DomainProvider for DocsDomainProvider {
         _params: &Value,
         _idempotency_key: &str,
         _req: &DomainActionReq,
-    ) -> Result<DomainActionResult> {
+    ) -> std::result::Result<DomainActionResult, AcddError> {
         unsupported_domain_action(SubsystemId::Docs.as_str(), action)
     }
 
@@ -561,12 +561,13 @@ impl DomainProvider for DocsDomainProvider {
         check: &str,
         params: &Value,
         req: &DomainCheckReq,
-    ) -> Result<DomainCheckOutcome> {
+    ) -> std::result::Result<DomainCheckOutcome, AcddError> {
         match check {
             "links" => Self::run_links_check(req),
             "specs" => self.run_specs_check(params, req),
             _ => Err(unknown_docs_check(check)),
         }
+        .map_err(|e| super::to_acdd_err(e, ErrorCode::GateVerificationFailed))
     }
 
     fn observe_freshness(
@@ -574,8 +575,8 @@ impl DomainProvider for DocsDomainProvider {
         check: &str,
         params: &Value,
         req: &DomainCheckReq,
-    ) -> Result<FreshnessObservation> {
-        match check {
+    ) -> std::result::Result<FreshnessObservation, AcddError> {
+        let res: Result<FreshnessObservation> = (|| match check {
             "links" => {
                 let scope = Self::resolve_links_scope(req);
                 let docs_digest = Self::compute_scoped_docs_digest(req, &scope);
@@ -605,34 +606,44 @@ impl DomainProvider for DocsDomainProvider {
                 })
             }
             _ => Err(unknown_docs_check(check)),
-        }
+        })();
+        res.map_err(|e| super::to_acdd_err(e, ErrorCode::GateVerificationFailed))
     }
 
-    fn provide_context(&self, lens: &str, req: &DomainContextReq) -> Result<Value> {
+    fn provide_context(
+        &self,
+        lens: &str,
+        req: &DomainContextReq,
+    ) -> std::result::Result<Value, AcddError> {
         if let Some(name) = lens.strip_prefix("paths.") {
-            return self.provide_paths_lens(name, req);
+            return self.provide_paths_lens(name, req).map_err(|e| {
+                super::to_acdd_err(e, ErrorCode::DomainCapabilityUnavailable)
+            });
         }
         if let Some(name) = lens.strip_prefix("specs.") {
-            return self.provide_specs_lens(name, req);
+            return self.provide_specs_lens(name, req).map_err(|e| {
+                super::to_acdd_err(e, ErrorCode::DomainCapabilityUnavailable)
+            });
         }
         match lens {
-            "invariants" => self.provide_invariants(req),
-            "workspace_config" => self.provide_workspace_config(req),
+            "invariants" => self
+                .provide_invariants(req)
+                .map_err(|e| super::to_acdd_err(e, ErrorCode::DomainCapabilityUnavailable)),
+            "workspace_config" => self
+                .provide_workspace_config(req)
+                .map_err(|e| super::to_acdd_err(e, ErrorCode::DomainCapabilityUnavailable)),
             "instructions" => Err(AcddError::new(
                 ErrorCode::WorkflowSchemaInvalid,
                 "legacy context lens 'docs.instructions' was removed; use 'paths.instructions'",
-            )
-            .into()),
+            )),
             "adrs" => Err(AcddError::new(
                 ErrorCode::WorkflowSchemaInvalid,
                 "legacy context lens 'docs.adrs' was removed; use 'paths.adrs'",
-            )
-            .into()),
+            )),
             _ => Err(AcddError::new(
                 ErrorCode::DomainCapabilityUnavailable,
                 format!("unknown docs context lens 'docs.{lens}'"),
-            )
-            .into()),
+            )),
         }
     }
 }

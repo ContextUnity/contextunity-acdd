@@ -581,7 +581,10 @@ mod compiled_out_lint {
         // Enabling lint keeps the typed code through the anyhow chain CLI and MCP downcast.
         modules.enabled.insert("lint".into());
         let surfaced = anyhow::Error::from(modules.validate().unwrap_err());
-        let typed = AcddError::from_anyhow(&surfaced).unwrap();
+        let typed = surfaced
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<AcddError>())
+            .unwrap();
         assert_eq!(
             (typed.code, typed.exit_code()),
             (ErrorCode::FeatureNotCompiled, 2)

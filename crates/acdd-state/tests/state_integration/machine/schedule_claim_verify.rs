@@ -92,12 +92,12 @@ fn graph_construction_node_ids_and_when_filtering() {
     bad_input.spec.tasks[0].depends_on.push(MachineTaskDep {
         depends_on_workspace: "/repo".to_owned(),
         depends_on_run_id: run_id.clone(),
-        depends_on_ref: t("T3"),
+        depends_on_ref: acdd_core::contracts::ids::DepTaskTarget::Task(t("T3")),
     });
     bad_input.spec.tasks[1].depends_on.push(MachineTaskDep {
         depends_on_workspace: "/repo".to_owned(),
         depends_on_run_id: run_id,
-        depends_on_ref: t("T1"),
+        depends_on_ref: acdd_core::contracts::ids::DepTaskTarget::Task(t("T1")),
     });
     assert_eq!(
         build_initial_run_graph(&profile, &bad_input)

@@ -18,7 +18,6 @@ use crate::fs::confined_io::checked_child;
 use crate::fs::workspace_paths::safe_relative;
 use crate::response::ResponsePolicy;
 use crate::subsystems::{SubsystemId, SubsystemRegistry};
-use anyhow::{Context, Result};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -217,18 +216,7 @@ fn adapter_index_identity(
         insert_if_some(&mut map, "adapter_version", raw.adapter_version.as_ref())?;
         insert_if_some(&mut map, "roots", raw.roots.as_ref())?;
         insert_if_some(&mut map, "ignore", raw.ignore.as_ref())?;
-        insert_if_some(&mut map, "eligible_roots", raw.eligible_roots.as_ref())?;
         insert_if_some(&mut map, "docs", raw.docs.as_ref())?;
-        insert_if_some(
-            &mut map,
-            "excluded_directory_names",
-            raw.excluded_directory_names.as_ref(),
-        )?;
-        insert_if_some(
-            &mut map,
-            "excluded_file_names",
-            raw.excluded_file_names.as_ref(),
-        )?;
         insert_if_some(
             &mut map,
             "linked_workspaces",
@@ -417,10 +405,7 @@ fn load_adapter_inner(
             });
             crate::format::json::canonical_json_sha256(&payload)
         };
-    let raw_roots = raw
-        .roots
-        .or(raw.eligible_roots)
-        .unwrap_or_else(|| vec![".".into()]);
+    let raw_roots = raw.roots.unwrap_or_else(|| vec![".".into()]);
     let raw_docs = raw.docs.unwrap_or_default();
     let roots = resolve_adapter_roots(root, raw_roots, &raw_docs)?;
 
@@ -451,8 +436,6 @@ fn load_adapter_inner(
                 .ignore
                 .unwrap_or_default()
                 .into_iter()
-                .chain(raw.excluded_directory_names.unwrap_or_default())
-                .chain(raw.excluded_file_names.unwrap_or_default())
                 .chain(DEFAULT_IGNORED_NAMES.iter().copied().map(str::to_owned))
                 .collect(),
             adapter_version,
@@ -578,12 +561,18 @@ pub fn policy(root: &Path, adapter: &Adapter) -> Value {
 }
 
 /// Resolves the persisted adapter path recorded in SQLite database metadata.
-pub fn persisted_adapter_path(root: &Path, value: &Value) -> Result<Option<PathBuf>> {
+pub fn persisted_adapter_path(
+    root: &Path,
+    value: &Value,
+) -> std::result::Result<Option<PathBuf>, AcddError> {
+    let invalid = |msg: String| AcddError::new(ErrorCode::WorkflowSchemaInvalid, msg);
     match value.get("adapter_path") {
         None | Some(Value::Null) => Ok(None),
         Some(path) => {
-            let raw = path.as_str().context("invalid persisted adapter path")?;
-            anyhow::ensure!(!raw.is_empty(), "invalid persisted adapter path");
+            let raw = path
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| invalid("invalid persisted adapter path".into()))?;
             let candidate = Path::new(raw);
             // allow-discard: fall back to uncanonicalized root when path does not yet exist
             let base = crate::fs::canonicalize_path(root).unwrap_or_else(|_| root.to_path_buf());
@@ -592,24 +581,32 @@ pub fn persisted_adapter_path(root: &Path, value: &Value) -> Result<Option<PathB
                     .strip_prefix(&base)
                     .or_else(|_| candidate.strip_prefix(root))
                 {
-                    return Ok(Some(checked_child(&base, rel)?));
+                    return Ok(Some(
+                        checked_child(&base, rel).map_err(|e| invalid(e.to_string()))?,
+                    ));
                 }
-                anyhow::ensure!(
-                    !candidate
-                        .components()
-                        .any(|c| matches!(c, std::path::Component::ParentDir)),
-                    "persisted adapter path must not contain parent traversal"
-                );
-                crate::fs::confined_dirs::check_ancestors_no_symlinks_abs(candidate)?;
+                if candidate
+                    .components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir))
+                {
+                    return Err(invalid(
+                        "persisted adapter path must not contain parent traversal".into(),
+                    ));
+                }
+                crate::fs::confined_dirs::check_ancestors_no_symlinks_abs(candidate)
+                    .map_err(|e| invalid(e.to_string()))?;
                 if let Ok(meta) = fs::symlink_metadata(candidate) {
-                    anyhow::ensure!(
-                        !meta.file_type().is_symlink(),
-                        "persisted adapter path must not be a symlink"
-                    );
+                    if meta.file_type().is_symlink() {
+                        return Err(invalid(
+                            "persisted adapter path must not be a symlink".into(),
+                        ));
+                    }
                 }
                 Ok(Some(crate::fs::normalize_path(candidate)))
             } else {
-                Ok(Some(checked_child(&base, candidate)?))
+                Ok(Some(
+                    checked_child(&base, candidate).map_err(|e| invalid(e.to_string()))?,
+                ))
             }
         }
     }
@@ -619,36 +616,43 @@ fn parse_persisted_or<T: serde::de::DeserializeOwned>(
     value: &Value,
     field: &str,
     default: impl FnOnce() -> T,
-) -> Result<T> {
+) -> std::result::Result<T, AcddError> {
     match value.get(field) {
         None | Some(Value::Null) => Ok(default()),
-        Some(v) => {
-            serde_json::from_value(v.clone()).with_context(|| format!("invalid persisted {field}"))
-        }
+        Some(v) => serde_json::from_value(v.clone()).map_err(|e| {
+            AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("invalid persisted {field}: {e}"),
+            )
+        }),
     }
 }
 
 /// Reads and reconstructs an Adapter from a deserialized JSON Value.
-pub fn read_policy_from_value(root: &Path, value: &Value) -> Result<Adapter> {
+pub fn read_policy_from_value(
+    root: &Path,
+    value: &Value,
+) -> std::result::Result<Adapter, AcddError> {
+    let invalid = |msg: String| AcddError::new(ErrorCode::WorkflowSchemaInvalid, msg);
     let adapter_path = persisted_adapter_path(root, value)?;
     let roots = value["roots"]
         .as_array()
-        .context("invalid persisted roots")?
+        .ok_or_else(|| invalid("invalid persisted roots".into()))?
         .iter()
         .map(|v| {
-            let p = v.as_str().context("invalid root")?;
+            let p = v.as_str().ok_or_else(|| invalid("invalid root".into()))?;
             if p.is_empty() {
                 Ok(root.to_path_buf())
             } else {
-                Ok(checked_child(root, Path::new(p))?)
+                checked_child(root, Path::new(p)).map_err(|e| invalid(e.to_string()))
             }
         })
-        .collect::<Result<Vec<_>>>()?;
-    let limits: ScannerLimits =
-        serde_json::from_value(value["limits"].clone()).context("invalid persisted limits")?;
+        .collect::<std::result::Result<Vec<_>, AcddError>>()?;
+    let limits: ScannerLimits = serde_json::from_value(value["limits"].clone())
+        .map_err(|e| invalid(format!("invalid persisted limits: {e}")))?;
     limits.validate()?;
     let ignored_names: BTreeSet<String> = serde_json::from_value(value["ignored_names"].clone())
-        .context("invalid persisted ignored names")?;
+        .map_err(|e| invalid(format!("invalid persisted ignored names: {e}")))?;
     let adapter_version = parse_persisted_or(value, "adapter_version", || None)?;
     let digest = parse_persisted_or(value, "digest", String::new)?;
     let linked_workspaces: Vec<LinkedWorkspace> =
@@ -677,11 +681,12 @@ pub fn read_policy_from_value(root: &Path, value: &Value) -> Result<Adapter> {
     let state_db: String = parse_persisted_or(value, "state_db", || DEFAULT_STATE_DB.to_owned())?;
     let persisted_state_store: Option<String> = parse_persisted_or(value, "state_store", || None)?;
     let (state_store, state_db) =
-        resolve_state_store_and_db(persisted_state_store.as_deref(), Some(&state_db), None)
-            .map_err(|err| anyhow::Error::msg(err.message))?;
+        resolve_state_store_and_db(persisted_state_store.as_deref(), Some(&state_db), None)?;
     let retain_traces: usize =
         parse_persisted_or(value, "retain_traces", || DEFAULT_RETAIN_TRACES)?;
-    anyhow::ensure!(retain_traces > 0, "invalid persisted retain_traces");
+    if retain_traces == 0 {
+        return Err(invalid("invalid persisted retain_traces".into()));
+    }
     let sensitive: Vec<String> = parse_persisted_or(value, "sensitive", Vec::new)?;
     let index_zones = parse_persisted_or(value, "index_zones", BTreeMap::new)?;
     let docs: Vec<String> = parse_persisted_or(value, "docs", Vec::new)?;

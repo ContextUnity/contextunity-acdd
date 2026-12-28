@@ -500,22 +500,28 @@ fn seam_domain_context_req_forwards_graph_metadata_and_omits_undeclared_lens() {
             _params: &serde_json::Value,
             _idempotency_key: &str,
             _req: &DomainActionReq,
-        ) -> anyhow::Result<DomainActionResult> {
-            anyhow::bail!("unused")
+        ) -> Result<DomainActionResult, acdd_core::errors::AcddError> {
+            Err(acdd_core::errors::AcddError::new(
+                acdd_core::errors::ErrorCode::DomainCapabilityUnavailable,
+                "unused",
+            ))
         }
         fn run_check(
             &self,
             _check: &str,
             _params: &serde_json::Value,
             _req: &DomainCheckReq,
-        ) -> anyhow::Result<DomainCheckOutcome> {
-            anyhow::bail!("unused")
+        ) -> Result<DomainCheckOutcome, acdd_core::errors::AcddError> {
+            Err(acdd_core::errors::AcddError::new(
+                acdd_core::errors::ErrorCode::DomainCapabilityUnavailable,
+                "unused",
+            ))
         }
         fn provide_context(
             &self,
             lens: &str,
             req: &DomainContextReq,
-        ) -> anyhow::Result<serde_json::Value> {
+        ) -> Result<serde_json::Value, acdd_core::errors::AcddError> {
             assert_eq!(lens, "review_signals");
             self.0.lock().unwrap().push(req.clone());
             Ok(json!({ "round_deltas": [{ "round": 1, "net_loc": 1 }] }))

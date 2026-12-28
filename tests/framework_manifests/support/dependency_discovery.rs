@@ -27,7 +27,7 @@ impl FrameworkHarness {
         owner.write(
             "primary/custom-adapter.yaml",
             &format!(
-                "roots: [.]\nexcluded_directory_names: [excluded]\nlinked_workspaces:\n  - name: enabled\n    path: '{}'\n    roots: [.]\n  - name: disabled\n    path: '{}'\n    enabled: false\n    roots: [.]\n",
+                "roots: [.]\nignore: [excluded]\nlinked_workspaces:\n  - name: enabled\n    path: '{}'\n    roots: [.]\n  - name: disabled\n    path: '{}'\n    enabled: false\n    roots: [.]\n",
                 enabled.display(),
                 disabled.display()
             ),

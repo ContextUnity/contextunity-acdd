@@ -276,7 +276,7 @@ fn harness_with_claim_rev3() -> RunHarness {
         task_ref: TaskRef::new("T2").unwrap(),
         depends_on_workspace: "/repo".to_owned(),
         depends_on_run_id: graph.run.run_id.clone(),
-        depends_on_ref: TaskRef::new("T1").unwrap(),
+        depends_on_ref: acdd_core::contracts::ids::DepTaskTarget::Task(TaskRef::new("T1").unwrap()),
         satisfied: false,
     });
     harness.seed_run(&graph).unwrap();

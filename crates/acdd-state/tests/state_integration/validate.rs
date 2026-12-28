@@ -970,7 +970,7 @@ impl acdd_core::ports::DomainProvider for ConfigOwnerProvider {
         _: &serde_json::Value,
         _: &str,
         _: &acdd_core::ports::DomainActionReq,
-    ) -> anyhow::Result<acdd_core::ports::DomainActionResult> {
+    ) -> Result<acdd_core::ports::DomainActionResult, acdd_core::errors::AcddError> {
         unreachable!("not exercised")
     }
     fn run_check(
@@ -978,23 +978,26 @@ impl acdd_core::ports::DomainProvider for ConfigOwnerProvider {
         _: &str,
         _: &serde_json::Value,
         _: &acdd_core::ports::DomainCheckReq,
-    ) -> anyhow::Result<acdd_core::ports::DomainCheckOutcome> {
+    ) -> Result<acdd_core::ports::DomainCheckOutcome, acdd_core::errors::AcddError> {
         unreachable!("not exercised")
     }
     fn provide_context(
         &self,
         _: &str,
         _: &acdd_core::ports::DomainContextReq,
-    ) -> anyhow::Result<serde_json::Value> {
+    ) -> Result<serde_json::Value, acdd_core::errors::AcddError> {
         unreachable!("not exercised")
     }
     fn validate_config(
         &self,
         scope: &acdd_core::ports::ConfigScope<'_>,
-    ) -> anyhow::Result<Option<acdd_core::ports::ConfigValidation>> {
+    ) -> Result<Option<acdd_core::ports::ConfigValidation>, acdd_core::errors::AcddError> {
         use acdd_core::ports::{ConfigDiagnostic, ConfigScope, ConfigValidation};
         if let Some(msg) = self.fail_with {
-            return Err(anyhow::anyhow!(msg));
+            return Err(acdd_core::errors::AcddError::new(
+                acdd_core::errors::ErrorCode::DomainCapabilityUnavailable,
+                msg,
+            ));
         }
         Ok(match *scope {
             ConfigScope::File { rel_path, .. } if rel_path.starts_with("owned/") => {

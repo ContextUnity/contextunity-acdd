@@ -258,11 +258,8 @@ fn topic_value(root: &Path, topic: &str, adapter: &scanner::Adapter) -> Result<V
             "keys": [
                 "preset",
                 "roots",
-                "eligible_roots",
                 "docs",
                 "ignore",
-                "excluded_directory_names",
-                "excluded_file_names",
                 "specs",
                 "workflows_dirs",
                 "state_db",
