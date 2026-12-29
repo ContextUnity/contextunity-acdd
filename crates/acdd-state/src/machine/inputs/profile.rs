@@ -4,7 +4,7 @@ use crate::types::{
     GateNodeRecord, IsolationMode, NodeKind, RejectionKind, RunGraphSnapshot, SaveAction,
     WorktreeLifecycle,
 };
-use crate::workflow::schema::NeedRequirement;
+use crate::workflow::schema::{NeedRequirement, ParallelRetryPolicy};
 use crate::workflow::SavePolicy;
 use acdd_core::contracts::ids::GateId;
 use acdd_core::contracts::schema::SchemaDef;
@@ -128,6 +128,9 @@ pub struct MachineGateDef {
     pub coordinator: Option<String>,
     /// Container execution mode (`linear` or `parallel`).
     pub mode: GateMode,
+    /// Retry policy for `mode: parallel` containers (`all` or `failed_only`).
+    #[serde(default, skip_serializing_if = "ParallelRetryPolicy::is_all")]
+    pub retry: ParallelRetryPolicy,
     /// Maximum concurrent child gates/shards admitted simultaneously.
     pub max_concurrency: Option<usize>,
     /// Proof policy required for gate acceptance.
@@ -186,6 +189,7 @@ impl MachineGateDef {
             agent: None,
             coordinator: None,
             mode: GateMode::Linear,
+            retry: ParallelRetryPolicy::All,
             max_concurrency: None,
             proof: MachineProofKind::None,
             command: None,

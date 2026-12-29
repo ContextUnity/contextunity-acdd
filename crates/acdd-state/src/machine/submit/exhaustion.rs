@@ -35,13 +35,7 @@ pub(in crate::machine) fn resolve_exhaustion_target<'a>(
     Ok(Some(target))
 }
 
-/// Whether exhaustion is evaluated for a review rejection (consumes a review cycle)
-/// or a mechanical verification failure (never consumes a review cycle).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::machine) enum ExhaustionMode {
-    ReviewRejection,
-    MechanicalFailure,
-}
+pub(in crate::machine) use crate::machine::gate::prism::ExhaustionMode;
 
 /// Evaluate whether an exhausted gate escalates or routes to a recovery `on_exhausted` target
 /// while honoring `INV-CUMULATIVE-REVIEW-LOOP`.
@@ -53,25 +47,12 @@ pub(in crate::machine) fn resolve_exhaustion_decision<'a>(
     attempts_exhausted: bool,
     candidate: Option<(&'a GateNodeRecord, &'a str)>,
 ) -> Result<(bool, Option<&'a GateNodeRecord>), AcddError> {
-    let cycles =
-        crate::machine::task_review_cycles(snapshot, cycle_node, profile.max_review_cycles);
-    let review_loop_exhausted = match mode {
-        ExhaustionMode::ReviewRejection => {
-            cycles.is_some_and(|c| c.count.saturating_add(1) >= c.limit)
-        }
-        ExhaustionMode::MechanicalFailure => {
-            if !attempts_exhausted {
-                return Ok((false, None));
-            }
-            cycles.is_some_and(|c| c.count >= c.limit)
-        }
-    };
-    if !attempts_exhausted || review_loop_exhausted {
-        return Ok((review_loop_exhausted, None));
-    }
-    let target = candidate
-        .map(|(anchor, tid)| resolve_exhaustion_target(snapshot, profile, anchor, tid))
-        .transpose()?
-        .flatten();
-    Ok((target.is_none(), target))
+    crate::machine::gate::prism::Prism::resolve_exhaustion(
+        snapshot,
+        profile,
+        cycle_node,
+        mode,
+        attempts_exhausted,
+        candidate,
+    )
 }

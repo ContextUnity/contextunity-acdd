@@ -1,10 +1,11 @@
 //! Consolidated parallel barrier failure and declarative `fail:` routing.
 
 use super::findings::{
-    build_findings_artifact, node_has_barrier_pending, parse_findings_artifact, FindingsMeta,
-    StoredFindingsArtifact,
+    build_findings_artifact, node_has_barrier_pending, parse_findings_artifact,
+    BarrierPendingState, FindingsMeta, StoredFindingsArtifact,
 };
 use super::helpers::subtree_activation_limit;
+use crate::machine::gate::prism::{AttemptLedger, Prism};
 use crate::machine::graph::{
     active_claim_for_node, build_preconditions, resolve_gate_def_in_snapshot,
 };
@@ -20,6 +21,7 @@ use crate::types::{
     ArtifactKind, ClaimOutcome, ClaimOutcomePatch, GateNodeRecord, NodeKind, NodeStatus,
     NodeStatusPatch, RejectionFindings, RejectionKind, RunGraphSnapshot, TransitionPlan,
 };
+use crate::workflow::schema::ParallelRetryPolicy;
 use acdd_core::errors::{AcddError, ErrorCode};
 use std::collections::BTreeSet;
 
@@ -180,7 +182,7 @@ fn reset_parallel_children_and_parent<'a>(
     children: &[&'a GateNodeRecord],
     current_attempt: (&str, u32),
     new_parent_cycle: u32,
-    (mode, reset_child_counters): (ResetMode<'_>, bool),
+    (mode, failed_only, reset_child_counters): (ResetMode<'_>, Option<&BTreeSet<&str>>, bool),
     sink: &mut TransitionSink<'_, 'a>,
 ) -> Result<(), AcddError> {
     let (watch_ids, plan) = sink.split();
@@ -193,6 +195,12 @@ fn reset_parallel_children_and_parent<'a>(
     for child in children {
         if is_precompleted_skip(ctx.snapshot, &plan.node_patches, child) {
             continue;
+        }
+        if let Some(failed_ids) = failed_only {
+            let is_target = ready_target_id == Some(child.node_id.as_str());
+            if !is_target && !failed_ids.contains(child.node_id.as_str()) {
+                continue;
+            }
         }
         let status = compute_child_reset_status(
             child.node_id.as_str(),
@@ -422,52 +430,6 @@ fn apply_escalated_barrier_settlement<'a>(
     }
 }
 
-fn resolve_barrier_exhaustion<'a>(
-    snapshot: &'a RunGraphSnapshot,
-    profile: &'a MachineProfileInput,
-    (parent_node, parent_gate): (&'a GateNodeRecord, &'a MachineGateDef),
-    current: Attempt<'a>,
-    (has_current_rejection, new_attempt, new_parent_cycle): (bool, u32, u32),
-) -> Result<(bool, Option<&'a GateNodeRecord>), AcddError> {
-    let mut any_parked_exhausted = false;
-    let mut parked_target: Option<(&GateNodeRecord, &str)> = None;
-    for n in snapshot.nodes.iter().filter(|n| {
-        n.parent_id.as_ref().map(|p| p.as_str()) == Some(parent_node.node_id.as_str())
-            && n.node_id != current.node.node_id
-            && node_has_barrier_pending(snapshot, n)
-            && !n.is_shard_root()
-    }) {
-        let g = resolve_gate_def_in_snapshot(snapshot, profile, n)?;
-        if n.attempt >= g.max_attempts {
-            any_parked_exhausted = true;
-            parked_target = g.on_exhausted.as_deref().map(|tid| (n, tid));
-            break;
-        }
-    }
-    let cur_exhausted = has_current_rejection && new_attempt >= current.gate.max_attempts;
-    let attempts_exhausted =
-        cur_exhausted || any_parked_exhausted || new_parent_cycle >= parent_gate.max_attempts;
-    let candidate = parent_gate
-        .on_exhausted
-        .as_deref()
-        .map(|tid| (parent_node, tid))
-        .or_else(|| {
-            cur_exhausted
-                .then_some(current.gate.on_exhausted.as_deref())
-                .flatten()
-                .map(|tid| (current.node, tid))
-        })
-        .or(parked_target);
-    crate::machine::submit::exhaustion::resolve_exhaustion_decision(
-        snapshot,
-        profile,
-        current.node,
-        crate::machine::submit::exhaustion::ExhaustionMode::ReviewRejection,
-        attempts_exhausted,
-        candidate,
-    )
-}
-
 pub(crate) fn finalize_parallel_barrier_failure(
     ctx: EvalCtx<'_>,
     (parent_node, parent_gate): (&GateNodeRecord, &MachineGateDef),
@@ -509,14 +471,30 @@ pub(crate) fn finalize_parallel_barrier_failure(
 
     let (consolidated_kind, mut resolved_fail) =
         choose_barrier_fail_route(ctx, parent_node, parent_gate, &branches)?;
-    let new_attempt = current_node.attempt + u32::from(current_rejection.is_some());
-    let mut new_parent_cycle = parent_node.cycle_count + 1;
-    let (escalated, exhaustion_target) = resolve_barrier_exhaustion(
+    let parked_nodes: Vec<&GateNodeRecord> = snapshot
+        .nodes
+        .iter()
+        .filter(|n| {
+            n.parent_id.as_ref().map(|p| p.as_str()) == Some(parent_node.node_id.as_str())
+                && n.node_id != current_node.node_id
+                && node_has_barrier_pending(snapshot, n)
+        })
+        .collect();
+    let (mut ledger, candidate) = AttemptLedger::for_barrier(
         snapshot,
         profile,
         (parent_node, parent_gate),
-        current,
-        (current_rejection.is_some(), new_attempt, new_parent_cycle),
+        (current_node, current.gate),
+        current_rejection.is_some(),
+        &parked_nodes,
+    )?;
+    let (escalated, exhaustion_target) = Prism::resolve_exhaustion(
+        snapshot,
+        profile,
+        current.node,
+        crate::machine::submit::exhaustion::ExhaustionMode::ReviewRejection,
+        ledger.attempts_exhausted,
+        candidate,
     )?;
     let mut reset_child_counters = false;
     if let Some(ex_target) = exhaustion_target {
@@ -525,10 +503,12 @@ pub(crate) fn finalize_parallel_barrier_failure(
             target: ex_target,
             reset_context: true,
         });
-        new_parent_cycle = 0;
+        ledger.apply_exhaustion_reset(false);
         reset_child_counters = true;
     }
-    let effective_attempt = if reset_child_counters { 0 } else { new_attempt };
+    let new_attempt = ledger.attempt;
+    let new_parent_cycle = ledger.cycle_count.unwrap_or(parent_node.cycle_count + 1);
+    let effective_attempt = ledger.attempt;
     let is_reset_context = resolved_fail.as_ref().is_some_and(|r| r.reset_context);
 
     let consolidated_findings = RejectionFindings {
@@ -563,7 +543,7 @@ pub(crate) fn finalize_parallel_barrier_failure(
                 .map(|r| compute_reset_gate_id(snapshot, profile, reset_anchor, r, swarm_ctx))
                 .transpose()?
                 .flatten(),
-            barrier_pending: Some(false),
+            barrier_pending: BarrierPendingState::Settled,
             trace_row_id: None,
         },
         &obs.now_utc,
@@ -589,6 +569,10 @@ pub(crate) fn finalize_parallel_barrier_failure(
     });
     sink.plan.push_artifact(consolidated_artifact);
 
+    let branch_nodes: Vec<&GateNodeRecord> = branches.iter().map(|(n, _, _)| *n).collect();
+    let failed_ids = Prism::failed_barrier_child_ids(&branch_nodes);
+    let failed_only = (parent_gate.retry == ParallelRetryPolicy::FailedOnly).then_some(&failed_ids);
+
     if escalated {
         apply_escalated_barrier_settlement(
             ctx,
@@ -611,6 +595,7 @@ pub(crate) fn finalize_parallel_barrier_failure(
                 new_parent_cycle,
                 (
                     ResetMode::Target(resolved.target.node_id.as_str()),
+                    failed_only,
                     reset_child_counters,
                 ),
                 &mut sink,
@@ -642,7 +627,7 @@ pub(crate) fn finalize_parallel_barrier_failure(
                 &children,
                 (current_node.node_id.as_str(), effective_attempt),
                 new_parent_cycle,
-                (ResetMode::Exit, reset_child_counters),
+                (ResetMode::Exit, failed_only, reset_child_counters),
                 &mut sink,
             )?;
         }
@@ -654,7 +639,7 @@ pub(crate) fn finalize_parallel_barrier_failure(
             &children,
             (current_node.node_id.as_str(), effective_attempt),
             new_parent_cycle,
-            (ResetMode::Window(limit), reset_child_counters),
+            (ResetMode::Window(limit), failed_only, reset_child_counters),
             &mut sink,
         )?;
     }
@@ -862,4 +847,474 @@ pub(in crate::machine) fn reset_reentry_before_anchor<'a>(
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::machine::evaluate_submit;
+    use crate::machine::graph::build_initial_run_graph;
+    use crate::machine::inputs::{
+        to_machine_profile, BuildGraphInput, MachineSpecInput, SubmitInput,
+    };
+    use crate::types::{
+        FindingItem, FindingSeverity, GateClaimRecord, SubmitAction, ValidatedObservations,
+    };
+    use crate::workflow::schema::{FailRouting, GateDef, ResolvedWorkflow};
+    use acdd_core::contracts::ids::{GateId, NodeCursor, RunId, RunName, TreeOid, WorkerId};
+    use acdd_core::platform::telemetry::{SpanId, TraceId};
+    use acdd_core::GateMode;
+
+    #[test]
+    fn parallel_retry_matrix_preserves_completed_and_skipped_for_failed_only() {
+        let cases = [
+            (
+                "failed_only 1/3",
+                ParallelRetryPolicy::FailedOnly,
+                false,
+                None,
+                vec![("root:checks.b", NodeStatus::Ready)],
+                vec!["root:checks.a", "root:checks.c", "root:checks.d"],
+            ),
+            (
+                "failed_only 2/3",
+                ParallelRetryPolicy::FailedOnly,
+                true,
+                None,
+                vec![
+                    ("root:checks.b", NodeStatus::Ready),
+                    ("root:checks.c", NodeStatus::Ready),
+                ],
+                vec!["root:checks.a", "root:checks.d"],
+            ),
+            (
+                "failed_only 2/3 respects max_concurrency=1",
+                ParallelRetryPolicy::FailedOnly,
+                true,
+                Some(1),
+                vec![
+                    ("root:checks.b", NodeStatus::Ready),
+                    ("root:checks.c", NodeStatus::Pending),
+                ],
+                vec!["root:checks.a", "root:checks.d"],
+            ),
+            (
+                "all 1/3",
+                ParallelRetryPolicy::All,
+                false,
+                None,
+                vec![
+                    ("root:checks.a", NodeStatus::Ready),
+                    ("root:checks.b", NodeStatus::Ready),
+                    ("root:checks.c", NodeStatus::Ready),
+                ],
+                vec!["root:checks.d"],
+            ),
+        ];
+        for (label, policy, c_parked, max_conc, must_reset, must_untouched) in cases {
+            let wf = ResolvedWorkflow {
+                gates: vec![GateDef {
+                    id: "checks".to_owned(),
+                    mode: GateMode::Parallel,
+                    retry: policy,
+                    max_concurrency: max_conc,
+                    max_attempts: 3,
+                    gates: ["a", "b", "c", "d"]
+                        .into_iter()
+                        .map(|id| GateDef {
+                            id: id.to_owned(),
+                            max_attempts: 3,
+                            ..Default::default()
+                        })
+                        .collect(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            let profile = to_machine_profile(&wf, None).expect("machine profile");
+            let run_id = RunId::new("run-retry-matrix").unwrap();
+            let mut snapshot = build_initial_run_graph(
+                &profile,
+                &BuildGraphInput {
+                    run_id: run_id.clone(),
+                    run_name: RunName::new("retry-matrix").unwrap(),
+                    collection: None,
+                    workspace: "/tmp/ws".to_owned(),
+                    spec_path: None,
+                    is_ephemeral: true,
+                    target_base: None,
+                    target_base_commit: None,
+                    branch: None,
+                    worktree: None,
+                    trace_id: TraceId::new(),
+                    created_at: "2026-12-28T00:00:00Z".to_owned(),
+                    spec: MachineSpecInput {
+                        tasks: vec![],
+                        spec_digest: "d".to_owned(),
+                    },
+                },
+            )
+            .expect("initial graph");
+            let rej = |msg: &str| RejectionFindings {
+                kind: RejectionKind::defect(),
+                summary: msg.to_owned(),
+                blackboard_message_id: None,
+                items: vec![FindingItem {
+                    severity: FindingSeverity::High,
+                    path: Some("src/lib.rs".to_owned()),
+                    message: msg.to_owned(),
+                    remediation: "fix".to_owned(),
+                }],
+            };
+            for (nid, status, rev) in [
+                ("root:checks", NodeStatus::Ready, 1),
+                ("root:checks.a", NodeStatus::Completed, 1),
+                ("root:checks.b", NodeStatus::InProgress, 1),
+                (
+                    "root:checks.c",
+                    if c_parked {
+                        NodeStatus::Pending
+                    } else {
+                        NodeStatus::Completed
+                    },
+                    1,
+                ),
+                // `when: false` precompleted skip: Completed + claim_revision 0 + accepted_tree None.
+                ("root:checks.d", NodeStatus::Completed, 0),
+            ] {
+                let n = snapshot
+                    .nodes
+                    .iter_mut()
+                    .find(|n| n.node_id.as_str() == nid)
+                    .expect(nid);
+                n.status = status;
+                n.claim_revision = rev;
+            }
+            if c_parked {
+                snapshot.artifacts.push(
+                    build_findings_artifact(
+                        &run_id,
+                        "root:checks.c",
+                        1,
+                        &rej("c failed"),
+                        FindingsMeta {
+                            barrier_pending: BarrierPendingState::Pending,
+                            ..FindingsMeta::default()
+                        },
+                        "2026-12-28T00:00:01Z",
+                    )
+                    .expect("artifact"),
+                );
+            }
+            let obs = ValidatedObservations {
+                now_utc: "2026-12-28T00:00:02Z".to_owned(),
+                ..Default::default()
+            };
+            let parent_def = &profile.gates[0];
+            let ctx = EvalCtx {
+                snapshot: &snapshot,
+                profile: &profile,
+                obs: &obs,
+                swarm_ctx: None,
+            };
+            let b_rej = rej("b failed");
+            let SubmitEvaluation::Apply(plan) = finalize_parallel_barrier_failure(
+                ctx,
+                (&snapshot.nodes[0], parent_def),
+                Attempt {
+                    node: &snapshot.nodes[2],
+                    gate: &parent_def.children[1],
+                    claim_revision: 1,
+                },
+                ClaimOutcome::Rejected,
+                Some(&b_rej),
+                &[],
+            )
+            .expect(label) else {
+                panic!("{label}: expected Apply plan");
+            };
+            for (nid, expected_status) in must_reset {
+                let p = plan
+                    .node_patches
+                    .iter()
+                    .find(|p| p.node_id.as_str() == nid)
+                    .expect(nid);
+                assert_eq!(p.new_status, expected_status, "{label}: {nid}");
+                if nid == "root:checks.c" && c_parked {
+                    assert_eq!(p.claim_revision, Some(2));
+                }
+            }
+            for nid in must_untouched {
+                assert!(
+                    plan.node_patches.iter().all(|p| p.node_id.as_str() != nid),
+                    "{label}: {nid}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn failed_only_evaluate_submit_preserves_last_pass_and_completed_siblings_on_fail_routes() {
+        let tree = TreeOid::new("1".repeat(40)).unwrap();
+        let make_snap = |container_fail: Option<FailRouting>, child_b_fail: Option<FailRouting>| {
+            let mut c_proofs = std::collections::BTreeMap::new();
+            c_proofs.insert(
+                "note".to_owned(),
+                crate::workflow::schema::ProofCatalogDef {
+                    description: None,
+                    schema: serde_json::from_value(serde_json::json!({ "type": "object" }))
+                        .unwrap(),
+                    rejection_kinds: vec![],
+                },
+            );
+            let wf = ResolvedWorkflow {
+                proofs: c_proofs,
+                gates: vec![
+                    GateDef {
+                        id: "build".to_owned(),
+                        max_attempts: 3,
+                        ..Default::default()
+                    },
+                    GateDef {
+                        id: "checks".to_owned(),
+                        mode: GateMode::Parallel,
+                        retry: ParallelRetryPolicy::FailedOnly,
+                        fail: container_fail,
+                        max_attempts: 3,
+                        gates: [("a", None), ("b", child_b_fail), ("c", None)]
+                            .into_iter()
+                            .map(|(id, fail)| GateDef {
+                                id: id.to_owned(),
+                                fail,
+                                proof: if id == "c" {
+                                    crate::workflow::schema::ProofDef::Named("note".to_owned())
+                                } else {
+                                    Default::default()
+                                },
+                                max_attempts: 3,
+                                ..Default::default()
+                            })
+                            .collect(),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            };
+            let profile = to_machine_profile(&wf, None).unwrap();
+            let run_id = RunId::new("run-fo-submit").unwrap();
+            let mut snap = build_initial_run_graph(
+                &profile,
+                &BuildGraphInput {
+                    run_id: run_id.clone(),
+                    run_name: RunName::new("fo-submit").unwrap(),
+                    collection: None,
+                    workspace: "/tmp/ws".to_owned(),
+                    spec_path: None,
+                    is_ephemeral: true,
+                    target_base: None,
+                    target_base_commit: None,
+                    branch: None,
+                    worktree: None,
+                    trace_id: TraceId::new(),
+                    created_at: "2026-12-28T00:00:00Z".to_owned(),
+                    spec: MachineSpecInput {
+                        tasks: vec![],
+                        spec_digest: "d".to_owned(),
+                    },
+                },
+            )
+            .unwrap();
+            for (nid, status, rev) in [
+                ("root:build", NodeStatus::Completed, 1),
+                ("root:checks", NodeStatus::Ready, 1),
+                ("root:checks.a", NodeStatus::Completed, 1),
+                ("root:checks.b", NodeStatus::Pending, 1),
+                ("root:checks.c", NodeStatus::InProgress, 1),
+            ] {
+                let n = snap
+                    .nodes
+                    .iter_mut()
+                    .find(|n| n.node_id.as_str() == nid)
+                    .unwrap();
+                n.status = status;
+                n.claim_revision = rev;
+                if status == NodeStatus::Completed {
+                    n.accepted_tree = Some(tree.clone());
+                }
+                if nid == "root:checks.c" {
+                    n.worker_id = Some(WorkerId::new("w1").unwrap());
+                    n.claim_tree = Some(tree.clone());
+                }
+            }
+            let c_node = snap
+                .nodes
+                .iter()
+                .find(|n| n.node_id.as_str() == "root:checks.c")
+                .unwrap()
+                .clone();
+            snap.claims.push(GateClaimRecord {
+                claim_id: Some(1),
+                run_id: run_id.clone(),
+                node_id: c_node.node_id,
+                claim_revision: 1,
+                worker_id: WorkerId::new("w1").unwrap(),
+                session_fingerprint: None,
+                worktree: "/tmp/ws".to_owned(),
+                span_id: SpanId::new(),
+                claim_tree: tree.clone(),
+                claimed_at: "2026-12-28T00:00:00Z".to_owned(),
+                ended_at: None,
+                outcome: ClaimOutcome::Active,
+            });
+            snap.artifacts.push(
+                build_findings_artifact(
+                    &run_id,
+                    "root:checks.b",
+                    1,
+                    &RejectionFindings {
+                        kind: RejectionKind::defect(),
+                        summary: "b rejected".to_owned(),
+                        blackboard_message_id: None,
+                        items: vec![FindingItem {
+                            severity: FindingSeverity::High,
+                            path: None,
+                            message: "b rejected".to_owned(),
+                            remediation: "fix b".to_owned(),
+                        }],
+                    },
+                    FindingsMeta {
+                        barrier_pending: BarrierPendingState::Pending,
+                        ..FindingsMeta::default()
+                    },
+                    "2026-12-28T00:00:01Z",
+                )
+                .unwrap(),
+            );
+            (snap, profile)
+        };
+        let obs = ValidatedObservations {
+            now_utc: "2026-12-28T00:00:02Z".to_owned(),
+            current_tree: Some(tree.clone()),
+            ..Default::default()
+        };
+        let pass_c = SubmitInput {
+            node_cursor: "checks.c".parse::<NodeCursor>().unwrap(),
+            worker_id: WorkerId::new("w1").unwrap(),
+            claim_revision: Some(1),
+            action: SubmitAction::Pass,
+            summary: Some("c ok".to_owned()),
+            expected_execution_digest: None,
+            rejection_findings: None,
+            custom_evidence: Some(serde_json::json!({ "ok": true })),
+            verified_invariants: vec![],
+            snapshot_commit: None,
+        };
+
+        // 1. Passing last (b parked, a completed, c passes last) keeps c Completed with accepted_tree.
+        let (snap, profile) = make_snap(None, None);
+        let SubmitEvaluation::Apply(plan) =
+            evaluate_submit(&snap, &profile, &obs, &pass_c).unwrap()
+        else {
+            panic!("expected Apply");
+        };
+        let c_patch = plan
+            .node_patches
+            .iter()
+            .find(|p| p.node_id.as_str() == "root:checks.c")
+            .unwrap();
+        assert_eq!(c_patch.new_status, NodeStatus::Completed);
+        assert_eq!(c_patch.accepted_tree, Some(Some(tree.clone())));
+        assert_eq!(c_patch.active_span_id, Some(None));
+        assert_eq!(c_patch.worker_id, Some(Some(WorkerId::new("w1").unwrap())));
+        assert!(plan
+            .new_artifacts
+            .iter()
+            .any(|a| a.node_id.as_str() == "root:checks.c" && a.kind == ArtifactKind::Proof));
+        let mut linear_snap = snap.clone();
+        linear_snap.nodes[2].claim_revision = 0;
+        linear_snap.nodes[2].accepted_tree = None;
+        assert!(crate::machine::tree::linear::find_next_linear_sibling(
+            &linear_snap,
+            &profile,
+            &[],
+            &linear_snap.nodes[1]
+        )
+        .unwrap()
+        .is_none());
+        assert_eq!(
+            plan.node_patches
+                .iter()
+                .find(|p| p.node_id.as_str() == "root:checks.b")
+                .unwrap()
+                .new_status,
+            NodeStatus::Ready
+        );
+        assert!(plan
+            .node_patches
+            .iter()
+            .all(|p| p.node_id.as_str() != "root:checks.a"));
+
+        // 2. Container fail: build (Exit) preserves Completed siblings a and c.
+        let (snap, profile) = make_snap(
+            Some(FailRouting::Scalar(GateId::new("build").unwrap())),
+            None,
+        );
+        let SubmitEvaluation::Apply(plan) =
+            evaluate_submit(&snap, &profile, &obs, &pass_c).unwrap()
+        else {
+            panic!("expected Apply");
+        };
+        assert_eq!(
+            plan.node_patches
+                .iter()
+                .find(|p| p.node_id.as_str() == "root:checks.b")
+                .unwrap()
+                .new_status,
+            NodeStatus::Pending
+        );
+        assert_eq!(
+            plan.node_patches
+                .iter()
+                .find(|p| p.node_id.as_str() == "root:checks.c")
+                .unwrap()
+                .new_status,
+            NodeStatus::Completed
+        );
+        assert!(plan
+            .node_patches
+            .iter()
+            .all(|p| p.node_id.as_str() != "root:checks.a"));
+
+        // 3. Child fail: a (Target) re-readies a and preserves Completed c.
+        let (snap, profile) = make_snap(None, Some(FailRouting::Scalar(GateId::new("a").unwrap())));
+        let SubmitEvaluation::Apply(plan) =
+            evaluate_submit(&snap, &profile, &obs, &pass_c).unwrap()
+        else {
+            panic!("expected Apply");
+        };
+        assert_eq!(
+            plan.node_patches
+                .iter()
+                .find(|p| p.node_id.as_str() == "root:checks.a")
+                .unwrap()
+                .new_status,
+            NodeStatus::Ready
+        );
+        assert_eq!(
+            plan.node_patches
+                .iter()
+                .find(|p| p.node_id.as_str() == "root:checks.b")
+                .unwrap()
+                .new_status,
+            NodeStatus::Pending
+        );
+        assert_eq!(
+            plan.node_patches
+                .iter()
+                .find(|p| p.node_id.as_str() == "root:checks.c")
+                .unwrap()
+                .new_status,
+            NodeStatus::Completed
+        );
+    }
 }

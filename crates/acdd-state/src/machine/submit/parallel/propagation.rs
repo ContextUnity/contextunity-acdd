@@ -292,15 +292,51 @@ pub(in crate::machine::submit) fn settle_parallel_node<'a>(
     if any_in_progress {
         return Ok(None);
     }
-    finalize_parallel_barrier_failure(
+    let mut eval = finalize_parallel_barrier_failure(
         ctx,
         (parent_node, parent_gate),
         trigger,
         ClaimOutcome::Passed,
         None,
         trailing_completed,
-    )
-    .map(Some)
+    )?;
+    if parent_gate.retry == crate::workflow::schema::ParallelRetryPolicy::FailedOnly {
+        if let SubmitEvaluation::Apply(ref mut barrier_plan) = eval {
+            preserve_passed_acceptance_from_sink(
+                trigger.node.node_id.as_str(),
+                trailing_completed,
+                sink.plan,
+                barrier_plan,
+            );
+        }
+    }
+    Ok(Some(eval))
+}
+
+fn preserve_passed_acceptance_from_sink(
+    trigger_node_id: &str,
+    trailing_completed: &[&str],
+    pass_plan: &crate::types::TransitionPlan,
+    barrier_plan: &mut crate::types::TransitionPlan,
+) {
+    let keep = |nid: &str| nid == trigger_node_id || trailing_completed.contains(&nid);
+    for patch in &pass_plan.node_patches {
+        if patch.new_status != NodeStatus::Completed || !keep(patch.node_id.as_str()) {
+            continue;
+        }
+        let reset_by_barrier = barrier_plan
+            .node_patches
+            .iter()
+            .any(|p| p.node_id == patch.node_id && p.new_status != NodeStatus::Completed);
+        if !reset_by_barrier {
+            barrier_plan.merge_node_patch(patch.clone());
+        }
+    }
+    for art in &pass_plan.new_artifacts {
+        if keep(art.node_id.as_str()) {
+            barrier_plan.push_artifact(art.clone());
+        }
+    }
 }
 
 fn settle_parallel_branch<'a>(

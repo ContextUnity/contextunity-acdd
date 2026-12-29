@@ -4,6 +4,7 @@ mod commands;
 mod gates;
 mod glob_warnings;
 mod options;
+mod retry;
 
 pub use super::limits::{check_guidance_budget, resolve_and_budget_guidance};
 pub use commands::resolve_command_for_scope;
@@ -94,6 +95,7 @@ pub fn validate_workflow(
         &task_gate_ids,
         opts,
     )?;
+    retry::validate_retry_policies(&profile.gates)?;
 
     // Terminal root_gate check: last root_gate (and any gate with archive/prune) must not have `pass:`.
     if let Some(last_root_gate) = profile

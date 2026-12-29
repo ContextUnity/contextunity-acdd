@@ -3,8 +3,9 @@
 use super::eval_ctx::{Attempt, EvalCtx};
 use super::parallel::{
     compute_reset_gate_id, finalize_parallel_barrier_failure, reset_reentry_before_anchor,
-    resolve_fail_route, FindingsMeta,
+    resolve_fail_route, BarrierPendingState, FindingsMeta,
 };
+use crate::machine::gate::prism::AttemptLedger;
 use crate::machine::graph::build_preconditions;
 use crate::machine::inputs::{SubmitEvaluation, SubmitInput};
 use crate::types::{ClaimOutcome, ClaimOutcomePatch, NodeStatus, RunGraphSnapshot, TransitionPlan};
@@ -87,7 +88,7 @@ fn evaluate_parallel_reject(
             findings,
             FindingsMeta {
                 reset_worker_context: child_reset_context,
-                barrier_pending: Some(true),
+                barrier_pending: BarrierPendingState::Pending,
                 trace_row_id: latest_trace_row_id,
                 ..FindingsMeta::default()
             },
@@ -126,23 +127,6 @@ fn evaluate_parallel_reject(
         Some(findings),
         &[],
     )
-}
-
-fn next_reject_cycle_counts(
-    snapshot: &RunGraphSnapshot,
-    node: &crate::types::GateNodeRecord,
-    max_attempts: u32,
-    has_route: bool,
-) -> (Option<u32>, Option<u32>, bool) {
-    if !has_route {
-        return (None, None, false);
-    }
-    if node.parent_id.is_none() {
-        let next_rc = snapshot.run.root_cycle_count + 1;
-        return (Some(next_rc), None, next_rc >= max_attempts);
-    }
-    let next_cc = node.cycle_count + 1;
-    (None, Some(next_cc), next_cc >= max_attempts)
 }
 
 pub(super) fn evaluate_reject(
@@ -210,36 +194,30 @@ pub(super) fn evaluate_reject(
         None
     };
 
-    let new_attempt = node.attempt + 1;
-    let (mut new_root_cycle_count, mut new_cycle_count, cycle_exceeded) =
-        next_reject_cycle_counts(snapshot, node, gate.max_attempts, resolved_route.is_some());
+    let mut ledger =
+        AttemptLedger::for_reject(snapshot, node, gate.max_attempts, resolved_route.is_some());
+    let new_attempt = ledger.attempt;
 
     let _ = max_review_cycles;
-    let attempts_exhausted = new_attempt >= gate.max_attempts || cycle_exceeded;
     let candidate = gate.on_exhausted.as_deref().map(|tid| (node, tid));
     let (escalated, exhaustion_target) = resolve_exhaustion_decision(
         snapshot,
         profile,
         node,
         ExhaustionMode::ReviewRejection,
-        attempts_exhausted,
+        ledger.attempts_exhausted,
         candidate,
     )?;
-    let effective_attempt = if let Some(ex_target) = exhaustion_target {
+    if let Some(ex_target) = exhaustion_target {
         resolved_route = Some(super::parallel::ResolvedFailRoute {
             fail_id: &ex_target.gate_id,
             target: ex_target,
             reset_context: true,
         });
-        if node.parent_id.is_none() {
-            new_root_cycle_count = Some(0);
-        } else {
-            new_cycle_count = Some(0);
-        }
-        0
-    } else {
-        new_attempt
-    };
+        ledger.apply_exhaustion_reset(node.parent_id.is_none());
+    }
+    let (effective_attempt, new_cycle_count, new_root_cycle_count) =
+        (ledger.attempt, ledger.cycle_count, ledger.root_cycle_count);
     let reset_worker_context = resolved_route.as_ref().is_some_and(|r| r.reset_context);
     let reset_gate_id = resolved_route
         .as_ref()

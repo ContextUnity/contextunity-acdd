@@ -381,6 +381,7 @@ fn convert_gate_def(
         agent: gate.agent.clone(),
         coordinator: gate.coordinator.clone(),
         mode: gate.mode,
+        retry: gate.retry,
         max_concurrency: gate.max_concurrency,
         proof,
         command: gate.command.clone(),
@@ -462,13 +463,19 @@ mod tests {
 
     #[test]
     fn to_machine_profile_rejects_multi_entry_call_list() {
-        let call = |name: &str| CallRef { call: name.to_owned(), with: None };
+        let call = |name: &str| CallRef {
+            call: name.to_owned(),
+            with: None,
+        };
         let gate = GateDef {
             id: "multi_call".to_owned(),
             calls: vec![call("ext.a"), call("ext.b")],
             ..GateDef::default()
         };
-        let wf = ResolvedWorkflow { gates: vec![gate], ..ResolvedWorkflow::default() };
+        let wf = ResolvedWorkflow {
+            gates: vec![gate],
+            ..ResolvedWorkflow::default()
+        };
         let err = to_machine_profile(&wf, None).expect_err("multi-entry call list must fail");
         assert_eq!(err.code, ErrorCode::WorkflowSchemaInvalid);
     }

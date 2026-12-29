@@ -244,10 +244,10 @@ pub(crate) fn find_next_linear_sibling<'a>(
         };
     }
     if is_pre_task_root_node(snapshot, cur_node) {
-        return pick_next(&|n| is_pre_task_root_node(snapshot, n));
+        return pick_next(&|n| n.parent_id.is_none() && is_pre_task_root_node(snapshot, n));
     }
     if is_post_task_root_node(snapshot, cur_node) {
-        return pick_next(&|n| is_post_task_root_node(snapshot, n));
+        return pick_next(&|n| n.parent_id.is_none() && is_post_task_root_node(snapshot, n));
     }
     if is_root_region_candidate(snapshot, cur_node)
         && !snapshot
@@ -255,7 +255,7 @@ pub(crate) fn find_next_linear_sibling<'a>(
             .iter()
             .any(|n| is_swarm_container_node(snapshot, n) || n.task_ref.is_some())
     {
-        return pick_next(&|n| is_root_region_candidate(snapshot, n));
+        return pick_next(&|n| n.parent_id.is_none() && is_root_region_candidate(snapshot, n));
     }
     Ok(None)
 }

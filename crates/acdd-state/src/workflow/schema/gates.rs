@@ -290,6 +290,24 @@ impl ExecutorRef {
     }
 }
 
+/// Parallel container retry policy (`retry: all | failed_only`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ParallelRetryPolicy {
+    /// Reset all non-skipped child shards when the parallel barrier fails.
+    #[default]
+    All,
+    /// Reset only rejected child shards, keeping passed siblings `Completed` and `Skipped` nodes untouched.
+    FailedOnly,
+}
+
+impl ParallelRetryPolicy {
+    /// Return `true` when this policy is the default ([`Self::All`]).
+    pub fn is_all(&self) -> bool {
+        *self == Self::All
+    }
+}
+
 /// Resolved gate node definition inside a `ResolvedWorkflow`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -304,6 +322,9 @@ pub struct GateDef {
     pub coordinator: Option<String>,
     /// Container execution mode (`linear` or `parallel`).
     pub mode: GateMode,
+    /// Retry policy for `mode: parallel` containers (`all` or `failed_only`).
+    #[serde(default, skip_serializing_if = "ParallelRetryPolicy::is_all")]
+    pub retry: ParallelRetryPolicy,
     /// Maximum concurrent child gates/shards admitted simultaneously (`mode: parallel` / `swarm:`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_concurrency: Option<usize>,
@@ -391,6 +412,7 @@ impl PartialEq for GateDef {
             && self.agent == other.agent
             && self.coordinator == other.coordinator
             && self.mode == other.mode
+            && self.retry == other.retry
             && self.max_concurrency == other.max_concurrency
             && self.command == other.command
             && self.call == other.call
@@ -427,6 +449,7 @@ impl Default for GateDef {
             agent: None,
             coordinator: None,
             mode: GateMode::Linear,
+            retry: ParallelRetryPolicy::All,
             max_concurrency: None,
             command: None,
             call: None,
@@ -495,6 +518,9 @@ impl GateDef {
         raw.coordinator
             .apply_to_option(&mut self.coordinator, Clone::clone);
         raw.mode.clone().apply(&mut self.mode, || GateMode::Linear);
+        raw.retry
+            .clone()
+            .apply(&mut self.retry, ParallelRetryPolicy::default);
         raw.max_concurrency
             .apply_to_option(&mut self.max_concurrency, |v| *v);
         raw.command.apply_to_option(&mut self.command, Clone::clone);
@@ -722,6 +748,9 @@ pub struct RawGateDef {
     /// Container execution mode (`linear` or `parallel`).
     #[serde(skip_serializing_if = "PatchField::is_unset")]
     pub mode: PatchField<GateMode>,
+    /// Parallel container retry policy override (`all` or `failed_only`).
+    #[serde(skip_serializing_if = "PatchField::is_unset")]
+    pub retry: PatchField<ParallelRetryPolicy>,
     /// Maximum concurrency for `mode: parallel`.
     #[serde(skip_serializing_if = "PatchField::is_unset")]
     pub max_concurrency: PatchField<usize>,

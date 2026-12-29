@@ -289,27 +289,34 @@ pub(in crate::machine::submit) fn close_shard_root<'a>(
 
     let mut task_patch =
         NodeStatusPatch::status_only(shard_root.node_id.as_str(), NodeStatus::Completed);
-    // Preserve the latest non-zero accepted_tree from the shard root or a completed gate
-    // in the shard when the closing gate itself uses `save: none` (zero TreeOid).
-    let is_non_zero = |t: &TreeOid| !t.as_str().bytes().all(|b| b == b'0');
-    let effective_accepted_tree = if is_non_zero(current_tree) {
-        current_tree.clone()
-    } else if let Some(prev) = shard_root.accepted_tree.as_ref().filter(|t| is_non_zero(t)) {
-        prev.clone()
-    } else {
-        snapshot
-            .nodes
-            .iter()
-            .filter(|n| {
-                n.kind == NodeKind::Gate
-                    && n.task_ref.as_ref() == Some(task_ref)
-                    && n.status == NodeStatus::Completed
-            })
-            .filter_map(|n| n.accepted_tree.as_ref().filter(|t| is_non_zero(t)))
-            .next_back()
-            .cloned()
-            .unwrap_or_else(|| current_tree.clone())
-    };
+    // Preserve the latest real accepted_tree from the shard root or a completed gate
+    // in the shard when the closing gate itself uses `save: none` (`StateOnly`).
+    let effective_accepted_tree =
+        match crate::types::CandidateTree::from_tree_oid(Some(current_tree)) {
+            crate::types::CandidateTree::Tree(t) => t,
+            crate::types::CandidateTree::StateOnly => {
+                crate::types::CandidateTree::from_tree_oid(shard_root.accepted_tree.as_ref())
+                    .as_tree_oid()
+                    .cloned()
+                    .or_else(|| {
+                        snapshot
+                            .nodes
+                            .iter()
+                            .filter(|n| {
+                                n.kind == NodeKind::Gate
+                                    && n.task_ref.as_ref() == Some(task_ref)
+                                    && n.status == NodeStatus::Completed
+                            })
+                            .filter_map(|n| {
+                                crate::types::CandidateTree::from_tree_oid(n.accepted_tree.as_ref())
+                                    .as_tree_oid()
+                                    .cloned()
+                            })
+                            .next_back()
+                    })
+                    .unwrap_or_else(|| current_tree.clone())
+            }
+        };
     task_patch.accepted_tree = Some(Some(effective_accepted_tree));
     let mut inv = shard_root.invariants.clone();
     if let Some(input) = receipt_input {
