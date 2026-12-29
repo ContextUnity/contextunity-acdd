@@ -269,7 +269,7 @@ fn probe_seccomp_bpf() -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn write_proc_bytes(path: &[u8], data: &[u8]) -> Result<(), i32> {
+pub(super) fn write_proc_bytes(path: &[u8], data: &[u8]) -> Result<(), i32> {
     // SAFETY: path is a static NUL-terminated procfs path; fd is closed before returning.
     let fd = unsafe {
         libc::open(
@@ -304,7 +304,7 @@ fn write_proc_bytes(path: &[u8], data: &[u8]) -> Result<(), i32> {
 }
 
 #[cfg(target_os = "linux")]
-fn format_id_map(id: u32, buf: &mut [u8; 32]) -> &[u8] {
+pub(super) fn format_id_map(id: u32, buf: &mut [u8; 32]) -> &[u8] {
     buf[0] = b'0';
     buf[1] = b' ';
     let mut digits = [0u8; 10];

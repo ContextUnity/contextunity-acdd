@@ -1,0 +1,238 @@
+//! Pure in-memory unit tests for Linux sandbox plan builders (zero tempdirs/FS mutations).
+
+use super::landlock::build_landlock_plan;
+use super::namespaces::{
+    build_overmount_plan, classify_overmount_kind, OvermountEntry, OvermountKind,
+};
+use super::rlimits::build_rlimit_plan;
+use super::seccomp::{build_seccomp_filter, AUDIT_ARCH_AARCH64, AUDIT_ARCH_X86_64};
+use crate::sandbox::policy::{
+    SandboxEnforcement, SandboxExclusions, SandboxGitEntryKind, SandboxNetworkMode, SandboxPolicy,
+    SandboxResourceLimits,
+};
+use crate::sandbox::probe::LandlockAbiVersion;
+use acdd_core::contracts::guard::TaintClass;
+use std::path::{Path, PathBuf};
+
+fn sample_policy() -> SandboxPolicy {
+    SandboxPolicy {
+        worktree_root: PathBuf::from("/repo"),
+        enforcement: SandboxEnforcement::Required,
+        network: SandboxNetworkMode::None,
+        taint: TaintClass::Trusted,
+        resource_limits: SandboxResourceLimits::default(),
+        ro_toolchain_prefixes: vec![PathBuf::from("/opt/rustup")],
+        exclusions: SandboxExclusions {
+            git_entry: SandboxGitEntryKind::Directory,
+            denied_paths: Vec::new(),
+            overmount_targets: Vec::new(),
+        },
+        env_allowlist: Vec::new(),
+    }
+}
+
+#[test]
+fn landlock_plan_abi_matrix() {
+    let policy = sample_policy();
+    let expected_ro: Vec<PathBuf> = [
+        "/usr",
+        "/bin",
+        "/sbin",
+        "/lib",
+        "/lib64",
+        "/etc",
+        "/proc",
+        "/dev",
+        "/opt/rustup",
+    ]
+    .into_iter()
+    .map(PathBuf::from)
+    .collect();
+    for (abi, deny_tcp) in [
+        (LandlockAbiVersion::V1, false),
+        (LandlockAbiVersion::V2, false),
+        (LandlockAbiVersion::V3, false),
+        (LandlockAbiVersion::V4, true),
+    ] {
+        let plan = build_landlock_plan(&policy, abi);
+        assert_eq!(plan.abi, abi);
+        assert_eq!(plan.deny_tcp, deny_tcp);
+        assert_eq!(plan.ro_paths, expected_ro);
+        assert_eq!(plan.rw_paths, vec![PathBuf::from("/repo")]);
+    }
+}
+
+#[test]
+fn overmount_kind_matrix() {
+    let root = Path::new("/repo");
+    let git_path = Path::new("/repo/.git");
+    let linked = SandboxGitEntryKind::LinkedGitFile {
+        gitdir: PathBuf::from("/main/.git/worktrees/wt"),
+    };
+    assert_eq!(
+        classify_overmount_kind(git_path, root, &SandboxGitEntryKind::Directory, None),
+        Some(OvermountKind::Directory)
+    );
+    assert_eq!(
+        classify_overmount_kind(git_path, root, &linked, None),
+        Some(OvermountKind::File)
+    );
+    assert_eq!(
+        classify_overmount_kind(Path::new("/main/.git/worktrees/wt"), root, &linked, None),
+        Some(OvermountKind::Directory)
+    );
+    assert_eq!(
+        classify_overmount_kind(git_path, root, &SandboxGitEntryKind::Absent, None),
+        None
+    );
+    assert_eq!(
+        classify_overmount_kind(Path::new("/repo/.env"), root, &linked, Some(false)),
+        Some(OvermountKind::File)
+    );
+    let mut policy = sample_policy();
+    policy.exclusions.git_entry = linked;
+    policy.exclusions.overmount_targets = vec![
+        PathBuf::from("/repo/.git"),
+        PathBuf::from("/main/.git/worktrees/wt"),
+    ];
+    assert_eq!(
+        build_overmount_plan(&policy),
+        vec![
+            OvermountEntry {
+                path: PathBuf::from("/repo/.git"),
+                kind: OvermountKind::File
+            },
+            OvermountEntry {
+                path: PathBuf::from("/main/.git/worktrees/wt"),
+                kind: OvermountKind::Directory
+            },
+        ]
+    );
+    #[cfg(target_os = "linux")]
+    assert_eq!(
+        super::namespaces::SANDBOX_CLONE_FLAGS,
+        libc::CLONE_NEWUSER | libc::CLONE_NEWNET | libc::CLONE_NEWNS
+    );
+}
+
+#[test]
+fn seccomp_filter_and_rlimits_matrix() {
+    let x86 = build_seccomp_filter(AUDIT_ARCH_X86_64).unwrap();
+    let arm = build_seccomp_filter(AUDIT_ARCH_AARCH64).unwrap();
+    assert_eq!(x86.len(), arm.len());
+    assert!(x86.len() > 25);
+    assert_eq!(x86[1].k, AUDIT_ARCH_X86_64);
+    assert_eq!(arm[1].k, AUDIT_ARCH_AARCH64);
+    // Verify every denied-syscall jump lands on the final RET ERRNO | EPERM instruction.
+    let last_idx = x86.len() - 1;
+    assert_eq!(x86[last_idx].k, 0x0005_0001);
+    for (pc, insn) in x86.iter().enumerate().skip(4).take(21) {
+        assert_eq!(pc + 1 + usize::from(insn.jt), last_idx, "bad jt at pc={pc}");
+    }
+    let x86_denied: Vec<u32> = x86.iter().skip(4).take(21).map(|i| i.k).collect();
+    let arm_denied: Vec<u32> = arm.iter().skip(4).take(21).map(|i| i.k).collect();
+    for nr in [101, 165, 166, 155, 161, 308, 272, 321, 425] {
+        assert!(x86_denied.contains(&nr), "x86 missing deny nr={nr}");
+    }
+    for nr in [117, 40, 39, 41, 51, 268, 97, 280, 425] {
+        assert!(arm_denied.contains(&nr), "arm missing deny nr={nr}");
+    }
+    let x86_socket_doms: Vec<u32> = x86.iter().skip(28).take(4).map(|i| i.k).collect();
+    let arm_socket_doms: Vec<u32> = arm.iter().skip(28).take(4).map(|i| i.k).collect();
+    assert_eq!(x86_socket_doms, vec![2, 10, 16, 17]);
+    assert_eq!(arm_socket_doms, vec![2, 10, 16, 17]);
+    assert!(build_seccomp_filter(0xdead_beef).is_err());
+
+    let low = build_rlimit_plan(&SandboxResourceLimits {
+        max_open_files: 1,
+        max_memory_bytes: 1,
+        max_processes: 1,
+        ..SandboxResourceLimits::default()
+    });
+    assert_eq!(
+        (low.core_bytes, low.nofile, low.fsize_bytes, low.nproc),
+        (0, 64, 16 * 1024 * 1024, 16)
+    );
+    let high = build_rlimit_plan(&SandboxResourceLimits {
+        max_open_files: u64::MAX,
+        max_memory_bytes: u64::MAX,
+        max_processes: u64::MAX,
+        ..SandboxResourceLimits::default()
+    });
+    assert_eq!(
+        (high.core_bytes, high.nofile, high.fsize_bytes, high.nproc),
+        (0, 65_536, 16 * 1024 * 1024 * 1024, 4_096)
+    );
+
+    #[cfg(target_os = "linux")]
+    {
+        let (rd, wr) = super::make_cloexec_pipe().unwrap();
+        super::write_stage_err(wr, super::PreExecStage::Namespaces, libc::EPERM);
+        // SAFETY: rd and wr are valid pipe descriptors created above.
+        unsafe { libc::close(wr) };
+        let got = super::read_stage_err(rd);
+        // SAFETY: rd is closed after reading the stage error packet.
+        unsafe { libc::close(rd) };
+        assert_eq!(got, Some(("namespaces", libc::EPERM)));
+        assert!(super::landlock::prepare_landlock(
+            &build_landlock_plan(&sample_policy(), LandlockAbiVersion::V4),
+            true,
+        )
+        .is_err());
+        let caps = super::SandboxProvider::probe(&super::LinuxSandboxBackend);
+        let mut live = sample_policy();
+        live.worktree_root = PathBuf::from("/usr");
+        live.exclusions.git_entry = SandboxGitEntryKind::Absent;
+        let sh = |script: &str, arg: &str| crate::sandbox::policy::SandboxCommand {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), script.into(), "_".into(), arg.into()],
+            env: Vec::new(),
+        };
+        if caps.landlock_abi == LandlockAbiVersion::Unsupported
+            || caps.userns != crate::sandbox::probe::UserNsStatus::Available
+            || caps.seccomp != crate::sandbox::probe::SeccompStatus::Available
+        {
+            let err =
+                super::SandboxProvider::spawn(&super::LinuxSandboxBackend, &live, &sh("true", ""))
+                    .unwrap_err();
+            assert_eq!(
+                err.code,
+                acdd_core::errors::ErrorCode::GuardIsolationUnavailable
+            );
+        } else {
+            let host_ns = std::fs::read_link("/proc/self/ns/net")
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            assert_eq!(
+                super::SandboxProvider::spawn(
+                    &super::LinuxSandboxBackend,
+                    &live,
+                    &sh("test \"$(readlink /proc/self/ns/net)\" != \"$1\"", &host_ns)
+                )
+                .unwrap()
+                .exit_code,
+                0
+            );
+            assert_ne!(
+                super::SandboxProvider::spawn(
+                    &super::LinuxSandboxBackend,
+                    &live,
+                    &sh(
+                        "/usr/bin/python3 -c 'import socket; socket.socket(2,2)'",
+                        ""
+                    )
+                )
+                .unwrap()
+                .exit_code,
+                0
+            );
+            live.exclusions.git_entry = SandboxGitEntryKind::Directory;
+            live.exclusions.overmount_targets = vec![PathBuf::from("/usr/.git")];
+            let err =
+                super::SandboxProvider::spawn(&super::LinuxSandboxBackend, &live, &sh("true", ""))
+                    .unwrap_err();
+            assert!(err.message.contains("at namespaces:"), "{err}");
+        }
+    }
+}
