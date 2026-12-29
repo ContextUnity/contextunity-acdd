@@ -7,6 +7,11 @@ Read [root instructions](../../AGENTS.md), [source router](../../src/AGENTS.md),
 - Enforce `INV-CORE-LEAF`: keep `crates/acdd-core` a strict leaf crate. Add zero workspace or heavy runtime dependencies (`acdd-index`, `acdd-state`, `rusqlite`, `tree-sitter`, `chrono`, `rayon`, `zstd`, `hashbrown`, `clap`, `rmcp`, `tokio`).
 - Route shared workspace primitives through their single owners here:
   - `config/` (including `limits.rs`, `specs.rs`, `env.rs` `AcddEnv`), `path_policy` (`CompiledGlobSet`), `ports/{domain,composite}`, `contracts/{ids,model,schema,swarm}`, `response`, `fs/` (`walk`, `ConfinedDir`), `markdown`, `platform/{lock,sys,telemetry,failpoint}` (`Clock`), and `format`.
+  - `contracts/guard/`: pure IO-free guard PDP and diff-scan contracts (zero `std::fs`, `std::process`, `std::net`, `std::env`, or `core_host` imports; keeps `crates/acdd-core/src/` at `15/15`):
+    - `mod.rs`: curated re-exports only.
+    - `verdict.rs`: `TaintClass`, `GuardVerdict`, `GuardRuleKind`, `GuardRule`, `GuardPolicy`, `GuardRequest`, `GuardDecision`, rule matching (`rule_matches`), built-in default floor policy (`default_floor_rules`), and deterministic `evaluate_guard` (floor-over-allow dominance).
+    - `effect.rs`: `guard_enum!` macro, `GuardEffect`, and validated `GuardRuleId`.
+    - `unicode.rs` & `diff.rs` (planned, Wave 1A): hidden-Unicode (`U+E0000` tags, bidi, zero-width), control-plane diff, and `skills/**` scanner (`scan_guard_diff`).
   - `spec/`: canonical frontmatter extraction (`frontmatter`), `SpecDocument` parsing/rendering (`spec/document`), drafting (`draft`), confined workspace/archive discovery (`discovery`), static dependency validation (`deps`, `validate`), static roadmap DAG (`roadmap/`), and narrowed runtime overlay role ports (`overlay`: `SpecNumberSource`, `DepRuntimeLookup`, `RoadmapRuntimeReader`, and composite `SpecRuntimeOverlay`). `acdd-index` enters `spec/` exclusively through `src/spec/frontmatter.rs` (`ARCH-INDEX-SPEC-ENTRY`).
   - `errors`: sole `AcddError` + `ErrorCode` (zero `anyhow` in `acdd-core`).
   - `file_roles`: sole file-role classifier (test, bench, archive, generated, documentation).
