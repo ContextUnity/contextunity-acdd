@@ -122,7 +122,7 @@ impl ReceiptStore {
         receipt: &GateReceiptV1,
         max_chunks: usize,
     ) -> Result<Vec<u8>, CasError> {
-        read_tail_chunks(&self.blobs, &receipt.verify_output, max_chunks)
+        crate::stream::materialize_tail_chunks(&self.blobs, &receipt.verify_output, max_chunks)
     }
 
     /// Reads at most the last `max_chunks` chunks from the selected transcript track.
@@ -136,7 +136,7 @@ impl ReceiptStore {
             TranscriptTrack::Raw => &receipt.session_transcript_chunks.raw,
             TranscriptTrack::Compact => &receipt.session_transcript_chunks.compact,
         };
-        read_tail_chunks(&self.blobs, chunks, max_chunks)
+        crate::stream::materialize_tail_chunks(&self.blobs, chunks, max_chunks)
     }
 }
 
@@ -149,22 +149,6 @@ fn check_manifest_size(len: usize) -> Result<(), CasError> {
         });
     }
     Ok(())
-}
-
-fn read_tail_chunks(
-    blobs: &BlobStore,
-    chunks: &[CasDigest],
-    max_chunks: usize,
-) -> Result<Vec<u8>, CasError> {
-    if max_chunks == 0 || chunks.is_empty() {
-        return Ok(Vec::new());
-    }
-    let start = chunks.len().saturating_sub(max_chunks);
-    let mut out = Vec::new();
-    for digest in &chunks[start..] {
-        out.extend_from_slice(&blobs.cat(digest)?);
-    }
-    Ok(out)
 }
 
 #[cfg(test)]
