@@ -5,10 +5,12 @@ use super::workspace::primary_workspace_root;
 use crate::git_ops::worktree::{resolve_repo_layout, RepoWorktreeLayout};
 use crate::store::traits::StateBackend;
 use crate::usecases::config::StateEngineConfig;
+use acdd_core::contracts::limits::sqlite::STATE_BUSY_TIMEOUT_MS;
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::git::git_common_dir;
-use acdd_core::platform::lock::{acquire_exclusive, FileLockGuard};
+use acdd_core::platform::lock::{acquire_ranked, FileLockGuard, LockRank};
 use std::path::Path;
+use std::time::Duration;
 
 /// Execute `f` while holding `repo.lock` (if inside a Git repository) after verifying
 /// `modules.state` is enabled, then drop `repo.lock` BEFORE invoking
@@ -62,17 +64,22 @@ pub fn acquire_repo_lock(
     let Some(l) = layout else {
         return Ok(None);
     };
-    acquire_exclusive(&l.repo_lock_path)
-        .map(Some)
-        .map_err(|err| {
-            AcddError::new(
-                ErrorCode::BackendConflict,
-                format!(
-                    "failed to acquire repo.lock '{}': {err}",
-                    l.repo_lock_path.display()
-                ),
-            )
-        })
+    acquire_ranked(
+        LockRank::Repo,
+        &l.repo_lock_path,
+        Duration::from_millis(STATE_BUSY_TIMEOUT_MS),
+        Duration::from_millis(25),
+    )
+    .map(Some)
+    .map_err(|err| {
+        AcddError::new(
+            ErrorCode::BackendConflict,
+            format!(
+                "failed to acquire repo.lock '{}': {err}",
+                l.repo_lock_path.display()
+            ),
+        )
+    })
 }
 
 pub(in crate::usecases) fn snapshot_worktree_layout(

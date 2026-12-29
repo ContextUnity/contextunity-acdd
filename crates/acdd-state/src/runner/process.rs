@@ -5,11 +5,16 @@ use acdd_core::errors::{AcddError, ErrorCode};
 pub(super) use acdd_core::format::json::{utf8_floor_boundary, utf8_tail};
 use acdd_core::fs::confined_dirs::ensure_confined_dir_all;
 use acdd_core::fs::confined_io::open_confined;
+#[cfg(unix)]
+use acdd_core::platform::styx::ShutdownToken;
+#[cfg(unix)]
+use acdd_core::platform::sys::{
+    child_exited_no_reap, poll_readable, set_nonblocking, terminate_process_group_and_reap,
+};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -94,6 +99,25 @@ fn prepare_run_log_dir(primary_worktree: &Path, run_id: &RunId) -> Result<PathBu
     Ok(primary_worktree.join(&run_rel))
 }
 
+fn open_private_log_file(
+    run_dir: &Path,
+    log_relpath: &str,
+    opts: &mut OpenOptions,
+) -> io::Result<File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let file = open_confined(run_dir, Path::new(log_relpath), opts)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(file)
+}
+
 pub(super) fn open_unique_run_log_file(
     primary_worktree: &Path,
     run_id: &RunId,
@@ -107,7 +131,7 @@ pub(super) fn open_unique_run_log_file(
         let log_relpath = format!("logs/{slug}-rev{claim_revision}-attempt{attempt}.log");
         let mut opts = OpenOptions::new();
         opts.write(true).create_new(true);
-        match open_confined(&run_dir, Path::new(&log_relpath), &mut opts) {
+        match open_private_log_file(&run_dir, &log_relpath, &mut opts) {
             Ok(file) => return Ok((run_dir.join(&log_relpath), log_relpath, file)),
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists && attempt < u32::MAX => {
                 attempt += 1;
@@ -134,7 +158,7 @@ pub(super) fn open_run_log_file(
     let log_relpath = format!("logs/{filename}");
     let mut opts = OpenOptions::new();
     opts.write(true).create(true).truncate(true);
-    let file = open_confined(&run_dir, Path::new(&log_relpath), &mut opts).map_err(|err| {
+    let file = open_private_log_file(&run_dir, &log_relpath, &mut opts).map_err(|err| {
         AcddError::new(
             ErrorCode::GateVerificationFailed,
             format!(
@@ -259,18 +283,18 @@ enum PipeEvent {
 
 #[cfg(unix)]
 struct PipeReaders {
-    cancel: std::sync::Arc<AtomicBool>,
+    cancel: ShutdownToken,
     handles: Vec<JoinHandle<()>>,
 }
 
 #[cfg(unix)]
 fn send_pipe_event(
-    cancel: &AtomicBool,
+    cancel: &ShutdownToken,
     tx: &mpsc::SyncSender<PipeEvent>,
     mut ev: PipeEvent,
 ) -> bool {
     loop {
-        if cancel.load(Ordering::Acquire) {
+        if cancel.is_cancelled() {
             return false;
         }
         match tx.try_send(ev) {
@@ -292,14 +316,8 @@ impl PipeReaders {
         kind: StreamKind,
         tx: mpsc::SyncSender<PipeEvent>,
     ) -> io::Result<()> {
-        let fd = pipe.as_raw_fd();
-        // SAFETY: fd belongs to the owned pipe and remains valid for both fcntl calls.
-        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-        if flags == -1 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } == -1
-        {
-            return Err(io::Error::last_os_error());
-        }
-        let cancel = std::sync::Arc::clone(&self.cancel);
+        set_nonblocking(pipe.as_raw_fd())?;
+        let cancel = self.cancel.clone();
         let handle = thread::Builder::new()
             .name(format!("acdd-pipe-{kind:?}"))
             .spawn(move || read_pipe_loop(&mut pipe, kind, &cancel, &tx))?;
@@ -312,11 +330,11 @@ impl PipeReaders {
 fn read_pipe_loop<R: io::Read + std::os::fd::AsRawFd>(
     pipe: &mut R,
     kind: StreamKind,
-    cancel: &AtomicBool,
+    cancel: &ShutdownToken,
     tx: &mpsc::SyncSender<PipeEvent>,
 ) {
     let mut buf = [0u8; 8192];
-    while !cancel.load(Ordering::Acquire) {
+    while !cancel.is_cancelled() {
         match pipe.read(&mut buf) {
             Ok(0) => {
                 let _ = send_pipe_event(cancel, tx, PipeEvent::End(Ok(())));
@@ -329,15 +347,7 @@ fn read_pipe_loop<R: io::Read + std::os::fd::AsRawFd>(
             }
             Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
             Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
-                let mut pfd = libc::pollfd {
-                    fd: pipe.as_raw_fd(),
-                    events: libc::POLLIN,
-                    revents: 0,
-                };
-                // SAFETY: pfd points to a valid single pollfd struct.
-                unsafe {
-                    libc::poll(&mut pfd, 1, 10);
-                }
+                poll_readable(pipe.as_raw_fd(), 10);
             }
             Err(err) => {
                 let _ = send_pipe_event(cancel, tx, PipeEvent::End(Err(err)));
@@ -350,9 +360,22 @@ fn read_pipe_loop<R: io::Read + std::os::fd::AsRawFd>(
 #[cfg(unix)]
 impl Drop for PipeReaders {
     fn drop(&mut self) {
-        self.cancel.store(true, Ordering::Release);
+        self.cancel.cancel();
         for handle in self.handles.drain(..) {
             #[expect(clippy::let_underscore_must_use, reason = "Drop cannot propagate")]
+            let _ = handle.join();
+        }
+    }
+}
+
+#[cfg(unix)]
+struct StdinWriterGuard(Option<JoinHandle<()>>);
+
+#[cfg(unix)]
+impl Drop for StdinWriterGuard {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            #[expect(clippy::let_underscore_must_use, reason = "stdin writer best-effort")]
             let _ = handle.join();
         }
     }
@@ -375,101 +398,19 @@ impl ManagedChild {
         }
     }
 
-    fn has_exited_no_reap(&self) -> io::Result<bool> {
-        loop {
-            // SAFETY: zeroed siginfo_t is valid storage for waitid(WNOWAIT).
-            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-            let rc = unsafe {
-                libc::waitid(
-                    libc::P_PID,
-                    self.child.id(),
-                    &mut info,
-                    libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
-                )
-            };
-            if rc == 0 {
-                // SAFETY: waitid populated siginfo_t on success.
-                return Ok(unsafe { info.si_pid() } != 0);
-            }
-            let err = io::Error::last_os_error();
-            if err.kind() != io::ErrorKind::Interrupted {
-                return Err(err);
-            }
-        }
-    }
-
     fn poll_exited(&mut self) -> io::Result<bool> {
         if self.reaped.is_some() {
             return Ok(true);
         }
-        self.has_exited_no_reap()
-    }
-
-    fn is_harmless_kill_err(err: &io::Error) -> bool {
-        #[cfg(target_os = "macos")]
-        {
-            // XNU returns EPERM for kill(-pgid, SIGKILL) while the group leader is in P_WEXIT
-            // before transitioning to SZOMB; terminate_group_and_reap immediately reaps via wait().
-            matches!(err.raw_os_error(), Some(libc::ESRCH | libc::EPERM))
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            err.raw_os_error() == Some(libc::ESRCH)
-        }
-    }
-
-    fn signal_process_group(pid: i32) -> io::Result<()> {
-        loop {
-            // SAFETY: `-pid` targets the dedicated process group created via `process_group(0)`.
-            if unsafe { libc::kill(-pid, libc::SIGKILL) } == 0 {
-                return Ok(());
-            }
-            let err = io::Error::last_os_error();
-            if err.kind() == io::ErrorKind::Interrupted {
-                continue;
-            }
-            if Self::is_harmless_kill_err(&err) {
-                return Ok(());
-            }
-            return Err(err);
-        }
+        child_exited_no_reap(self.child.id())
     }
 
     fn terminate_group_and_reap(&mut self, force_kill: bool) -> io::Result<ExitStatus> {
-        if self.cleaned_up {
-            return match self.reaped {
-                Some(status) => Ok(status),
-                None => self.child.wait(),
-            };
-        }
-        let pid = i32::try_from(self.child.id()).map_err(io::Error::other)?;
-        let should_force = force_kill || !self.poll_exited().unwrap_or(false); // allow-discard: poll error assumes still running and forces kill
-        if should_force {
-            Self::signal_process_group(pid)?;
-            // allow-discard: poll error falls back to child.kill
-            if self.reaped.is_none() && !self.poll_exited().unwrap_or(false) {
-                if let Err(err) = self.child.kill() {
-                    if !Self::is_harmless_kill_err(&err) {
-                        return Err(err);
-                    }
-                }
-            }
-        } else {
-            // Even after leader exit, ensure any lingering group descendants are terminated.
-            #[expect(clippy::let_underscore_must_use, reason = "leader exited; best-effort")]
-            let _ = Self::signal_process_group(pid); // allow-discard: leader exited; best-effort group cleanup
-        }
-
         if let Some(status) = self.reaped {
             self.cleaned_up = true;
             return Ok(status);
         }
-        let status = loop {
-            match self.child.wait() {
-                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
-                res => break res?,
-            }
-        };
+        let status = terminate_process_group_and_reap(&mut self.child, force_kill)?;
         self.reaped = Some(status);
         self.cleaned_up = true;
         Ok(status)
@@ -649,31 +590,33 @@ fn run_isolated_process_unix(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
-    let mut child = cmd.spawn().map_err(|err| {
+    let child = cmd.spawn().map_err(|err| {
         AcddError::new(
             ErrorCode::GateVerificationFailed,
             format!("failed to spawn subprocess: {err}"),
         )
     })?;
 
-    let stdin_handle = spawn_stdin_writer(&mut child, stdin_bytes)?;
-    let stdout_pipe = child.stdout.take().ok_or_else(|| {
+    // Drop order is reverse declaration order: readers -> managed (kills child, closes stdin) -> stdin_guard.
+    let mut stdin_guard = StdinWriterGuard(None);
+    let mut managed = ManagedChild::new(child);
+    stdin_guard.0 = spawn_stdin_writer(&mut managed.child, stdin_bytes)?;
+    let stdout_pipe = managed.child.stdout.take().ok_or_else(|| {
         AcddError::new(
             ErrorCode::GateVerificationFailed,
             "child stdout pipe unavailable",
         )
     })?;
-    let stderr_pipe = child.stderr.take().ok_or_else(|| {
+    let stderr_pipe = managed.child.stderr.take().ok_or_else(|| {
         AcddError::new(
             ErrorCode::GateVerificationFailed,
             "child stderr pipe unavailable",
         )
     })?;
 
-    let mut managed = ManagedChild::new(child);
     let (tx, rx) = mpsc::sync_channel(16);
     let mut readers = PipeReaders {
-        cancel: std::sync::Arc::new(AtomicBool::new(false)),
+        cancel: ShutdownToken::new(),
         handles: Vec::new(),
     };
     readers
@@ -705,10 +648,7 @@ fn run_isolated_process_unix(
             )
         })?;
     drop(readers);
-    if let Some(handle) = stdin_handle {
-        #[expect(clippy::let_underscore_must_use, reason = "stdin writer best-effort")]
-        let _ = handle.join();
-    }
+    drop(stdin_guard);
     if let Some(err) = callback_err {
         return Err(err);
     }
@@ -716,4 +656,40 @@ fn run_isolated_process_unix(
         exit_code: if timed_out { None } else { status.code() },
         timed_out,
     })
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn managed_child_and_stdin_writer_drop_without_leaking() {
+        use std::os::unix::process::CommandExt;
+
+        let mut cmd = shell_command("sleep 30");
+        cmd.process_group(0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let child = cmd.spawn().expect("spawn sleep");
+        let pid = child.id();
+
+        let mut stdin_guard = StdinWriterGuard(None);
+        let mut managed = ManagedChild::new(child);
+        // Larger than the default 64 KiB pipe buffer so the writer blocks until child death.
+        let payload = vec![b'x'; 256 * 1024];
+        stdin_guard.0 =
+            spawn_stdin_writer(&mut managed.child, Some(&payload)).expect("stdin writer");
+
+        drop(managed);
+        // Check child death before joining `stdin_guard` so a broken drop fails instead of
+        // deadlocking on the full pipe.
+        let alive = acdd_core::platform::sys::is_local_pid_alive(pid, "0");
+        assert_eq!(
+            alive,
+            Some(false),
+            "ManagedChild::drop must kill and reap child pid {pid}"
+        );
+        drop(stdin_guard);
+    }
 }

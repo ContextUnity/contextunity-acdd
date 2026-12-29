@@ -27,7 +27,12 @@ owners:
   - crates/acdd-state/tests/state_integration.rs
   - crates/acdd-state/tests/state_integration/
   - docs/reference/workflows.md
+  - docs/adr/0003-unified-profile-graph-and-state-machine.md
+  - docs/architecture/test-harness.md
+  - docs/memories/state-and-workflows.md
   - tests/core/database_guard.rs
+  - tests/core/fs_confinement.rs
+  - tests/core/git_worktrees.rs
 invariants:
   - 'INV-STATE-IMPULSE-SINGLE-REDUCER: Every gate transition in `acdd-state::machine` emits versioned `TransitionEvent` records reduced once into `TransitionPlan`, persisted cleanly alongside state updates and observed passively by `TelemetryTap` (atomically writing confined `.acdd/state-metrics.json` and `.acdd/state-snapshot.json` via `acdd-core::platform::lock` advisory lock on `.acdd/state-snapshot.lock` with a monotonic `WriteSeq` guard skipping stale out-of-order writes, plus worktree `.acdd/run/active-claim.json` on `claim`/`extend-scope`/`submit`, keeping snapshot DTOs inside `crates/acdd-state/src/observability/` to avoid Wave 1 collisions and `unused_public_api`) and `OutboxTap` without manual `TransitionPlan` construction in `usecases/` or double `evaluate_submit` execution.'
   - 'INV-STATE-STORE-CONFINED: `rusqlite` sits behind default Cargo feature `store-sqlite = ["dep:rusqlite"]`, DB driver imports exist strictly inside `store/<driver>/**` behind `StateStoreFactory` (`open_backend`/`open_reader`), `--no-default-features` compiles `machine/`, `types/`, `workflow/`, `observability/`, and `store/traits.rs` with zero `rusqlite` types (while SQLite-backed `store/memory.rs` and `harness.rs` gate cleanly behind `#[cfg(feature = "store-sqlite")]`), and `StateBackend`/`StateTx` express claim acquisition, `claim_next_ready`, lease reclamation, and `inbox` folding via explicit atomic CAS/upsert predicates (MVCC-safe for future Postgres `FOR UPDATE SKIP LOCKED`).'
@@ -108,6 +113,8 @@ scope:
   - crates/acdd-state/tests/state_integration/harness_meta.rs
   - crates/acdd-state/tests/state_integration/sqlite.rs
   - tests/core/database_guard.rs
+  - tests/core/fs_confinement.rs
+  - tests/core/git_worktrees.rs
 invariants:
   - 'INV-STATE-STORE-CONFINED: DB driver imports live strictly under `store/<driver>/**` behind `store-sqlite = ["dep:rusqlite"]`, `--no-default-features` compiles `machine/`, `types/`, `workflow/`, `observability/`, and `store/traits.rs` with zero `rusqlite` types, `store/sqlite/` uses `ErrorCode::StorageError` + `PRAGMA trusted_schema = OFF` + `0o600` permissions + `LockRank::Backup`, and claim/reclamation/inbox mutations use explicit atomic CAS/upsert predicates without relying on SQLite-global `BEGIN IMMEDIATE` serialization.'
 acceptance_criteria:
@@ -165,8 +172,12 @@ tags:
   - default
 scope:
   - crates/acdd-core/src/path_policy.rs
+  - crates/acdd-core/src/fs/atomic.rs
   - crates/acdd-core/src/fs/confined_io.rs
   - crates/acdd-core/src/git/
+  - tests/core/database_guard.rs
+  - tests/core/fs_confinement.rs
+  - tests/core/git_worktrees.rs
   - crates/acdd-state/src/git_ops/
   - crates/acdd-state/src/usecases/submit/budget.rs
   - crates/acdd-state/src/usecases/submit/archive.rs
@@ -214,6 +225,13 @@ scope:
   - crates/acdd-state/src/machine/schedule.rs
   - crates/acdd-state/src/machine/submit/mod.rs
   - crates/acdd-state/src/observability/
+  - crates/acdd-state/src/store/traits.rs
+  - crates/acdd-state/src/store/memory.rs
+  - crates/acdd-state/src/store/sqlite/
+  - crates/acdd-state/src/usecases/commands/task_ops.rs
+  - docs/adr/0003-unified-profile-graph-and-state-machine.md
+  - docs/architecture/test-harness.md
+  - docs/memories/state-and-workflows.md
   - crates/acdd-state/src/validate.rs
   - crates/acdd-state/src/workflow/validate/gates.rs
   - crates/acdd-state/src/context/mod.rs

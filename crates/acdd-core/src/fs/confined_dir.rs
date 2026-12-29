@@ -81,6 +81,30 @@ impl ConfinedDir {
     ) -> io::Result<PathBuf> {
         atomic_write_mode_confined(self.0.as_path(), relative.as_ref(), bytes, mode)
     }
+
+    /// Recursively remove directory `relative` inside this root without traversing or removing
+    /// a symlinked target. Refuses to remove the confined root itself.
+    pub fn remove_dir_all(&self, relative: impl AsRef<Path>) -> io::Result<()> {
+        let rel = relative.as_ref();
+        if rel.as_os_str().is_empty() || rel == Path::new(".") {
+            return Err(path_error("refusing to remove confined root directory"));
+        }
+        let target = checked_child(self.0.as_path(), rel)?;
+        let meta = fs::symlink_metadata(&target)?;
+        if meta.file_type().is_symlink() {
+            return Err(path_error(format!(
+                "directory to remove must not be a symlink: {}",
+                target.display()
+            )));
+        }
+        if !meta.is_dir() {
+            return Err(path_error(format!(
+                "expected directory at '{}'",
+                target.display()
+            )));
+        }
+        fs::remove_dir_all(&target)
+    }
 }
 
 #[cfg(test)]
@@ -116,9 +140,19 @@ mod tests {
             .expect("symlink");
             assert!(dir.lock_file("link").is_err());
             assert!(dir.atomic_write("link", b"x", 0o600).is_err());
+            assert!(dir.remove_dir_all("link").is_err());
         }
         assert!(dir.lock_file("nested/backup.lock").is_ok());
         assert!(dir.lock_file("../escape.lock").is_err());
+
+        dir.ensure_dir("rm_target/deep").expect("ensure rm_target");
+        dir.atomic_write("rm_target/deep/file.txt", b"bye", 0o600)
+            .expect("write inside rm_target");
+        assert!(dir.remove_dir_all(".").is_err());
+        assert!(dir.remove_dir_all("../escape").is_err());
+        assert!(dir.remove_dir_all("rm_target/deep/file.txt").is_err());
+        dir.remove_dir_all("rm_target").expect("remove_dir_all");
+        assert!(!tmp.path().join("rm_target").exists());
     }
 
     #[test]

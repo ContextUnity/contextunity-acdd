@@ -236,20 +236,23 @@ fn seam_lazy_scope_admission_takes_repo_lock_once_for_both_save_policies() {
     }
 }
 
-/// Whether a thread of this process waits on the flock of `lock_path` before `thread` finishes.
+/// Whether a thread of this process holds a second descriptor on `lock_path`'s inode while
+/// contending on the bounded polling lock before `thread` finishes.
 #[cfg(target_os = "linux")]
 fn waits_on_flock<T>(
     lock_path: &std::path::Path,
     thread: &std::thread::ScopedJoinHandle<'_, T>,
 ) -> bool {
     use std::os::unix::fs::MetadataExt;
-    let inode = format!(":{} ", fs::metadata(lock_path).unwrap().ino());
+    let target = fs::metadata(lock_path).unwrap();
+    let (dev, ino) = (target.dev(), target.ino());
     while !thread.is_finished() {
-        let locks = fs::read_to_string("/proc/locks").unwrap();
-        if locks
-            .lines()
-            .any(|l| l.contains("-> FLOCK") && l.contains(&inode))
-        {
+        let count = fs::read_dir("/proc/self/fd")
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| fs::metadata(e.path()).is_ok_and(|m| m.dev() == dev && m.ino() == ino))
+            .count();
+        if count >= 2 {
             return true;
         }
         std::thread::yield_now();

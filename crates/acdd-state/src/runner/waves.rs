@@ -3,7 +3,6 @@
 use acdd_core::contracts::ids::TaskRef;
 use acdd_core::{AgentReuseMode, AgentReusePolicy};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 /// Summary of an automated `acdd run` wave execution pass.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,34 +40,37 @@ pub struct AgentReuseDecision {
     pub next_reuse_count: u32,
 }
 
+#[derive(Deserialize)]
+struct UsageEnvelope {
+    usage: Option<UsageCounts>,
+}
+
+#[derive(Deserialize)]
+struct UsageCounts {
+    input_tokens: Option<u64>,
+}
+
 /// Parse optional `usage.input_tokens` from runner JSON stdout (single JSON object or last NDJSON line).
 pub fn parse_usage_input_tokens(stdout: &str) -> Option<u64> {
-    let extract = |val: &Value| -> Option<u64> {
-        val.get("usage")
-            .and_then(|u| u.get("input_tokens"))
-            .and_then(Value::as_u64)
+    let parse_line = |s: &str| -> Option<u64> {
+        serde_json::from_str::<UsageEnvelope>(s)
+            .ok()?
+            .usage?
+            .input_tokens
     };
     let trimmed = stdout.trim();
     if trimmed.is_empty() {
         return None;
     }
-    if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
-        if let Some(tokens) = extract(&val) {
-            return Some(tokens);
-        }
+    if let Some(tokens) = parse_line(trimmed) {
+        return Some(tokens);
     }
-    for line in trimmed.lines().rev() {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        if let Ok(val) = serde_json::from_str::<Value>(line) {
-            if let Some(tokens) = extract(&val) {
-                return Some(tokens);
-            }
-        }
-    }
-    None
+    trimmed
+        .lines()
+        .rev()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .find_map(parse_line)
 }
 
 /// Evaluate [`AgentReusePolicy`] against persisted session telemetry, falling back to `max_reuses`

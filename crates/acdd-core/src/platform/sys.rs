@@ -219,9 +219,45 @@ pub fn exceeds_memory_budget(budget_bytes: u64) -> bool {
                 .ok()?
                 .checked_mul(1024)
         });
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    let resident = current_rss_bytes_macos();
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let resident: Option<u64> = None;
     resident.is_none_or(|resident| resident > budget_bytes)
+}
+
+#[cfg(target_os = "macos")]
+fn current_rss_bytes_macos() -> Option<u64> {
+    use std::mem::MaybeUninit;
+    let mut info = MaybeUninit::<libc::mach_task_basic_info>::uninit();
+    let mut count = libc::MACH_TASK_BASIC_INFO_COUNT;
+    // SAFETY: `info` is valid writable storage sized by `count` for `MACH_TASK_BASIC_INFO`.
+    #[expect(
+        deprecated,
+        reason = "mach_task_self is deprecated in libc 0.2.55+ pending mach2; Cargo.toml is protected"
+    )]
+    let task = unsafe { libc::mach_task_self() };
+    // SAFETY: `task` is the current process port and `info` is valid writable storage.
+    let rc = unsafe {
+        libc::task_info(
+            task,
+            libc::MACH_TASK_BASIC_INFO,
+            info.as_mut_ptr() as libc::task_info_t,
+            &mut count,
+        )
+    };
+    if rc == libc::KERN_SUCCESS {
+        // SAFETY: `task_info` initialized `info` on `KERN_SUCCESS`.
+        return Some(unsafe { info.assume_init() }.resident_size);
+    }
+    let mut usage = MaybeUninit::<libc::rusage>::uninit();
+    // SAFETY: `usage` is valid writable storage for `getrusage(RUSAGE_SELF)`.
+    if unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) } == 0 {
+        // SAFETY: `getrusage` initialized `usage` on success; Darwin reports `ru_maxrss` in bytes.
+        let max_rss = unsafe { usage.assume_init() }.ru_maxrss;
+        return u64::try_from(max_rss).ok();
+    }
+    None
 }
 
 /// Calls [`trim_allocator`] unless `budget_bytes` disables memory limits (`-1`).
@@ -343,6 +379,206 @@ pub fn run_inherited_in_dir(
         }
     }
     Ok(1)
+}
+
+/// Return the current host identifier via POSIX `gethostname`, falling back to `HOSTNAME` or `"localhost"`.
+pub fn current_host_id() -> String {
+    #[cfg(unix)]
+    {
+        let mut buf = [0u8; 256];
+        // SAFETY: `buf` is valid writable storage of length `buf.len()`.
+        let rc = unsafe { libc::gethostname(buf.as_mut_ptr() as *mut libc::c_char, buf.len()) };
+        if rc == 0 {
+            let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+            if let Ok(s) = std::str::from_utf8(&buf[..end]) {
+                let trimmed = s.trim();
+                if !trimmed.is_empty() {
+                    return trimmed.to_owned();
+                }
+            }
+        }
+    }
+    std::env::var("HOSTNAME").unwrap_or_else(|_| "localhost".to_owned())
+}
+
+/// Probe whether local process `pid` matching `recorded_start` is still alive.
+pub fn is_local_pid_alive(pid: u32, recorded_start: &str) -> Option<bool> {
+    if pid == 0 {
+        return Some(false);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if !Path::new(&format!("/proc/{pid}")).exists() {
+            return Some(false);
+        }
+        if let Some(current_start) = read_process_start_time(pid).map(|v| v.to_string()) {
+            if recorded_start != "0" && current_start != recorded_start {
+                return Some(false);
+            }
+            return Some(true);
+        }
+        Some(false)
+    }
+    #[cfg(all(unix, not(target_os = "linux")))]
+    {
+        let Ok(pid_t) = libc::pid_t::try_from(pid) else {
+            return Some(false);
+        };
+        if pid_t <= 0 {
+            return Some(false);
+        }
+        if recorded_start != "0" {
+            if let Some(current_start) = read_process_start_time(pid).map(|v| v.to_string()) {
+                if current_start != recorded_start {
+                    return Some(false);
+                }
+            }
+        }
+        // SAFETY: `pid_t` is positive; signal 0 probes liveness without delivering a signal.
+        let rc = unsafe { libc::kill(pid_t, 0) };
+        if rc == 0 {
+            return Some(true);
+        }
+        if std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+            Some(false)
+        } else {
+            Some(true)
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (pid, recorded_start);
+        None
+    }
+}
+
+/// Set `O_NONBLOCK` on an open Unix file descriptor.
+#[cfg(unix)]
+pub fn set_nonblocking(fd: std::os::fd::RawFd) -> std::io::Result<()> {
+    // SAFETY: caller owns `fd` and keeps it valid for both fcntl calls.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags == -1 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } == -1 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Wait up to `timeout_ms` for `fd` to become readable via `poll(2)`.
+#[cfg(unix)]
+pub fn poll_readable(fd: std::os::fd::RawFd, timeout_ms: i32) {
+    let mut pfd = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: `pfd` points to a valid single `pollfd` struct.
+    unsafe {
+        libc::poll(&mut pfd, 1, timeout_ms);
+    }
+}
+
+/// Non-reaping check whether child `pid` has exited (`waitid(WNOWAIT)`).
+#[cfg(unix)]
+pub fn child_exited_no_reap(pid: u32) -> std::io::Result<bool> {
+    loop {
+        // SAFETY: zeroed `siginfo_t` is valid storage for `waitid(WNOWAIT)`.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let rc = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid,
+                &mut info,
+                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            )
+        };
+        if rc == 0 {
+            // SAFETY: `waitid` populated `siginfo_t` on success.
+            return Ok(unsafe { info.si_pid() } != 0);
+        }
+        let err = std::io::Error::last_os_error();
+        if err.kind() != std::io::ErrorKind::Interrupted {
+            return Err(err);
+        }
+    }
+}
+
+/// Whether `err` from `kill(2)` indicates the target process or group has already exited.
+#[cfg(unix)]
+fn is_harmless_kill_err(err: &std::io::Error) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        // XNU returns EPERM for kill(-pgid, SIGKILL) while the group leader is in P_WEXIT
+        // before transitioning to SZOMB.
+        matches!(err.raw_os_error(), Some(libc::ESRCH | libc::EPERM))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        err.raw_os_error() == Some(libc::ESRCH)
+    }
+}
+
+/// Send `SIGKILL` to the dedicated process group `-pgid`, ignoring harmless exit errors.
+#[cfg(unix)]
+fn kill_process_group(pgid: i32) -> std::io::Result<()> {
+    loop {
+        // SAFETY: `-pgid` targets the dedicated process group created via `process_group(0)`.
+        if unsafe { libc::kill(-pgid, libc::SIGKILL) } == 0 {
+            return Ok(());
+        }
+        let err = std::io::Error::last_os_error();
+        if err.kind() == std::io::ErrorKind::Interrupted {
+            continue;
+        }
+        if is_harmless_kill_err(&err) {
+            return Ok(());
+        }
+        return Err(err);
+    }
+}
+
+#[cfg(unix)]
+fn force_kill_group_and_child(child: &mut std::process::Child, pid: i32) -> std::io::Result<()> {
+    kill_process_group(pid)?;
+    // allow-discard: poll error falls back to child.kill
+    if !child_exited_no_reap(child.id()).unwrap_or(false) {
+        if let Err(err) = child.kill() {
+            if !is_harmless_kill_err(&err) {
+                return Err(err);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn wait_child_interruptible(
+    child: &mut std::process::Child,
+) -> std::io::Result<std::process::ExitStatus> {
+    loop {
+        match child.wait() {
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            res => return res,
+        }
+    }
+}
+
+/// Terminate a dedicated process group child (forcing `SIGKILL` if `force_kill` or still running)
+/// and reap its exit status.
+#[cfg(unix)]
+pub fn terminate_process_group_and_reap(
+    child: &mut std::process::Child,
+    force_kill: bool,
+) -> std::io::Result<std::process::ExitStatus> {
+    let pid = i32::try_from(child.id()).map_err(std::io::Error::other)?;
+    let should_force = force_kill || !child_exited_no_reap(child.id()).unwrap_or(false); // allow-discard: poll error assumes still running and forces kill
+    if should_force {
+        force_kill_group_and_child(child, pid)?;
+    } else {
+        // Even after leader exit, ensure any lingering group descendants are terminated.
+        #[expect(clippy::let_underscore_must_use, reason = "leader exited; best-effort")]
+        let _ = kill_process_group(pid); // allow-discard: leader exited; best-effort group cleanup
+    }
+    wait_child_interruptible(child)
 }
 
 #[cfg(any(target_os = "linux", test))]

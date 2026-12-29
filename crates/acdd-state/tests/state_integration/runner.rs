@@ -615,9 +615,13 @@ fn command_and_spawner_timeout_kills_process_group_without_sleep() {
 
     // Exited group leader whose background descendant keeps stdout/stderr open must still trigger
     // process-group SIGKILL on timeout across Linux & macOS (waitid WNOWAIT, zero early try_wait reap).
+    let pid_file = dir.path().join("descendant.pid");
     let descendant_req = CommandExecReq {
         command_id: acdd_core::contracts::ids::CommandId::new("orphan-descendant").unwrap(),
-        command: CommandDef::Script("(sleep 30) & exit 0".to_owned()),
+        command: CommandDef::Script(format!(
+            "(sleep 30) & echo $! > '{}' && exit 0",
+            pid_file.display()
+        )),
         ..cmd_req
     };
     let start_ts = std::time::Instant::now();
@@ -628,6 +632,35 @@ fn command_and_spawner_timeout_kills_process_group_without_sleep() {
         start_ts.elapsed() < std::time::Duration::from_secs(2),
         "timed-out process-group cleanup hung on lingering descendant"
     );
+    #[cfg(unix)]
+    {
+        let desc_pid: u32 = std::fs::read_to_string(&pid_file)
+            .expect("descendant pid file")
+            .trim()
+            .parse()
+            .expect("parse descendant pid");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+        let mut still_running = true;
+        while std::time::Instant::now() < deadline {
+            #[cfg(target_os = "linux")]
+            let running = std::fs::read_to_string(format!("/proc/{desc_pid}/stat"))
+                .ok()
+                .and_then(|s| s.rsplit_once(')').map(|(_, rest)| rest.to_owned()))
+                .and_then(|rest| rest.split_whitespace().next().map(str::to_owned))
+                .is_some_and(|state| state != "Z");
+            #[cfg(not(target_os = "linux"))]
+            let running = acdd_core::platform::sys::is_local_pid_alive(desc_pid, "0") == Some(true);
+            if !running {
+                still_running = false;
+                break;
+            }
+            std::thread::yield_now();
+        }
+        assert!(
+            !still_running,
+            "timed-out process-group SIGKILL must terminate lingering descendant pid {desc_pid}"
+        );
+    }
 }
 
 #[test]
@@ -683,4 +716,16 @@ fn execute_gate_commands_fails_closed_on_zero_tests_and_keeps_distinct_attempt_l
     let log_dir = dir.path().join(".acdd/run/run-zero-test");
     assert!(log_dir.join(&first.log_relpath).is_file());
     assert!(log_dir.join(&second.log_relpath).is_file());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for rel in [&first.log_relpath, &second.log_relpath] {
+            let mode = std::fs::metadata(log_dir.join(rel))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "run log {rel} must have mode 0o600");
+        }
+    }
 }

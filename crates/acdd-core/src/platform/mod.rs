@@ -3,5 +3,6 @@
 pub mod clock;
 pub mod failpoint;
 pub mod lock;
+pub mod styx;
 pub mod sys;
 pub mod telemetry;

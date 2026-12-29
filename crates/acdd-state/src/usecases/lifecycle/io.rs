@@ -5,14 +5,17 @@ use crate::store::traits::StateReader;
 use crate::types::{ListRunsPage, ListRunsReq, RunRecord, RunStatus, RunTombstoneRecord};
 use acdd_core::config::ACDD_DIR;
 use acdd_core::contracts::ids::RunId;
+use acdd_core::contracts::limits::sqlite::STATE_BUSY_TIMEOUT_MS;
 use acdd_core::errors::{AcddError, ErrorCode};
+use acdd_core::fs::confined_dir::ConfinedDir;
 use acdd_core::fs::confined_io::{checked_child, open_confined};
-use acdd_core::platform::lock::acquire_exclusive;
+use acdd_core::platform::lock::{acquire_ranked, LockRank};
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// Build the current process session fingerprint `host_id:pid:start_time`.
 pub fn current_session_fingerprint() -> String {
@@ -25,21 +28,7 @@ pub fn current_session_fingerprint() -> String {
 }
 
 pub(super) fn current_host_id() -> String {
-    #[cfg(unix)]
-    {
-        let mut buf = [0u8; 256];
-        let rc = unsafe { libc::gethostname(buf.as_mut_ptr() as *mut libc::c_char, buf.len()) };
-        if rc == 0 {
-            let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-            if let Ok(s) = std::str::from_utf8(&buf[..end]) {
-                let trimmed = s.trim();
-                if !trimmed.is_empty() {
-                    return trimmed.to_owned();
-                }
-            }
-        }
-    }
-    std::env::var("HOSTNAME").unwrap_or_else(|_| "localhost".to_owned())
+    acdd_core::platform::sys::current_host_id()
 }
 
 /// Probe whether the previous local claim PID in `host_id:pid:start_time` is alive (`Some(false)` = dead).
@@ -55,58 +44,7 @@ pub fn is_local_pid_alive(session_fingerprint: Option<&str>) -> Option<bool> {
         return None;
     }
     let pid = pid_str.parse::<u32>().ok()?;
-    if pid == 0 {
-        return Some(false);
-    }
-
-    #[cfg(target_os = "linux")]
-    {
-        if !Path::new(&format!("/proc/{pid}")).exists() {
-            return Some(false);
-        }
-        if let Some(current_start) =
-            acdd_core::platform::sys::read_process_start_time(pid).map(|v| v.to_string())
-        {
-            if recorded_start != "0" && current_start != recorded_start {
-                return Some(false);
-            }
-            return Some(true);
-        }
-        Some(false)
-    }
-    #[cfg(all(unix, not(target_os = "linux")))]
-    {
-        let Ok(pid_t) = libc::pid_t::try_from(pid) else {
-            return Some(false);
-        };
-        if pid_t <= 0 {
-            return Some(false);
-        }
-        if recorded_start != "0" {
-            if let Some(current_start) =
-                acdd_core::platform::sys::read_process_start_time(pid).map(|v| v.to_string())
-            {
-                if current_start != recorded_start {
-                    return Some(false);
-                }
-            }
-        }
-        let rc = unsafe { libc::kill(pid_t, 0) };
-        if rc == 0 {
-            return Some(true);
-        }
-        let err = std::io::Error::last_os_error().raw_os_error();
-        if err == Some(libc::ESRCH) {
-            Some(false)
-        } else {
-            Some(true)
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (pid, recorded_start);
-        None
-    }
+    acdd_core::platform::sys::is_local_pid_alive(pid, recorded_start)
 }
 
 /// Drain every `list_runs` page, extracting `(items, total)` from each with `take`.
@@ -202,7 +140,10 @@ pub fn prune_old_run_trace_dirs(
         return Ok(());
     };
 
-    let mut closed_dirs: Vec<(std::time::SystemTime, String, u64, PathBuf)> = Vec::new();
+    let Ok(confined_run_dir) = ConfinedDir::open(&run_dir) else {
+        return Ok(());
+    };
+    let mut closed_dirs: Vec<(std::time::SystemTime, String, u64)> = Vec::new();
     let mut kept_count = 0usize;
     let mut kept_bytes: u64 = 0;
 
@@ -228,12 +169,12 @@ pub fn prune_old_run_trace_dirs(
             continue;
         }
         let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
-        closed_dirs.push((mtime, name.to_owned(), bytes, p));
+        closed_dirs.push((mtime, name.to_owned(), bytes));
     }
 
     closed_dirs.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
 
-    for (_, _, bytes, old_dir) in closed_dirs {
+    for (_, name, bytes) in closed_dirs {
         let within_count = kept_count < retain_traces;
         let within_bytes =
             max_total_bytes.is_none_or(|limit| kept_bytes.saturating_add(bytes) <= limit);
@@ -242,7 +183,7 @@ pub fn prune_old_run_trace_dirs(
             kept_bytes = kept_bytes.saturating_add(bytes);
         } else {
             #[expect(clippy::let_underscore_must_use, reason = "pruning reruns later")]
-            let _ = fs::remove_dir_all(old_dir);
+            let _ = confined_run_dir.remove_dir_all(&name);
         }
     }
     Ok(())
@@ -279,7 +220,13 @@ pub fn append_trace_event(
     let lock_path = layout
         .map(|l| l.traces_lock_path.clone())
         .unwrap_or_else(|| primary_worktree.join(ACDD_DIR).join("traces.lock"));
-    let _guard = acquire_exclusive(&lock_path).map_err(|err| {
+    let _guard = acquire_ranked(
+        LockRank::Traces,
+        &lock_path,
+        Duration::from_millis(STATE_BUSY_TIMEOUT_MS),
+        Duration::from_millis(25),
+    )
+    .map_err(|err| {
         AcddError::new(
             ErrorCode::BackendConflict,
             format!("failed to acquire traces.lock: {err}"),
