@@ -172,13 +172,15 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --component clippy --no-self-update
           rustup default stable
+      - name: Install lld on Linux
+        if: matrix.os == 'ubuntu-24.04'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq lld
+          echo "RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@v2
       - name: Lint workspace
-        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
-      - name: Commitment integrity
-        run: cargo test --test commitment_integrity
-      - name: Test workspace libraries
-        run: cargo test --workspace --lib --all-features
+        run: cargo clippy --workspace --all-targets --features acdd/test-support,acdd/failpoints,acdd-state/test-support,acdd-state/failpoints -- -D warnings
       - name: Test workspace & check temp directory leaks
         run: |
           set -euo pipefail
@@ -198,8 +200,8 @@ jobs:
           test "$before" -eq "$after"
       - name: Validate docs and workspace
         run: |
-          cargo run -- docs check
-          cargo run -- validate
+          cargo run --features acdd/test-support,acdd/failpoints,acdd-state/test-support,acdd-state/failpoints --bin acdd -- docs check
+          cargo run --features acdd/test-support,acdd/failpoints,acdd-state/test-support,acdd-state/failpoints --bin acdd -- validate
 
   feature-cells:
     name: features (${{ matrix.features }})
@@ -209,7 +211,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        features: [lang-rust, 'lang-rust,lint', lang-python, 'lang-python,lint']
+        features: [lang-rust, 'lang-rust,lint', lang-python, 'lang-python,lint', 'all-languages,lint']
     runs-on: ubuntu-24.04
     env:
       FEATURES: ${{ matrix.features }}
@@ -338,6 +340,9 @@ jobs:
           rustup toolchain install stable --profile minimal --no-self-update
           rustup default stable
           rustup target add "$TARGET"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
       - name: Build stripped release
         run: cargo build --release --locked --target "$TARGET"
       - name: Package executable and companion skills

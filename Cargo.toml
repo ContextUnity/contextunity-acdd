@@ -55,7 +55,7 @@ tokio-rustls = "0.26"
 rustls-pemfile = "2"
 base64 = "0.22"
 landlock = "0.4"
-ksni = "0.2"
+ksni = "0.4"
 notify-rust = "4"
 agent-client-protocol = "0.4"
 serde = { version = "1.0", features = ["derive", "rc"] }
@@ -210,11 +210,19 @@ opt-level = 1
 debug = "line-tables-only"
 
 [profile.dev.package."*"]
+opt-level = 1
+
+[profile.dev.package.rusqlite]
 opt-level = 3
 
-[profile.test]
-opt-level = 1
-debug = "line-tables-only"
+[profile.dev.package.tree-sitter]
+opt-level = 3
 
-[profile.test.package."*"]
+[profile.dev.package.blake3]
+opt-level = 3
+
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.zstd]
 opt-level = 3

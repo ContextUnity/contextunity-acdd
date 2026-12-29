@@ -135,6 +135,8 @@ fn policy_probe_covers_git_entries_secrets_home_and_toolchain() {
             "user.name=t",
             "-c",
             "user.email=t@e",
+            "-c",
+            "commit.gpgsign=false",
             "commit",
             "--allow-empty",
             "-m",

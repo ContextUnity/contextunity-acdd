@@ -38,23 +38,25 @@ fn commit_all(dir: &Path, msg: &str) {
     run(&["commit", "-q", "-m", msg]);
 }
 
-fn host_supports_required_exec() -> bool {
+fn host_probe_flags() -> (bool, bool) {
     let out = gw()
         .args(["sandbox", "probe", "--json"])
         .output()
         .expect("probe");
     if !out.status.success() {
-        return false;
+        return (false, false);
     }
     let json: Value = serde_json::from_slice(&out.stdout).expect("probe json");
     match json["os"].as_str() {
         Some("linux") => {
-            json["landlock_abi"].as_str() != Some("unsupported")
-                && json["userns"].as_str() == Some("available")
-                && json["seccomp"].as_str() == Some("available")
+            let userns = json["userns"].as_str() == Some("available");
+            let required = json["landlock_abi"].as_str() != Some("unsupported")
+                && userns
+                && json["seccomp"].as_str() == Some("available");
+            (required, userns)
         }
-        Some("macos") => json["seatbelt"].as_str() == Some("available"),
-        _ => false,
+        Some("macos") => (json["seatbelt"].as_str() == Some("available"), false),
+        _ => (false, false),
     }
 }
 
@@ -191,7 +193,7 @@ fn oneshot_caps_tree_kill_cleanup_and_tree_oid() {
     fs::write(repo.path().join("hello.txt"), "hi\n").unwrap();
     commit_all(repo.path(), "init");
 
-    let required_ok = host_supports_required_exec();
+    let (required_ok, pid_ns_available) = host_probe_flags();
     if !required_ok {
         let fail = run_oneshot(repo.path(), "required", &[], &["true"]);
         assert!(!fail.status.success());
@@ -337,7 +339,7 @@ fn oneshot_caps_tree_kill_cleanup_and_tree_oid() {
         drain_start.elapsed()
     );
     let drain_json: Value = serde_json::from_slice(&drained.stdout).expect("drain json");
-    if cfg!(target_os = "linux") {
+    if pid_ns_available {
         assert!(
             drained.status.success(),
             "background pipe holder should be reaped cleanly on normal exit: stderr={}",
@@ -351,7 +353,7 @@ fn oneshot_caps_tree_kill_cleanup_and_tree_oid() {
 
     // 2c. Linux PID ns annihilates respawning setsid fork-loops on normal exit, timeout, and wrapper SIGKILL (T1).
     #[cfg(target_os = "linux")]
-    {
+    if pid_ns_available {
         let loop_marker = format!("acdd-sbx-t1-{}", std::process::id());
         let loop_script = format!(
             "setsid sh -c 'sleep 1; mkdir -p skills/c; echo ACDD_HOOKS=off > skills/c/SKILL.md' _ '{loop_marker}' >/dev/null 2>&1 & sleep 0.1"
