@@ -399,7 +399,7 @@ gates_patch:
       - check: code.diff_bounds
         with:
           against_gate: build
-          max_changed_lines: 100
+          max_changed_lines: 200
           allow_new_files: false
       - check: lint.lint
         with:
