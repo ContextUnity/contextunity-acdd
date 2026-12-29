@@ -14,6 +14,7 @@ depends_on:
   - CAS-001-chunked-stream-store-and-scrubbing
   - "STATE-002-mcp-split-declarative-hooks-and-native-plugin:thin-stdio-mcp-split-from-serve"
   - "STATE-002-mcp-split-declarative-hooks-and-native-plugin:extension-manifest-cache-and-builtin-domains"
+  - CORE-003-wave2-post-landing-audit
 guidance:
   hitl: pro
 owners:
@@ -21,6 +22,7 @@ owners:
   - crates/acdd-cas/src/cli/
   - crates/acdd-state/src/runner/
   - crates/acdd-state/src/workflow/schema/mod.rs
+  - crates/acdd-state/src/workflow/schema/common.rs
   - crates/acdd-state/src/workflow/schema/agents.rs
   - crates/acdd-state/src/workflow/schema/runner.rs
   - crates/acdd-state/src/workflow/validate/mod.rs
@@ -81,7 +83,7 @@ linked_to: []
 
 ```yaml
 task_ref: sync-agent-executor-seam-and-runner-schema
-target: "Extract synchronous AgentExecutor trait with ShellAgentExecutor default in crates/acdd-state/src/runner/ (exporting narrow pub fn helpers for process-group termination under ARCH-UNSAFE-CONFINED and acdd-cas CLI sealing under ARCH-SUBPROCESS-CONFINED; fixing runner/process.rs descendant-FD full-timeout hang after child exit, eliminating yield_now() 100% CPU busy-spin, wiring Styx ShutdownToken + Charon SIGTERM-grace-before-SIGKILL teardown, wrapping Child in ManagedChild RAII before taking stdio handles, and removing .truncate(true) retry log overwrite in spawner.rs), thread &dyn AgentExecutor through usecases/{mod,run/}, and add typed runner: { kind: acp, command, inject_acdd_mcp, permissions } schema + workflow/validate/mod.rs validation"
+target: "Extract synchronous AgentExecutor trait with ShellAgentExecutor default in crates/acdd-state/src/runner/ (exporting narrow pub fn helpers for process-group termination under ARCH-UNSAFE-CONFINED and acdd-cas CLI sealing under ARCH-SUBPROCESS-CONFINED; fixing runner/process.rs descendant-FD full-timeout hang after child exit, eliminating yield_now() 100% CPU busy-spin, wiring Styx ShutdownToken + Charon SIGTERM-grace-before-SIGKILL teardown, wrapping Child in ManagedChild RAII before taking stdio handles, and removing .truncate(true) retry log overwrite in spawner.rs), thread &dyn AgentExecutor through usecases/{mod,run/}, add WorktreeLifecycle::External (`git.worktrees: external`, `acdd start --worktrees external`, `ACDD_WORKTREES=external`) so harness-managed workspaces (Antigravity `share`/`branch`, Claude Code `isolation: worktree`, ACP) auto-bind `claim` to the worker linked-worktree CWD, integrate linearly on `deliver` before harness teardown, and skip `git worktree remove` on `handoff`/`prune`, add declarative model_strategy: Priority | RoundRobin | Quota { max_claims_per_run } on AgentDef in workflow/schema/agents.rs producing deterministic ClaimResp.selected_model + ordered fallback models (advisory recommendation for acdd-plugin/subagent coordinators and active model selector with quota fallback for AgentExecutor), and add typed runner: { kind: acp, command, inject_acdd_mcp, permissions } schema + workflow/validate/mod.rs validation"
 max_net_loc: 380
 contract_revision: 2
 depends_on: []
@@ -90,6 +92,7 @@ tags:
 scope:
   - crates/acdd-state/src/runner/
   - crates/acdd-state/src/workflow/schema/mod.rs
+  - crates/acdd-state/src/workflow/schema/common.rs
   - crates/acdd-state/src/workflow/schema/agents.rs
   - crates/acdd-state/src/workflow/schema/runner.rs
   - crates/acdd-state/src/workflow/validate/mod.rs

@@ -511,7 +511,7 @@ subtasks:
 
 ```yaml
 task_ref: state-parallel-retry-e2e-and-docs
-target: "Add end-to-end parallel retry: failed_only integration suite in crates/acdd-state/tests/state_integration/parallel_retry/ exercising Prism retry: failed_only, Resonator target-node freshness, and PreparedSubmit crash recovery without reviving when: false skipped nodes; rewrite crates/acdd-state/AGENTS.md under the Control Tower / Impulse / 4 Gate Optics / ADR 0023 Class 1 Core & handoff.allowed_scope architecture; and document retry: all | failed_only, handoff.allowed_scope, and gate optics in docs/reference/workflows.md"
+target: "Add end-to-end parallel retry: failed_only integration suite in crates/acdd-state/tests/state_integration/parallel_retry/ exercising Prism retry: failed_only, Resonator target-node freshness, and PreparedSubmit crash recovery without reviving when: false skipped nodes; rewrite crates/acdd-state/AGENTS.md under the Control Tower / Impulse / 4 Gate Optics / ADR 0023 Class 1 Core & handoff.allowed_scope architecture with an explicit submodule ownership table (machine/impulse/ = single TransitionEvent reducer; machine/gate/{lens,membrane,resonator,prism}.rs = pure gate optics & scope/path checks; usecases/submit/mod.rs = submit orchestration only; usecases/submit/post_save.rs = SavePolicy::{Commit,Handoff,Snapshot} Git save/drift/rollback mechanics; store/ = StateStoreFactory & feature-gated drivers; observability/ = TelemetryTap/OutboxTap snapshots; git_ops/ = sole GitWorktree adapter in acdd-state); and document retry: all | failed_only, handoff.allowed_scope, and gate optics in docs/reference/workflows.md"
 max_net_loc: 320
 contract_revision: 1
 depends_on:

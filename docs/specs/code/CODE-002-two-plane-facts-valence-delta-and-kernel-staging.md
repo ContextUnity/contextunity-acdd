@@ -14,6 +14,7 @@ depends_on:
   - "CODE-001-standalone-acdd-code-extraction-and-linter-unification:tree-sitter-025-grammar-fidelity-and-parse-gap"
   - "CAS-001-chunked-stream-store-and-scrubbing:cas-layout-atomic-blob-store-and-content-class"
   - "STATE-001-impulse-bus-and-gate-optics:feature-gated-store-sqlite-and-mvcc-cas-seam"
+  - CORE-002-wave1-post-landing-audit
 guidance:
   hitl: pro
 owners:

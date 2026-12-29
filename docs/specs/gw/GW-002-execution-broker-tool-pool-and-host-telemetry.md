@@ -15,6 +15,7 @@ depends_on:
   - SEC-001-guard-pdp-taint-and-process-sandbox
   - STATE-002-mcp-split-declarative-hooks-and-native-plugin
   - STATE-003-reactive-zero-daemon-core-and-child-runs
+  - CORE-003-wave2-post-landing-audit
 guidance:
   hitl: pro
 owners:

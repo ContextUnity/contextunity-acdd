@@ -125,3 +125,14 @@ gates_patch:
   - id: tasks.build
     max_attempts: 4
 ```
+
+
+## Context & Token Economy for Workflows
+
+Keep agent runs fast and low-token without losing failure diagnostics:
+
+1. **Order reviews fail-fast (`arch_review` -> `impl_review`)**: Run `arch_review` first on a fast model with lean `context:` (`paths.instructions`, `paths.adrs`, `docs.invariants`, `code.review_signals`, `code.external_callers` — omit heavy `code.symbols` and `specs.memories`). Route small non-architectural notes via `blackboard` (`topic: notes`) so `impl_review` bundles them into a single `minor_defect -> quick_fix -> deliver` pass.
+2. **Assign light models to mechanical gates**: Pin a small, fast model to `tasks.deliver` (candidate `TreeOid` + `submit`) instead of inheriting a heavy reviewer model; keep command-only gates (`run_tests`) agentless.
+3. **Quiet-on-pass command output**: Pass `-q` to `cargo clippy -q`, `cargo test -q`, `cargo check -q`, and use `--detail quiet` (`-q`) on verbose validators (`acdd validate`, `acdd lint eval`) so passing runs emit zero noise while failures still print full diagnostics.
+4. **Silent subagent execution & terse receipts**: Add a `repo.terse_reply` guidance block instructing subagents to invoke batched tool calls silently and return only a 3–5 line receipt (`status`, `gate`, `tree_oid`, `blackboard_id`) without repeating `custom_evidence` or `blackboard` `findings`.
+5. **Share compilation cache across parallel worktrees**: Enable `sccache` (`rustc-wrapper = "sccache"` in `~/.cargo/config.toml`) when `max_concurrency > 1`.

@@ -12,6 +12,7 @@ supersedes:
 depends_on:
   - GW-002-execution-broker-tool-pool-and-host-telemetry
   - CODE-002-two-plane-facts-valence-delta-and-kernel-staging
+  - CORE-004-wave3-post-landing-audit
 guidance:
   hitl: pro
 owners:

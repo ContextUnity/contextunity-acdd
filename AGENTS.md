@@ -16,8 +16,7 @@ Start every code, symbol, architecture, and Markdown documentation lookup with A
 - **Exception**: Use the `acdd` CLI directly in these cases:
   - MCP is absent, for example in `swarm` workers.
   - A worktree changes `acdd.yaml`, `.acdd/lint/`, or workflow schemas ahead of `~/.local/bin/acdd`.
-- Never wrap `acdd` inside `lean-ctx:ctx_shell`.
-- **Do NOT use `cat`, `sed`, `head`, `tail`, `sqlite3`, or `lean-ctx` (`ctx_read`) on indexed code or docs.**
+- **Do NOT use `cat`, `sed`, `head`, `tail`, or `lean-ctx` (`ctx_read`) on indexed code or docs.**
 - **Do NOT default to `read_file`/`rg`/`grep` for symbol or doc discovery.**
 
 Permitted targeted exceptions:
@@ -59,7 +58,7 @@ Permitted targeted exceptions:
 - **Shell & script discipline**:
   - Never run inline Python (`python3 -c` / heredocs) or ad-hoc `.py` edit/verification scripts.
   - Run heavy commands ONLY in `run_command(WaitMsBeforeAsync: 500)`. Heavy commands are `cargo build`, `cargo test`, `cargo clippy`, `acdd verify run_tests`, `./scripts/test-macos-ssh.sh`, and benchmarks.
-  - Reserve `ctx_shell` strictly for lightweight non-`acdd` shell commands.
+  - Use `ctx_shell` for lightweight shell commands when compressed output helps; keep heavy builds/tests in `run_command(WaitMsBeforeAsync: 500)`.
 
 ## Read before work
 
@@ -97,7 +96,7 @@ Permitted targeted exceptions:
 - **Deep analysis, cohesive domain blocks & refactor-on-sight ("Replace, Don't Stack")**:
   - Before editing, analyze the owning crate's live graph (`code_map_analyze(mode="file_domains"|"hotspots")`, `code_map_impact`, and `acdd lint --categories arch --rule ARCH-V010-*`) so changes reinforce each crate's canonical architecture metaphor (`acdd-core` `core_pure`/`core_host`, `acdd-code` Optical Crystallography acyclic `models -> semantic -> lint_contract -> languages/scanner/docs -> ast -> linker -> pipeline -> store -> spectrum -> reader -> cli`, `acdd` Control Tower + pure `machine` + `StateStoreFactory`) rather than layering procedural spaghetti.
   - Inside the touched seam, burn down non-blocking `ARCH-V010-*` migration warnings (`.acdd/lint/rules-v010-migration.yaml`), delete retired shims/aliases/untyped `Value`/`anyhow` leaks, and promote each owned `ARCH-V010-*` rule from `warn` to `error` once its slice reaches `0` violations.
-- **Mandatory crate `AGENTS.md` & lint-zone co-evolution**: Whenever a task creates, splits, folds, or changes a crate's or subsystem's architecture, ownership seams, or invariants, create or update that crate's `AGENTS.md` (`crates/acdd-{core,code,cas,gw,ui}/AGENTS.md`, `crates/acdd/AGENTS.md`, `src/AGENTS.md`) in the same task (and delete retired crate routers) so `paths.instructions` always serves the live architecture. Verify `pre_edit_shield` zones and rules on newly split or relocated paths so file splits never drop `.acdd/lint/` rule coverage.
+- **Mandatory crate `AGENTS.md` & lint-zone co-evolution**: Whenever a task creates, splits, folds, or changes a crate's or subsystem's architecture, ownership seams, or invariants, create or update that crate's `AGENTS.md` (`crates/acdd-{core,code,cas,gw,ui}/AGENTS.md`, `crates/acdd/AGENTS.md`, `src/AGENTS.md`) with an explicit submodule ownership map **in Wave 0 / Task 1 of the spec** so every subsequent builder and `arch_review` inside the same spec receives the live ownership map via `paths.instructions`, and delete retired crate routers. Verify `pre_edit_shield` zones and rules on newly split or relocated paths so file splits never drop `.acdd/lint/` rule coverage.
 - **Custom wire codecs & `JsonSchema` parity**: When a wire or config type implements manual `Serialize`/`Deserialize`, implement matching manual `schemars::JsonSchema` in the same file. Never pair custom string serialization with `#[derive(JsonSchema)]`.
 - **No scope-avoidance shadow logic**: Never re-derive upstream facts via secondary AST walkers, text scans, or `db/` SQL passes to stay inside a narrow task `scope:`. Extend scope to the canonical upstream producer (`ScopeTraversal`/`ScopeAnalysis`/linker facts) or escalate to `rearchitect`.
 - **No `approved_max_net_loc` rubber-stamping**: Before approving any `approved_max_net_loc` override above a task budget (or `> 400` prod LOC), verify on `acdd_blackboard` that the growth does not come from a parallel walker/pass duplicating an existing owner (`SinglePassExtractor`, `ScopeAnalysis`, `CallableRoles`, `Liveness`).

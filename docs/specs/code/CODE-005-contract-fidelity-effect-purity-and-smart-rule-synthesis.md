@@ -10,6 +10,7 @@ supersedes: []
 depends_on:
   - CODE-004-closed-world-lint-precision-security-sinks-and-corpus-ratchet
   - "GW-003-warm-code-epitaxy-memory-bus-and-webhooks:acdd-code-gw-warm-worker-mode"
+  - CORE-005-wave4-post-landing-audit
 guidance:
   hitl: pro
 owners:

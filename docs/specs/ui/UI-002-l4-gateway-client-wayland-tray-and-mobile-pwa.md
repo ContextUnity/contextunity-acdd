@@ -12,6 +12,7 @@ supersedes:
 depends_on:
   - UI-001-local-tui-architecture-map-and-diff-viewer
   - GW-002-execution-broker-tool-pool-and-host-telemetry
+  - CORE-004-wave3-post-landing-audit
 guidance:
   hitl: pro
 owners:

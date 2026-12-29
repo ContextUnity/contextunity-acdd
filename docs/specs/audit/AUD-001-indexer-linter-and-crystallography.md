@@ -376,7 +376,7 @@ severity: medium
 status: active
 discovered_at: "2026-12-28"
 owner_spec: CODE-005-contract-fidelity-effect-purity-and-smart-rule-synthesis
-owner_task: contract-purity-profile-and-core-fidelity-rules
+owner_task: language-profile-contract-tables-and-type-fidelity-rules
 affected_paths:
   - crates/acdd-code/src/spectrum/lint/
   - crates/acdd-code/src/spectrum/analyze/score/

@@ -12,6 +12,7 @@ depends_on:
   - STATE-001-impulse-bus-and-gate-optics
   - CODE-001-standalone-acdd-code-extraction-and-linter-unification
   - SEC-001-guard-pdp-taint-and-process-sandbox
+  - CORE-002-wave1-post-landing-audit
 guidance:
   hitl: pro
 owners:
@@ -69,6 +70,10 @@ owners:
   - src/cli/commands/plugin.rs
   - src/cli/hooks/
   - install.sh
+  - scripts/check-full-repo.sh
+  - .acdd/workflows/default.yaml
+  - .acdd/workflows/audit.yaml
+  - .acdd/workflows/release.yaml
   - skills/acdd/
   - tests/common/cli.rs
   - tests/common/mcp_client.rs
@@ -209,7 +214,7 @@ subtasks:
 
 ```yaml
 task_ref: extension-manifest-cache-and-builtin-domains
-target: "Define the pure ADR 0023 ExtensionManifest & BinaryManifestBundle contract in crates/acdd-core/src/ports/capabilities.rs (#[serde(deny_unknown_fields)], schema_version: u32, DomainCapabilities.requires: Vec<DomainId> updating struct literals across src/state_bridge/{code_domain/mod,docs_domain/mod,lint_domain/mod,spec_domain}.rs, StorageSlot/StorageScope::{RepoTracked,RepoRuntime,UserData,UserCache}, CoreBindings, PredicateCapability, ActionSideEffect::{ReadOnly,Mutating,Closure} + closure_paths, ExecutorCapability, GuidanceFragment, SearchCapability/SearchHit, ExtensionSurface / DomainCommandDef { args_schema, output_schema, aliases: Vec<CommandAlias>, exposure } with zero serde_json::Value schema fields under ARCH-V010-PORTS-CAPABILITIES-NO-VALUE-SCHEMA; exposed via pub mod capabilities landed in Wave 1 CODE-001 so Wave 2 stays 100% disjoint from GW-001 on ports/mod.rs) and immediately consume it in CompositeDomainProvider requires: Vec<DomainId> DAG, CommandAlias / tool_name, and StorageSlot collision validation in crates/acdd-core/src/ports/composite.rs, implement ExecutableIdentity-keyed UserData ~/.acdd/cache/manifests/<blake3>.json disk cache (supporting all 4 StorageScope levels RepoTracked/RepoRuntime/UserData/UserCache with config override to OS UserCache) + SearchCapability federated search registration + bounded <bin> describe-manifest probing via acdd_core::platform::sys::SiblingBinary (<= 2 s, 256 KiB cap, lazy single-binary probe for domain-targeted CLI commands and parallel std::thread::scope probes on cold-cache misses for global commands under preset: full, ConfigEpoch coupling, fail-closed SchemaVersionSkew / CodeProviderVersionSkew / SiblingBinaryMissing) and migrate src/cli/commands/delegate.rs onto SiblingBinary + ExtensionSurface + ExitCode (retiring raw std::process::Command, DELEGATION_TABLE stubs, and anyhow::Result<i32> under ARCH-V010-DELEGATE-VIA-SIBLING-BINARY while keeping acdd hook on a direct minimal entrypoint), add additive v0.10 Extension-Owned Configuration Inversion blocks (spec:, docs:, roadmap:, audit:, workflow:, state:, vcs:, guard:, memory:, hooks:, acp:, plugin:, plus binary-gated <ext>: bool | { enabled?, path?, ... } with preset: auto-discovery for Class 3 binaries vs fail-closed CONFIG_COLLECTION_OVERLAP / EXTENSION_NOT_ENABLED / SIBLING_BINARY_MISSING on explicit blocks, immediately rejecting simultaneous legacy flat key + new <ext>: block for the same domain in one file with ConfigInvalid to keep ConfigEpoch unambiguous) across crates/acdd-core/src/config/{schema,specs}.rs and crates/acdd-core/src/spec/{schema,discovery/archive,validate}.rs + embedded/audit.yaml (preserving v0.9.5 acdd.yaml compatibility across parallel Waves 2-4 until STATE-005 executes the atomic version: 2 cutover), and register SEC-001's GuardDomainProvider alongside AuditDomainProvider (audit.relevant_findings, audit.closure, audit.lint_guards_valid, audit.close_verified) and RoadmapDomainProvider (roadmap.dag_clean, roadmap.scope_disjoint, roadmap.dependents) in src/state_bridge/{mod,services,guard_domain,audit_domain,roadmap_domain}.rs"
+target: "Define the pure ADR 0023 ExtensionManifest & BinaryManifestBundle contract in crates/acdd-core/src/ports/capabilities.rs (#[serde(deny_unknown_fields)], schema_version: u32, DomainCapabilities.requires: Vec<DomainId> updating struct literals across src/state_bridge/{code_domain/mod,docs_domain/mod,lint_domain/mod,spec_domain}.rs, StorageSlot/StorageScope::{RepoTracked,RepoRuntime,UserData,UserCache}, CoreBindings, PredicateCapability, ActionSideEffect::{ReadOnly,Mutating,Closure} + closure_paths, ExecutorCapability, GuidanceFragment, SearchCapability/SearchHit, ExtensionSurface / DomainCommandDef { args_schema, output_schema, output_modes: OutputDetail::{Full, Compact, Quiet}, default_timeout_secs: Option<u64>, aliases: Vec<CommandAlias>, exposure } with strict stdout (structured Markdown/JSON only) vs stderr (errors/diagnostics; Quiet/-q emits 0 bytes on exit 0 and only Fail diagnostics on exit != 0, wired live on acdd validate and acdd lint eval) plus typed per-extension timeout overrides (`<ext>.timeouts` / handler-level deadline enforcement in ExtensionRegistry replacing hardcoded scan budgets) and zero serde_json::Value schema fields under ARCH-V010-PORTS-CAPABILITIES-NO-VALUE-SCHEMA; exposed via pub mod capabilities landed in Wave 1 CODE-001 so Wave 2 stays 100% disjoint from GW-001 on ports/mod.rs) and immediately consume it by evolving crates/acdd-core/src/ports/composite.rs into ExtensionRegistry (topological requires: Vec<DomainId> DAG, CommandAlias / tool_name, and StorageSlot collision validation, keeping a transitional `pub type CompositeDomainProvider = ExtensionRegistry` alias across Waves 2-4 until STATE-005 removes it so Wave 2 stays disjoint from STATE-003), implement ExecutableIdentity-keyed UserData ~/.acdd/cache/manifests/<blake3>.json disk cache (supporting all 4 StorageScope levels RepoTracked/RepoRuntime/UserData/UserCache with config override to OS UserCache) + SearchCapability federated search registration + bounded <bin> describe-manifest probing via acdd_core::platform::sys::SiblingBinary (<= 2 s, 256 KiB cap, lazy single-binary probe for domain-targeted CLI commands and parallel std::thread::scope probes on cold-cache misses for global commands under preset: full, ConfigEpoch coupling, fail-closed SchemaVersionSkew / CodeProviderVersionSkew / SiblingBinaryMissing) and migrate src/cli/commands/delegate.rs onto SiblingBinary + ExtensionSurface + ExitCode (retiring raw std::process::Command, DELEGATION_TABLE stubs, and anyhow::Result<i32> under ARCH-V010-DELEGATE-VIA-SIBLING-BINARY while keeping acdd hook on a direct minimal entrypoint), add additive v0.10 Extension-Owned Configuration Inversion blocks (spec:, docs:, roadmap:, audit:, workflow:, state:, vcs:, guard:, memory:, hooks:, acp:, plugin:, plus binary-gated <ext>: bool | { enabled?, path?, ... } with preset: auto-discovery for Class 3 binaries vs fail-closed CONFIG_COLLECTION_OVERLAP / EXTENSION_NOT_ENABLED / SIBLING_BINARY_MISSING on explicit blocks, immediately rejecting simultaneous legacy flat key + new <ext>: block for the same domain in one file with ConfigInvalid to keep ConfigEpoch unambiguous) across crates/acdd-core/src/config/{schema,specs}.rs and crates/acdd-core/src/spec/{schema,discovery/archive,validate}.rs + embedded/audit.yaml (preserving v0.9.5 acdd.yaml compatibility across parallel Waves 2-4 until STATE-005 executes the atomic version: 2 cutover), and register SEC-001's GuardDomainProvider alongside AuditDomainProvider (audit.relevant_findings, audit.closure, audit.lint_guards_valid, audit.close_verified, plus DomainProvider::validate_config verifying via requires: [spec] that every active AUD-*.md owner_spec and owner_task exists in the live spec catalog and every lint_guard.rules entry resolves) and RoadmapDomainProvider (roadmap.dag_clean, roadmap.scope_disjoint, roadmap.dependents, typed BadgeColor enum on RoadmapBadge resolved from owning extension/workflow config such as audit.badge_color / <ext>.badge_color so src/format/roadmap.rs renders purely from BadgeColor and deletes the temporary hardcoded workflow_ansi_code string-match table, plus DomainProvider::validate_config surfacing same-wave owners: overlaps through topological ExtensionRegistry::validate_config (executed in requires order with zero hardcoded audit/roadmap logic in acdd validate) in src/state_bridge/{mod,services,guard_domain,audit_domain,roadmap_domain}.rs"
 max_net_loc: 420
 contract_revision: 1
 depends_on:
@@ -222,11 +227,13 @@ scope:
   - crates/acdd-core/src/config/specs.rs
   - crates/acdd-core/src/ports/capabilities.rs
   - crates/acdd-core/src/ports/composite.rs
+  - crates/acdd-core/src/spec/types.rs
   - crates/acdd-core/src/spec/schema.rs
   - crates/acdd-core/src/spec/discovery/archive.rs
   - crates/acdd-core/src/spec/validate.rs
   - crates/acdd-core/src/spec/embedded/audit.yaml
   - src/cli/commands/delegate.rs
+  - src/format/roadmap.rs
   - src/state_bridge/mod.rs
   - src/state_bridge/services.rs
   - src/state_bridge/code_domain/mod.rs
@@ -240,15 +247,15 @@ scope:
   - tests/acdd/mod.rs
   - tests/acdd/guard_domain/
 invariants:
-  - 'INV-STDIO-MCP-SEPARATION: Class 2 built-in domains (`guard`, `audit`, `roadmap`) and Class 3 `<bin> describe-manifest` `BinaryManifestBundle` caches validate fail-closed through `CompositeDomainProvider` and `SiblingBinary` (`ARCH-V010-DELEGATE-VIA-SIBLING-BINARY`), while `acdd hook` bypasses unrelated surface assembly.'
+  - 'INV-STDIO-MCP-SEPARATION: Class 2 built-in domains (`guard`, `audit`, `roadmap`) and Class 3 `<bin> describe-manifest` `BinaryManifestBundle` caches validate fail-closed through `ExtensionRegistry` and `SiblingBinary` (`ARCH-V010-DELEGATE-VIA-SIBLING-BINARY`), while `acdd hook` bypasses unrelated surface assembly.'
 acceptance_criteria:
-  - 'AC-2: `CompositeDomainProvider` rejects cyclic/missing `requires` edges, overlapping collections (`CONFIG_COLLECTION_OVERLAP`), and disabled/missing explicit Class 3 blocks (`EXTENSION_NOT_ENABLED` / `SIBLING_BINARY_MISSING`); `delegate.rs` routes exclusively via `SiblingBinary` + `ExecutableIdentity` manifest cache; and `GuardDomainProvider`, `AuditDomainProvider`, and `RoadmapDomainProvider` pass `tests/acdd/guard_domain/`.'
+  - 'AC-2: `ExtensionRegistry` rejects cyclic/missing `requires` edges, overlapping collections (`CONFIG_COLLECTION_OVERLAP`), and disabled/missing explicit Class 3 blocks (`EXTENSION_NOT_ENABLED` / `SIBLING_BINARY_MISSING`); `delegate.rs` routes exclusively via `SiblingBinary` + `ExecutableIdentity` manifest cache; and `GuardDomainProvider`, `AuditDomainProvider`, and `RoadmapDomainProvider` pass `tests/acdd/guard_domain/`.'
 status: planned
 subtasks:
   - subtask_ref: executable-identity-manifest-cache-and-config-blocks
-    title: "Wire CompositeDomainProvider requires DAG validation, ExecutableIdentity manifest cache + SiblingBinary delegation in delegate.rs, and additive v0.10 extension config blocks + embedded audit.yaml"
+    title: "Wire ExtensionRegistry requires DAG validation, ExecutableIdentity manifest cache + SiblingBinary delegation in delegate.rs, and additive v0.10 extension config blocks + embedded audit.yaml"
   - subtask_ref: builtin-guard-audit-and-roadmap-providers
-    title: "Register GuardDomainProvider, AuditDomainProvider, and RoadmapDomainProvider in src/state_bridge/ with contract matrices in tests/acdd/guard_domain/"
+    title: "Register GuardDomainProvider, AuditDomainProvider (incl. federated validate_config for AUD-* owner_spec/owner_task & lint_guard checks), and RoadmapDomainProvider (incl. federated validate_config for same-wave owners: disjointness) in src/state_bridge/ with contract matrices in tests/acdd/guard_domain/"
 ```
 
 ### task: hooks-yaml-policy-and-git-shell-guards
@@ -348,7 +355,7 @@ subtasks:
 
 ```yaml
 task_ref: multi-harness-plugin-export-install
-target: "Implement acdd plugin export|install generating bundles for all 6 harnesses (incl. Antigravity) with read-only acdd-independent-reviewer profiles and lean-ctx non-interference"
+target: "Implement acdd plugin export|install generating bundles for all 6 harnesses (incl. Antigravity) with read-only acdd-independent-reviewer profiles, harness-managed worktree opt-in (`ACDD_WORKTREES=external` / `git.worktrees: external` when the host harness isolates subagent workspaces natively), and lean-ctx non-interference"
 max_net_loc: 440
 contract_revision: 1
 depends_on:
@@ -379,7 +386,7 @@ subtasks:
 
 ```yaml
 task_ref: workflow-examples-website-and-hooks-docs
-target: "Repair skills/acdd/references/ workflow examples, rewrite crates/acdd-core/AGENTS.md and src/AGENTS.md under ADR 0023 (3-class model, ExtensionManifest + ExecutableIdentity cache, binary-gated config contract, 7 Gate Windows, Class 2 hooks/mcp/plugin adapters), document acdd mcp, acdd plugin, hooks.yaml, git.* rules, and custom harnesses in docs/reference/ and website/, and verify acdd validate + ./website/build.sh --check"
+target: "Repair skills/acdd/references/ workflow examples, replace temporary bash quiet-on-pass wrappers (`out=$(... 2>&1)`) in .acdd/workflows/{default,audit,release}.yaml and scripts/check-full-repo.sh with native `acdd validate -q` and `acdd lint eval -q`, rewrite crates/acdd-core/AGENTS.md and src/AGENTS.md under ADR 0023 (3-class model, ExtensionManifest + ExecutableIdentity cache, binary-gated config contract, 7 Gate Windows, OutputDetail + stdout/stderr contract, Class 2 hooks/mcp/plugin adapters), document acdd mcp, acdd plugin, hooks.yaml, git.* rules, and custom harnesses in docs/reference/ and website/, and verify acdd validate -q + ./website/build.sh --check"
 max_net_loc: 380
 contract_revision: 1
 depends_on:
@@ -391,6 +398,10 @@ tags:
 scope:
   - crates/acdd-core/AGENTS.md
   - src/AGENTS.md
+  - .acdd/workflows/default.yaml
+  - .acdd/workflows/audit.yaml
+  - .acdd/workflows/release.yaml
+  - scripts/check-full-repo.sh
   - skills/acdd/references/
   - docs/reference/mcp-setup.md
   - docs/reference/mcp-tools.md
@@ -404,6 +415,8 @@ status: planned
 subtasks:
   - subtask_ref: fix-workflow-examples-and-reference-docs
     title: "Repair skills/acdd/references/ workflow examples and update mcp-setup.md, mcp-tools.md, and hooks-and-plugin.md"
+  - subtask_ref: replace-workflow-bash-quiet-wrappers
+    title: "Replace temporary bash quiet-on-pass wrappers in .acdd/workflows/{default,audit,release}.yaml and scripts/check-full-repo.sh with native acdd validate -q and acdd lint eval -q"
   - subtask_ref: update-website-hooks-and-plugin-pages
     title: "Update website/ pages for acdd mcp, hooks.yaml git.* rules, and 6-harness acdd-plugin and verify ./website/build.sh --check"
 ```

@@ -10,6 +10,7 @@ supersedes:
   - AC-008-always-on-reactive-triggers-and-deferred-approvals
 depends_on:
   - STATE-001-impulse-bus-and-gate-optics
+  - CORE-002-wave1-post-landing-audit
 guidance:
   hitl: pro
 owners:
@@ -191,6 +192,7 @@ depends_on:
 tags:
   - default
 scope:
+  - crates/acdd-state/src/machine/gate/prism.rs
   - crates/acdd-state/src/machine/reactive/mod.rs
   - crates/acdd-state/src/machine/reactive/lease.rs
   - crates/acdd-state/src/usecases/verify/mod.rs
@@ -220,6 +222,7 @@ depends_on:
 tags:
   - default
 scope:
+  - crates/acdd-state/src/machine/gate/prism.rs
   - crates/acdd-state/src/machine/reactive/mod.rs
   - crates/acdd-state/src/machine/reactive/timers.rs
   - crates/acdd-state/src/usecases/reactive/mod.rs
@@ -298,7 +301,7 @@ subtasks:
 
 ```yaml
 task_ref: pause-and-spawn-child-runs
-target: "Implement unified pause_and_spawn_child_run supporting nested workflow: <name> gates (uniform with leaf gate / gates: containers, with nesting depth configured explicitly via gate limits.max_depth / WorkflowDef.limits), pass: <gate_id> back-edges (looping under gate/workflow limits), tail-call pass: workflow:<name> workflow chaining (including from non-terminal save: handoff, without growing the call stack), and acdd start --parent-run with GateDef.save commit integration, child failure/cancel routing, and parent wake-up receipts"
+target: "Implement unified pause_and_spawn_child_run supporting nested workflow: <name> gates (uniform with leaf gate / gates: containers, with nesting depth configured explicitly via gate limits.max_depth / WorkflowDef.limits), pass: <gate_id> back-edges (looping under gate/workflow limits), tail-call pass: workflow:<name> workflow chaining (including from non-terminal save: handoff, without growing the call stack), unified AttemptLedger.epoch (`SessionEpoch`) + uniform `reset_epoch: true` on `pass:`/`fail:`/`on_exhausted:` routes (placed once on `rearchitect` `pass: { to: build, reset_epoch: true }` so bumping `epoch` atomically resets per-gate `(gate, epoch)` `attempt_count` and invalidates prior-epoch builder/reviewer sessions with `context_reset_required = true`, while `AgentDef.reuse` stays intra-epoch and `limits.max_review_cycles` bounds total cycles across epochs), and acdd start --parent-run with GateDef.save commit integration, child failure/cancel routing, and parent wake-up receipts"
 max_net_loc: 420
 contract_revision: 1
 depends_on:
@@ -306,6 +309,7 @@ depends_on:
 tags:
   - default
 scope:
+  - crates/acdd-state/src/machine/gate/prism.rs
   - crates/acdd-state/src/machine/reactive/mod.rs
   - crates/acdd-state/src/machine/reactive/child_run.rs
   - crates/acdd-state/src/usecases/run/mod.rs
@@ -321,7 +325,7 @@ subtasks:
   - subtask_ref: spawn-run-schema-and-depth-guard
     title: "Add nested workflow: <name> gate form with explicit limits.max_depth, plus pass: <gate_id> | workflow:<name> routing"
   - subtask_ref: child-run-pause-wake-and-cascade
-    title: "Implement pause_and_spawn_child_run wake-up, GateDef.save integration, failure routing, and cancellation cascade"
+    title: "Implement pause_and_spawn_child_run wake-up, GateDef.save integration, failure routing, cancellation cascade, and Prism AttemptLedger.epoch + uniform reset_epoch: true transitions (resetting per-(gate, epoch) attempt_count and invalidating prior-epoch builder/reviewer sessions while keeping limits.max_review_cycles cross-epoch)"
 ```
 
 ### task: tick-pulse-orchestration-crash-safety-and-runbook

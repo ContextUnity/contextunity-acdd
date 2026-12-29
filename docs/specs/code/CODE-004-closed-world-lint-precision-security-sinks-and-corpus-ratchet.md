@@ -11,6 +11,7 @@ supersedes:
   - LN-012-lint-precision-bench-style-visibility-and-polymorphic-guards
 depends_on:
   - CODE-003-unified-bond-linker-imports-receivers-and-entrypoints
+  - CORE-004-wave3-post-landing-audit
 guidance:
   hitl: pro
 owners:

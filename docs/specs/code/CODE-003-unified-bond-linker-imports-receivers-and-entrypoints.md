@@ -13,6 +13,7 @@ supersedes:
   - LS-025-shell-semantics-and-workspace-file-references
 depends_on:
   - CODE-002-two-plane-facts-valence-delta-and-kernel-staging
+  - CORE-003-wave2-post-landing-audit
 guidance:
   hitl: pro
 owners:

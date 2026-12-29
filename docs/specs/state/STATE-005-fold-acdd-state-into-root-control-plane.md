@@ -13,6 +13,7 @@ depends_on:
   - STATE-004-acp-harness-connector
   - CODE-001-standalone-acdd-code-extraction-and-linter-unification
   - GW-003-warm-code-epitaxy-memory-bus-and-webhooks
+  - CORE-005-wave4-post-landing-audit
 guidance:
   hitl: pro
 owners:
@@ -134,7 +135,7 @@ subtasks:
 
 ```yaml
 task_ref: type-diag-codes-and-validation-diagnostics
-target: "Execute the atomic cross-crate error & validation diagnostic typing cutover across crates/acdd-core and consolidated crates/acdd: replace AcddError.diag_code: Option<String> and DIAG_* string constants with closed DiagCode enum (including ZeroTestsMatched), migrate ValidateDiagnostic.status: String -> DiagnosticStatus::{Pass,Warn,Fail} and ValidateResp.warnings: Vec<Value> -> Vec<ValidateWarning> (updating all callers across acdd-core/src/{errors,contracts/schema,ports,spec} and crates/acdd/src/{mcp,state_bridge,cli,state/validate,state/git_ops,state/usecases}), closing AUD-004-01 with zero Wave 1/2 conflicts"
+target: "Execute the atomic cross-crate error & validation diagnostic typing cutover across crates/acdd-core and consolidated crates/acdd: replace AcddError.diag_code: Option<String> and DIAG_* string constants with closed DiagCode enum (including ZeroTestsMatched), migrate ValidateDiagnostic.status: String -> DiagnosticStatus::{Pass,Warn,Fail} and ValidateResp.warnings: Vec<Value> -> Vec<ValidateWarning> (updating all callers across acdd-core/src/{errors,contracts/schema,ports,spec} and crates/acdd/src/{mcp,state_bridge,cli,state/validate,state/git_ops,state/usecases}), and retire the transitional `CompositeDomainProvider` type alias in favor of `ExtensionRegistry` across `acdd-core` and `crates/acdd`, closing AUD-004-01 with zero Wave 1/2 conflicts"
 max_net_loc: 380
 contract_revision: 1
 depends_on:

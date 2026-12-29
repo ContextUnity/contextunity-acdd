@@ -23,9 +23,7 @@ test, load `test-suite-rules`.
 ## Orient and select workspace
 
 Start with `code_map_overview()` (optionally scoped with `path="..."`) to verify the root, components, languages, and
-coverage before assuming a symbol or dependency is absent. Pass `worktree` when
-targeting another checkout; omitting `worktree` uses the canonical server root
-regardless of active claims.
+coverage before assuming a symbol or dependency is absent. All 17 `contextunity-acdd` MCP tools (including `acdd_read`, `acdd_search`, `code_map_*`, `get_doc`, `acdd_claim`, `acdd_verify`, `acdd_submit`, and `acdd_blackboard`) accept `worktree`; pass `worktree` when targeting another checkout rather than dropping to CLI `-C` or full-file `read_file`. Omitting `worktree` uses the canonical server root regardless of active claims.
 
 Worktree selectors resolve explicit paths first, then exact directory name,
 literal or zero-normalized numeric prefix, suffix, and substring (first nonempty
@@ -34,7 +32,7 @@ and shared locks automatically.
 
 When invoking `acdd` from the CLI (`acdd` on `$PATH`, or a pre-built binary when testing uncommitted schema changes):
 - **Avoid `-C` / `cd` repetition**: Omit `-C` when your shell CWD is already the target worktree. From another directory, pass relative `-C .worktrees/<name>` (short alias for `--root`) or set `export ACDD_WORKSPACE_ROOT=<worktree> ACDD_RUN=<run>` once per compound command (`ACDD_WORKSPACE_ROOT` -> `ACDD_WORKTREE`; `ACDD_RUN` is inherited by all `--run` options).
-- **Batch read-only queries**: Combine independent `acdd query`/`acdd read`/`acdd docs` calls in one shell command instead of issuing many single-command round trips. Do not wrap `acdd` in shell-compression proxies with low command-size caps or allowlist restrictions.
+- **Batch read-only queries**: Combine independent `acdd query`/`acdd read`/`acdd docs` calls in one shell command instead of issuing many single-command round trips.
 
 ### CLI-Only / Swarm Quick Reference (exact flags)
 
@@ -81,7 +79,7 @@ acdd exec [--run <id|name>] [--worker <worker_id>] -- <program> [args...]
 
 ## Discovery & read protocol (ACDD-First)
 
-Start every codebase and documentation lookup with ACDD's structural graph and docs tools (MCP when registered, otherwise the `acdd` CLI commands above). Do not use `cat`, `sed`, `head`, `tail`, or raw `sqlite3` on indexed code or docs, and do not default to `read_file`/`rg`/`grep` for symbol or doc discovery. Permitted exceptions: use `rg -n` for gitignored/unadmitted paths (`.acdd/run/**`, `.acdd/tmp/**`, `/tmp/**`, build artifacts), exhaustive literal/comment leftover sweeps after renames or removals, or when ACDD is unavailable; use `read_file` for unadmitted/unindexed files or narrow edit-prep fallback when `acdd_read` is unavailable.
+Start every codebase and documentation lookup with ACDD's structural graph and docs tools (MCP when registered, otherwise the `acdd` CLI commands above). Do not use `cat`, `sed`, `head`, or `tail` on indexed code or docs, and do not default to `read_file`/`rg`/`grep` for symbol or doc discovery. Permitted exceptions: use `rg -n` for gitignored/unadmitted paths (`.acdd/run/**`, `.acdd/tmp/**`, `/tmp/**`, build artifacts), exhaustive literal/comment leftover sweeps after renames or removals, or when ACDD is unavailable; use `read_file` for unadmitted/unindexed files or narrow edit-prep fallback when `acdd_read` is unavailable.
 
 1. **Discover symbols, implementations & syntax (`acdd_search`, `ast_grep_search`, `code_map_query`, `code_map_analyze`)**:
    - Locate definitions by name, prefix, FTS5 tokens, or type signature with `acdd_search(pattern=..., scope="code" | "docs" | "rules" | "config" | "all", detail="compact")` (`takes:Type`, `returns:Type`, `prefix*`; filter with `kind:`, `classification: "production" | "test" | "documentation"`, `path:` / `file_path:`). Symbol hits include `inbound_callers` counts and `inspect_selector` arguments; reuse returned `signature` and previews instead of re-reading files.
@@ -100,9 +98,9 @@ Start every codebase and documentation lookup with ACDD's structural graph and d
    - Inspect structure with `get_doc(path_or_id=..., detail="compact")` (accepts `path`, `file_path`, `doc_id`, or `selector`), then read only the needed section via `get_doc(path_or_id=..., section="...")` (pass `include_candidates=true` only when ambiguous symbol candidates are needed). Archived `*/archive/` docs are excluded from default search and emit no graph edges.
 4. **Targeted `acdd_read` (`<= 20 KiB` default; `detail="full"` up to `48 KiB`)**:
    - Mode-aware `pre_edit_shield` summaries specialize per `ReadMode` (`outline`, `snippet`, `lines`, `search`, `delta`), while MCP `acdd_read` applies a 60s-TTL per-server dedup cache on repeated reads.
-   - **Full symbol body (`selector=` / `symbol=`)**: Use `acdd_read(selector="SymbolName")` (optionally `path="..."`) after locating a symbol when its full body is needed beyond `acdd_search`/`inspect` previews; follow `source_offset` + `generation`.
+   - **Full symbol body (`selector=` / `symbol=`)**: Use `acdd_read(selector="SymbolName", context=3)` (optionally `path="..."`, `worktree="..."`) for `edit_file` prep and when a symbol's full body is needed beyond `acdd_search`/`inspect` previews, instead of repeated full-file `read_file`; follow `source_offset` + `generation`.
    - **File outline (`mode="outline"`)**: Use `acdd_read(path=..., mode="outline")` for a declaration/heading map of a known file (`paths: [...]` batches multiple files with `next_path_index` / `remaining_count` continuation).
-   - **Git diff (`mode="delta"`)**: Use `acdd_read(path=..., mode="delta")` to inspect uncommitted/baseline diffs on a known file via strict read-only snapshot admission (`open_strict_readonly_snapshot`, zero SQLite writes or rebuilds) plus `evaluate_edit_pulse` advisories.
+   - **Git diff (`mode="delta"`)**: Use `acdd_read(path=..., mode="delta")` in code reviews and to inspect uncommitted/baseline diffs on a known file via strict read-only snapshot admission (`open_strict_readonly_snapshot`, zero SQLite writes or rebuilds) plus `evaluate_edit_pulse` advisories, instead of re-reading whole files.
    - **Targeted lines (`mode="lines"`)**: Use for narrow known line coordinates (`<= 20 KiB` default), and pass `detail="full"` (up to `48 KiB`) when a larger slice is needed rather than many small line pages, continuing truncated reads with `next_start_line` / `next_path_index` (read tools never write files). Read Markdown docs (`docs/**`, ADRs, `AGENTS.md`, specs) via `get_doc` / `acdd_search(scope="docs")`, and use `selector`, `outline`, or `mode="search"` before line ranges.
    - **Literal text search (`mode="search"`)**: Use for literal config values, YAML/TOML keys, or string constants scoped with `path:` (`regex=true|false`); use `rg -n` for gitignored or unadmitted paths.
    - **Tool help (`acdd_guide`)**: Call `acdd_guide` / `acdd guide` for built-in schema, tool, and workflow help.

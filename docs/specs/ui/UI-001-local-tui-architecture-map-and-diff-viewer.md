@@ -13,6 +13,7 @@ depends_on:
   - CAS-001-chunked-stream-store-and-scrubbing
   - STATE-003-reactive-zero-daemon-core-and-child-runs
   - "CODE-001-standalone-acdd-code-extraction-and-linter-unification:code-provider-server-entrypoints-and-spectrum-map"
+  - CORE-003-wave2-post-landing-audit
 guidance:
   hitl: pro
 owners:

@@ -13,6 +13,7 @@ depends_on:
   - CAS-001-chunked-stream-store-and-scrubbing
   - SEC-001-guard-pdp-taint-and-process-sandbox
   - STATE-001-impulse-bus-and-gate-optics
+  - CORE-002-wave1-post-landing-audit
 guidance:
   hitl: pro
 owners:
