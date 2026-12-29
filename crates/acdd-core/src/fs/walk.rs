@@ -234,6 +234,46 @@ pub fn workspace_walk(
     builder.build()
 }
 
+/// Yields every non-directory entry under `root` (including symlinks and gitignored files)
+/// without following symlinks, surfacing traversal/read errors instead of dropping them.
+/// `keep_entry(depth, file_name)` returning `false` prunes that entry and its subtree.
+pub fn try_all_entries_unignored(
+    root: &Path,
+    same_file_system: bool,
+    keep_entry: impl Fn(usize, &OsStr) -> bool + Send + Sync + 'static,
+) -> impl Iterator<Item = Result<PathBuf, ignore::Error>> {
+    build_unignored_walk(root, same_file_system, keep_entry).filter_map(non_dir_entry)
+}
+
+fn build_unignored_walk(
+    root: &Path,
+    same_file_system: bool,
+    keep_entry: impl Fn(usize, &OsStr) -> bool + Send + Sync + 'static,
+) -> Walk {
+    let mut builder = WalkBuilder::new(root);
+    builder
+        .standard_filters(false)
+        .hidden(false)
+        .follow_links(false)
+        .same_file_system(same_file_system)
+        .sort_by_file_name(|a, b| a.cmp(b))
+        .filter_entry(move |entry| {
+            entry.depth() == 0 || keep_entry(entry.depth(), entry.file_name())
+        });
+    builder.build()
+}
+
+fn non_dir_entry(entry: Result<DirEntry, ignore::Error>) -> Option<Result<PathBuf, ignore::Error>> {
+    match entry {
+        Ok(entry) if entry.depth() == 0 => None,
+        Ok(entry) => {
+            let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
+            (!is_dir).then(|| Ok(entry.into_path()))
+        }
+        Err(error) => Some(Err(error)),
+    }
+}
+
 /// Compiled gitignore-syntax patterns matched against workspace-relative paths.
 pub struct PathPatterns {
     matcher: Gitignore,
@@ -273,6 +313,20 @@ impl PathPatterns {
             .matched_path_or_any_parents(rel_path, false)
             .is_ignore()
     }
+    /// Compiles the built-in sensitive denial patterns once for repeated path checks.
+    pub fn builtin_sensitive(case_insensitive: bool) -> std::io::Result<Self> {
+        let builtin = BUILTIN_SENSITIVE_PATTERNS.map(String::from);
+        compile_sensitive_matcher(&builtin, case_insensitive)
+    }
+
+    /// Validates that a relative plain path is not matched by this pattern set or any parent.
+    pub fn check_sensitive_rel(&self, path: &str) -> std::io::Result<()> {
+        let rel = normalize_sensitive_rel(path)?;
+        if self.matches_path_or_parents(&rel) {
+            return Err(path_error("SENSITIVE_FILE: blocked by sensitive policy"));
+        }
+        Ok(())
+    }
 }
 
 /// Validates that `path` is not blocked by built-in denials or `adapter.sensitive` under
@@ -286,25 +340,28 @@ pub fn check_sensitive_path_with_case(
     path: &str,
     case_insensitive: bool,
 ) -> std::io::Result<()> {
+    PathPatterns::builtin_sensitive(case_insensitive)?.check_sensitive_rel(path)?;
+    compile_sensitive_matcher(&adapter.sensitive, case_insensitive)?.check_sensitive_rel(path)
+}
+
+fn compile_sensitive_matcher(
+    patterns: &[String],
+    case_insensitive: bool,
+) -> std::io::Result<PathPatterns> {
+    PathPatterns::gitignore(patterns, case_insensitive).map_err(std::io::Error::other)
+}
+
+fn normalize_sensitive_rel(path: &str) -> std::io::Result<String> {
     let plain = Path::new(path);
     if !crate::fs::workspace_paths::safe_relative(plain) {
         return Err(path_error("path must be a relative plain path"));
     }
-    let rel = plain
+    Ok(plain
         .iter()
         .filter_map(OsStr::to_str)
         .filter(|segment| *segment != ".")
         .collect::<Vec<_>>()
-        .join("/");
-    let builtin = BUILTIN_SENSITIVE_PATTERNS.map(String::from);
-    for patterns in [&builtin[..], &adapter.sensitive[..]] {
-        let matcher =
-            PathPatterns::gitignore(patterns, case_insensitive).map_err(std::io::Error::other)?;
-        if matcher.matches_path_or_parents(&rel) {
-            return Err(path_error("SENSITIVE_FILE: blocked by sensitive policy"));
-        }
-    }
-    Ok(())
+        .join("/"))
 }
 
 #[cfg(test)]
