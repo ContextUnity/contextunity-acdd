@@ -86,7 +86,7 @@ Wave 0:  CORE-001 (6-crate scaffold, CLI family split, pure-FS seams, acdd_core:
 
 ### Track 3 — `cas`: Lock-Free `acdd-cas` Chunked Stream & Artifact Store
 
-- **Wave 1 — Standalone `crates/acdd-cas` (`[[bin]] acdd-cas`): `Stream | Opaque` Blobs, Plaintext BLAKE3 Scrubbing, `GateReceipt v1` & `lease-dir` ([CAS-001](docs/specs/cas/CAS-001-chunked-stream-store-and-scrubbing.md))**: Implements `0700` `~/.acdd/cas/` with `O_NOFOLLOW` `0400` + directory-`fsync` blobs, streaming pre-hash secret scrubbing (`scrubber_version`) prior to plaintext BLAKE3 + Zstd on `Stream` chunks (preserving bit-exact `Opaque` binary frames), `live.log` hot-tail + `64–256 KiB` chunk sealing, `acdd.gate_receipt.v1` (`compact`/`raw`), `flock`/heartbeat `lease-dir`, dedup-touch grace-TTL `gc --max-size`, `pin`, and `shred`.
+- **Wave 1 — Standalone `crates/acdd-cas` (`[[bin]] acdd-cas`): `Stream | Opaque` Blobs, Plaintext BLAKE3 Scrubbing, `GateReceipt v1` & `lease-dir` ([CAS-001](docs/specs/cas/archive/CAS-001-chunked-stream-store-and-scrubbing.md))**: Implements `0700` `~/.acdd/cas/` with `O_NOFOLLOW` `0400` + directory-`fsync` blobs, streaming pre-hash secret scrubbing (`scrubber_version`) prior to plaintext BLAKE3 + Zstd on `Stream` chunks (preserving bit-exact `Opaque` binary frames), `live.log` hot-tail + `64–256 KiB` chunk sealing, `acdd.gate_receipt.v1` (`compact`/`raw`), `flock`/heartbeat `lease-dir`, dedup-touch grace-TTL `gc --max-size`, `pin`, and `shred`.
 
 ### Track 4 — `code`: Priority `acdd-code` Extraction (`v0.10`) & Deep Indexer/Linker/Linter Overhaul (`v0.11`)
 
