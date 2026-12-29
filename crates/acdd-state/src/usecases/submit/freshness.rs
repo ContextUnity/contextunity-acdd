@@ -70,14 +70,15 @@ pub(crate) fn save_none_changed_paths(
         None => Ok(Vec::new()),
     }
 }
-use crate::machine::gate::membrane::{detect_scope_violations, ScopeBarrierPolicy};
+use crate::machine::gate::membrane::{detect_scope_violations, Membrane};
+use crate::machine::gate::resonator::Resonator;
 use crate::machine::{
     compute_execution_digest, container_scope, evaluate_submit, ExecutionDigestInput,
-    MachineGateDef, MachineProfileInput, MachineProofKind, SubmitEvaluation, SubmitInput,
+    MachineGateDef, MachineProfileInput, SubmitEvaluation, SubmitInput,
 };
 use crate::store::traits::{exec_tx_with, StateBackend};
 use crate::types::{
-    GateNodeRecord, GateTraceRecord, NodeKind, NodeStatus, RunGraphSnapshot, SaveAction,
+    CandidateTree, GateNodeRecord, GateTraceRecord, NodeStatus, RunGraphSnapshot, SaveAction,
     SubmitAction, TraceStatus, ValidatedObservations,
 };
 use crate::usecases::config::StateEngineConfig;
@@ -232,12 +233,7 @@ pub(super) fn inspect_submit_preflight<'a>(
         machine_gate,
         ..
     } = pf;
-    let needs_trace = matches!(
-        machine_gate.proof,
-        MachineProofKind::Command | MachineProofKind::Call
-    ) || !machine_gate.checks.is_empty()
-        || machine_gate.command.is_some()
-        || machine_gate.call.is_some();
+    let needs_trace = Resonator::needs_trace(machine_gate);
     if !lock_free {
         pf.current_tree = current_scope_tree(&pf.target_worktree, None, &pf.policy)?;
     }
@@ -245,8 +241,6 @@ pub(super) fn inspect_submit_preflight<'a>(
         return Ok(None);
     }
 
-    let is_unscoped_root =
-        node.task_ref.is_none() && node.kind == NodeKind::Gate && pf.admitted_scope.is_empty();
     let changed_paths = if lock_free {
         Vec::new()
     } else {
@@ -265,54 +259,25 @@ pub(super) fn inspect_submit_preflight<'a>(
         now_utc: acdd_core::platform::telemetry::now_utc_iso_ms(),
         ..ValidatedObservations::default()
     };
-    let scope_mode = crate::machine::gate::membrane::effective_scope_mode(snapshot, node);
-    let static_task_scope: &[String] = crate::machine::graph::find_shard_root(snapshot, node)
-        .map_or(&[], |sr| sr.scope.as_slice());
-    if !detect_scope_violations(
-        snapshot,
-        &loaded.machine_profile,
-        &pre_obs,
-        ScopeBarrierPolicy {
-            admitted_scope: &pf.admitted_scope,
-            is_unscoped_root_gate: is_unscoped_root,
-            scope_mode,
-            gate_allow_protected: &pf.machine_gate.allow_protected_paths,
-            static_task_scope,
-        },
-    )
-    .is_empty()
-    {
+    let barrier = Membrane::policy_for_node(snapshot, node, machine_gate, &pf.admitted_scope);
+    if !detect_scope_violations(snapshot, &loaded.machine_profile, &pre_obs, barrier).is_empty() {
         return Ok(None);
     }
 
     pf.trace_eligible = needs_trace;
     pf.existing_fresh = if needs_trace {
-        select_fresh_candidate_trace(snapshot, node, TraceStatus::Passed, &pf.current_tree)
+        Resonator::select_fresh_trace(
+            snapshot,
+            node,
+            node.claim_revision,
+            TraceStatus::Passed,
+            &pf.current_tree,
+        )
+        .cloned()
     } else {
         None
     };
     Ok(Some(pf))
-}
-
-fn select_fresh_candidate_trace(
-    snapshot: &RunGraphSnapshot,
-    node: &GateNodeRecord,
-    required_status: TraceStatus,
-    current_tree: &TreeOid,
-) -> Option<GateTraceRecord> {
-    snapshot
-        .traces
-        .iter()
-        .filter(|t| {
-            t.node_id == node.node_id
-                && t.claim_revision == node.claim_revision
-                && t.contract_revision == node.contract_revision
-                && t.status == required_status
-                && &t.candidate_tree_before == current_tree
-                && t.candidate_tree_after.as_ref() == Some(current_tree)
-        })
-        .max_by_key(|t| t.trace_row_id.unwrap_or(0))
-        .cloned()
 }
 
 pub(super) fn build_check_req(
@@ -385,11 +350,11 @@ pub(super) fn observe_existing_trace_freshness(
         effective_test_target,
     )?;
     let live_changed_paths = if machine_gate.save == crate::workflow::SavePolicy::None
-        && node
-            .claim_tree
-            .as_ref()
-            .is_some_and(|t| t.as_str().chars().all(|c| c == '0'))
-    {
+        && node.claim_tree.is_some()
+        && matches!(
+            CandidateTree::from_tree_oid(node.claim_tree.as_ref()),
+            CandidateTree::StateOnly
+        ) {
         // Mirror verify: observing checks re-read the same save-none changed paths.
         if gate_observes_changed_paths(provider, machine_gate) {
             save_none_changed_paths(target_worktree, node, policy)?
@@ -562,12 +527,7 @@ pub(super) fn ensure_fresh_trace(
         }
     }
 
-    let needs_trace = matches!(
-        machine_gate.proof,
-        MachineProofKind::Command | MachineProofKind::Call
-    ) || !machine_gate.checks.is_empty()
-        || machine_gate.command.is_some()
-        || machine_gate.call.is_some();
+    let needs_trace = Resonator::needs_trace(machine_gate);
 
     if !needs_trace {
         return Ok(None);
@@ -581,10 +541,15 @@ pub(super) fn ensure_fresh_trace(
             )
         })?;
 
-    let existing_fresh =
-        select_fresh_candidate_trace(snapshot, node, TraceStatus::Passed, current_tree);
+    let existing_fresh = Resonator::select_fresh_trace(
+        snapshot,
+        node,
+        node.claim_revision,
+        TraceStatus::Passed,
+        current_tree,
+    );
 
-    if let (Some(ref tr), Some((hint_tree, hint_digest))) = (existing_fresh, verified_hint) {
+    if let (Some(tr), Some((hint_tree, hint_digest))) = (existing_fresh, verified_hint) {
         if hint_tree == current_tree && tr.execution_digest == *hint_digest {
             return Ok(Some(hint_digest.clone()));
         }

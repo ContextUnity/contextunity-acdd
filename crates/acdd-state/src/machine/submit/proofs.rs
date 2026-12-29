@@ -1,16 +1,29 @@
 //! Pass-time trace freshness and custom proof schema validation (`contours`, `tasks`, `accepted_snapshot`).
 
 use super::parallel::make_gate_artifact;
+use crate::machine::gate::resonator::Resonator;
 use crate::machine::inputs::{MachineGateDef, MachineProfileInput, MachineProofKind, SubmitInput};
 use crate::types::{
-    ArtifactKind, GateArtifactRecord, GateNodeRecord, NodeStatus, RunGraphSnapshot, TraceStatus,
+    ArtifactKind, GateArtifactRecord, GateNodeRecord, NodeStatus, RunGraphSnapshot,
     ValidatedObservations,
 };
-use acdd_core::contracts::ids::TreeOid;
+use acdd_core::contracts::ids::{GateId, TreeOid};
 use acdd_core::contracts::schema::SchemaDef;
 use acdd_core::errors::{AcddError, ErrorCode};
-use serde_json::{json, Value};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::BTreeSet;
+
+/// Typed payload persisted in [`ArtifactKind::AcceptedSnapshot`] artifacts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AcceptedSnapshotArtifact {
+    pub(crate) schema_version: u32,
+    pub(crate) gate_id: GateId,
+    pub(crate) definition_digest: String,
+    pub(crate) accepted_tree: TreeOid,
+    pub(crate) contract_revision: u32,
+}
 
 pub(super) fn verify_pass_trace(
     snapshot: &RunGraphSnapshot,
@@ -20,72 +33,14 @@ pub(super) fn verify_pass_trace(
     current_tree: &TreeOid,
     expected_execution_digest: Option<&String>,
 ) -> Result<(), AcddError> {
-    let needs_trace = matches!(
-        gate.proof,
-        MachineProofKind::Command | MachineProofKind::Call
-    ) || !gate.checks.is_empty()
-        || gate.command.is_some()
-        || gate.call.is_some();
-    if !needs_trace {
-        return Ok(());
-    }
-
-    let trace = snapshot
-        .traces
-        .iter()
-        .filter(|t| {
-            t.node_id == node.node_id
-                && t.claim_revision == claim_revision
-                && t.status == TraceStatus::Passed
-        })
-        .max_by_key(|t| t.trace_row_id.unwrap_or(0))
-        .ok_or_else(|| {
-            AcddError::new(
-                ErrorCode::TaskProofUnobserved,
-                format!(
-                    "missing fresh '{}' verification trace for '{}' at claim_revision {}",
-                    TraceStatus::Passed,
-                    node.node_id,
-                    claim_revision
-                ),
-            )
-        })?;
-
-    if trace.contract_revision != node.contract_revision {
-        return Err(AcddError::new(
-            ErrorCode::TaskProofUnobserved,
-            format!(
-                "trace contract_revision {} is stale (current contract_revision: {})",
-                trace.contract_revision, node.contract_revision
-            ),
-        ));
-    }
-
-    if let Some(expected_digest) = expected_execution_digest {
-        if &trace.execution_digest != expected_digest {
-            return Err(AcddError::new(
-                ErrorCode::TaskProofUnobserved,
-                format!(
-                    "trace execution_digest '{}' does not match current '{}'",
-                    trace.execution_digest, expected_digest
-                ),
-            ));
-        }
-    }
-
-    if gate.save != crate::workflow::SavePolicy::None {
-        let tree_after_ok = trace.candidate_tree_after.as_ref() == Some(current_tree);
-        if &trace.candidate_tree_before != current_tree || !tree_after_ok {
-            return Err(AcddError::new(
-                ErrorCode::TaskProofUnobserved,
-                format!(
-                    "trace candidate trees ({} -> {:?}) do not match current_tree '{}'",
-                    trace.candidate_tree_before, trace.candidate_tree_after, current_tree
-                ),
-            ));
-        }
-    }
-    Ok(())
+    Resonator::verify_pass_trace(
+        snapshot,
+        node,
+        gate,
+        claim_revision,
+        current_tree,
+        expected_execution_digest,
+    )
 }
 
 pub(super) fn collect_pass_proof_artifacts(
@@ -141,12 +96,13 @@ pub(super) fn collect_pass_proof_artifacts(
         }
     }
 
-    let snapshot_payload = json!({
-        "gate_id": gate.id.as_str(),
-        "definition_digest": gate.definition_digest,
-        "accepted_tree": current_tree.as_str(),
-        "contract_revision": node.contract_revision,
-    });
+    let snapshot_payload = AcceptedSnapshotArtifact {
+        schema_version: 1,
+        gate_id: gate.id.clone(),
+        definition_digest: gate.definition_digest.clone(),
+        accepted_tree: current_tree.clone(),
+        contract_revision: node.contract_revision,
+    };
     new_artifacts.push(make_gate_artifact(
         snapshot,
         node,
@@ -165,14 +121,7 @@ fn validate_task_proof_slice(
     slice_val: &Value,
     expected_refs: &BTreeSet<&str>,
 ) -> Result<(), AcddError> {
-    if let Some(loc_val) = slice_val.get("max_net_loc") {
-        if !loc_val.as_i64().is_some_and(|n| n >= 1) {
-            return Err(AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
-                format!("proof.{schema_name}.tasks.{tref}.max_net_loc must be >= 1"),
-            ));
-        }
-    }
+    Resonator::validate_task_max_net_loc(schema_name, tref, slice_val)?;
     for (arr_key, peer_key) in [
         ("incoming_seams", "source_task"),
         ("outgoing_seams", "target_task"),
@@ -296,4 +245,29 @@ fn validate_contours_proof(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AcceptedSnapshotArtifact;
+    use acdd_core::contracts::ids::{GateId, TreeOid};
+
+    #[test]
+    fn accepted_snapshot_artifact_is_versioned_and_denies_unknown_fields() {
+        let artifact = AcceptedSnapshotArtifact {
+            schema_version: 1,
+            gate_id: GateId::new("build").expect("gate id"),
+            definition_digest: "sha256:abc".to_owned(),
+            accepted_tree: TreeOid::new("a".repeat(40)).expect("tree oid"),
+            contract_revision: 2,
+        };
+        let mut val = serde_json::to_value(&artifact).expect("serialize");
+        let back: AcceptedSnapshotArtifact =
+            serde_json::from_value(val.clone()).expect("round-trip");
+        assert_eq!(back, artifact);
+        assert_eq!(back.schema_version, 1);
+
+        val["extra"] = serde_json::json!(true);
+        assert!(serde_json::from_value::<AcceptedSnapshotArtifact>(val).is_err());
+    }
 }

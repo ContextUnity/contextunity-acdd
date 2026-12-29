@@ -22,13 +22,15 @@ use claim::admit_claim;
 pub(crate) use gate::task_review_cycles;
 #[cfg(any(test, feature = "test-support"))]
 pub use graph::build_initial_run_graph;
+#[cfg(any(test, feature = "test-support"))]
+pub use inputs::MachineProofKind;
 #[cfg(feature = "store-sqlite")]
 pub(crate) use inputs::SwarmSubmitEvaluation;
 pub use inputs::{
     ActionExecutionOutcome, BuildGraphInput, ClaimDecision, ClaimInput, ExtendScopeInput,
-    MachineGateDef, MachineProfileInput, MachineProofKind, MachineSpecInput, MachineSubtaskInput,
-    MachineTaskDep, MachineTaskSpec, ReopenInput, SubmitEvaluation, SubmitInput, SyncInput,
-    SyncPlan, TransitionInput, TransitionOutcome, VerifyExecutionObservation, VerifyInput,
+    MachineGateDef, MachineProfileInput, MachineSpecInput, MachineSubtaskInput, MachineTaskDep,
+    MachineTaskSpec, ReopenInput, SubmitEvaluation, SubmitInput, SyncInput, SyncPlan,
+    TransitionInput, TransitionOutcome, VerifyExecutionObservation, VerifyInput,
 };
 pub(crate) use reopen::plan_reopen;
 pub use submit::{evaluate_submit, plan_container_blackboard_cleanup};

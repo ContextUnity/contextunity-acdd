@@ -1,5 +1,6 @@
 //! Predecessor `need:` tree verification, `any_of` groups, selector resolution, and `independent_from` checks.
 
+use crate::machine::gate::resonator::Resonator;
 use crate::machine::graph::build_preconditions;
 use crate::machine::inputs::{MachineGateDef, SubmitEvaluation};
 use crate::types::{
@@ -160,24 +161,6 @@ pub(crate) fn resolve_need_targets<'a>(
     }
 }
 
-fn is_zero_tree(tree: &TreeOid) -> bool {
-    tree.as_str().bytes().all(|b| b == b'0')
-}
-
-fn need_predecessor_expectation(
-    pred: &GateNodeRecord,
-    live_tree: Option<&TreeOid>,
-) -> Option<PredecessorTreeExpectation> {
-    if pred.status != NodeStatus::Completed {
-        return None;
-    }
-    let pred_tree = pred.accepted_tree.as_ref()?;
-    (is_zero_tree(pred_tree) || live_tree == Some(pred_tree)).then(|| PredecessorTreeExpectation {
-        node_id: pred.node_id.clone(),
-        expected_accepted_tree: pred_tree.clone(),
-    })
-}
-
 type AnyOfGroupCheck<'a> = (Vec<&'a str>, Vec<PredecessorTreeExpectation>, Vec<String>);
 
 fn check_any_of_group<'a>(
@@ -193,7 +176,7 @@ fn check_any_of_group<'a>(
     for selector in any_of {
         for pred in resolve_need_targets(snapshot, node, selector)? {
             watch.push(pred.node_id.as_str());
-            match need_predecessor_expectation(pred, live_tree) {
+            match Resonator::check_target_need_match(pred, live_tree) {
                 Some(exp) => matched.push(exp),
                 None if pred.status == NodeStatus::Completed => {
                     drifted.push(pred.node_id.as_str().to_owned());
@@ -224,17 +207,13 @@ pub(super) fn check_need_predecessors(
     let mut required_predecessor_trees = Vec::new();
     let mut stale_node_ids = Vec::new();
     let mut stale_watch_ids = Vec::new();
-    let live_tree = if is_zero_tree(current_tree) {
-        obs.predecessor_live_tree.as_ref()
-    } else {
-        Some(current_tree)
-    };
+    let live_tree = Resonator::resolve_live_tree(current_tree, obs.predecessor_live_tree.as_ref());
     for req in &gate.need {
         match req {
             NeedRequirement::Single(selector) => {
                 for pred in resolve_need_targets(snapshot, node, selector)? {
                     stale_watch_ids.push(pred.node_id.as_str());
-                    match need_predecessor_expectation(pred, live_tree) {
+                    match Resonator::check_target_need_match(pred, live_tree) {
                         Some(expectation) => required_predecessor_trees.push(expectation),
                         None => stale_node_ids.push(pred.node_id.as_str().to_owned()),
                     }
