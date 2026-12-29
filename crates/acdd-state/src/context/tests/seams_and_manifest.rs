@@ -47,6 +47,10 @@ fn profile_gates_claim_context_window_budget_matrix() {
                     json!({"items": [{"spec_id": "MEM-001", "ref": "single-owner", "summary": "Reuse canonical owners.", "path": "docs/memories/arch.md", "status": "active"}]}),
                 ),
                 (
+                    "specs.audits".to_owned(),
+                    json!({"items": [{"spec_id": "AUD-001", "ref": "sample-finding", "summary": "Sample audit finding.", "path": "docs/specs/audit/AUD-001.md", "status": "active"}]}),
+                ),
+                (
                     "invariants".to_owned(),
                     json!({
                         "items": [

@@ -171,7 +171,7 @@ fn query_budget_class_inheritance_clamping_and_diagnostics_matrix() {
         (QueryBudgetClass::LiveEditPulse, 500u128, "500ms"),
         (QueryBudgetClass::Interactive, 2_000, "2s"),
         (QueryBudgetClass::AstSearch, 5_000, "5s"),
-        (QueryBudgetClass::WorkspaceScan, 60_000, "60s"),
+        (QueryBudgetClass::WorkspaceScan, 300_000, "300s"),
     ] {
         assert_eq!(class.duration().as_millis(), expected_ms);
         assert_eq!(format_budget_duration(class.duration()), expected_fmt);
@@ -198,7 +198,7 @@ fn query_budget_class_inheritance_clamping_and_diagnostics_matrix() {
             let inner = active_budget_snapshot(&conn_a).unwrap();
             assert_eq!(inner.deadline, outer.deadline);
             assert_eq!(inner.class, Some(QueryBudgetClass::WorkspaceScan));
-            assert_eq!(inner.duration, Duration::from_secs(60));
+            assert_eq!(inner.duration, Duration::from_secs(300));
         });
 
         with_query_budget(&conn_a, QueryBudgetClass::LiveEditPulse, false, || {
@@ -354,9 +354,9 @@ fn lint_inherits_outer_workspace_scan_and_zero_budget_without_clamping() {
         page: &page,
     };
 
-    // Standalone file-backed lint opens WorkspaceScan (60s) and per-rule passes slice PER_RULE_PASS_BUDGET (15s).
+    // Standalone file-backed lint opens WorkspaceScan (300s) and per-rule passes slice PER_RULE_PASS_BUDGET (15s).
     let is_workspace_scan = |&(cls, dur): &(Option<QueryBudgetClass>, Duration)| {
-        cls == Some(QueryBudgetClass::WorkspaceScan) && dur == Duration::from_secs(60)
+        cls == Some(QueryBudgetClass::WorkspaceScan) && dur == Duration::from_secs(300)
     };
     let is_lint_budget = |entry: &(Option<QueryBudgetClass>, Duration)| {
         is_workspace_scan(entry)

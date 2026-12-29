@@ -127,18 +127,21 @@ cargo fmt --all -- --check
 # `cargo fmt` skips modules reached only via build-script `include!` files; the pre-commit
 # hook formats each staged file with `rustfmt --edition 2021`, so check every tracked file alike.
 git ls-files -z -- '*.rs' | xargs -0 rustfmt --edition 2021 --check --
-TMPDIR="$run_tmp" cargo test --test commitment_integrity
-cargo clippy --workspace --all-targets --all-features -- -D warnings
-cargo check -p acdd-index --no-default-features
+TMPDIR="$run_tmp" cargo test -q --test commitment_integrity
+cargo clippy -q --workspace --all-targets --all-features -- -D warnings
+cargo check -q -p acdd-index --no-default-features
 for feat in "lang-rust" "lang-rust,lint" "lang-python" "lang-python,lint"; do
-    cargo check --no-default-features --features "$feat"
+    cargo check -q --no-default-features --features "$feat"
 done
 cargo run -q -- docs check
-cargo run -q -- validate
+validate_out="$(cargo run -q -- validate 2>&1)" || {
+    printf '%s\n' "$validate_out" >&2
+    exit 1
+}
 
 # Phase 2: run Linux full workspace tests (streaming to stdout) concurrently
 # with remote macOS SSH verification (captured in memory via anonymous pipe).
-TMPDIR="$run_tmp" cargo test --workspace --all-targets --features acdd/test-support,acdd/failpoints,acdd-state/test-support,acdd-state/failpoints -- --test-threads="$full_test_threads" &
+TMPDIR="$run_tmp" cargo test -q --workspace --all-targets --features acdd/test-support,acdd/failpoints,acdd-state/test-support,acdd-state/failpoints -- --test-threads="$full_test_threads" &
 linux_pid=$!
 
 macos_rc=0

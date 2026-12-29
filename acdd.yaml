@@ -23,6 +23,7 @@ roadmap:
     - track
     - binary
     - release
+    - workflow
   group_by: wave
   color: auto
 specs:

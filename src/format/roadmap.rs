@@ -35,6 +35,16 @@ fn status_ansi_code(status: &str) -> &'static str {
     }
 }
 
+fn workflow_ansi_code(workflow: &str) -> &'static str {
+    match workflow {
+        "audit" => "1;35",
+        "release" => "1;33",
+        "documentation" => "1;34",
+        "hotfix" => "1;31",
+        _ => "35",
+    }
+}
+
 fn format_badges(badges: &[RoadmapBadge], ansi: bool) -> String {
     if badges.is_empty() {
         return String::new();
@@ -45,6 +55,8 @@ fn format_badges(badges: &[RoadmapBadge], ansi: bool) -> String {
             let token = format!("[{}: {}]", b.name, b.value);
             let code = if b.name == "readiness" || b.name == "status" {
                 status_ansi_code(&b.value)
+            } else if b.name == "workflow" {
+                workflow_ansi_code(&b.value)
             } else {
                 "36"
             };

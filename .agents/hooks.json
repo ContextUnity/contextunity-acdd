@@ -1,0 +1,26 @@
+{
+  "acdd": {
+    "PreToolUse": [
+      {
+        "matcher": "read_file|run_command|edit_file|write_file|ctx_read|ctx_tree|ctx_shell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "acdd hook pre-tool --harness antigravity"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "edit_file|write_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "acdd lint --live-edit --harness antigravity"
+          }
+        ]
+      }
+    ]
+  }
+}

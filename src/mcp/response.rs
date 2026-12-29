@@ -485,7 +485,7 @@ mod tests {
                     Some(QueryBudgetClass::WorkspaceScan.duration()),
                     Some(QueryBudgetClass::WorkspaceScan),
                 )),
-                "Graph query exceeded the 60s SQLite budget.",
+                "Graph query exceeded the 300s SQLite budget.",
             ),
         ] {
             let result = result_for(

@@ -33,7 +33,7 @@ protected_paths:
 
 commands:
   audit_verify:
-    command: "acdd validate && acdd lint eval && acdd docs check"
+    command: "{ out=$(acdd validate 2>&1) || { printf '%s\\n' \"$out\" >&2; exit 1; }; } && { out=$(acdd lint eval 2>&1) || { printf '%s\\n' \"$out\" >&2; exit 1; }; } && acdd docs check"
     description: "Validate audit spec schema, lint_guard ratchet fixtures, and Markdown doc links."
     timeout_seconds: 300
 

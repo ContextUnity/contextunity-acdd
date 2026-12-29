@@ -12,7 +12,7 @@ pub enum QueryBudgetClass {
     Interactive,
     /// Bounded budget for AST grep searches across a workspace (5s).
     AstSearch,
-    /// Extended budget for full-workspace `acdd lint` and `acdd score` scans (60s).
+    /// Extended budget for full-workspace `acdd lint` and `acdd score` scans (300s).
     WorkspaceScan,
 }
 
@@ -23,7 +23,7 @@ impl QueryBudgetClass {
             Self::LiveEditPulse => Duration::from_millis(500),
             Self::Interactive => Duration::from_secs(2),
             Self::AstSearch => Duration::from_secs(5),
-            Self::WorkspaceScan => Duration::from_secs(60),
+            Self::WorkspaceScan => Duration::from_secs(300),
         }
     }
 }

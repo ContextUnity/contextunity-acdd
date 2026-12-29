@@ -12,42 +12,42 @@ protected_paths:
 commands:
   rust-check-and-test: &build_check_cmd
     by_pattern:
-      "crates/acdd-code/src/languages/**": "cargo clippy --package acdd-code --all-targets --all-features -- -D warnings && cargo test --package acdd-code --lib && cargo test --package acdd-code --test languages --test linker {test_filter}"
-      "crates/acdd-code/src/linker/**": "cargo clippy --package acdd-code --all-targets --all-features -- -D warnings && cargo test --package acdd-code --lib && cargo test --package acdd-code --test languages --test linker {test_filter}"
-      "crates/acdd-code/**": "cargo clippy --package acdd-code --all-targets --all-features -- -D warnings && cargo test {scope_target} {test_filter}"
-      "crates/acdd/**": "cargo clippy --package acdd --all-targets --all-features -- -D warnings && cargo test {scope_target} {test_filter}"
-      "crates/acdd-cas/**": "cargo clippy --package acdd-cas --all-targets -- -D warnings && cargo test {scope_target} {test_filter}"
-      "crates/acdd-gw/**": "cargo clippy --package acdd-gw --all-targets -- -D warnings && cargo test {scope_target} {test_filter}"
-      "crates/acdd-ui/**": "cargo clippy --package acdd-ui --all-targets -- -D warnings && cargo test {scope_target} {test_filter}"
-      "crates/acdd-index/src/languages/**": "cargo clippy --package acdd-index --lib --all-features -- -D warnings && cargo clippy --test languages --test linker --all-features -- -D warnings && cargo test --package acdd-index --lib && cargo test --test languages --test linker --features test-support {test_filter}"
-      "crates/acdd-index/src/linker/**": "cargo clippy --package acdd-index --lib --all-features -- -D warnings && cargo clippy --test languages --test linker --all-features -- -D warnings && cargo test --package acdd-index --lib && cargo test --test languages --test linker --features test-support {test_filter}"
-      "src/**": "cargo clippy {scope_target} --all-features -- -D warnings && cargo test {scope_target} --features test-support {test_filter}"
-      "crates/acdd-state/Cargo.toml": "cargo clippy --package acdd-state --all-targets --all-features -- -D warnings && cargo test --package acdd-state --test state_integration --features test-support,failpoints {test_filter}"
-      "crates/acdd-state/**": "cargo clippy --package acdd-state --all-targets --all-features -- -D warnings && cargo test {scope_target} --features test-support,failpoints {test_filter}"
-      "tests/acdd**": "cargo clippy {scope_target} --all-features -- -D warnings && cargo test {scope_target} --features test-support {test_filter}"
-      "tests/core**": "cargo clippy {scope_target} --all-features -- -D warnings && cargo test {scope_target} --features test-support {test_filter}"
-      "tests/incremental/**": "cargo clippy {scope_target} --all-features -- -D warnings && cargo test {scope_target} --features test-support {test_filter}"
-      "tests/languages**": "cargo clippy {scope_target} --all-features -- -D warnings && cargo test {scope_target} --features test-support {test_filter}"
-      "tests/framework_manifests/**": "cargo clippy {scope_target} --all-features -- -D warnings && cargo test {scope_target} --features test-support {test_filter}"
-      "tests/linker**": "cargo clippy {scope_target} --all-features -- -D warnings && cargo test {scope_target} --features test-support {test_filter}"
-      "tests/receivers/**": "cargo clippy {scope_target} --all-features -- -D warnings && cargo test {scope_target} --features test-support {test_filter}"
-      "tests/mcp**": "cargo clippy {scope_target} --all-features -- -D warnings && cargo test {scope_target} --features test-support {test_filter}"
-      "tests/query_context**": "cargo clippy {scope_target} --all-features -- -D warnings && cargo test {scope_target} --features test-support {test_filter}"
-      "tests/common/**": "cargo clippy {scope_target} --all-features -- -D warnings && cargo test {scope_target} --features test-support {test_filter}"
-      "**": "cargo clippy {scope_target} --all-features -- -D warnings && cargo test {scope_target} {test_filter}"
-    post_command: "cargo test --test commitment_integrity"
+      "crates/acdd-code/src/languages/**": "cargo clippy -q --package acdd-code --all-targets --all-features -- -D warnings && cargo test -q --package acdd-code --lib && cargo test -q --package acdd-code --test languages --test linker {test_filter}"
+      "crates/acdd-code/src/linker/**": "cargo clippy -q --package acdd-code --all-targets --all-features -- -D warnings && cargo test -q --package acdd-code --lib && cargo test -q --package acdd-code --test languages --test linker {test_filter}"
+      "crates/acdd-code/**": "cargo clippy -q --package acdd-code --all-targets --all-features -- -D warnings && cargo test -q {scope_target} {test_filter}"
+      "crates/acdd/**": "cargo clippy -q --package acdd --all-targets --all-features -- -D warnings && cargo test -q {scope_target} {test_filter}"
+      "crates/acdd-cas/**": "cargo clippy -q --package acdd-cas --all-targets -- -D warnings && cargo test -q {scope_target} {test_filter}"
+      "crates/acdd-gw/**": "cargo clippy -q --package acdd-gw --all-targets -- -D warnings && cargo test -q {scope_target} {test_filter}"
+      "crates/acdd-ui/**": "cargo clippy -q --package acdd-ui --all-targets -- -D warnings && cargo test -q {scope_target} {test_filter}"
+      "crates/acdd-index/src/languages/**": "cargo clippy -q --package acdd-index --lib --all-features -- -D warnings && cargo clippy -q --test languages --test linker --all-features -- -D warnings && cargo test -q --package acdd-index --lib && cargo test -q --test languages --test linker --features test-support {test_filter}"
+      "crates/acdd-index/src/linker/**": "cargo clippy -q --package acdd-index --lib --all-features -- -D warnings && cargo clippy -q --test languages --test linker --all-features -- -D warnings && cargo test -q --package acdd-index --lib && cargo test -q --test languages --test linker --features test-support {test_filter}"
+      "src/**": "cargo clippy -q {scope_target} --all-features -- -D warnings && cargo test -q {scope_target} --features test-support {test_filter}"
+      "crates/acdd-state/Cargo.toml": "cargo clippy -q --package acdd-state --all-targets --all-features -- -D warnings && cargo test -q --package acdd-state --test state_integration --features test-support,failpoints {test_filter}"
+      "crates/acdd-state/**": "cargo clippy -q --package acdd-state --all-targets --all-features -- -D warnings && cargo test -q {scope_target} --features test-support,failpoints {test_filter}"
+      "tests/acdd**": "cargo clippy -q {scope_target} --all-features -- -D warnings && cargo test -q {scope_target} --features test-support {test_filter}"
+      "tests/core**": "cargo clippy -q {scope_target} --all-features -- -D warnings && cargo test -q {scope_target} --features test-support {test_filter}"
+      "tests/incremental/**": "cargo clippy -q {scope_target} --all-features -- -D warnings && cargo test -q {scope_target} --features test-support {test_filter}"
+      "tests/languages**": "cargo clippy -q {scope_target} --all-features -- -D warnings && cargo test -q {scope_target} --features test-support {test_filter}"
+      "tests/framework_manifests/**": "cargo clippy -q {scope_target} --all-features -- -D warnings && cargo test -q {scope_target} --features test-support {test_filter}"
+      "tests/linker**": "cargo clippy -q {scope_target} --all-features -- -D warnings && cargo test -q {scope_target} --features test-support {test_filter}"
+      "tests/receivers/**": "cargo clippy -q {scope_target} --all-features -- -D warnings && cargo test -q {scope_target} --features test-support {test_filter}"
+      "tests/mcp**": "cargo clippy -q {scope_target} --all-features -- -D warnings && cargo test -q {scope_target} --features test-support {test_filter}"
+      "tests/query_context**": "cargo clippy -q {scope_target} --all-features -- -D warnings && cargo test -q {scope_target} --features test-support {test_filter}"
+      "tests/common/**": "cargo clippy -q {scope_target} --all-features -- -D warnings && cargo test -q {scope_target} --features test-support {test_filter}"
+      "**": "cargo clippy -q {scope_target} --all-features -- -D warnings && cargo test -q {scope_target} {test_filter}"
+    post_command: "cargo test -q --test commitment_integrity"
     test_filter: "{test}"
     description: "Run strict Rust checks, the scoped test suite across all 6 workspace crates, and commitment_integrity boundary fences."
 
   build_check: *build_check_cmd
 
   reconcile_check:
-    command: "cargo metadata --locked --format-version 1 >/dev/null && cargo run -q --bin acdd -- docs check && cargo run -q --bin acdd -- lint --categories docs --severity error && cargo run -q --bin acdd -- validate && ./website/build.sh --check"
+    command: "cargo metadata --locked --format-version 1 >/dev/null && cargo run -q --bin acdd -- docs check && cargo run -q --bin acdd -- lint --categories docs --severity error && { out=$(cargo run -q --bin acdd -- validate 2>&1) || { printf '%s\\n' \"$out\" >&2; exit 1; }; } && ./website/build.sh --check"
     description: "Verify Cargo.lock consistency, docs links, workspace doc symbol claims, specs/workflows, and website sync/build on reconcile before run_tests."
     timeout_seconds: 600
 
   polish_check:
-    command: "cargo metadata --locked --format-version 1 >/dev/null && cargo fmt --all -- --check && cargo test --test commitment_integrity && cargo clippy --workspace --all-targets --all-features -- -D warnings && cargo run -q --bin acdd -- docs check && cargo run -q --bin acdd -- validate && ./website/build.sh --check"
+    command: "cargo metadata --locked --format-version 1 >/dev/null && cargo fmt --all -- --check && cargo test -q --test commitment_integrity && cargo clippy -q --workspace --all-targets --all-features -- -D warnings && cargo run -q --bin acdd -- docs check && { out=$(cargo run -q --bin acdd -- validate 2>&1) || { printf '%s\\n' \"$out\" >&2; exit 1; }; } && ./website/build.sh --check"
     description: "Run fast compilation, rustfmt check, strict Clippy, commitment_integrity, docs/spec validation, and website sync/build check on polish before run_tests runs full Linux + macOS suites."
     timeout_seconds: 600
 
@@ -151,8 +151,9 @@ agents:
       max_reuses: 1
       max_context_tokens: 200000
     models:
-      - gemini-4-neon-xhigh
       - gemini-4-neon-high
+      - gemini-4-neon-xhigh
+    guidance: "Empirically verify every task's real migration footprint before approving `max_net_loc`: run one batched measurement over each task's `scope:` (`acdd lint --rule <ARCH-*> <scope>`, `acdd search`, and `code_map_impact` on touched public symbols) to count actual files, rule hits, and external callers instead of trusting prose estimates. Reject and require splitting into smaller sequential slices whenever a single task without `subtasks` targets >15-20 migration files or >150-200 rule hits against a ~400-500 LOC budget."
   impl_reviewer:
     mode: subagent
     reuse:
@@ -162,14 +163,21 @@ agents:
     models:
       - claude-opus-4-6-high
       - gemini-4-neon-high
-    guidance: "Run AFTER arch_review has passed. Check `blackboard` (`topic: notes`) for any minor local non-architectural polish items handed off from `arch_review` and fold verified ones together with your own small local findings into a single `minor_defect -> quick_fix -> deliver` pass if needed. Run the Mutation Proof in Review procedure from `TESTS.md` (4-8 targeted single-rule mutations against scoped `cargo test`, copy-aside/restore with `sha256sum` verification, never `git checkout`/`restore`/`stash`; a surviving mutation is a blocking finding). Report each mutation as `file:line`, change, and failing test."
+    guidance: "Run AFTER arch_review has passed. Inspect diffs via `acdd_read(mode=\"delta\", worktree=...)` and `code_map_impact` rather than re-reading whole files. Check `blackboard` (`topic: notes`) for any minor local non-architectural polish items handed off from `arch_review` and fold verified ones together with your own small local findings into a single `minor_defect -> quick_fix -> deliver` pass ONLY when the combined fix fits within `quick_fix` bounds (`<= 100` changed lines, no new files); otherwise reject with `defect` (`-> build`). Run the Mutation Proof in Review procedure from `TESTS.md` (4-8 targeted single-rule mutations against scoped `cargo test`, copy-aside/restore with `sha256sum` verification, never `git checkout`/`restore`/`stash`; a surviving mutation is a blocking finding). Report each mutation as `file:line`, change, and failing test."
   arch_reviewer:
     mode: subagent
     reuse: never
     models:
       - gemini-4-neon-low
       - gemini-4-neon-high
-    guidance: "Run FIRST right after build (before impl_review). Audit ONLY architecture quality, domain-block cohesion, layer boundaries, single-owner seams (INV-SINGLE-OWNER), ADR compliance, crate AGENTS.md co-evolution, lint zone/rule preservation across split or moved files (`pre_edit_shield`), and ARCH-V010-* migration ratchet discipline. Do NOT duplicate impl_review's line-by-line correctness audit. Search sibling crates/modules for duplicate functionality. Reject structural violations (procedural spaghetti, new serde_json::Value or anyhow leaks across typed seams, derived `JsonSchema` mismatches on custom `Serialize`/`Deserialize` types, un-updated crate AGENTS.md or dropped `.acdd/lint/` zone globs after structural changes, or parallel shadow mechanisms duplicating `SinglePassExtractor`, `ScopeAnalysis`, `CallableRoles`, or `Liveness`) via `architectural_drift` or `defect`. If architecture is sound and you spot only a tiny local non-architectural polish item, pass `arch_review` and post a concise note on `blackboard` (`topic: notes`) so `impl_review` can bundle it into one `minor_defect -> quick_fix -> deliver` pass instead of triggering a full rebuild."
+    guidance: "Run FIRST right after build (before impl_review). Delta-only fast-pass: when `arch_review` has already passed earlier on this task (`rev > 1` after an `impl_review` reject), inspect ONLY the diff since the previous accepted `arch_review` tree (`git diff <prev_arch_tree>..HEAD`); if changes stay strictly inside existing modules/seams with no new files/modules, public API shifts, new cross-layer imports, or edits to `Cargo.toml`/`AGENTS.md`/`.acdd/lint/`, verify `lint.lint` is clean and fast-pass without re-auditing the whole task. On rev 1 or any structural diff, audit ONLY architecture quality, domain-block cohesion, layer boundaries, single-owner seams (INV-SINGLE-OWNER), submodule placement/ownership (verify every new helper/type lives in its canonical owning submodule per crate `AGENTS.md` rather than accumulating in orchestrator `mod.rs` files), ADR compliance, crate AGENTS.md co-evolution, lint zone/rule preservation across split or moved files (`pre_edit_shield`), and ARCH-V010-* migration ratchet discipline. Do NOT duplicate impl_review's line-by-line correctness audit. Search sibling crates/modules for duplicate functionality. Reject structural violations (procedural spaghetti, misplaced domain logic in orchestrator modules, new serde_json::Value or anyhow leaks across typed seams, derived `JsonSchema` mismatches on custom `Serialize`/`Deserialize` types, un-updated crate AGENTS.md or dropped `.acdd/lint/` zone globs after structural changes, or parallel shadow mechanisms duplicating `SinglePassExtractor`, `ScopeAnalysis`, `CallableRoles`, or `Liveness`) via `architectural_drift` or `defect`. If architecture is sound and you spot only a tiny local non-architectural polish item, pass `arch_review` and post a concise note on `blackboard` (`topic: notes`) so `impl_review` can bundle it into one `minor_defect -> quick_fix -> deliver` pass instead of triggering a full rebuild."
+  deliverer:
+    mode: subagent
+    reuse: never
+    models:
+      - claude-helix
+      - gemini-4-helium-medium
+    guidance: "Verify candidate TreeOid matches accepted review receipts, run `acdd submit <node> --action pass` with a concise conventional commit message, and return a 3-line receipt."
   integration_reviewer:
     mode: subagent
     models:
@@ -181,7 +189,7 @@ agents:
     models:
       - gemini-4-neon-xhigh
       - gemini-4-hydrogen-xhigh
-    guidance: "Run as a dedicated coordinator agent. Before submitting handoff, write a strict `retrospectives` Spec (`.acdd/specs/retrospective.yaml`: `gate_stats`, `problems`, `tool_usage`, optional `blueprint_quality`/`code_quality`). Write it to primary repo `<primary_root>/docs/memories/.retro/<workflow>/<spec_or_run>.md` (NOT temporary `.worktrees/<run>/`). Whenever `swarm.supervisor` posts a `Wake` message on `blackboard` (`@agent:supervisor`, e.g. `escalated`/`stuck`/`stalled`/`reject`/`failed`), manually launch the configured `swarm.supervisor.agent` model/agent to inspect and unblock the stalled/escalated work. Do not leave the wake unread."
+    guidance: "Run as a dedicated coordinator agent. When dispatching subagents, pass `worktree` and instruct them to use registered `contextunity-acdd` MCP tools with `worktree` (all 17 tools accept `worktree`) and `acdd_read(selector=...)` before `edit_file` instead of priming them with CLI-only `acdd -C` or full-file `read_file`. Route worker budget (`approved_max_net_loc`) and spec `owners:`/`scope:` escalations autonomously to `supervisor` (launch `agents.supervisor` to audit the diff, confirm zero shadow logic/overlap, and post the decision on `blackboard`) rather than escalating routine budget/scope approvals to the user. Before submitting handoff, write a strict `retrospectives` Spec (`.acdd/specs/retrospective.yaml`: `gate_stats`, `problems`, `tool_usage`, optional `blueprint_quality`/`code_quality`). Write it to primary repo `<primary_root>/docs/memories/.retro/<workflow>/<spec_or_run>.md` (NOT temporary `.worktrees/<run>/`). Whenever `swarm.supervisor` posts a `Wake` message on `blackboard` (`@agent:supervisor`, e.g. `escalated`/`stuck`/`stalled`/`reject`/`failed`), manually launch the configured `swarm.supervisor.agent` model/agent to inspect and unblock the stalled/escalated work. Do not leave the wake unread."
   supervisor:
     mode: subagent
     reuse: on_reject
@@ -191,6 +199,17 @@ agents:
     guidance: "Inspect stalled or stuck swarm shards via `acdd status`, `acdd show`, and `acdd blackboard --action read --thread-id tasks`. Diagnose root causes (`Stale` / `Escalated`). Post remediation guidance on `blackboard` (`topic: decisions` or `findings`). When authorized, unblock shards via `acdd sync` / `acdd reopen`. Post numeric budget approvals (`{\"approved_max_net_loc\":N,\"reason\":...}`) on `decisions` with `node_id` set to the task container. Otherwise the budget gate ignores them. When a review rejects only for (C)-class items, strike them. Do not start another build round."
 
 guidance:
+  repo.terse_reply:
+    description: "SILENT EXECUTION & TERSE SUBAGENT REPLY"
+    criteria:
+      - "Emit no narration, progress commentary, or intermediate reports between tool calls; invoke batched tool calls silently."
+      - "After `acdd submit` or `acdd blackboard --action post`, do not repeat submitted `custom_evidence`, diffs, test logs, or blackboard `findings` in your final message."
+      - "Return only a 3-5 line receipt: `status`, `gate`, `tree_oid` (or `commit`), `blackboard_id` (if posted); if `submit` did not occur (blocked/error), include 1-3 concrete blocker lines plus `blackboard_id`."
+  repo.reject_closure:
+    description: "1-TO-1 REJECT FINDING CLOSURE BEFORE SUBMIT"
+    criteria:
+      - "When resuming after a review reject (`rev > 1` or `quick_fix`), read the latest `findings` message on `blackboard` and verify 1-to-1 disposition for EVERY finding (`F1..Fn`) before calling `acdd submit`: either fixed in code/tests or explicitly rebutted with measured evidence on `blackboard`."
+      - "Never call `acdd submit` with any finding silently skipped; include a 1-line `findings_addressed: F1..Fn` confirmation in your final receipt."
   repo.domain_architecture:
     description: "DEEP ANALYSIS, DOMAIN BLOCKS, REFACTOR-ON-SIGHT & CRATE AGENTS.MD CO-EVOLUTION"
     criteria:
@@ -220,7 +239,7 @@ guidance:
   repo.tests:
     description: "REPOSITORY TEST BUDGETS"
     criteria:
-      - "NEVER run unfiltered `cargo test` / `--workspace` manually during `build`/`review`/`polish`. Run scoped `cargo test {scope_target} <filter>` and `acdd verify`. Keep existing test function names stable during `build`/`quick_fix` so `syntax.weakened_assertion` never fires false `(test removed)` errors, and pass package-qualified `--features acdd/test-support,acdd/failpoints` rather than `--all-features` on workspace test invocations."
+      - "NEVER run unfiltered `cargo test` / `--workspace` manually during `build`/`review`/`polish`. Run scoped `cargo test -q {scope_target} <filter>` and `acdd verify`. Keep existing test function names stable during `build`/`quick_fix` so `syntax.weakened_assertion` never fires false `(test removed)` errors, and pass package-qualified `--features acdd/test-support,acdd/failpoints` rather than `--all-features` on workspace test invocations."
       - "Keep `RunHarness::in_memory()`/unit tests `< 5 ms`, focused integration `< 1 s`, `tests/acdd < 15 s` (`tests/AGENTS.md`). Fold cases into existing matrices and shared harnesses."
       - "Do not add wall-clock asserts to seam tests (debug, macOS SSH). Prove hot paths structurally. Put latency checks in `--release` benchmarks."
       - "Set `commit.gpgsign=false` in fixture Git setups. Verify zero `/tmp/contextunity-test-*` leaks (`BEFORE == AFTER`)."
@@ -236,11 +255,11 @@ guidance:
     description: "AUDIT SPEC ADOPTION (BLUEPRINT) & CLOSURE VERIFICATION (INTEGRATION REVIEW)"
     criteria:
       - "During `blueprint_synthesis.synthesize`: inspect `docs/specs/audit/AUD-*.md` for (a) all `status: active` findings with `owner_spec == <spec>` (every one must map to a task) and (b) unassigned `status: planned` findings whose `affected_paths` intersect this spec's `owners:`/`scope:` (adopt or explicitly keep in backlog)."
-      - "During `integration_review`: independently verify every finding in `docs/specs/audit/AUD-*.md` owned by this spec — confirm live fix + tests, confirm `0` violations on `lint_guard.rules`, and reject if any assigned finding remains unfixed without an owner decision. Never dump new task defects into `docs/specs/audit/` ad-hoc during normal `build`/`review`; populate audits strictly via `.acdd/workflows/audit.yaml`."
+      - "During `integration_review`: independently verify every finding in `docs/specs/audit/AUD-*.md` with `owner_spec == <spec>` — confirm live fix + tests, confirm `0` violations on `lint_guard.rules`, and reject if any assigned finding remains unfixed without an owner decision. Leave findings owned by other specs untouched (`status: active`). Never dump new task defects into `docs/specs/audit/` ad-hoc during normal `build`/`review`; populate audits strictly via `.acdd/workflows/audit.yaml`."
   repo.handoff_closure:
     description: "TERMINAL HANDOFF CLOSURE BOOKKEEPING (AUDIT FLIPS, RETRO & ARCHIVE)"
     criteria:
-      - "After `integration_review` passes, perform terminal closure bookkeeping strictly within `handoff`'s admitted closure paths (`docs/specs/audit/**`, `docs/specs/**/archive/**`, `.retro/**`; preserving bit-for-bit `TreeOid` immutability on all other paths): flip every verified `owner_spec == <current_spec>` finding in `docs/specs/audit/AUD-*.md` to `status: completed` with `verified_in`, archive fully closed audit specs to `docs/specs/audit/archive/`, write the validated `.retro/` retrospective (`repo.memory_synthesis`), and execute `save: handoff` (`archive`, `prune`, `repack: by_task`)."
+      - "After `integration_review` passes, perform terminal closure bookkeeping strictly within `handoff`'s admitted closure paths (`docs/specs/audit/**`, `docs/specs/**/archive/**`, `.retro/**`; preserving bit-for-bit `TreeOid` immutability on all other paths): flip every verified `owner_spec == <current_spec>` finding in `docs/specs/audit/AUD-*.md` to `status: completed` with `verified_in`; leave findings owned by other specs open (`status: active`); archive an `AUD-*.md` file to `docs/specs/audit/archive/` only once all findings in that file are closed; write the validated `.retro/` retrospective (`repo.memory_synthesis`); and execute `save: handoff` (`archive`, `prune`, `repack: by_task`)."
   repo.memory_synthesis:
     description: "PRE-HANDOFF RETROSPECTIVE SPEC SYNTHESIS"
     criteria:
@@ -251,7 +270,7 @@ guidance:
 
 gates_patch:
   - id: blueprint_synthesis.synthesize
-    guidance: [milestone.synthesis, repo.domain_architecture, repo.audit_loop, repo.rust, core.execution, code.principles, code.tools, hitl.pro]
+    guidance: [milestone.synthesis, repo.domain_architecture, repo.audit_loop, repo.rust, core.execution, code.principles, code.tools, repo.terse_reply, hitl.pro]
     context:
       - paths.instructions
       - paths.adrs
@@ -261,7 +280,7 @@ gates_patch:
       - code.symbols
   - id: blueprint_synthesis.review
     agent: blueprint_reviewer
-    guidance: [milestone.blueprint_review, core.review, repo.domain_architecture, repo.rust, code.principles, code.tools, hitl.pro]
+    guidance: [milestone.blueprint_review, core.review, repo.domain_architecture, repo.rust, code.principles, code.tools, repo.terse_reply, hitl.pro]
     context:
       - paths.instructions
       - paths.adrs
@@ -312,14 +331,12 @@ gates_patch:
           save:
             readonly:
               immutable: true
-          guidance: [task.review, core.review, code.principles, code.tools, repo.domain_architecture, repo.rust, hitl.pro]
+          guidance: [task.review, core.review, code.principles, code.tools, repo.domain_architecture, repo.rust, repo.terse_reply, hitl.pro]
           context:
             - paths.instructions
             - paths.adrs
             - docs.invariants
-            - specs.memories
             - code.review_signals
-            - code.symbols
             - code.external_callers
         - id: impl_review
           after: arch_review
@@ -345,7 +362,7 @@ gates_patch:
           save:
             readonly:
               immutable: true
-          guidance: [task.review, core.review, code.principles, code.tools, repo.domain_architecture, repo.rust, repo.tests, hitl.pro]
+          guidance: [task.review, core.review, code.principles, code.tools, repo.domain_architecture, repo.rust, repo.tests, repo.terse_reply, hitl.pro]
           context:
             - paths.instructions
             - docs.invariants
@@ -365,7 +382,7 @@ gates_patch:
             - duplicates
             - dead_tails
             - cycles
-    guidance: [task.code, core.execution, code.principles, code.tools, repo.domain_architecture, repo.rust, repo.tests, hitl.pro]
+    guidance: [task.code, core.execution, code.principles, code.tools, repo.domain_architecture, repo.rust, repo.tests, repo.reject_closure, repo.terse_reply, hitl.pro]
     context:
       - paths.instructions
       - paths.adrs
@@ -376,13 +393,13 @@ gates_patch:
       - code.tests
       - code.external_callers
   - id: tasks.rearchitect
-    guidance: [task.rearchitect, core.execution, code.principles, code.tools, repo.domain_architecture, repo.rust, hitl.pro]
+    guidance: [task.rearchitect, core.execution, code.principles, code.tools, repo.domain_architecture, repo.rust, repo.terse_reply, hitl.pro]
   - id: tasks.quick_fix
     checks:
       - check: code.diff_bounds
         with:
           against_gate: build
-          max_changed_lines: 25
+          max_changed_lines: 100
           allow_new_files: false
       - check: lint.lint
         with:
@@ -393,13 +410,14 @@ gates_patch:
             - duplicates
             - dead_tails
             - cycles
-    guidance: [task.quick_fix, core.execution, code.principles, code.tools, repo.rust, repo.tests, hitl.pro]
+    guidance: [task.quick_fix, core.execution, code.principles, code.tools, repo.rust, repo.tests, repo.reject_closure, repo.terse_reply, hitl.pro]
     context:
       - paths.instructions
       - specs.memories
       - code.review_signals
       - code.symbols
   - id: tasks.deliver
+    agent: deliverer
     need:
       - any_of:
           - impl_review
@@ -431,6 +449,9 @@ gates_patch:
       - specs.audits
   - id: run_tests
     command: check_full_repo
+    save:
+      readonly:
+        immutable: true
     checks:
       - check: lint.lint
         with:
@@ -447,7 +468,7 @@ gates_patch:
       minor_defect: quick_polish
       defect: polish
       architectural_drift: polish
-    guidance: [milestone.review, repo.audit_loop, core.review, code.principles, code.tools, repo.domain_architecture, repo.rust, repo.tests, hitl.pro]
+    guidance: [milestone.review, repo.audit_loop, core.review, code.principles, code.tools, repo.domain_architecture, repo.rust, repo.tests, repo.terse_reply, hitl.pro]
     context:
       - paths.instructions
       - paths.adrs
@@ -476,6 +497,7 @@ gates_patch:
       - "install.sh"
       - ".gitignore"
     command: polish_check
+    save: commit
     checks:
       - check: docs.specs
     guidance: [milestone.polish, core.execution, code.principles, code.tools, repo.rust, repo.tests, hitl.pro]

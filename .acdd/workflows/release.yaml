@@ -17,7 +17,7 @@ tags:
 
 commands:
   release_check:
-    command: "cargo test --test commitment_integrity && ./website/build.sh --check && cargo run -q --bin acdd -- docs check && cargo run -q --bin acdd -- validate"
+    command: "cargo test -q --test commitment_integrity && ./website/build.sh --check && cargo run -q --bin acdd -- docs check && { out=$(cargo run -q --bin acdd -- validate 2>&1) || { printf '%s\\n' \"$out\" >&2; exit 1; }; }"
     description: "Verify version parity, website build and links, repo docs, and workflows."
     timeout_seconds: 900
   release_full_check:
