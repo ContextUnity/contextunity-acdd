@@ -47,6 +47,7 @@ pub(crate) fn render_seatbelt_profile(
     out.push_str("(allow signal (target same-sandbox))\n");
     out.push_str("(allow sysctl-read)\n(allow mach-lookup)\n(allow ipc-posix-shm)\n");
     out.push_str("(allow file-ioctl)\n(allow file-read-metadata)\n");
+    out.push_str("(allow file-read* (literal \"/\"))\n");
 
     match policy.network {
         SandboxNetworkMode::None => out.push_str("(deny network*)\n"),

@@ -111,7 +111,7 @@ fn overmount_kind_matrix() {
     #[cfg(target_os = "linux")]
     assert_eq!(
         super::namespaces::SANDBOX_CLONE_FLAGS,
-        libc::CLONE_NEWUSER | libc::CLONE_NEWNET | libc::CLONE_NEWNS
+        libc::CLONE_NEWUSER | libc::CLONE_NEWNET | libc::CLONE_NEWNS | libc::CLONE_NEWPID
     );
 }
 
@@ -204,35 +204,60 @@ fn seccomp_filter_and_rlimits_matrix() {
                 .unwrap()
                 .to_string_lossy()
                 .into_owned();
+            let in_fork = |f: &dyn Fn() -> i32| {
+                // SAFETY: fork produces a single-threaded child for unshare(CLONE_NEWUSER|CLONE_NEWPID).
+                let pid = unsafe { libc::fork() };
+                assert!(pid >= 0);
+                if pid == 0 {
+                    // SAFETY: _exit avoids flushing parent buffers.
+                    unsafe { libc::_exit(f()) };
+                }
+                let mut st = 0;
+                // SAFETY: waitpid collects our own forked child.
+                assert_eq!(unsafe { libc::waitpid(pid, &mut st, 0) }, pid);
+                assert!(libc::WIFEXITED(st));
+                libc::WEXITSTATUS(st)
+            };
             assert_eq!(
-                super::SandboxProvider::spawn(
-                    &super::LinuxSandboxBackend,
-                    &live,
-                    &sh("test \"$(readlink /proc/self/ns/net)\" != \"$1\"", &host_ns)
-                )
-                .unwrap()
-                .exit_code,
+                in_fork(&|| {
+                    super::SandboxProvider::spawn(
+                        &super::LinuxSandboxBackend,
+                        &live,
+                        &sh("test \"$(readlink /proc/self/ns/net)\" != \"$1\"", &host_ns),
+                    )
+                    .unwrap()
+                    .exit_code
+                }),
                 0
             );
             assert_ne!(
-                super::SandboxProvider::spawn(
-                    &super::LinuxSandboxBackend,
-                    &live,
-                    &sh(
-                        "/usr/bin/python3 -c 'import socket; socket.socket(2,2)'",
-                        ""
+                in_fork(&|| {
+                    super::SandboxProvider::spawn(
+                        &super::LinuxSandboxBackend,
+                        &live,
+                        &sh(
+                            "/usr/bin/python3 -c 'import socket; socket.socket(2,2)'",
+                            "",
+                        ),
                     )
-                )
-                .unwrap()
-                .exit_code,
+                    .unwrap()
+                    .exit_code
+                }),
                 0
             );
             live.exclusions.git_entry = SandboxGitEntryKind::Directory;
             live.exclusions.overmount_targets = vec![PathBuf::from("/usr/.git")];
-            let err =
-                super::SandboxProvider::spawn(&super::LinuxSandboxBackend, &live, &sh("true", ""))
-                    .unwrap_err();
-            assert!(err.message.contains("at namespaces:"), "{err}");
+            assert_eq!(
+                in_fork(&|| i32::from(
+                    !super::SandboxProvider::spawn(
+                        &super::LinuxSandboxBackend,
+                        &live,
+                        &sh("true", "")
+                    )
+                    .is_err_and(|e| e.message.contains("namespaces"))
+                )),
+                0
+            );
         }
     }
 }

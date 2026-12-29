@@ -1,4 +1,4 @@
-//! Linux kernel sandbox backend (`setpgid -> namespaces -> Landlock -> rlimits -> seccomp`).
+//! Linux kernel sandbox backend (`namespaces -> PR_SET_PDEATHSIG -> Landlock -> rlimits -> seccomp`).
 
 mod landlock;
 mod namespaces;
@@ -29,7 +29,6 @@ use std::process::Command;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub(super) enum PreExecStage {
-    SetPgid = 1,
     Namespaces = 2,
     Landlock = 3,
     Rlimits = 4,
@@ -40,7 +39,6 @@ pub(super) enum PreExecStage {
 impl PreExecStage {
     fn from_byte(b: u8) -> &'static str {
         match b {
-            1 => "setpgid",
             2 => "namespaces",
             3 => "landlock",
             4 => "rlimits",
@@ -77,11 +75,7 @@ fn set_no_new_privs() -> Result<(), i32> {
 
 #[cfg(target_os = "linux")]
 struct PreExecPlan {
-    use_userns: bool,
     require_all: bool,
-    uid_map: Vec<u8>,
-    gid_map: Vec<u8>,
-    overmounts: Vec<namespaces::PreparedOvermount>,
     ll_raw_fd: Option<libc::c_int>,
     rlimit_plan: rlimits::RlimitPlan,
     use_seccomp: bool,
@@ -90,17 +84,15 @@ struct PreExecPlan {
 
 #[cfg(target_os = "linux")]
 fn apply_pre_exec(plan: &PreExecPlan) -> Result<(), (PreExecStage, i32)> {
-    // SAFETY: setpgid(0, 0) is async-signal-safe in the forked child before execve.
-    if unsafe { libc::setpgid(0, 0) } != 0 {
-        let e = std::io::Error::last_os_error()
-            .raw_os_error()
-            .unwrap_or(libc::EINVAL);
-        return Err((PreExecStage::SetPgid, e));
-    }
-    if plan.use_userns {
-        namespaces::apply_namespaces(&plan.uid_map, &plan.gid_map, &plan.overmounts)?;
-    } else if plan.require_all {
-        return Err((PreExecStage::Namespaces, libc::EPERM));
+    // SAFETY: PR_SET_PDEATHSIG takes scalar args and ensures PID 1 dies if the wrapper is SIGKILLed.
+    check_syscall(
+        libc::c_long::from(unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) }),
+        libc::EINVAL,
+    )
+    .map_err(|e| (PreExecStage::Namespaces, e))?;
+    // SAFETY: `signal(SIGTERM, SIG_DFL)` is async-signal-safe in pre_exec.
+    unsafe {
+        let _ = libc::signal(libc::SIGTERM, libc::SIG_DFL);
     }
     if plan.ll_raw_fd.is_some() || plan.use_seccomp {
         set_no_new_privs().map_err(|e| (PreExecStage::Landlock, e))?;
@@ -193,12 +185,20 @@ impl SandboxProvider for LinuxSandboxBackend {
             None
         };
         let (uid_map, gid_map) = namespaces::prepare_id_maps();
+        let overmounts = namespaces::prepare_overmounts(&namespaces::build_overmount_plan(policy))?;
+        if caps.userns == UserNsStatus::Available {
+            namespaces::apply_namespaces(&uid_map, &gid_map, &overmounts).map_err(|(_, e)| {
+                linux_err(format!(
+                    "{:?} sandbox namespaces failed: errno {e} ({})",
+                    self.kind(),
+                    std::io::Error::from_raw_os_error(e)
+                ))
+            })?;
+        } else if require_all {
+            return Err(linux_err("user namespaces unavailable"));
+        }
         let pre_exec_plan = PreExecPlan {
-            use_userns: caps.userns == UserNsStatus::Available,
             require_all,
-            uid_map,
-            gid_map,
-            overmounts: namespaces::prepare_overmounts(&namespaces::build_overmount_plan(policy))?,
             ll_raw_fd: ll_fd.as_ref().map(AsRawFd::as_raw_fd),
             rlimit_plan: rlimits::build_rlimit_plan(&policy.resource_limits),
             use_seccomp: caps.seccomp == SeccompStatus::Available,

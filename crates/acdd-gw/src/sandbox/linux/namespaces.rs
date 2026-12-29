@@ -105,7 +105,7 @@ pub(super) fn prepare_id_maps() -> (Vec<u8>, Vec<u8>) {
 
 #[cfg(target_os = "linux")]
 pub(super) const SANDBOX_CLONE_FLAGS: libc::c_int =
-    libc::CLONE_NEWUSER | libc::CLONE_NEWNET | libc::CLONE_NEWNS;
+    libc::CLONE_NEWUSER | libc::CLONE_NEWNET | libc::CLONE_NEWNS | libc::CLONE_NEWPID;
 
 #[cfg(target_os = "linux")]
 pub(super) fn apply_namespaces(
@@ -120,7 +120,7 @@ pub(super) fn apply_namespaces(
             .raw_os_error()
             .unwrap_or(libc::EINVAL)
     };
-    // SAFETY: Called in single-threaded forked child before execve.
+    // SAFETY: Called in the single-threaded --sandbox-child wrapper before spawning PID 1.
     if unsafe { libc::unshare(SANDBOX_CLONE_FLAGS) } != 0 {
         return Err(ns_err(last_errno()));
     }

@@ -74,10 +74,15 @@ pub(super) fn prepare_landlock(
         (&plan.rw_paths, rw_access, true),
     ] {
         for path in paths {
+            let entry_access = if !required && !path.is_dir() {
+                AccessFs::ReadFile.into()
+            } else {
+                access
+            };
             match PathFd::new(path) {
                 Ok(fd) => {
                     created = created
-                        .add_rule(PathBeneath::new(fd, access))
+                        .add_rule(PathBeneath::new(fd, entry_access))
                         .map_err(|e| err(format!("landlock add_rule '{}': {e}", path.display())))?;
                 }
                 Err(landlock::PathFdError::OpenCall { ref source, .. })

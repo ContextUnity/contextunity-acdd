@@ -175,7 +175,9 @@ impl SandboxPolicy {
             },
             None => None,
         };
-        let mut denied_paths = default_denied_paths(&root, home.as_deref())?;
+        let rustup_env = std::env::var_os("RUSTUP_HOME");
+        let cargo_env = std::env::var_os("CARGO_HOME");
+        let mut denied_paths = default_denied_paths(&root, home.as_deref(), cargo_env.as_deref())?;
         let mut overmounts = Vec::new();
         if !matches!(git_entry, SandboxGitEntryKind::Absent) {
             push_overmount(&mut overmounts, root.join(".git"))?;
@@ -187,8 +189,8 @@ impl SandboxPolicy {
         canonicalize_and_mount_denied(&mut denied_paths, &mut overmounts)?;
         let ro_toolchain_prefixes = resolve_toolchain_prefixes(
             home.as_deref(),
-            std::env::var_os("RUSTUP_HOME").as_deref(),
-            std::env::var_os("CARGO_HOME").as_deref(),
+            rustup_env.as_deref(),
+            cargo_env.as_deref(),
         )?;
         Ok(Self {
             worktree_root: root,
@@ -413,7 +415,59 @@ fn canonicalize_and_mount_denied(
     Ok(())
 }
 
-fn default_denied_paths(root: &Path, home: Option<&Path>) -> Result<Vec<PathBuf>, AcddError> {
+/// Resolve effective `(RUSTUP_HOME, CARGO_HOME)` from explicit env vars or `HOME` fallbacks.
+pub(crate) fn effective_toolchain_homes(
+    home: Option<&Path>,
+    rustup_home: Option<&OsStr>,
+    cargo_home: Option<&OsStr>,
+) -> (Option<PathBuf>, Option<PathBuf>) {
+    let rustup = rustup_home
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| home.map(|h| h.join(".rustup")));
+    let cargo = cargo_home
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| home.map(|h| h.join(".cargo")));
+    (rustup, cargo)
+}
+
+fn deny_cargo_credentials(cargo_dir: &Path, denied: &mut Vec<PathBuf>) -> Result<(), AcddError> {
+    match fs::read_dir(cargo_dir) {
+        Ok(entries) => {
+            for entry in entries {
+                let entry = entry.map_err(|e| {
+                    isolation_err(format!(
+                        "failed to read cargo directory '{}': {e}",
+                        cargo_dir.display()
+                    ))
+                })?;
+                if entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("credentials")
+                    && !denied.contains(&entry.path())
+                {
+                    denied.push(entry.path());
+                }
+            }
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(isolation_err(format!(
+                "failed to inspect cargo directory '{}': {e}",
+                cargo_dir.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn default_denied_paths(
+    root: &Path,
+    home: Option<&Path>,
+    cargo_home: Option<&OsStr>,
+) -> Result<Vec<PathBuf>, AcddError> {
     let mut denied = vec![
         root.join(".acdd/state.sqlite"),
         root.join(".acdd/state.sqlite-wal"),
@@ -424,33 +478,11 @@ fn default_denied_paths(root: &Path, home: Option<&Path>) -> Result<Vec<PathBuf>
         for rel in [".acdd", ".ssh", ".aws", ".gnupg"] {
             denied.push(h.join(rel));
         }
-        let cargo_dir = h.join(".cargo");
-        match fs::read_dir(&cargo_dir) {
-            Ok(entries) => {
-                for entry in entries {
-                    let entry = entry.map_err(|e| {
-                        isolation_err(format!(
-                            "failed to read cargo directory '{}': {e}",
-                            cargo_dir.display()
-                        ))
-                    })?;
-                    if entry
-                        .file_name()
-                        .to_string_lossy()
-                        .starts_with("credentials")
-                    {
-                        denied.push(entry.path());
-                    }
-                }
-            }
-            Err(e) if e.kind() == ErrorKind::NotFound => {}
-            Err(e) => {
-                return Err(isolation_err(format!(
-                    "failed to inspect cargo directory '{}': {e}",
-                    cargo_dir.display()
-                )));
-            }
-        }
+        deny_cargo_credentials(&h.join(".cargo"), &mut denied)?;
+    }
+    let (_, effective_cargo) = effective_toolchain_homes(home, None, cargo_home);
+    if let Some(cargo_dir) = effective_cargo {
+        deny_cargo_credentials(&cargo_dir, &mut denied)?;
     }
     Ok(denied)
 }
@@ -461,19 +493,24 @@ fn resolve_toolchain_prefixes(
     cargo_home: Option<&OsStr>,
 ) -> Result<Vec<PathBuf>, AcddError> {
     let mut candidates = Vec::new();
-    if let Some(rustup) = rustup_home.map(PathBuf::from).filter(|p| p.is_absolute()) {
+    let (rustup, cargo) = effective_toolchain_homes(home, rustup_home, cargo_home);
+    if let Some(rustup) = rustup {
         candidates.push(rustup);
     }
-    if let Some(cargo) = cargo_home.map(PathBuf::from).filter(|p| p.is_absolute()) {
+    if let Some(cargo) = cargo {
         candidates.push(cargo.join("bin"));
         candidates.push(cargo.join("registry"));
+        let config_toml = cargo.join("config.toml");
+        if config_toml.is_file() {
+            candidates.push(config_toml);
+        }
     }
     let mut out = Vec::new();
     for cand in candidates {
         match canonicalize_path(&cand) {
             Ok(canon) => {
                 let exposes_home = home.is_some_and(|h| canon == h || h.starts_with(&canon));
-                if canon.is_dir() && !exposes_home && !out.contains(&canon) {
+                if (canon.is_dir() || canon.is_file()) && !exposes_home && !out.contains(&canon) {
                     out.push(canon);
                 }
             }

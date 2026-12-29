@@ -352,8 +352,11 @@ fn probe_unshare_userns() -> UserNsProbeOutcome {
     }
     if pid == 0 {
         // SAFETY: Called in the single-threaded probe child immediately before _exit.
-        let rc =
-            unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNET | libc::CLONE_NEWNS) };
+        let rc = unsafe {
+            libc::unshare(
+                libc::CLONE_NEWUSER | libc::CLONE_NEWNET | libc::CLONE_NEWNS | libc::CLONE_NEWPID,
+            )
+        };
         if rc != 0 {
             let errno = std::io::Error::last_os_error()
                 .raw_os_error()

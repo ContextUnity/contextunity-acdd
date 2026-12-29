@@ -132,12 +132,11 @@ pub(super) fn run_sandboxed(
         .stdout(Stdio::inherit())
         .stderr(Stdio::piped());
 
-    // SAFETY: pre_exec runs strictly async-signal-safe setpgid and setrlimit before exec.
+    // SAFETY: pre_exec runs strictly async-signal-safe setrlimit before exec;
+    // the wrapper's process group is preserved so `killpg` terminates reparented descendants.
     unsafe {
         command.pre_exec(move || {
-            if libc::setpgid(0, 0) != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
+            let _ = libc::signal(libc::SIGTERM, libc::SIG_DFL);
             if max_nofile > 0 {
                 let lim = libc::rlimit {
                     rlim_cur: max_nofile,
