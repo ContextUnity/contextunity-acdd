@@ -1,7 +1,8 @@
 //! Pure gate submission (`pass` vs `reject`), `independent_from` checks, trace freshness,
 //! `immutable` / `need:` drift detection, `receipt: true` container closure, and DAG advancement.
 
-use crate::machine::gate::membrane::{detect_scope_violations, ScopeBarrierPolicy};
+use crate::machine::gate::membrane::{detect_scope_violations, Membrane};
+use crate::machine::gate::resonator::Resonator;
 use crate::machine::graph::{
     active_claim_for_node, build_preconditions, container_scope, find_node, find_shard_root,
     is_post_task_root_node, resolve_gate_def_in_snapshot,
@@ -15,17 +16,17 @@ use crate::machine::schedule::{
 use crate::machine::swarm::SwarmEvalContext;
 use crate::types::{
     ArtifactKind, BlackboardStatus, BlackboardStatusPatch, BlackboardTopic, ClaimOutcome,
-    ClaimOutcomePatch, GateNodeRecord, NodeKind, NodeStatus, NodeStatusPatch, RunGraphSnapshot,
-    SubmitAction, TransitionPlan, ValidatedObservations,
+    ClaimOutcomePatch, GateNodeRecord, NodeStatus, NodeStatusPatch, RunGraphSnapshot, SubmitAction,
+    TransitionPlan, ValidatedObservations,
 };
-use acdd_core::contracts::ids::TreeOid;
+use acdd_core::contracts::ids::{CommitOid, GateId, NodeCursor, RunId, TreeOid, WorkerId};
 use acdd_core::errors::{AcddError, ErrorCode};
-use serde_json::json;
+use serde::Serialize;
 use std::collections::BTreeSet;
 
 mod eval_ctx;
 pub(in crate::machine) mod exhaustion;
-mod need;
+pub(in crate::machine) mod need;
 pub(crate) mod parallel;
 mod proofs;
 mod reject;
@@ -33,7 +34,7 @@ mod swarm_transitions;
 use eval_ctx::{Attempt, EvalCtx, TransitionSink};
 #[cfg(feature = "store-sqlite")]
 pub(crate) use need::resolve_need_targets;
-use need::{check_need_predecessors, enforce_independent_from, NeedPredecessorCheck};
+use need::{check_need_predecessors, NeedPredecessorCheck};
 use parallel::{
     activate_pass_chain, close_shard_root, make_gate_artifact, propagate_container_completion,
     PassChainOutcome, PropagationOutcome,
@@ -42,9 +43,131 @@ pub(crate) use parallel::{
     is_branch_in_progress, parse_findings_artifact, resolve_parallel_parent,
     shares_parallel_ancestor, subtree_activation_limit,
 };
-use proofs::{collect_pass_proof_artifacts, verify_pass_trace};
+use proofs::collect_pass_proof_artifacts;
 use reject::evaluate_reject;
 use swarm_transitions::apply_post_submit_swarm_transitions;
+
+/// Single-evaluation submission plan awaiting optional Git commit OID stamping.
+#[derive(Debug, Clone)]
+pub struct PreparedSubmit {
+    /// Transition plan produced by `evaluate_submit_with_swarm`.
+    pub plan: TransitionPlan,
+    /// Candidate tree hash observed when the plan was prepared.
+    pub expected_tree: Option<TreeOid>,
+    /// Additional swarm graph nodes/edges produced alongside the transition.
+    pub(crate) swarm_eval: SwarmSubmitEvaluation,
+}
+
+impl PreparedSubmit {
+    /// Stamp `commit_oid` into emitted artifacts and receipt payloads without re-evaluating submit logic.
+    pub fn finalize_with_commit_oid(
+        mut self,
+        commit_oid: Option<&CommitOid>,
+    ) -> Result<(TransitionPlan, SwarmSubmitEvaluation), AcddError> {
+        if let Some(oid) = commit_oid {
+            for art in &mut self.plan.new_artifacts {
+                if art.snapshot_commit.is_none() {
+                    art.snapshot_commit = Some(oid.clone());
+                }
+            }
+            let oid_str = oid.as_str().to_owned();
+            self.plan.map_receipt_payloads(|payload| {
+                let mut val: serde_json::Value = serde_json::from_str(payload).map_err(|err| {
+                    AcddError::new(
+                        ErrorCode::WorkflowSchemaInvalid,
+                        format!("failed decoding receipt artifact payload: {err}"),
+                    )
+                })?;
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert(
+                        "committed_oid".to_owned(),
+                        serde_json::Value::String(oid_str.clone()),
+                    );
+                }
+                serde_json::to_string(&val).map_err(|err| {
+                    AcddError::new(
+                        ErrorCode::WorkflowSchemaInvalid,
+                        format!("failed encoding receipt artifact payload: {err}"),
+                    )
+                })
+            })?;
+        }
+        self.swarm_eval.evaluation = SubmitEvaluation::Apply(self.plan.clone());
+        Ok((self.plan, self.swarm_eval))
+    }
+}
+
+/// Result of Phase 1 (`prepare_submit`): either a ready [`PreparedSubmit`] or a stale rejection.
+pub(crate) enum PrepareSubmitOutcome {
+    Prepared(Box<PreparedSubmit>),
+    Stale(Box<SubmitEvaluation>),
+}
+
+/// Phase 1 of two-phase submission: evaluate `Membrane`, `Resonator`, `Prism`, and swarm
+/// transitions ONCE into an immutable [`PreparedSubmit`].
+pub(crate) fn prepare_submit(
+    snapshot: &RunGraphSnapshot,
+    profile: &MachineProfileInput,
+    obs: &ValidatedObservations,
+    input: &SubmitInput,
+    swarm_ctx: &SwarmEvalContext<'_>,
+) -> Result<PrepareSubmitOutcome, AcddError> {
+    let expected_tree = obs.current_tree.clone();
+    let swarm_eval = evaluate_submit_with_swarm(snapshot, profile, obs, input, swarm_ctx)?;
+    match swarm_eval.evaluation {
+        SubmitEvaluation::Apply(plan) => {
+            Ok(PrepareSubmitOutcome::Prepared(Box::new(PreparedSubmit {
+                plan,
+                expected_tree,
+                swarm_eval: SwarmSubmitEvaluation {
+                    evaluation: SubmitEvaluation::Apply(TransitionPlan::new(build_preconditions(
+                        snapshot,
+                        &[],
+                        None,
+                    ))),
+                    ..swarm_eval
+                },
+            })))
+        }
+        stale @ SubmitEvaluation::MarkStaleAndReject { .. } => {
+            Ok(PrepareSubmitOutcome::Stale(Box::new(stale)))
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct RootReceiptInvariants<'a> {
+    applicable: &'a [String],
+    verified: &'a [String],
+}
+
+#[derive(Serialize)]
+struct RootReceiptRollup<'a> {
+    verified_invariants: RootReceiptInvariants<'a>,
+    review_summary: &'a Option<String>,
+}
+
+pub(crate) fn serialize_display<T: std::fmt::Display, S: serde::Serializer>(
+    value: &T,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&value.to_string())
+}
+
+#[derive(Serialize)]
+struct RootReceiptPayload<'a> {
+    run_id: &'a RunId,
+    #[serde(serialize_with = "serialize_display")]
+    node_cursor: &'a NodeCursor,
+    gate_id: &'a GateId,
+    worker_id: &'a WorkerId,
+    claim_revision: u32,
+    contract_revision: u32,
+    candidate_tree: &'a str,
+    committed_oid: Option<&'a CommitOid>,
+    accepted_at: &'a str,
+    rollup: RootReceiptRollup<'a>,
+}
 
 /// Evaluate a `submit` (`pass` or `reject`) purely against `snapshot`, `profile`, and `obs`.
 pub fn evaluate_submit(
@@ -88,7 +211,7 @@ fn evaluate_submit_with_ctx(
     let gate = resolve_gate_def_in_snapshot(snapshot, profile, node)?;
 
     // Enforce `independent_from` worker inequality on both pass and reject.
-    enforce_independent_from(snapshot, node, gate, &input.worker_id)?;
+    Membrane::enforce_independent_from(snapshot, node, gate, &input.worker_id)?;
 
     let attempt = Attempt {
         node,
@@ -206,22 +329,11 @@ fn evaluate_pass(
 
     // 1. Scope barrier check.
     let admitted_scope = container_scope(snapshot, node);
-    let is_unscoped_root =
-        node.task_ref.is_none() && node.kind == NodeKind::Gate && admitted_scope.is_empty();
-    let scope_mode = crate::machine::gate::membrane::effective_scope_mode(snapshot, node);
-    let static_task_scope: &[String] =
-        find_shard_root(snapshot, node).map_or(&[], |sr| sr.scope.as_slice());
     let violations = detect_scope_violations(
         snapshot,
         profile,
         obs,
-        ScopeBarrierPolicy {
-            admitted_scope: &admitted_scope,
-            is_unscoped_root_gate: is_unscoped_root,
-            scope_mode,
-            gate_allow_protected: &gate.allow_protected_paths,
-            static_task_scope,
-        },
+        Membrane::policy_for_node(snapshot, node, gate, &admitted_scope),
     );
     if !violations.is_empty() {
         return Err(AcddError::new(
@@ -241,19 +353,12 @@ fn evaluate_pass(
             NeedPredecessorCheck::Stale(eval) => return Ok(*eval),
         };
 
-    // 3. `save.immutable: true` check (`current_tree == claim_tree`).
-    if gate.save.immutable() && node.claim_tree.as_ref() != Some(current_tree) {
-        return Err(AcddError::new(
-            ErrorCode::TaskCandidateMismatch,
-            format!(
-                "immutable gate '{}' detected working-tree drift from claim_tree ({:?} != {})",
-                node.node_id, node.claim_tree, current_tree
-            ),
-        ));
-    }
+    // 3. `save.immutable: true` check (`current_tree == claim_tree`, modulo `handoff.allowed_scope`).
+    let path_policy = crate::machine::verify::effective_path_policy(snapshot, obs);
+    Membrane::check_immutable_drift(node, gate, current_tree, &obs.changed_paths, &path_policy)?;
 
     // 4. Trace freshness + `current_tree` check.
-    verify_pass_trace(
+    Resonator::verify_pass_trace(
         snapshot,
         node,
         gate,
@@ -376,24 +481,24 @@ fn handle_root_receipt_completion(
         check_post_task_integration_barrier(snapshot, obs)?;
     }
 
-    let receipt_payload = json!({
-        "run_id": snapshot.run.run_id.as_str(),
-        "node_cursor": input.node_cursor.to_string(),
-        "gate_id": gate.id.as_str(),
-        "worker_id": input.worker_id.as_str(),
-        "claim_revision": node.claim_revision,
-        "contract_revision": node.contract_revision,
-        "candidate_tree": current_tree.as_str(),
-        "committed_oid": input.snapshot_commit.as_ref().map(|c| c.as_str()),
-        "accepted_at": obs.now_utc,
-        "rollup": {
-            "verified_invariants": {
-                "applicable": input.verified_invariants,
-                "verified": input.verified_invariants,
+    let receipt_payload = RootReceiptPayload {
+        run_id: &snapshot.run.run_id,
+        node_cursor: &input.node_cursor,
+        gate_id: &gate.id,
+        worker_id: &input.worker_id,
+        claim_revision: node.claim_revision,
+        contract_revision: node.contract_revision,
+        candidate_tree: current_tree.as_str(),
+        committed_oid: input.snapshot_commit.as_ref(),
+        accepted_at: &obs.now_utc,
+        rollup: RootReceiptRollup {
+            verified_invariants: RootReceiptInvariants {
+                applicable: &input.verified_invariants,
+                verified: &input.verified_invariants,
             },
-            "review_summary": input.summary,
-        }
-    });
+            review_summary: &input.summary,
+        },
+    };
     transition.push_artifact(make_gate_artifact(
         snapshot,
         node,
@@ -455,4 +560,74 @@ pub fn plan_container_blackboard_cleanup(
         });
     }
     patches
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::{GateArtifactRecord, StoragePreconditions};
+    use acdd_core::contracts::ids::{NodeId, RunId};
+
+    #[test]
+    fn prepared_submit_finalize_stamps_commit_oid_without_reevaluating() {
+        let tree = TreeOid::new("a".repeat(40)).expect("tree oid");
+        let commit = CommitOid::new("b".repeat(40)).expect("commit oid");
+        let run_id = RunId::new("r-two-phase").expect("run id");
+        let node_id = NodeId::new("root:handoff").expect("node id");
+
+        let mut plan = TransitionPlan::new(StoragePreconditions {
+            expected_run_generation: 1,
+            expected_node_versions: Vec::new(),
+            expected_claim_revision: None,
+            expected_contract_revision: None,
+            expected_worker_id: None,
+            required_predecessor_trees: Vec::new(),
+        });
+        plan.push_artifact(GateArtifactRecord {
+            run_id,
+            node_id,
+            claim_revision: 1,
+            kind: ArtifactKind::Receipt,
+            payload_json: serde_json::json!({
+                "gate_id": "handoff",
+                "committed_oid": null,
+            })
+            .to_string(),
+            snapshot_commit: None,
+            created_at: "2026-12-28T00:00:00.000Z".to_owned(),
+        });
+
+        let prepared = PreparedSubmit {
+            plan,
+            expected_tree: Some(tree.clone()),
+            swarm_eval: SwarmSubmitEvaluation {
+                evaluation: SubmitEvaluation::Apply(TransitionPlan::new(StoragePreconditions {
+                    expected_run_generation: 1,
+                    expected_node_versions: Vec::new(),
+                    expected_claim_revision: None,
+                    expected_contract_revision: None,
+                    expected_worker_id: None,
+                    required_predecessor_trees: Vec::new(),
+                })),
+                added_nodes: Vec::new(),
+                added_dependencies: Vec::new(),
+                seq_order_updates: Vec::new(),
+                shard_inputs: Vec::new(),
+                supervisor_interventions: Vec::new(),
+            },
+        };
+        assert_eq!(prepared.expected_tree.as_ref(), Some(&tree));
+
+        let (final_plan, _swarm_eval) = prepared
+            .finalize_with_commit_oid(Some(&commit))
+            .expect("finalize with commit oid");
+        let art = &final_plan.new_artifacts[0];
+        assert_eq!(art.snapshot_commit.as_ref(), Some(&commit));
+        let decoded: serde_json::Value =
+            serde_json::from_str(&art.payload_json).expect("decode receipt json");
+        assert_eq!(
+            decoded.get("committed_oid").and_then(|v| v.as_str()),
+            Some(commit.as_str())
+        );
+    }
 }

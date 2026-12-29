@@ -13,11 +13,12 @@ use crate::usecases::lifecycle::{
 };
 use acdd_core::contracts::ids::NodeCursor;
 use acdd_core::errors::AcddError;
+use acdd_core::platform::clock::Clock;
+use acdd_core::BlackboardRecipient;
 
 pub(super) fn handle_reject(
-    backend: &dyn StateBackend,
+    (config, backend, clock): (&StateEngineConfig, &dyn StateBackend, &dyn Clock),
     trace_layout: Option<&RepoWorktreeLayout>,
-    config: &StateEngineConfig,
     snapshot: &RunGraphSnapshot,
     machine_profile: &MachineProfileInput,
     cursor: &NodeCursor,
@@ -32,7 +33,7 @@ pub(super) fn handle_reject(
         resolve_bound_node_worktree(config, snapshot, node, req.worktree.as_deref())?;
     }
     let obs = ValidatedObservations {
-        now_utc: acdd_core::platform::telemetry::now_utc_iso_ms(),
+        now_utc: clock.now_utc_iso_ms(),
         ..ValidatedObservations::default()
     };
     let input = SubmitInput {
@@ -48,14 +49,15 @@ pub(super) fn handle_reject(
         summary: req.summary,
     };
 
-    let (plan, swarm_eval) = eval_submit_with_swarm_or_mark_stale(
+    let (plan, swarm_eval) = prepare_submit_with_swarm_or_mark_stale(
         config,
         backend,
         snapshot,
         machine_profile,
         &obs,
         &input,
-    )?;
+    )?
+    .finalize_with_commit_oid(None)?;
 
     exec_tx_with(backend, |tx| {
         apply_swarm_plan_tx(
@@ -153,14 +155,14 @@ pub(super) fn handle_reject(
         warnings,
     })
 }
-pub(super) fn eval_submit_with_swarm_or_mark_stale(
+pub(super) fn prepare_submit_with_swarm_or_mark_stale(
     config: &StateEngineConfig,
     backend: &dyn StateBackend,
     snapshot: &RunGraphSnapshot,
     machine_profile: &MachineProfileInput,
     obs: &ValidatedObservations,
     input: &SubmitInput,
-) -> Result<(TransitionPlan, SwarmSubmitEvaluation), AcddError> {
+) -> Result<crate::machine::submit::PreparedSubmit, AcddError> {
     let swarm_state = backend.load_swarm_runtime_state(&snapshot.run.run_id)?;
     let parsed_spec = snapshot.run.spec_path.as_ref().and_then(|_| {
         let doc = crate::context::slices::read_spec_readonly(config, &snapshot.run)?;
@@ -188,92 +190,100 @@ pub(super) fn eval_submit_with_swarm_or_mark_stale(
         node_inputs: Some(&swarm_state.node_inputs),
         supervisor_interventions: Some(&swarm_state.supervisor_interventions),
     };
-    let mut swarm_eval = crate::machine::submit::evaluate_submit_with_swarm(
-        snapshot,
-        machine_profile,
-        obs,
-        input,
-        &swarm_ctx,
-    )?;
-    match swarm_eval.evaluation {
-        SubmitEvaluation::Apply(mut plan) => {
-            let mut settled_notes = Vec::new();
-            for patch in &plan.node_patches {
-                if !matches!(
-                    patch.new_status,
-                    NodeStatus::Completed | NodeStatus::Escalated
-                ) {
-                    continue;
-                }
-                let Some(node) = snapshot.nodes.iter().find(|n| n.node_id == patch.node_id) else {
-                    continue;
-                };
-                if node.kind != NodeKind::Container || node.node_id.as_str() == "root:tasks#0" {
-                    continue;
-                }
-                let mut mentions = vec!["@all".to_owned(), format!("@{}", node.node_id)];
-                if let Ok(profile) =
-                    // allow-discard: coordinator mention enrichment is optional when run profile is absent
-                    crate::usecases::lifecycle::parse_profile_from_run(&snapshot.run)
-                {
-                    let (coord_agent, coord_container, _) =
-                        crate::usecases::swarm_ops::resolve_nearest_coordinator_and_thread(
-                            snapshot,
-                            &profile,
-                            Some(node.node_id.as_str()),
-                        );
-                    if let Some(coord) = coord_agent {
-                        mentions.extend(crate::machine::swarm::coordinator_mentions(
-                            &coord,
-                            coord_container.as_deref(),
-                        ));
-                    }
-                }
-                settled_notes.push(crate::types::BlackboardRecord {
-                    id: None,
-                    run_id: snapshot.run.run_id.clone(),
-                    node_id: Some(node.node_id.clone()),
-                    recipient_node_id: None,
-                    subtask_ref: None,
-                    gate: Some(node.gate_id.as_str().to_owned()),
-                    author: "system".to_owned(),
-                    topic: crate::types::BlackboardTopic::Notes,
-                    status: crate::types::BlackboardStatus::Open,
-                    payload: format!(
-                        "container_settled: {} status={}",
-                        node.node_id,
-                        patch.new_status.as_str()
-                    ),
-                    created_at: obs.now_utc.clone(),
-                    mentions,
-                    thread_id: Some(acdd_core::contracts::ids::ThreadId::from(
-                        node.node_id.clone(),
-                    )),
-                    seq: 0,
-                });
-            }
+    let outcome =
+        crate::machine::submit::prepare_submit(snapshot, machine_profile, obs, input, &swarm_ctx)?;
+    match outcome {
+        crate::machine::submit::PrepareSubmitOutcome::Prepared(mut prepared) => {
+            let settled_notes =
+                collect_container_settled_notes(snapshot, &prepared.plan, &obs.now_utc);
             for note in settled_notes {
-                plan.push_blackboard(note);
+                prepared.plan.push_blackboard(note);
             }
-            swarm_eval.evaluation = SubmitEvaluation::Apply(plan.clone());
-            Ok((plan, swarm_eval))
+            Ok(*prepared)
         }
-        SubmitEvaluation::MarkStaleAndReject {
-            stale_node_ids,
-            preconditions,
-            error,
-        } => {
-            exec_tx_with(backend, |tx| {
-                tx.mark_nodes_stale(
-                    &snapshot.run.run_id,
-                    &preconditions,
-                    &stale_node_ids,
-                    &obs.now_utc,
-                )
-            })?;
-            Err(error)
-        }
+        crate::machine::submit::PrepareSubmitOutcome::Stale(stale) => match *stale {
+            SubmitEvaluation::MarkStaleAndReject {
+                stale_node_ids,
+                preconditions,
+                error,
+            } => {
+                exec_tx_with(backend, |tx| {
+                    tx.mark_nodes_stale(
+                        &snapshot.run.run_id,
+                        &preconditions,
+                        &stale_node_ids,
+                        &obs.now_utc,
+                    )
+                })?;
+                Err(error)
+            }
+            SubmitEvaluation::Apply(_) => unreachable!("stale outcome must be MarkStaleAndReject"),
+        },
     }
+}
+
+fn collect_container_settled_notes(
+    snapshot: &RunGraphSnapshot,
+    plan: &TransitionPlan,
+    now_utc: &str,
+) -> Vec<crate::types::BlackboardRecord> {
+    let profile = crate::usecases::lifecycle::parse_profile_from_run(&snapshot.run).ok(); // allow-discard: coordinator mention enrichment is optional when run profile is absent
+    let mut settled_notes = Vec::new();
+    for patch in &plan.node_patches {
+        if !matches!(
+            patch.new_status,
+            NodeStatus::Completed | NodeStatus::Escalated
+        ) {
+            continue;
+        }
+        let Some(node) = snapshot.nodes.iter().find(|n| n.node_id == patch.node_id) else {
+            continue;
+        };
+        if node.kind != NodeKind::Container || node.node_id.as_str() == "root:tasks#0" {
+            continue;
+        }
+        let mut mentions = vec![
+            BlackboardRecipient::All.to_string(),
+            format!("@{}", node.node_id),
+        ];
+        if let Some(ref prof) = profile {
+            let (coord_agent, coord_container, _) =
+                crate::usecases::swarm_ops::resolve_nearest_coordinator_and_thread(
+                    snapshot,
+                    prof,
+                    Some(node.node_id.as_str()),
+                );
+            if let Some(coord) = coord_agent {
+                mentions.extend(crate::machine::swarm::coordinator_mentions(
+                    &coord,
+                    coord_container.as_deref(),
+                ));
+            }
+        }
+        settled_notes.push(crate::types::BlackboardRecord {
+            id: None,
+            run_id: snapshot.run.run_id.clone(),
+            node_id: Some(node.node_id.clone()),
+            recipient_node_id: None,
+            subtask_ref: None,
+            gate: Some(node.gate_id.as_str().to_owned()),
+            author: "system".to_owned(),
+            topic: crate::types::BlackboardTopic::Notes,
+            status: crate::types::BlackboardStatus::Open,
+            payload: format!(
+                "container_settled: {} status={}",
+                node.node_id,
+                patch.new_status.as_str()
+            ),
+            created_at: now_utc.to_owned(),
+            mentions,
+            thread_id: Some(acdd_core::contracts::ids::ThreadId::from(
+                node.node_id.clone(),
+            )),
+            seq: 0,
+        });
+    }
+    settled_notes
 }
 
 pub(super) fn apply_swarm_plan_tx(

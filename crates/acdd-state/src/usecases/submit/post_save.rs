@@ -32,18 +32,58 @@ use crate::usecases::lifecycle::{
     compute_archive_relpath, owning_collection_for, read_confined_utf8, snapshot_worktree_layout,
 };
 use crate::workflow::schema::{HandoffRepackMode, SavePolicy};
-use acdd_core::contracts::ids::{CommitOid, NodeCursor, RunId, SubtaskRef, TreeOid};
+use acdd_core::contracts::ids::{
+    CommitOid, NodeCursor, NodeGateId, ProfileId, RunId, RunName, SpecId, SubtaskRef, TreeOid,
+};
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::fs::atomic::atomic_write;
+use acdd_core::fs::confined_dir::ConfinedDir;
 use acdd_core::fs::confined_io::checked_child;
 use acdd_core::fs::workspace_paths::is_normalized_relative;
 use acdd_core::path_policy::{has_json_extension, WorkspacePathPolicy};
 use acdd_core::spec::{is_safe_path_segment_id, render_archive_markdown_with_collections};
 use acdd_core::subsystems::SubsystemId;
-use serde_json::{json, Value};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::Path;
+
+fn deserialize_node_cursor<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<NodeCursor, D::Error> {
+    let s = String::deserialize(deserializer)?;
+    s.parse::<NodeCursor>().map_err(serde::de::Error::custom)
+}
+
+/// Typed, versioned report artifact emitted when a gate configures `save.report` (`*.json`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct GateReportArtifact {
+    pub(crate) schema_version: u32,
+    pub(crate) run_id: RunId,
+    pub(crate) run_name: RunName,
+    pub(crate) profile_id: ProfileId,
+    pub(crate) spec_id: Option<SpecId>,
+    pub(crate) spec_path: Option<String>,
+    pub(crate) gate_id: NodeGateId,
+    #[serde(
+        serialize_with = "crate::machine::submit::serialize_display",
+        deserialize_with = "deserialize_node_cursor"
+    )]
+    pub(crate) node_cursor: NodeCursor,
+    pub(crate) claim_revision: u32,
+    pub(crate) worker_id: acdd_core::contracts::ids::WorkerId,
+    pub(crate) accepted_at: String,
+    pub(crate) candidate_tree: TreeOid,
+    pub(crate) committed_oid: Option<CommitOid>,
+    pub(crate) report_path: String,
+    pub(crate) summary: Option<String>,
+    pub(crate) proof: Option<Value>,
+    pub(crate) predecessor_proofs: Option<serde_json::Map<String, Value>>,
+    pub(crate) receipt: Option<acdd_core::spec::Receipt>,
+    pub(crate) verified_invariants: Vec<String>,
+    pub(crate) blackboard: Vec<BlackboardRecord>,
+}
 
 pub(super) type PersistPostSaveOutcome = (Option<CommitOid>, Option<String>, Option<String>);
 
@@ -317,25 +357,31 @@ pub(super) fn execute_post_save_git(
     } else {
         None
     };
-    let report_rel = machine_gate
-        .save
-        .report()
-        .map(|tpl| expand_report_relpath(tpl, snapshot, node, protected_paths, policy))
-        .transpose()?;
+    // Roll back allowed_scope only if a pre-commit step fails; once the Git commit lands,
+    // keep the worktree aligned with HEAD so retry recovers idempotently.
+    let (report_rel, committed_oid, archive_path) = (|| {
+        let report_rel = machine_gate
+            .save
+            .report()
+            .map(|tpl| expand_report_relpath(tpl, snapshot, node, protected_paths, policy))
+            .transpose()?;
 
-    if let Some(ref rel) = report_rel {
-        prevalidate_report_destination(pf, req, rel, closes_container, now_utc)?;
-    }
+        if let Some(ref rel) = report_rel {
+            prevalidate_report_destination(pf, req, rel, closes_container, now_utc)?;
+        }
 
-    let repack_base_head = repack_handoff_worktree(pf, req, should_commit)?;
-    let (committed_oid, archive_path) = persist_archive_or_scoped_commit(
-        pf,
-        req,
-        should_commit,
-        repack_base_head,
-        expected_scoped_tree,
-        now_utc,
-    )?;
+        let repack_base_head = repack_handoff_worktree(pf, req, should_commit)?;
+        let (committed_oid, archive_path) = persist_archive_or_scoped_commit(
+            pf,
+            req,
+            should_commit,
+            repack_base_head,
+            expected_scoped_tree,
+            now_utc,
+        )?;
+        Ok((report_rel, committed_oid, archive_path))
+    })()
+    .map_err(|err| rollback_handoff_allowed_scope_on_err(pf, err))?;
 
     let written_report = report_rel
         .as_deref()
@@ -537,13 +583,90 @@ fn materialize_report_file(
         committed_oid,
         now_utc,
     )?;
-    atomic_write(&dest, &bytes, false).map_err(|err| {
+    let confined = ConfinedDir::open(&pf.primary).map_err(|err| {
         AcddError::new(
             ErrorCode::WorkflowSchemaInvalid,
-            format!("failed to write save.report '{}': {err}", dest.display()),
+            format!("failed to open confined primary root for save.report: {err}"),
         )
     })?;
+    confined
+        .atomic_write(report_rel, &bytes, 0o600)
+        .map_err(|err| {
+            AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("failed to write save.report '{}': {err}", dest.display()),
+            )
+        })?;
     Ok(report_rel.to_owned())
+}
+
+/// Check `save.immutable: true` by comparing identical full-scope `claim_tree` and `current_tree`
+/// and delegating admission modulo `SavePolicy::Handoff.allowed_scope` to [`crate::machine::gate::membrane::Membrane`].
+pub(super) fn check_immutable_tree_drift(
+    worktree: &Path,
+    node: &GateNodeRecord,
+    gate: &crate::machine::MachineGateDef,
+    current_tree: &TreeOid,
+    policy: &WorkspacePathPolicy,
+) -> Result<(), AcddError> {
+    if !gate.save.immutable() || node.claim_tree.as_ref() == Some(current_tree) {
+        return Ok(());
+    }
+    let changed_since_claim = match (&node.claim_tree, &gate.save) {
+        (Some(claim_tree), SavePolicy::Handoff(h)) if !h.allowed_scope.is_empty() => {
+            crate::git_ops::commit::diff_tree_paths(
+                worktree,
+                claim_tree.as_str(),
+                current_tree.as_str(),
+            )?
+        }
+        _ => Vec::new(),
+    };
+    crate::machine::gate::membrane::Membrane::check_immutable_drift(
+        node,
+        gate,
+        current_tree,
+        &changed_since_claim,
+        policy,
+    )
+}
+
+/// Best-effort rollback of `SavePolicy::Handoff.allowed_scope` paths to `claim_tree` on failure,
+/// strictly only when `HEAD` does not already carry the exact claim commit.
+fn rollback_handoff_allowed_scope_on_err(
+    pf: &SubmitPreflight<'_>,
+    mut err: AcddError,
+) -> AcddError {
+    if let (Some(claim_tree), SavePolicy::Handoff(h)) = (&pf.node.claim_tree, &pf.machine_gate.save)
+    {
+        if h.immutable && !h.allowed_scope.is_empty() {
+            match head_parent_if_exact_claim_commit(
+                &pf.target_worktree,
+                &pf.snapshot.run.run_id,
+                pf.node.node_id.as_str(),
+                pf.node.claim_revision,
+            ) {
+                Ok(None) => {
+                    if let Err(rb_err) = crate::git_ops::task_snapshot::restore_worktree_to_tree(
+                        &pf.target_worktree,
+                        claim_tree,
+                        Some(&h.allowed_scope),
+                        &pf.policy,
+                    ) {
+                        err.message
+                            .push_str(&format!("; allowed_scope rollback also failed: {rb_err}"));
+                    }
+                }
+                Ok(Some(_)) => {}
+                Err(check_err) => {
+                    err.message.push_str(&format!(
+                        "; allowed_scope rollback skipped (claim commit check failed: {check_err})"
+                    ));
+                }
+            }
+        }
+    }
+    err
 }
 
 fn render_gate_report(
@@ -598,28 +721,28 @@ fn render_gate_report(
         .collect();
 
     if has_json_extension(report_rel) {
-        let payload = json!({
-            "schema_version": 1,
-            "run_id": snapshot.run.run_id,
-            "run_name": snapshot.run.run_name,
-            "profile_id": snapshot.run.profile_id,
-            "spec_id": snapshot.run.spec_id,
-            "spec_path": snapshot.run.spec_path,
-            "gate_id": node.gate_id,
-            "node_cursor": cursor.to_string(),
-            "claim_revision": node.claim_revision,
-            "worker_id": req.worker_id,
-            "accepted_at": now_utc,
-            "candidate_tree": current_tree,
-            "committed_oid": committed_oid,
-            "report_path": report_rel,
-            "summary": req.summary,
-            "proof": proof_value,
-            "predecessor_proofs": predecessor_proofs,
-            "receipt": receipt,
-            "verified_invariants": req.verified_invariants,
-            "blackboard": highlights,
-        });
+        let payload = GateReportArtifact {
+            schema_version: 1,
+            run_id: snapshot.run.run_id.clone(),
+            run_name: snapshot.run.run_name.clone(),
+            profile_id: snapshot.run.profile_id.clone(),
+            spec_id: snapshot.run.spec_id.clone(),
+            spec_path: snapshot.run.spec_path.clone(),
+            gate_id: node.gate_id.clone(),
+            node_cursor: cursor.clone(),
+            claim_revision: node.claim_revision,
+            worker_id: req.worker_id.clone(),
+            accepted_at: now_utc.to_owned(),
+            candidate_tree: current_tree.clone(),
+            committed_oid: committed_oid.cloned(),
+            report_path: report_rel.to_owned(),
+            summary: req.summary.clone(),
+            proof: proof_value,
+            predecessor_proofs,
+            receipt,
+            verified_invariants: req.verified_invariants.clone(),
+            blackboard: highlights.into_iter().cloned().collect(),
+        };
         let text = serde_json::to_string_pretty(&payload).map_err(|err| {
             AcddError::new(
                 ErrorCode::WorkflowSchemaInvalid,
@@ -768,6 +891,7 @@ pub(super) fn attach_container_blackboard_cleanup(
     snapshot: &RunGraphSnapshot,
     node: &GateNodeRecord,
     closes_container: bool,
+    now_utc: &str,
     plan: &mut TransitionPlan,
 ) -> Result<(), AcddError> {
     if !closes_container || !config.modules.is_subsystem_enabled(SubsystemId::Blackboard) {
@@ -811,6 +935,7 @@ pub(super) fn attach_container_blackboard_cleanup(
         &all_items,
         &plan.blackboard_patches,
         &mut existing_carried,
+        now_utc,
     );
     for notice in notices {
         plan.push_blackboard(notice);
@@ -823,6 +948,7 @@ fn carried_over_notices(
     all_items: &[BlackboardRecord],
     patches: &[BlackboardStatusPatch],
     existing_carried: &mut BTreeSet<(Option<SubtaskRef>, String)>,
+    now_utc: &str,
 ) -> Vec<BlackboardRecord> {
     let mut notices = Vec::new();
     for p in patches {
@@ -844,7 +970,7 @@ fn carried_over_notices(
                 topic: BlackboardTopic::Deferred,
                 status: BlackboardStatus::CarriedOver,
                 payload: src.payload.clone(),
-                created_at: acdd_core::platform::telemetry::now_utc_iso_ms(),
+                created_at: now_utc.to_owned(),
                 mentions: src.mentions.clone(),
                 thread_id: src.thread_id.clone(),
                 seq: 0,
@@ -945,32 +1071,26 @@ mod tests {
         })
         .expect("seed >100 bb");
 
-        let mut plan = TransitionPlan {
-            preconditions: StoragePreconditions {
-                expected_run_generation: 1,
-                expected_node_versions: vec![],
-                expected_claim_revision: None,
-                expected_contract_revision: None,
-                expected_worker_id: None,
-                required_predecessor_trees: vec![],
-            },
-            bump_run_generation: false,
-            new_run_status: None,
-            new_root_cycle_count: None,
-            completed_at: None,
-            node_patches: vec![],
-            dependency_patches: vec![],
-            claim_patches: vec![],
-            new_artifacts: vec![],
-            new_blackboard: vec![],
-            blackboard_patches: vec![],
-            new_subtasks: vec![],
-            significant_transition: false,
-        };
+        let mut plan = TransitionPlan::new(StoragePreconditions {
+            expected_run_generation: 1,
+            expected_node_versions: vec![],
+            expected_claim_revision: None,
+            expected_contract_revision: None,
+            expected_worker_id: None,
+            required_predecessor_trees: vec![],
+        });
         let deliver = &snapshot.nodes[1];
 
-        attach_container_blackboard_cleanup(&config, &backend, &snapshot, deliver, true, &mut plan)
-            .expect("cleanup pagination");
+        attach_container_blackboard_cleanup(
+            &config,
+            &backend,
+            &snapshot,
+            deliver,
+            true,
+            "2026-01-01T00:00:03Z",
+            &mut plan,
+        )
+        .expect("cleanup pagination");
 
         // All 105 drafts + 1 deferred container item are patched (> 100!).
         assert_eq!(plan.blackboard_patches.len(), 106);

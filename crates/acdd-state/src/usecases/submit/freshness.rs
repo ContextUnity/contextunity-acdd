@@ -237,7 +237,15 @@ pub(super) fn inspect_submit_preflight<'a>(
     if !lock_free {
         pf.current_tree = current_scope_tree(&pf.target_worktree, None, &pf.policy)?;
     }
-    if machine_gate.save.immutable() && node.claim_tree.as_ref() != Some(&pf.current_tree) {
+    if super::post_save::check_immutable_tree_drift(
+        &pf.target_worktree,
+        node,
+        machine_gate,
+        &pf.current_tree,
+        &pf.policy,
+    )
+    .is_err()
+    {
         return Ok(None);
     }
 
@@ -499,32 +507,30 @@ pub(super) fn ensure_fresh_trace(
         ref current_tree,
         ..
     } = *pf;
-    if machine_gate.save.immutable() {
-        if let Some(ref claim_tree) = node.claim_tree {
-            if claim_tree != current_tree {
-                mark_drifted_need_predecessors_stale(
-                    backend,
-                    snapshot,
-                    machine_profile,
-                    node,
-                    &ValidatedObservations {
-                        current_tree: Some(current_tree.clone()),
-                        changed_paths: changed_paths.to_vec(),
-                        path_policy: Some(policy.clone()),
-                        now_utc: acdd_core::platform::telemetry::now_utc_iso_ms(),
-                        ..ValidatedObservations::default()
-                    },
-                    req,
-                )?;
-                return Err(AcddError::new(
-                    ErrorCode::TaskCandidateMismatch,
-                    format!(
-                        "immutable gate '{}' working tree '{}' drifted from claim_tree '{}'",
-                        node.node_id, current_tree, claim_tree
-                    ),
-                ));
-            }
+    if let Err(err) = super::post_save::check_immutable_tree_drift(
+        &pf.target_worktree,
+        node,
+        machine_gate,
+        current_tree,
+        policy,
+    ) {
+        if node.claim_tree.is_some() {
+            mark_drifted_need_predecessors_stale(
+                backend,
+                snapshot,
+                machine_profile,
+                node,
+                &ValidatedObservations {
+                    current_tree: Some(current_tree.clone()),
+                    changed_paths: changed_paths.to_vec(),
+                    path_policy: Some(policy.clone()),
+                    now_utc: acdd_core::platform::telemetry::now_utc_iso_ms(),
+                    ..ValidatedObservations::default()
+                },
+                req,
+            )?;
         }
+        return Err(err);
     }
 
     let needs_trace = Resonator::needs_trace(machine_gate);

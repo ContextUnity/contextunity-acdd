@@ -1,14 +1,13 @@
-//! Predecessor `need:` tree verification, `any_of` groups, selector resolution, and `independent_from` checks.
+//! Predecessor `need:` tree verification, `any_of` groups, and selector resolution.
 
 use crate::machine::gate::resonator::Resonator;
 use crate::machine::graph::build_preconditions;
 use crate::machine::inputs::{MachineGateDef, SubmitEvaluation};
 use crate::types::{
-    ClaimOutcome, GateNodeRecord, NodeStatus, PredecessorTreeExpectation, RunGraphSnapshot,
-    ValidatedObservations,
+    GateNodeRecord, NodeStatus, PredecessorTreeExpectation, RunGraphSnapshot, ValidatedObservations,
 };
 use crate::workflow::schema::NeedRequirement;
-use acdd_core::contracts::ids::{GateId, GateSelector, NodeCursor, TreeOid, WorkerId};
+use acdd_core::contracts::ids::{GateId, GateSelector, NodeCursor, TreeOid};
 use acdd_core::errors::{AcddError, ErrorCode};
 
 pub(super) enum NeedPredecessorCheck {
@@ -16,7 +15,7 @@ pub(super) enum NeedPredecessorCheck {
     Stale(Box<SubmitEvaluation>),
 }
 
-fn find_all_tasks_gate_nodes<'a>(
+pub(crate) fn find_all_tasks_gate_nodes<'a>(
     snapshot: &'a RunGraphSnapshot,
     gates: &[GateId],
 ) -> Vec<&'a GateNodeRecord> {
@@ -34,47 +33,6 @@ fn find_all_tasks_gate_nodes<'a>(
             snapshot.nodes.iter().find(|n| n.node_id.as_str() == nid)
         })
         .collect()
-}
-
-pub(super) fn enforce_independent_from(
-    snapshot: &RunGraphSnapshot,
-    node: &GateNodeRecord,
-    gate: &MachineGateDef,
-    worker_id: &WorkerId,
-) -> Result<(), AcddError> {
-    for selector in &gate.independent_from {
-        let targets = match selector {
-            GateSelector::Local(gates) => vec![resolve_local_selector(snapshot, node, gates)?],
-            GateSelector::AllTasksGate(gates) => find_all_tasks_gate_nodes(snapshot, gates),
-        };
-        for target in targets {
-            if latest_accepted_or_current_worker(snapshot, target).as_ref() == Some(worker_id) {
-                return Err(AcddError::new(
-                    ErrorCode::TaskReviewNotIndependent,
-                    format!(
-                        "worker '{worker_id}' cannot satisfy independent_from '{selector}' on '{}' because they authored '{}'",
-                        node.node_id, target.node_id
-                    ),
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
-fn latest_accepted_or_current_worker(
-    snapshot: &RunGraphSnapshot,
-    target: &GateNodeRecord,
-) -> Option<WorkerId> {
-    if let Some(claim) = snapshot
-        .claims
-        .iter()
-        .filter(|c| c.node_id == target.node_id && c.outcome == ClaimOutcome::Passed)
-        .max_by_key(|c| c.claim_revision)
-    {
-        return Some(claim.worker_id.clone());
-    }
-    target.worker_id.clone()
 }
 
 fn scoped_selector_candidates(cursor: NodeCursor, gates: &[GateId]) -> Vec<String> {
@@ -108,7 +66,7 @@ fn scoped_selector_candidates(cursor: NodeCursor, gates: &[GateId]) -> Vec<Strin
     out
 }
 
-fn resolve_local_selector<'a>(
+pub(crate) fn resolve_local_selector<'a>(
     snapshot: &'a RunGraphSnapshot,
     node: &GateNodeRecord,
     gates: &[GateId],

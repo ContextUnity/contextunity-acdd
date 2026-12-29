@@ -736,7 +736,11 @@ fn commit_tree_and_single_parent(
     ))
 }
 
-fn diff_tree_paths(worktree: &Path, base: &str, new: &str) -> Result<Vec<String>, AcddError> {
+pub(crate) fn diff_tree_paths(
+    worktree: &Path,
+    base: &str,
+    new: &str,
+) -> Result<Vec<String>, AcddError> {
     let stdout = acdd_core::git::GitWorktree::new(worktree)
         .diff_z(
             base,

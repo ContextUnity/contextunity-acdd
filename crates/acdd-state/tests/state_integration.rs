@@ -10,6 +10,7 @@ mod state_integration {
     pub mod roadmap_query_waves;
     pub mod runner;
     pub mod sqlite;
+    pub mod submit_two_phase;
     pub mod usecases_e2e;
     pub mod usecases_queries_lifecycle;
     pub mod validate;

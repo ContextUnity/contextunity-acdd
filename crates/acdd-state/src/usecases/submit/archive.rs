@@ -304,15 +304,13 @@ pub(super) fn probe_interrupted_archive(
     validate_archive_recovery_claim(node, req)?;
 
     let current_tree = current_scope_tree(target_worktree, None, policy)?;
-    if machine_gate.save.immutable() && node.claim_tree.as_ref() != Some(&current_tree) {
-        return Err(AcddError::new(
-            ErrorCode::TaskCandidateMismatch,
-            format!(
-                "immutable gate '{}' detected working-tree drift from claim_tree ({:?} != {})",
-                node.node_id, node.claim_tree, current_tree
-            ),
-        ));
-    }
+    super::post_save::check_immutable_tree_drift(
+        target_worktree,
+        node,
+        machine_gate,
+        &current_tree,
+        policy,
+    )?;
 
     let trailer_needle = format!(
         "{CLAIM_TRAILER_KEY}: {}/{}/{}",

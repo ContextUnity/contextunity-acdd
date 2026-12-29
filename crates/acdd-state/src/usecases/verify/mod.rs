@@ -350,7 +350,7 @@ impl VerifyEnv<'_> {
         };
         let barrier =
             Membrane::policy_for_node(&loaded.snapshot, node, machine_gate, &admitted_scope);
-        let scope_mode = barrier.scope_mode;
+        let scope_mode = barrier.scope_mode();
         let has_violations =
             !detect_scope_violations(&loaded.snapshot, &loaded.machine_profile, &obs, barrier)
                 .is_empty();

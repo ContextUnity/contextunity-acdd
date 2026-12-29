@@ -4,11 +4,11 @@
 use crate::machine::graph::{build_preconditions, container_scope, resolve_gate_def_in_snapshot};
 use crate::machine::inputs::{ExtendScopeInput, MachineGateDef, MachineProfileInput};
 use crate::types::{
-    GateNodeRecord, IsolationMode, NodeKind, NodeStatus, NodeStatusPatch, RunGraphSnapshot,
-    TransitionPlan, ValidatedObservations,
+    ClaimOutcome, GateNodeRecord, IsolationMode, NodeKind, NodeStatus, NodeStatusPatch,
+    RunGraphSnapshot, TransitionPlan, ValidatedObservations,
 };
 use crate::workflow::ResolvedWorkflow;
-use acdd_core::contracts::ids::TaskRef;
+use acdd_core::contracts::ids::{GateSelector, TaskRef, WorkerId};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::path_policy::{
     is_valid_scope_glob, normalize_rel_path, scopes_overlap, WorkspacePathPolicy,
@@ -40,16 +40,105 @@ impl Membrane {
             static_task_scope,
         }
     }
+
+    /// Enforce `independent_from` worker inequality against local or all-task predecessor gates.
+    pub(crate) fn enforce_independent_from(
+        snapshot: &RunGraphSnapshot,
+        node: &GateNodeRecord,
+        gate: &MachineGateDef,
+        worker_id: &WorkerId,
+    ) -> Result<(), AcddError> {
+        for selector in &gate.independent_from {
+            let targets = match selector {
+                GateSelector::Local(gates) => {
+                    vec![crate::machine::submit::need::resolve_local_selector(
+                        snapshot, node, gates,
+                    )?]
+                }
+                GateSelector::AllTasksGate(gates) => {
+                    crate::machine::submit::need::find_all_tasks_gate_nodes(snapshot, gates)
+                }
+            };
+            for target in targets {
+                if latest_accepted_or_current_worker(snapshot, target).as_ref() == Some(worker_id) {
+                    return Err(AcddError::new(
+                        ErrorCode::TaskReviewNotIndependent,
+                        format!(
+                            "worker '{worker_id}' cannot satisfy independent_from '{selector}' on '{}' because they authored '{}'",
+                            node.node_id, target.node_id
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Enforce `save.immutable: true`, permitting post-claim drift only when every changed path
+    /// in `changed_since_claim` is admitted by `SavePolicy::Handoff.allowed_scope`.
+    pub(crate) fn check_immutable_drift(
+        node: &GateNodeRecord,
+        gate: &MachineGateDef,
+        current_tree: &acdd_core::contracts::ids::TreeOid,
+        changed_since_claim: &[String],
+        policy: &WorkspacePathPolicy,
+    ) -> Result<(), AcddError> {
+        if !gate.save.immutable() || node.claim_tree.as_ref() == Some(current_tree) {
+            return Ok(());
+        }
+        let allowed_scope: &[String] = match &gate.save {
+            crate::workflow::schema::SavePolicy::Handoff(h) => &h.allowed_scope,
+            _ => &[],
+        };
+        if !allowed_scope.is_empty()
+            && !changed_since_claim.is_empty()
+            && changed_since_claim
+                .iter()
+                .all(|p| policy.is_scope_admitted(p, allowed_scope))
+        {
+            return Ok(());
+        }
+        Err(AcddError::new(
+            ErrorCode::TaskCandidateMismatch,
+            format!(
+                "immutable gate '{}' detected working-tree drift from claim_tree ({:?} != {})",
+                node.node_id, node.claim_tree, current_tree
+            ),
+        ))
+    }
+}
+
+fn latest_accepted_or_current_worker(
+    snapshot: &RunGraphSnapshot,
+    target: &GateNodeRecord,
+) -> Option<WorkerId> {
+    if let Some(claim) = snapshot
+        .claims
+        .iter()
+        .filter(|c| c.node_id == target.node_id && c.outcome == ClaimOutcome::Passed)
+        .max_by_key(|c| c.claim_revision)
+    {
+        return Some(claim.worker_id.clone());
+    }
+    target.worker_id.clone()
 }
 
 /// Scope-barrier configuration for a single gate evaluation.
+/// Fields are private so every caller constructs policies through [`Membrane::policy_for_node`].
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct ScopeBarrierPolicy<'a> {
-    pub(crate) admitted_scope: &'a [String],
-    pub(crate) is_unscoped_root_gate: bool,
-    pub(crate) scope_mode: ScopeMode,
-    pub(crate) gate_allow_protected: &'a [String],
-    pub(crate) static_task_scope: &'a [String],
+    admitted_scope: &'a [String],
+    is_unscoped_root_gate: bool,
+    scope_mode: ScopeMode,
+    gate_allow_protected: &'a [String],
+    static_task_scope: &'a [String],
+}
+
+impl ScopeBarrierPolicy<'_> {
+    /// Return the effective [`ScopeMode`] selected by [`Membrane::policy_for_node`].
+    pub(crate) fn scope_mode(&self) -> ScopeMode {
+        self.scope_mode
+    }
 }
 
 /// Check pure scope barrier for changed paths against `policy`, `protected_paths`,

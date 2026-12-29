@@ -68,6 +68,10 @@ pub struct HandoffSaveConfig {
     /// Optional workspace-relative report output path rendered on acceptance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report: Option<String>,
+    /// Optional domain-agnostic glob patterns allowed to change during handoff closure
+    /// even when `immutable: true`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_scope: Vec<String>,
 }
 
 /// Mutually exclusive persistence variants on a `GateDef` (`none | readonly | snapshot | commit | handoff`).

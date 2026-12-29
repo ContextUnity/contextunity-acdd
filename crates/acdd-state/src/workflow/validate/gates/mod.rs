@@ -93,6 +93,36 @@ pub(super) fn validate_gate_container(
     Ok(())
 }
 
+fn validate_handoff_save_policy(
+    ctx: &str,
+    scope_kind: GateScopeKind,
+    is_container: bool,
+    has_pass_target: bool,
+    handoff: &crate::workflow::schema::HandoffSaveConfig,
+) -> Result<(), AcddError> {
+    if scope_kind != GateScopeKind::Root || is_container {
+        return Err(AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!("{ctx}: 'save: handoff' is only permitted on non-container root_gate"),
+        ));
+    }
+    if handoff.prune && has_pass_target {
+        return Err(AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!("{ctx}: non-terminal 'save: handoff' with 'pass:' must not set 'prune: true'"),
+        ));
+    }
+    for glob in &handoff.allowed_scope {
+        if !acdd_core::path_policy::is_valid_scope_glob(glob) {
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("{ctx}: invalid save.allowed_scope glob '{glob}'"),
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn validate_single_gate(
     profile: &ResolvedWorkflow,
     gate: &GateDef,
@@ -112,19 +142,8 @@ fn validate_single_gate(
             format!("{ctx}: max_attempts must be >= 1"),
         ));
     }
-    if matches!(gate.save, SavePolicy::Handoff(_)) {
-        if scope_kind != GateScopeKind::Root || is_container {
-            return Err(AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
-                format!("{ctx}: 'save: handoff' is only permitted on non-container root_gate"),
-            ));
-        }
-        if gate.pass.is_some() {
-            return Err(AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
-                format!("{ctx}: terminal root_gate with 'save: handoff' must not declare 'pass:'"),
-            ));
-        }
+    if let SavePolicy::Handoff(handoff) = &gate.save {
+        validate_handoff_save_policy(&ctx, scope_kind, is_container, gate.pass.is_some(), handoff)?;
     }
     if let Some(tpl) = gate.save.report() {
         validate_report_path_template(&ctx, tpl, &profile.protected_paths)?;

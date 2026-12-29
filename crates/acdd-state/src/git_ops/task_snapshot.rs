@@ -131,7 +131,24 @@ pub(crate) fn restore_task_snapshot(
     let tree = wt
         .resolve_tree(&reference)
         .map_err(|e| AcddError::new(code, e.to_string()))?;
+    restore_worktree_to_tree(worktree, &tree, scope, policy)?;
+    Ok(reference)
+}
+
+/// Restore `worktree` paths (optionally restricted to `scope`) to their exact content and mode
+/// in `tree`, deleting only paths that the raw tree diff proves absent from `tree`.
+pub(crate) fn restore_worktree_to_tree(
+    worktree: &Path,
+    tree: &TreeOid,
+    scope: Option<&[String]>,
+    policy: &WorkspacePathPolicy,
+) -> Result<(), AcddError> {
+    let code = ErrorCode::ExternalGitDrift;
     let current = current_scope_tree(worktree, scope, policy)?;
+    if &current == tree {
+        return Ok(());
+    }
+    let wt = acdd_core::git::GitWorktree::new(worktree);
     let diff = wt
         .diff_z(
             current.as_str(),
@@ -183,7 +200,7 @@ pub(crate) fn restore_task_snapshot(
             ..error
         });
     }
-    Ok(reference)
+    Ok(())
 }
 
 #[derive(Default)]

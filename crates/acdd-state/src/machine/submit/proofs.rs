@@ -25,24 +25,6 @@ pub(crate) struct AcceptedSnapshotArtifact {
     pub(crate) contract_revision: u32,
 }
 
-pub(super) fn verify_pass_trace(
-    snapshot: &RunGraphSnapshot,
-    node: &GateNodeRecord,
-    gate: &MachineGateDef,
-    claim_revision: u32,
-    current_tree: &TreeOid,
-    expected_execution_digest: Option<&String>,
-) -> Result<(), AcddError> {
-    Resonator::verify_pass_trace(
-        snapshot,
-        node,
-        gate,
-        claim_revision,
-        current_tree,
-        expected_execution_digest,
-    )
-}
-
 pub(super) fn collect_pass_proof_artifacts(
     snapshot: &RunGraphSnapshot,
     profile: &MachineProfileInput,

@@ -35,6 +35,7 @@ use crate::usecases::verify::find_machine_gate;
 use acdd_core::contracts::ids::{CommitOid, NodeCursor, TreeOid};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::confined_io::checked_child;
+use acdd_core::platform::clock::SystemClock;
 use acdd_core::ports::{BudgetTestFacts, CompositeDomainProvider};
 use acdd_core::spec::Receipt;
 use std::path::Path;
@@ -42,8 +43,8 @@ use std::path::Path;
 use archive::{finalize_with_prune, probe_interrupted_archive};
 use budget::{collect_budget_test_facts, enforce_blueprint_max_net_loc};
 use evaluation::{
-    apply_swarm_plan_tx, collect_unblocked_cursors, eval_submit_with_swarm_or_mark_stale,
-    handle_reject,
+    apply_swarm_plan_tx, collect_unblocked_cursors, handle_reject,
+    prepare_submit_with_swarm_or_mark_stale,
 };
 use freshness::{
     build_check_req, inspect_submit_preflight, observe_existing_trace_freshness, SubmitPreflight,
@@ -303,18 +304,9 @@ fn execute_fresh_post_save(
     req: &SubmitReq,
     effective_machine_profile: &MachineProfileInput,
     obs: &ValidatedObservations,
-    submit_input: &SubmitInput,
     locked_layout: Option<&RepoWorktreeLayout>,
     (expected_scoped_tree, skip_post_save_git): (&TreeOid, bool),
 ) -> Result<PostSaveGitResult, AcddError> {
-    eval_submit_with_swarm_or_mark_stale(
-        pf.config,
-        pf.backend,
-        pf.snapshot,
-        effective_machine_profile,
-        obs,
-        submit_input,
-    )?;
     let closes_container =
         effective_machine_profile.gate_closes_container(pf.snapshot, pf.node, pf.machine_gate)?;
     enforce_blueprint_max_net_loc(pf, effective_machine_profile, obs)?;
@@ -376,9 +368,8 @@ fn submit_inner(
 
     if req.action == SubmitAction::Reject {
         return handle_reject(
-            backend,
+            (config, backend, &SystemClock),
             trace_layout,
-            config,
             snapshot,
             &loaded.machine_profile,
             &cursor,
@@ -429,13 +420,31 @@ fn submit_inner(
         };
     }
 
-    let (mut obs, expected_digest, effective_machine_profile) =
-        prepare_submit_observations(&pf, &req, recovered.as_ref(), verified_hint, skip_git_tree)?;
+    let (mut obs, expected_digest, effective_machine_profile) = prepare_submit_observations(
+        &pf,
+        &req,
+        recovered.as_ref(),
+        verified_hint,
+        skip_git_tree,
+        &SystemClock,
+    )?;
     obs.budget_test_facts = budget_facts;
 
     let expected_scoped_tree = obs.container_tree.as_ref().unwrap_or(&pf.current_tree);
     let was_recovered = recovered.is_some();
-    let mut submit_input = make_submit_pass_input(&pf.cursor, &req, expected_digest, None);
+    let submit_input = make_submit_pass_input(&pf.cursor, &req, expected_digest, None);
+
+    // Phase 1: evaluate Membrane, Resonator, Prism, and swarm transitions ONCE.
+    let prepared = prepare_submit_with_swarm_or_mark_stale(
+        config,
+        backend,
+        snapshot,
+        effective_machine_profile.as_ref(),
+        &obs,
+        &submit_input,
+    )?;
+
+    // Phase 2: persist Git commit / archive / report, then stamp commit OID into prepared plan.
     let (committed_oid, archive_path_written, report_path_written) = if let Some(rec) = recovered {
         (rec.committed_oid, Some(rec.archive_rel), None)
     } else {
@@ -444,22 +453,11 @@ fn submit_inner(
             &req,
             effective_machine_profile.as_ref(),
             &obs,
-            &submit_input,
             locked_layout,
             (expected_scoped_tree, skip_post_save_git),
         )?
     };
-
-    // Single shared submit evaluation, container blackboard cleanup, and SQLite finalizer.
-    submit_input.snapshot_commit = committed_oid.clone();
-    let (mut plan, swarm_eval) = eval_submit_with_swarm_or_mark_stale(
-        config,
-        backend,
-        snapshot,
-        effective_machine_profile.as_ref(),
-        &obs,
-        &submit_input,
-    )?;
+    let (mut plan, swarm_eval) = prepared.finalize_with_commit_oid(committed_oid.as_ref())?;
 
     let closes_container =
         effective_machine_profile.gate_closes_container(snapshot, node, machine_gate)?;
@@ -469,6 +467,7 @@ fn submit_inner(
         snapshot,
         node,
         closes_container,
+        &obs.now_utc,
         &mut plan,
     )?;
     enrich_plan_receipt_need_proofs(

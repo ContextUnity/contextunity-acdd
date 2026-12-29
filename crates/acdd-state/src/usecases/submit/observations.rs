@@ -3,11 +3,11 @@ use super::freshness::ensure_fresh_trace;
 use super::freshness::SubmitPreflight;
 use crate::git_ops::integrate::verify_tasks_integrated_with_mode;
 use crate::git_ops::snapshot::{current_scope_tree, diff_scope_changed_paths};
-use crate::machine::gate::membrane::{detect_scope_violations, ScopeBarrierPolicy};
+use crate::machine::gate::membrane::{detect_scope_violations, Membrane};
 use crate::machine::graph::is_post_task_root_node;
 use crate::machine::{MachineGateDef, MachineProfileInput};
 use crate::types::{
-    GateNodeRecord, NodeKind, NodeStatus, RunGraphSnapshot, SaveAction, ValidatedObservations,
+    GateNodeRecord, NodeStatus, RunGraphSnapshot, SaveAction, ValidatedObservations,
 };
 use crate::usecases::deps::collect_external_satisfied_deps;
 use crate::usecases::dto::SubmitReq;
@@ -133,6 +133,7 @@ pub(super) fn prepare_submit_observations<'m>(
     recovered: Option<&RecoveredArchiveGitState>,
     verified_hint: Option<&(TreeOid, String)>,
     lock_free: bool,
+    clock: &dyn acdd_core::platform::clock::Clock,
 ) -> Result<
     (
         ValidatedObservations,
@@ -158,7 +159,7 @@ pub(super) fn prepare_submit_observations<'m>(
         relaxed.relax_need_for_gate(node.gate_id.as_str());
         let obs = ValidatedObservations {
             current_tree: Some(current_tree.clone()),
-            now_utc: acdd_core::platform::telemetry::now_utc_iso_ms(),
+            now_utc: clock.now_utc_iso_ms(),
             ..ValidatedObservations::default()
         };
         return Ok((obs, None, std::borrow::Cow::Owned(relaxed)));
@@ -182,29 +183,18 @@ pub(super) fn prepare_submit_observations<'m>(
     if let Some(rec) = recovered {
         scope_changed_paths.retain(|p| p != &rec.archive_rel);
     }
-    let is_unscoped_root =
-        node.task_ref.is_none() && node.kind == NodeKind::Gate && admitted_scope.is_empty();
     let scope_obs = ValidatedObservations {
         current_tree: Some(current_tree.clone()),
         changed_paths: scope_changed_paths.clone(),
         path_policy: Some(policy.clone()),
-        now_utc: acdd_core::platform::telemetry::now_utc_iso_ms(),
+        now_utc: clock.now_utc_iso_ms(),
         ..ValidatedObservations::default()
     };
-    let scope_mode = crate::machine::gate::membrane::effective_scope_mode(snapshot, node);
-    let static_task_scope: &[String] = crate::machine::graph::find_shard_root(snapshot, node)
-        .map_or(&[], |sr| sr.scope.as_slice());
     let scope_violations = detect_scope_violations(
         snapshot,
         machine_profile,
         &scope_obs,
-        ScopeBarrierPolicy {
-            admitted_scope,
-            is_unscoped_root_gate: is_unscoped_root,
-            scope_mode,
-            gate_allow_protected: &machine_gate.allow_protected_paths,
-            static_task_scope,
-        },
+        Membrane::policy_for_node(snapshot, node, machine_gate, admitted_scope),
     );
     if !scope_violations.is_empty() {
         return Err(AcddError::new(
@@ -221,10 +211,20 @@ pub(super) fn prepare_submit_observations<'m>(
 
     let expected_digest = ensure_fresh_trace(pf, req, &scope_changed_paths, verified_hint)?;
 
-    let changed_paths = if lock_free && workflow_uses_diff(&machine_profile.gates) {
-        resolve_lock_free_diff_paths(target_worktree, node, policy, has_real_claim_tree)?
-    } else {
-        scope_changed_paths
+    let changed_paths = match (&node.claim_tree, &machine_gate.save) {
+        (Some(claim_tree), SavePolicy::Handoff(h))
+            if h.immutable && !h.allowed_scope.is_empty() && claim_tree != current_tree =>
+        {
+            crate::git_ops::commit::diff_tree_paths(
+                target_worktree,
+                claim_tree.as_str(),
+                current_tree.as_str(),
+            )?
+        }
+        _ if lock_free && workflow_uses_diff(&machine_profile.gates) => {
+            resolve_lock_free_diff_paths(target_worktree, node, policy, has_real_claim_tree)?
+        }
+        _ => scope_changed_paths,
     };
 
     let closes_container = machine_profile.gate_closes_container(snapshot, node, machine_gate)?;
@@ -272,7 +272,7 @@ pub(super) fn prepare_submit_observations<'m>(
         external_deps_authoritative: true,
         path_policy: Some(policy.clone()),
         budget_test_facts: None,
-        now_utc: acdd_core::platform::telemetry::now_utc_iso_ms(),
+        now_utc: clock.now_utc_iso_ms(),
     };
     Ok((
         obs,
