@@ -9,7 +9,9 @@ use crate::machine::tree::node_build::{
     make_node_record, NodeSpec, SubtreeEmitState, SubtreeOwner,
 };
 use crate::types::{GateNodeRecord, NodeKind, NodeStatus, SubtaskRecord, TaskDependencyRecord};
-use crate::workflow::when::{WhenEvalContext, WhenExpr};
+use crate::workflow::when::{
+    DiffWhenView, GateStatusMap, SpecWhenView, WhenEvalContext, WhenExpr, WhenPayloadView,
+};
 use acdd_core::contracts::ids::{GateId, NodeCursor, RunId, TaskRef};
 use acdd_core::contracts::swarm::SwarmDef;
 use acdd_core::errors::{AcddError, ErrorCode};
@@ -159,12 +161,12 @@ fn resolve_and_filter_swarm_shards<'a>(
     let when_holds = |expr: &WhenExpr, tags: &[String], item: Option<&Value>| {
         expr.eval_with(&WhenEvalContext {
             tags,
-            spec: env.ctx.spec_json,
-            input: env.ctx.run_inputs,
-            item,
-            event: env.ctx.run_event,
-            diff: env.ctx.diff_json,
-            gates: Some(env.gate_outputs),
+            spec: env.ctx.spec_json.map(SpecWhenView),
+            input: env.ctx.run_inputs.map(WhenPayloadView),
+            item: item.map(WhenPayloadView),
+            event: env.ctx.run_event.map(WhenPayloadView),
+            diff: env.ctx.diff_json.map(DiffWhenView),
+            gates: Some(GateStatusMap(env.gate_outputs)),
         })
     };
     let mut item_when = None;
@@ -552,12 +554,12 @@ fn eval_gate_when_skip(
     }
     let ctx = WhenEvalContext {
         tags: owner.tags,
-        spec: env.ctx.spec_json,
-        input: env.ctx.run_inputs,
-        item: owner.shard_item,
-        event: env.ctx.run_event,
-        diff: env.ctx.diff_json,
-        gates: Some(env.gate_outputs),
+        spec: env.ctx.spec_json.map(SpecWhenView),
+        input: env.ctx.run_inputs.map(WhenPayloadView),
+        item: owner.shard_item.map(WhenPayloadView),
+        event: env.ctx.run_event.map(WhenPayloadView),
+        diff: env.ctx.diff_json.map(DiffWhenView),
+        gates: Some(GateStatusMap(env.gate_outputs)),
     };
     Ok(!expr.eval_with(&ctx))
 }

@@ -140,6 +140,7 @@ impl RunHarness {
                 workspace_root.as_deref(),
                 &spec_collection_paths,
                 &spec_collections,
+                &acdd_core::platform::clock::SystemClock,
             )
         })
     }

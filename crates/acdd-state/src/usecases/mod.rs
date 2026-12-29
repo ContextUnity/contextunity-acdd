@@ -23,8 +23,8 @@ pub use config::{ClaimEnvelopeBudget, StateEngineConfig};
 pub use dto::*;
 
 use self::commands::{handle_start_dyn, handle_sync_dyn};
-use crate::store::sqlite::{SqliteStateBackend, SqliteStateReader};
 use crate::store::traits::{StateBackend, StateReader};
+use crate::store::{StateStoreFactory, StateStoreUrl};
 use acdd_core::config::Adapter;
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::platform::clock::{Clock, SystemClock};
@@ -37,6 +37,7 @@ pub struct StateQueryEngine {
     config: StateEngineConfig,
     reader: Box<dyn StateReader>,
     provider: Arc<CompositeDomainProvider>,
+    clock: Arc<dyn Clock>,
 }
 
 impl StateQueryEngine {
@@ -46,16 +47,24 @@ impl StateQueryEngine {
         provider: Arc<CompositeDomainProvider>,
     ) -> Result<Self, AcddError> {
         let (db_path, _) = config.resolved_state_db_path();
+        let reader = StateStoreFactory::open_reader(StateStoreUrl::Sqlite(db_path))?;
         Ok(Self {
             config,
-            reader: Box::new(SqliteStateReader::new(db_path)),
+            reader,
             provider,
+            clock: Arc::new(SystemClock),
         })
     }
 
     /// Execute a read-only [`StateQuery`], enforcing `modules.state` fail-closed.
     pub fn query(&self, query: StateQuery) -> Result<StateQueryOutput, AcddError> {
-        queries::execute_query(&self.config, self.reader.as_ref(), &self.provider, query)
+        queries::execute_query_with_clock(
+            &self.config,
+            self.reader.as_ref(),
+            &self.provider,
+            query,
+            self.clock.as_ref(),
+        )
     }
 
     /// Resolve a gate node's configured [`crate::workflow::ProofDef`] read-only (`SQLITE_OPEN_READ_ONLY`).
@@ -71,7 +80,7 @@ impl StateQueryEngine {
 /// Full read/write state engine coordinating `repo.lock`, `git_ops`, `StateBackend`, `runner`, and `CompositeDomainProvider`.
 pub struct StateEngine {
     config: StateEngineConfig,
-    backend: Arc<SqliteStateBackend>,
+    backend: Arc<dyn StateBackend>,
     provider: Arc<CompositeDomainProvider>,
     clock: Arc<dyn Clock>,
 }
@@ -100,20 +109,21 @@ impl StateEngine {
             .values()
             .flat_map(|c| c.patterns().into_iter().map(str::to_owned))
             .collect();
-        let backend =
-            SqliteStateBackend::open_with_reconciler(config.sqlite_options(backup_dir), |runs| {
-                lifecycle::reconcile_restored_runs_with_archives(
-                    runs,
-                    Some(&config.workspace_root),
-                    &collection_paths,
-                    &config.spec_collections,
-                )
-            })?;
+        let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+        let backend = StateStoreFactory::open_backend(config.sqlite_options(backup_dir), |runs| {
+            lifecycle::reconcile_restored_runs_with_archives(
+                runs,
+                Some(&config.workspace_root),
+                &collection_paths,
+                &config.spec_collections,
+                clock.as_ref(),
+            )
+        })?;
         Ok(Self {
             config,
-            backend: Arc::new(backend),
+            backend,
             provider,
-            clock: Arc::new(SystemClock),
+            clock,
         })
     }
 
@@ -168,8 +178,9 @@ pub fn execute_snapshot_readonly(
     let wt = req.worktree.as_deref().unwrap_or(&config.worktree);
     acdd_core::fs::confined_dirs::check_git_entry_no_symlinks(wt)
         .map_err(|e| AcddError::new(ErrorCode::ExternalGitDrift, e.to_string()))?;
-    let reader = crate::store::sqlite::SqliteStateReader::new(config.resolved_state_db_path().0);
-    commands::task_ops::handle_snapshot_dyn(config, &reader, req, &SystemClock)
+    let reader =
+        StateStoreFactory::open_reader(StateStoreUrl::Sqlite(config.resolved_state_db_path().0))?;
+    commands::task_ops::handle_snapshot_dyn(config, reader.as_ref(), req, &SystemClock)
         .map(StateCommandOutput::Snapshot)
 }
 
@@ -207,7 +218,7 @@ fn execute_on_dyn(
             config, backend, provider, req,
         )?)),
         StateCommand::Submit(req) => Ok(StateCommandOutput::Submit(Box::new(
-            submit::handle_submit_dyn(config, backend, provider, *req)?,
+            submit::handle_submit_dyn_with_clock(config, backend, provider, *req, clock)?,
         ))),
         StateCommand::ExtendScope(req) => Ok(StateCommandOutput::ExtendScope(
             commands::handle_extend_scope_dyn(config, backend, req, clock)?,

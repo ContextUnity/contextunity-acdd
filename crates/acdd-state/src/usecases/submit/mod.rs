@@ -35,7 +35,7 @@ use crate::usecases::verify::find_machine_gate;
 use acdd_core::contracts::ids::{CommitOid, NodeCursor, TreeOid};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::confined_io::checked_child;
-use acdd_core::platform::clock::SystemClock;
+use acdd_core::platform::clock::{Clock, SystemClock};
 use acdd_core::ports::{BudgetTestFacts, CompositeDomainProvider};
 use acdd_core::spec::Receipt;
 use std::path::Path;
@@ -74,6 +74,16 @@ pub(crate) fn handle_submit_dyn(
     backend: &dyn StateBackend,
     provider: &CompositeDomainProvider,
     req: SubmitReq,
+) -> Result<SubmitResp, AcddError> {
+    handle_submit_dyn_with_clock(config, backend, provider, req, &SystemClock)
+}
+
+pub(crate) fn handle_submit_dyn_with_clock(
+    config: &StateEngineConfig,
+    backend: &dyn StateBackend,
+    provider: &CompositeDomainProvider,
+    req: SubmitReq,
+    clock: &dyn Clock,
 ) -> Result<SubmitResp, AcddError> {
     ensure_state_enabled(config)?;
     let primary = primary_workspace_root(config);
@@ -126,7 +136,7 @@ pub(crate) fn handle_submit_dyn(
             };
             let preflight = match loaded_opt.as_ref() {
                 Some(loaded) if req.action == SubmitAction::Pass => {
-                    inspect_submit_preflight(config, backend, &req, loaded, skip_git_tree)?
+                    inspect_submit_preflight(config, backend, &req, loaded, skip_git_tree, clock)?
                 }
                 _ => None,
             };
@@ -151,6 +161,7 @@ pub(crate) fn handle_submit_dyn(
                     skip_git: skip_git_tree,
                     budget_facts: None,
                 },
+                clock,
             )
         })?;
         backend.after_commit_maintenance()?;
@@ -159,7 +170,7 @@ pub(crate) fn handle_submit_dyn(
 
     if req.action == SubmitAction::Reject {
         return with_repo_lock_and_maintenance(config, backend, |_primary, layout| {
-            submit_holding_repo_lock(config, backend, layout, req, None, None)
+            submit_holding_repo_lock(config, backend, layout, req, None, None, clock)
         });
     }
 
@@ -170,7 +181,7 @@ pub(crate) fn handle_submit_dyn(
     let pre_lock = acquire_repo_lock(layout.as_ref())?;
     let loaded =
         load_active_run_graph(config, backend, req.run.as_deref(), req.worktree.as_deref())?;
-    let preflight = inspect_submit_preflight(config, backend, &req, &loaded, false)?;
+    let preflight = inspect_submit_preflight(config, backend, &req, &loaded, false, clock)?;
     drop(pre_lock);
 
     // Phase 2 (no `repo.lock`): check domain freshness without running verification and read the content-bound
@@ -203,6 +214,7 @@ pub(crate) fn handle_submit_dyn(
             req,
             verified_hint.as_ref(),
             budget_facts,
+            clock,
         )
     })
 }
@@ -271,6 +283,7 @@ fn submit_holding_repo_lock(
     req: SubmitReq,
     verified_hint: Option<&(TreeOid, String)>,
     budget_facts: Option<BudgetTestFacts>,
+    clock: &dyn Clock,
 ) -> Result<SubmitResp, AcddError> {
     submit_inner(
         config,
@@ -284,6 +297,7 @@ fn submit_holding_repo_lock(
             skip_git: false,
             budget_facts,
         },
+        clock,
     )
 }
 
@@ -347,6 +361,7 @@ fn submit_inner(
     req: SubmitReq,
     preloaded: Option<LoadedRunGraph>,
     opts: SubmitOpts<'_>,
+    clock: &dyn Clock,
 ) -> Result<SubmitResp, AcddError> {
     let SubmitOpts {
         locked_layout,
@@ -368,7 +383,7 @@ fn submit_inner(
 
     if req.action == SubmitAction::Reject {
         return handle_reject(
-            (config, backend, &SystemClock),
+            (config, backend, clock),
             trace_layout,
             snapshot,
             &loaded.machine_profile,
@@ -426,7 +441,7 @@ fn submit_inner(
         recovered.as_ref(),
         verified_hint,
         skip_git_tree,
-        &SystemClock,
+        clock,
     )?;
     obs.budget_test_facts = budget_facts;
 

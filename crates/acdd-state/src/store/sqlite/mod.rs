@@ -21,13 +21,11 @@ use crate::types::{
     GateNodeRecord, GateTraceRecord, ListRunsPage, ListRunsReq, ObservabilitySnapshot,
     RunGraphSnapshot, RunRecord, RunTombstoneRecord,
 };
-use acdd_core::config::SpecConfig;
 use acdd_core::contracts::ids::RunId;
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::confined_dirs::ensure_confined_dir_all;
 use acdd_core::fs::database_path::{confined_database_create_path, confined_database_open_path};
 use rusqlite::{Connection, OpenFlags};
-use std::collections::BTreeMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -37,37 +35,8 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
 
-/// Configuration options for opening [`SqliteStateBackend`].
-#[derive(Debug, Clone)]
-pub struct SqliteBackendOptions {
-    /// Filesystem path to `state.sqlite`.
-    pub db_path: PathBuf,
-    /// Optional backup/lock directory (`<git_common_dir>/acdd`).
-    pub backup_dir: Option<PathBuf>,
-    /// Optional primary workspace root for restore reconciliation against `<collection>/archive/*.md`.
-    pub workspace_root: Option<PathBuf>,
-    /// Configured `specs.*.path` relative paths used during archive restore reconciliation.
-    pub spec_collection_paths: Vec<String>,
-    /// Configured `specs:` registry used to parse custom Specs during archive restore reconciliation.
-    pub spec_collections: BTreeMap<String, SpecConfig>,
-    /// Marks custom test / `--state-db` paths so automatic `state.bak.sqlite` backup is skipped.
-    pub is_custom_db: bool,
-}
-
-impl SqliteBackendOptions {
-    /// Construct options for a custom/standalone database path with automatic backup disabled.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn custom(db_path: impl Into<PathBuf>) -> Self {
-        Self {
-            db_path: db_path.into(),
-            backup_dir: None,
-            workspace_root: None,
-            spec_collection_paths: Vec::new(),
-            spec_collections: BTreeMap::new(),
-            is_custom_db: true,
-        }
-    }
-}
+/// Compatibility alias for [`crate::store::StateBackendOptions`].
+pub type SqliteBackendOptions = crate::store::StateBackendOptions;
 
 fn encode_sqlite_uri_path(path: &Path) -> String {
     let raw = path.to_string_lossy();
@@ -383,15 +352,6 @@ impl SqliteStateReader {
         };
         f(&conn, schema_version)
     }
-
-    pub(crate) fn max_spec_numbers(
-        &self,
-        keys: &[(String, String)],
-    ) -> Result<std::collections::BTreeMap<(String, String), u32>, AcddError> {
-        self.with_conn_or_default(std::collections::BTreeMap::new(), |conn| {
-            reader::reporting::max_spec_numbers(conn, keys)
-        })
-    }
 }
 
 impl StateReader for SqliteStateReader {
@@ -541,6 +501,15 @@ impl StateReader for SqliteStateReader {
     fn max_spec_number(&self, collection: &str, prefix: &str) -> Result<Option<u32>, AcddError> {
         self.with_conn_or_default(None, |conn| {
             reader::reporting::max_spec_number(conn, collection, prefix)
+        })
+    }
+
+    fn max_spec_numbers(
+        &self,
+        keys: &[(String, String)],
+    ) -> Result<std::collections::BTreeMap<(String, String), u32>, AcddError> {
+        self.with_conn_or_default(std::collections::BTreeMap::new(), |conn| {
+            reader::reporting::max_spec_numbers(conn, keys)
         })
     }
 

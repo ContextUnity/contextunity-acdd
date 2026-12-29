@@ -9,7 +9,7 @@ use acdd_core::contracts::ids::{NodeCursor, RunId, WorkerId};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::format::hash::sha256_hex;
 use acdd_core::git::scrub_git_env;
-use acdd_core::platform::telemetry::unix_epoch_ms;
+use acdd_core::platform::clock::{Clock, SystemClock};
 use acdd_core::AgentReuseMode;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -73,13 +73,14 @@ pub fn spawn_role_runner_borrowed(
     req: &RoleSpawnBorrow<'_>,
     session_cache: &mut BTreeMap<(RunId, String, String), String>,
 ) -> Result<RoleSpawnOutcome, AcddError> {
-    spawn_role_runner_borrowed_inner(req, session_cache, None)
+    spawn_role_runner_borrowed_inner(req, session_cache, None, &SystemClock)
 }
 
 pub(super) fn spawn_role_runner_borrowed_inner(
     req: &RoleSpawnBorrow<'_>,
     session_cache: &mut BTreeMap<(RunId, String, String), String>,
     timeout_override: Option<Duration>,
+    clock: &dyn Clock,
 ) -> Result<RoleSpawnOutcome, AcddError> {
     let Some(runner_cmd) = req
         .role_def
@@ -116,12 +117,12 @@ pub(super) fn spawn_role_runner_borrowed_inner(
         if let Some(existing) = session_cache.get(&cache_key) {
             existing.clone()
         } else {
-            let fresh = generate_agent_session_id(req.run_id, req.role_name);
+            let fresh = generate_agent_session_id(req.run_id, req.role_name, clock);
             session_cache.insert(cache_key, fresh.clone());
             fresh
         }
     } else {
-        generate_agent_session_id(req.run_id, req.role_name)
+        generate_agent_session_id(req.run_id, req.role_name, clock)
     };
 
     let filename = format!(
@@ -205,9 +206,9 @@ pub(super) fn spawn_role_runner_borrowed_inner(
     })
 }
 
-fn generate_agent_session_id(run_id: &RunId, role_name: &str) -> String {
+fn generate_agent_session_id(run_id: &RunId, role_name: &str, clock: &dyn Clock) -> String {
     let seq = SESSION_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let millis = unix_epoch_ms();
+    let millis = clock.unix_epoch_ms();
     let mut payload = Vec::with_capacity(run_id.as_str().len() + role_name.len() + 30);
     payload.extend_from_slice(run_id.as_str().as_bytes());
     payload.push(b':');
@@ -240,5 +241,36 @@ pub fn verify_runner_submitted(
             ErrorCode::RunnerNoSubmission,
             format!("role runner exited 0 without submitting gate (claim_outcome={other:?})"),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct FixedClock(u128);
+    impl Clock for FixedClock {
+        fn unix_epoch_ms(&self) -> u128 {
+            self.0
+        }
+    }
+
+    #[test]
+    fn generate_agent_session_id_uses_injected_clock() {
+        let run_id = RunId::new("run-spawner-clock").expect("run_id");
+        let seq = SESSION_COUNTER.load(Ordering::Relaxed);
+        let millis: u128 = 1_700_000_000_123;
+        let clock = FixedClock(millis);
+        let actual = generate_agent_session_id(&run_id, "builder", &clock);
+        let mut payload = Vec::new();
+        payload.extend_from_slice(run_id.as_str().as_bytes());
+        payload.push(b':');
+        payload.extend_from_slice(b"builder");
+        payload.push(b':');
+        payload.extend_from_slice(&std::process::id().to_le_bytes());
+        payload.extend_from_slice(&seq.to_le_bytes());
+        payload.extend_from_slice(&millis.to_le_bytes());
+        let expected = format!("acdd-session-{}", &sha256_hex(&payload)[..24]);
+        assert_eq!(actual, expected);
     }
 }

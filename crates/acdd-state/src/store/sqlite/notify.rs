@@ -33,7 +33,12 @@ impl WaitTarget {
                     }
                 }
                 if let Some(target_rec) = recipient {
-                    rec.mentions.iter().any(|m| m == target_rec || m == "@all")
+                    rec.mentions.iter().any(|m| {
+                        m == target_rec
+                            || m.parse::<acdd_core::contracts::swarm::BlackboardRecipient>()
+                                .ok()
+                                == Some(acdd_core::contracts::swarm::BlackboardRecipient::All)
+                    })
                 } else if *mentions_only {
                     !rec.mentions.is_empty()
                 } else {
@@ -448,5 +453,43 @@ impl Drop for SqliteWaitHandle {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::{BlackboardStatus, BlackboardTopic};
+    use acdd_core::contracts::ids::RunId;
+
+    #[test]
+    fn wait_target_all_mention_wakes_other_recipient() {
+        let run_id = RunId::new("run-notify").expect("run_id");
+        let target = WaitTarget::Blackboard {
+            run_id: run_id.clone(),
+            thread_id: None,
+            recipient: Some("@worker-b".to_owned()),
+            mentions_only: true,
+        };
+        let rec = |mention: &str| CommitSummary {
+            blackboard: vec![BlackboardRecord {
+                id: Some(1),
+                run_id: run_id.clone(),
+                node_id: None,
+                recipient_node_id: None,
+                subtask_ref: None,
+                gate: None,
+                author: "w1".to_owned(),
+                topic: BlackboardTopic::Notes,
+                status: BlackboardStatus::Open,
+                payload: "hi".to_owned(),
+                created_at: "2026-01-01T00:00:00Z".to_owned(),
+                mentions: vec![mention.to_owned()],
+                thread_id: None,
+                seq: 1,
+            }],
+        };
+        assert!(target.matches_summary(&rec("@all")));
+        assert!(!target.matches_summary(&rec("@worker-a")));
     }
 }

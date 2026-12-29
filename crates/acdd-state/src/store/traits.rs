@@ -8,8 +8,62 @@ use crate::types::{
     RunGraphSnapshot, RunRecord, RunTombstoneRecord, StoragePreconditions, SubtaskRecord,
     TraceFinishInput, TraceStartInput, TransitionPlan,
 };
+use acdd_core::config::SpecConfig;
 use acdd_core::contracts::ids::RunId;
 use acdd_core::errors::{AcddError, ErrorCode};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+/// Driver-agnostic configuration options for opening a [`StateBackend`].
+#[derive(Debug, Clone)]
+pub struct StateBackendOptions {
+    /// Filesystem path to `state.sqlite`.
+    pub db_path: PathBuf,
+    /// Optional backup/lock directory (`<git_common_dir>/acdd`).
+    pub backup_dir: Option<PathBuf>,
+    /// Optional primary workspace root for restore reconciliation against `<collection>/archive/*.md`.
+    pub workspace_root: Option<PathBuf>,
+    /// Configured `specs.*.path` relative paths used during archive restore reconciliation.
+    pub spec_collection_paths: Vec<String>,
+    /// Configured `specs:` registry used to parse custom Specs during archive restore reconciliation.
+    pub spec_collections: BTreeMap<String, SpecConfig>,
+    /// Marks custom test / `--state-db` paths so automatic `state.bak.sqlite` backup is skipped.
+    pub is_custom_db: bool,
+}
+
+impl StateBackendOptions {
+    /// Construct options for a custom/standalone database path with automatic backup disabled.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn custom(db_path: impl Into<PathBuf>) -> Self {
+        Self {
+            db_path: db_path.into(),
+            backup_dir: None,
+            workspace_root: None,
+            spec_collection_paths: Vec::new(),
+            spec_collections: BTreeMap::new(),
+            is_custom_db: true,
+        }
+    }
+}
+
+/// Restored active run metadata handed off from backup restore to lifecycle reconciliation.
+#[derive(Debug, Clone)]
+pub(crate) struct RestoredActiveRun {
+    pub run_id: acdd_core::contracts::ids::RunId,
+    pub run_name: String,
+    pub collection: Option<String>,
+    pub workspace: String,
+    pub profile_id: acdd_core::contracts::ids::ProfileId,
+    pub spec_path: Option<String>,
+    pub spec_id: Option<acdd_core::contracts::ids::SpecId>,
+    pub is_ephemeral: bool,
+    pub generation: i64,
+    pub target_base: Option<String>,
+    pub target_base_commit: Option<String>,
+    pub branch: Option<String>,
+    pub worktree: Option<String>,
+    pub task_worktrees_and_branches: Vec<(Option<String>, Option<String>)>,
+}
 
 /// Persisted swarm runtime inputs, triggering event, per-shard inputs, and supervisor intervention counts.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -127,6 +181,20 @@ pub trait StateReader: Send + Sync {
 
     /// Return the highest sequential spec number recorded in `runs`/`run_tombstones` for `(collection, prefix)`.
     fn max_spec_number(&self, collection: &str, prefix: &str) -> Result<Option<u32>, AcddError>;
+
+    /// Batched maximum recorded numeric suffixes for `(collection, prefix)` pairs.
+    fn max_spec_numbers(
+        &self,
+        keys: &[(String, String)],
+    ) -> Result<std::collections::BTreeMap<(String, String), u32>, AcddError> {
+        let mut out = std::collections::BTreeMap::new();
+        for (collection, prefix) in keys {
+            if let Some(max) = self.max_spec_number(collection, prefix)? {
+                out.insert((collection.clone(), prefix.clone()), max);
+            }
+        }
+        Ok(out)
+    }
 
     /// Compute an aggregate read-only observability snapshot across active and closed runs.
     fn observability_snapshot(&self) -> Result<ObservabilitySnapshot, AcddError>;

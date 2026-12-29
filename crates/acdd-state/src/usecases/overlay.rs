@@ -6,8 +6,8 @@ use crate::machine::graph::container_scope;
 use crate::machine::schedule::{
     is_dep_satisfied_against_statuses, is_task_schedule_eligible, task_dependencies_satisfied,
 };
-use crate::store::sqlite::SqliteStateReader;
 use crate::store::traits::{StateBackend, StateReader};
+use crate::store::{StateStoreFactory, StateStoreUrl};
 use crate::types::{
     GateNodeRecord, NodeKind, NodeStatus, RunGraphSnapshot, RunRecord, RunStatus,
     ValidatedObservations,
@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 struct CachedWsDepState {
-    reader: Option<SqliteStateReader>,
+    reader: Option<Box<dyn StateReader>>,
     snapshot: DepSnapshot,
 }
 
@@ -118,7 +118,7 @@ impl<'a> StateRuntimeOverlay<'a> {
         f: impl FnOnce(&dyn StateReader, &DepSnapshot) -> Result<T, AcddError>,
     ) -> Result<T, AcddError> {
         let ws_canon = canonical_root(ws_path).unwrap_or_else(|_| ws_path.to_path_buf()); // allow-discard: fall back to raw path
-        let mut guard = self.cache.lock().expect("runtime overlay cache lock");
+        let mut guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         if !guard.contains_key(&ws_canon) {
             let db_path = if ws_canon == self.local_checkout || ws_canon == self.local_primary {
                 self.local_db.clone()
@@ -126,11 +126,17 @@ impl<'a> StateRuntimeOverlay<'a> {
                 resolve_ws_context_canon(&ws_canon, Some((&self.local_primary, &self.local_db)))?.0
             };
             let use_local = self.local_reader.is_some() && db_path == self.local_db;
-            let owned_reader = (!use_local).then(|| SqliteStateReader::new(db_path));
+            let owned_reader = if use_local {
+                None
+            } else {
+                Some(StateStoreFactory::open_reader(StateStoreUrl::Sqlite(
+                    db_path,
+                ))?)
+            };
             let reader = if use_local {
                 self.local_reader.expect("checked is_some")
             } else {
-                owned_reader.as_ref().expect("owned reader constructed")
+                owned_reader.as_deref().expect("owned reader constructed")
             };
             let (snapshot, _) = load_dep_snapshot(&ws_canon, collections, reader)?;
             guard.insert(
@@ -144,8 +150,7 @@ impl<'a> StateRuntimeOverlay<'a> {
         let cached = &guard[&ws_canon];
         let reader = cached
             .reader
-            .as_ref()
-            .map(|r| r as &dyn StateReader)
+            .as_deref()
             .or(self.local_reader)
             .expect("reader available");
         f(reader, &cached.snapshot)
@@ -175,8 +180,11 @@ impl DepRuntimeLookup for StateRuntimeOverlay<'_> {
             if !db_path.is_file() {
                 return reconciled_statuses;
             }
-            owned_reader = SqliteStateReader::new(db_path);
-            &owned_reader
+            let Ok(r) = StateStoreFactory::open_reader(StateStoreUrl::Sqlite(db_path)) else {
+                return reconciled_statuses;
+            };
+            owned_reader = r;
+            owned_reader.as_ref()
         };
         let Ok(runs) = list_all_runs(reader, Some(RunStatus::Active)) else {
             return reconciled_statuses;
@@ -250,7 +258,7 @@ impl RoadmapRuntimeReader for StateRuntimeOverlay<'_> {
         if self.roadmap_config.is_none() || self.local_reader.is_none() {
             return Ok(BTreeMap::new());
         }
-        let mut guard = self.roadmap_cache.lock().expect("roadmap cache lock");
+        let mut guard = self.roadmap_cache.lock().unwrap_or_else(|e| e.into_inner());
         self.ensure_roadmap_runs_loaded(&mut guard)?;
 
         let mut out: BTreeMap<String, Vec<RuntimeActiveRun>> = BTreeMap::new();
@@ -332,7 +340,7 @@ impl RoadmapRuntimeReader for StateRuntimeOverlay<'_> {
         let Some(config) = self.roadmap_config else {
             return Ok(Vec::new());
         };
-        let mut guard = self.roadmap_cache.lock().expect("roadmap cache lock");
+        let mut guard = self.roadmap_cache.lock().unwrap_or_else(|e| e.into_inner());
         self.ensure_roadmap_runs_loaded(&mut guard)?;
         let Some(graph) = guard.runs.get(run_id).and_then(|(_, g)| g.clone()) else {
             return Ok(Vec::new());
@@ -397,7 +405,7 @@ impl RoadmapRuntimeReader for StateRuntimeOverlay<'_> {
         let Some(config) = self.roadmap_config else {
             return Ok(Vec::new());
         };
-        let mut guard = self.roadmap_cache.lock().expect("roadmap cache lock");
+        let mut guard = self.roadmap_cache.lock().unwrap_or_else(|e| e.into_inner());
         self.ensure_roadmap_runs_loaded(&mut guard)?;
         let Some((run, Some(graph))) = guard.runs.get(run_id).cloned() else {
             return Ok(Vec::new());
@@ -570,4 +578,54 @@ pub fn validate_spec_dependencies(
     let overlay =
         StateRuntimeOverlay::for_validation(root, adapter, local_reader, state_db_override);
     acdd_core::spec::deps::validate_spec_dependencies(root, adapter, &overlay, doc, active_specs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn poison<T: Send + 'static>(m: &Mutex<T>) {
+        let joined = std::thread::scope(|s| {
+            s.spawn(|| {
+                let _guard = m.lock().expect("lock before panic");
+                panic!("poison mutex");
+            })
+            .join()
+        });
+        assert!(joined.is_err());
+        assert!(m.is_poisoned());
+    }
+
+    #[test]
+    fn overlay_recovers_from_poisoned_roadmap_and_cache_locks() {
+        let config = StateEngineConfig {
+            workspace_root: PathBuf::from("/nonexistent-overlay-ws"),
+            worktree: PathBuf::from("/nonexistent-overlay-ws"),
+            state_db_override: None,
+            code_db_path: None,
+            spec_collections: BTreeMap::new(),
+            workflows_dirs: Vec::new(),
+            linked_workspaces: BTreeMap::new(),
+            modules: acdd_core::subsystems::SubsystemRegistry::default(),
+            response_policy: acdd_core::response::ResponsePolicy::default(),
+            retain_traces: 1,
+            max_snapshot_file_bytes: None,
+            allowed_binary_extensions: None,
+            claim_envelope_budget: None,
+        };
+        let reader = crate::store::memory::MemoryStateBackend::new().expect("memory backend");
+        let overlay = StateRuntimeOverlay::for_roadmap(&config, &reader);
+        poison(&overlay.roadmap_cache);
+        poison(&overlay.cache);
+        assert!(overlay.load_roadmap_active_runs().is_ok());
+        assert!(overlay
+            .resolve_active_run_dep(
+                &config.workspace_root,
+                &config.spec_collections,
+                "missing",
+                None,
+                None,
+            )
+            .is_ok());
+    }
 }

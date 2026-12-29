@@ -437,24 +437,7 @@ where
 
 type TaskLocation = (Option<String>, Option<String>);
 
-/// Restored active run metadata handed off from SQLite backup restore to lifecycle reconciliation.
-#[derive(Debug, Clone)]
-pub(crate) struct RestoredActiveRun {
-    pub run_id: acdd_core::contracts::ids::RunId,
-    pub run_name: String,
-    pub collection: Option<String>,
-    pub workspace: String,
-    pub profile_id: acdd_core::contracts::ids::ProfileId,
-    pub spec_path: Option<String>,
-    pub spec_id: Option<acdd_core::contracts::ids::SpecId>,
-    pub is_ephemeral: bool,
-    pub generation: i64,
-    pub target_base: Option<String>,
-    pub target_base_commit: Option<String>,
-    pub branch: Option<String>,
-    pub worktree: Option<String>,
-    pub task_worktrees_and_branches: Vec<TaskLocation>,
-}
+pub(crate) use crate::store::traits::RestoredActiveRun;
 
 /// Reconcile restored active runs via an injected callback and persist any returned
 /// `run_tombstones` while pruning those active rows from `runs` atomically.

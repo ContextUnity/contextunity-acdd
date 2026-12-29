@@ -3,7 +3,7 @@
 use super::{collect_gate_ids, resolve_swarm_over_with_origin, spec_to_json};
 use crate::machine::inputs::effective_task_tags;
 use crate::workflow::schema::GateDef;
-use crate::workflow::when::{WhenEvalContext, WhenExpr};
+use crate::workflow::when::{SpecWhenView, WhenEvalContext, WhenExpr, WhenPayloadView};
 use crate::workflow::ResolvedWorkflow;
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::SwarmDef;
@@ -28,8 +28,8 @@ fn static_when_matches(
     }
     let ctx = WhenEvalContext {
         tags: eff_tags,
-        spec: spec_json,
-        item: item_json,
+        spec: spec_json.map(SpecWhenView),
+        item: item_json.map(WhenPayloadView),
         ..Default::default()
     };
     Ok((expr.eval_with(&ctx), false))

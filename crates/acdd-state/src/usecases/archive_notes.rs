@@ -11,8 +11,31 @@ use acdd_core::spec::{
     ArchiveRenderInput, ArchiveTaskUpdate, ClosureSummary, InvariantsState, Receipt, ReceiptRollup,
     SpecStatus, Subtask,
 };
-use serde_json::json;
+use serde::Serialize;
 use std::collections::BTreeMap;
+
+/// Typed `metrics_summary` payload written into archive closure summaries.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ArchiveMetricsSummary {
+    pub schema_version: u32,
+    pub tasks_total: usize,
+    pub tasks_completed: usize,
+    pub tasks_cancelled: usize,
+    pub task_receipts_count: usize,
+    pub total_claims: usize,
+    pub total_traces: usize,
+    pub passed_traces: usize,
+    pub failed_traces: usize,
+    pub total_review_cycles: u64,
+    pub decisions_count: usize,
+    pub deferred_findings_count: usize,
+}
+
+#[derive(Serialize)]
+struct NeedProofEntry<'a> {
+    check_results: &'a [crate::types::CheckResultRecord],
+}
 
 pub(super) fn collect_need_check_results(
     snapshot: &RunGraphSnapshot,
@@ -40,14 +63,17 @@ pub(super) fn collect_need_check_results(
                 if trace.check_results.is_empty() {
                     continue;
                 }
-                let val = serde_json::to_value(&trace.check_results).map_err(|err| {
+                let val = serde_json::to_value(NeedProofEntry {
+                    check_results: &trace.check_results,
+                })
+                .map_err(|err| {
                     AcddError::new(
                         acdd_core::errors::ErrorCode::WorkflowSchemaInvalid,
                         format!("failed serializing check_results for receipt: {err}"),
                     )
                 })?;
                 let key = NodeCursor::from_node_id(pred.node_id.as_str())?.to_string();
-                out.insert(key, json!({ "check_results": val }));
+                out.insert(key, val);
             }
         }
     }
@@ -285,21 +311,25 @@ pub(super) fn build_archive_render_input(
         })
         .count();
 
-    let mut metrics_summary = BTreeMap::new();
-    metrics_summary.insert("tasks_total".to_owned(), json!(tasks_total));
-    metrics_summary.insert("tasks_completed".to_owned(), json!(tasks_completed));
-    metrics_summary.insert("tasks_cancelled".to_owned(), json!(tasks_cancelled));
-    metrics_summary.insert("task_receipts_count".to_owned(), json!(task_receipts.len()));
-    metrics_summary.insert("total_claims".to_owned(), json!(snapshot.claims.len()));
-    metrics_summary.insert("total_traces".to_owned(), json!(snapshot.traces.len()));
-    metrics_summary.insert("passed_traces".to_owned(), json!(passed_traces));
-    metrics_summary.insert("failed_traces".to_owned(), json!(failed_traces));
-    metrics_summary.insert("total_review_cycles".to_owned(), json!(total_review_cycles));
-    metrics_summary.insert("decisions_count".to_owned(), json!(decisions.len()));
-    metrics_summary.insert(
-        "deferred_findings_count".to_owned(),
-        json!(deferred_findings.len()),
-    );
+    let metrics = ArchiveMetricsSummary {
+        schema_version: 1,
+        tasks_total,
+        tasks_completed,
+        tasks_cancelled,
+        task_receipts_count: task_receipts.len(),
+        total_claims: snapshot.claims.len(),
+        total_traces: snapshot.traces.len(),
+        passed_traces,
+        failed_traces,
+        total_review_cycles,
+        decisions_count: decisions.len(),
+        deferred_findings_count: deferred_findings.len(),
+    };
+    let metrics_summary = serde_json::to_value(&metrics)
+        .ok()
+        .and_then(|v| v.as_object().cloned())
+        .map(|obj| obj.into_iter().collect())
+        .unwrap_or_default();
 
     ArchiveRenderInput {
         closure: ClosureSummary {
@@ -386,6 +416,7 @@ pub(crate) mod tests {
             archive.closure.rollup.deferred_findings,
             vec!["F-receipt".to_owned(), "F-deferred".to_owned()]
         );
+        assert_eq!(archive.closure.metrics_summary["schema_version"], 1);
         assert_eq!(archive.closure.metrics_summary["tasks_completed"], 1);
         assert_eq!(archive.closure.metrics_summary["total_review_cycles"], 3);
     }

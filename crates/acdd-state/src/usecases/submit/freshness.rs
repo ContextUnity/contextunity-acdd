@@ -191,6 +191,7 @@ pub(super) fn inspect_submit_preflight<'a>(
     req: &SubmitReq,
     loaded: &'a LoadedRunGraph,
     lock_free: bool,
+    clock: &dyn acdd_core::platform::clock::Clock,
 ) -> Result<Option<SubmitPreflight<'a>>, AcddError> {
     let cursor = parse_cursor_for_snapshot(&loaded.snapshot, &req.node)?;
     let node_id = cursor.to_node_id()?;
@@ -264,7 +265,7 @@ pub(super) fn inspect_submit_preflight<'a>(
         current_tree: Some(pf.current_tree.clone()),
         changed_paths,
         path_policy: Some(pf.policy.clone()),
-        now_utc: acdd_core::platform::telemetry::now_utc_iso_ms(),
+        now_utc: clock.now_utc_iso_ms(),
         ..ValidatedObservations::default()
     };
     let barrier = Membrane::policy_for_node(snapshot, node, machine_gate, &pf.admitted_scope);
@@ -494,6 +495,7 @@ pub(super) fn ensure_fresh_trace(
     req: &SubmitReq,
     changed_paths: &[String],
     verified_hint: Option<&(TreeOid, String)>,
+    clock: &dyn acdd_core::platform::clock::Clock,
 ) -> Result<Option<String>, AcddError> {
     let SubmitPreflight {
         backend,
@@ -524,7 +526,7 @@ pub(super) fn ensure_fresh_trace(
                     current_tree: Some(current_tree.clone()),
                     changed_paths: changed_paths.to_vec(),
                     path_policy: Some(policy.clone()),
-                    now_utc: acdd_core::platform::telemetry::now_utc_iso_ms(),
+                    now_utc: clock.now_utc_iso_ms(),
                     ..ValidatedObservations::default()
                 },
                 req,

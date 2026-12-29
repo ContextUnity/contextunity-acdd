@@ -30,25 +30,43 @@ pub(crate) use crate::machine::tree::node_build::{
 pub use crate::machine::tree::region::{is_post_task_root_node, is_pre_task_root_node};
 pub(crate) use crate::machine::tree::region::{is_swarm_container_node, shares_parallel_ancestor};
 
+#[derive(serde::Serialize)]
+struct MachineTaskProjection<'a> {
+    task_ref: &'a str,
+    scope: &'a [String],
+    tags: &'a [String],
+    depends_on: Vec<&'a str>,
+    invariants: &'a [String],
+}
+
+#[derive(serde::Serialize)]
+struct MachineSpecProjection<'a> {
+    tasks: BTreeMap<String, MachineTaskProjection<'a>>,
+}
+
 /// Build `spec.*` JSON projection from a [`MachineSpecInput`].
 pub(crate) fn build_machine_spec_json(spec: &MachineSpecInput) -> Value {
-    let tasks_obj: serde_json::Map<String, Value> = spec
+    let tasks = spec
         .tasks
         .iter()
         .map(|t| {
             (
                 t.task_ref.to_string(),
-                serde_json::json!({
-                    "task_ref": t.task_ref.as_str(),
-                    "scope": t.scope,
-                    "tags": t.tags,
-                    "depends_on": t.depends_on.iter().map(|d| d.depends_on_ref.as_str()).collect::<Vec<_>>(),
-                    "invariants": t.invariants,
-                }),
+                MachineTaskProjection {
+                    task_ref: t.task_ref.as_str(),
+                    scope: &t.scope,
+                    tags: &t.tags,
+                    depends_on: t
+                        .depends_on
+                        .iter()
+                        .map(|d| d.depends_on_ref.as_str())
+                        .collect(),
+                    invariants: &t.invariants,
+                },
             )
         })
         .collect();
-    serde_json::json!({ "tasks": tasks_obj })
+    serde_json::to_value(MachineSpecProjection { tasks }).unwrap_or(Value::Null)
 }
 
 /// Construct the initial `RunGraphSnapshot` from a profile, specification tasks, and run metadata.

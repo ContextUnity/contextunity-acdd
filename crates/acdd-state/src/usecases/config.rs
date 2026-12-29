@@ -1,7 +1,7 @@
 //! Host configuration for [`super::StateEngine`] and [`super::StateQueryEngine`].
 
 pub use crate::context::types::ClaimEnvelopeBudget;
-use crate::store::sqlite::SqliteBackendOptions;
+use crate::store::StateBackendOptions;
 use acdd_core::config::{SpecConfig, DEFAULT_STATE_DB};
 use acdd_core::response::ResponsePolicy;
 use acdd_core::subsystems::SubsystemRegistry;
@@ -53,15 +53,15 @@ impl StateEngineConfig {
         }
     }
 
-    /// Build [`SqliteBackendOptions`] for opening the state database.
-    pub fn sqlite_options(&self, backup_dir: Option<PathBuf>) -> SqliteBackendOptions {
+    /// Build [`StateBackendOptions`] for opening the state database.
+    pub fn sqlite_options(&self, backup_dir: Option<PathBuf>) -> StateBackendOptions {
         let (db_path, is_custom_db) = self.resolved_state_db_path();
         let spec_collection_paths = self
             .spec_collections
             .values()
             .flat_map(|c| c.patterns().into_iter().map(str::to_owned))
             .collect();
-        SqliteBackendOptions {
+        StateBackendOptions {
             db_path,
             backup_dir,
             workspace_root: Some(self.workspace_root.clone()),

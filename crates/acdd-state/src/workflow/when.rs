@@ -7,16 +7,32 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
 
+/// Read-only typed view over serialized `spec.*` metadata for `when:` evaluation.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SpecWhenView<'a>(pub(crate) &'a Value);
+
+/// Read-only typed view over serialized `diff.*` metadata for `when:` evaluation.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct DiffWhenView<'a>(pub(crate) &'a Value);
+
+/// Read-only typed view over serialized `input.*`, `item.*`, or `event.*` payloads for `when:` evaluation.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct WhenPayloadView<'a>(pub(crate) &'a Value);
+
+/// Read-only typed map of `<gate_id>.*` output payloads for `when:` evaluation.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct GateStatusMap<'a>(pub(crate) &'a BTreeMap<String, Value>);
+
 /// Evaluation context for extended `when:` predicates (`tags`, `spec.*`, `input.*`, `<gate_id>.*`, `item.*`, `event.*`, `diff.*`).
 #[derive(Debug, Clone, Default)]
 pub(crate) struct WhenEvalContext<'a> {
     pub tags: &'a [String],
-    pub spec: Option<&'a Value>,
-    pub input: Option<&'a Value>,
-    pub item: Option<&'a Value>,
-    pub event: Option<&'a Value>,
-    pub diff: Option<&'a Value>,
-    pub gates: Option<&'a BTreeMap<String, Value>>,
+    pub spec: Option<SpecWhenView<'a>>,
+    pub input: Option<WhenPayloadView<'a>>,
+    pub item: Option<WhenPayloadView<'a>>,
+    pub event: Option<WhenPayloadView<'a>>,
+    pub diff: Option<DiffWhenView<'a>>,
+    pub gates: Option<GateStatusMap<'a>>,
 }
 
 /// Parsed boolean predicate expression over tags and namespaced paths (`!`, `&`/`+`, `|`, parentheses).
@@ -70,22 +86,22 @@ impl WhenExpr {
                     path.len() == 1 && ctx.tags.iter().any(|item| item == &path[0])
                 }
                 NamespaceRoot::Spec => {
-                    resolve_json_path(ctx.spec, path).is_some_and(value_is_truthy)
+                    resolve_json_path(ctx.spec.map(|v| v.0), path).is_some_and(value_is_truthy)
                 }
                 NamespaceRoot::Input => {
-                    resolve_json_path(ctx.input, path).is_some_and(value_is_truthy)
+                    resolve_json_path(ctx.input.map(|v| v.0), path).is_some_and(value_is_truthy)
                 }
                 NamespaceRoot::Item => {
-                    resolve_json_path(ctx.item, path).is_some_and(value_is_truthy)
+                    resolve_json_path(ctx.item.map(|v| v.0), path).is_some_and(value_is_truthy)
                 }
                 NamespaceRoot::Event => {
-                    resolve_json_path(ctx.event, path).is_some_and(value_is_truthy)
+                    resolve_json_path(ctx.event.map(|v| v.0), path).is_some_and(value_is_truthy)
                 }
                 NamespaceRoot::Diff => {
-                    resolve_json_path(ctx.diff, path).is_some_and(value_is_truthy)
+                    resolve_json_path(ctx.diff.map(|v| v.0), path).is_some_and(value_is_truthy)
                 }
                 NamespaceRoot::Gate(id) => {
-                    resolve_json_path(ctx.gates.and_then(|g| g.get(id)), path)
+                    resolve_json_path(ctx.gates.and_then(|g| g.0.get(id)), path)
                         .is_some_and(value_is_truthy)
                 }
             },
@@ -551,12 +567,12 @@ mod tests {
         let tag_vec = vec!["code".to_owned()];
         let ctx = WhenEvalContext {
             tags: &tag_vec,
-            spec: Some(&spec_val),
-            input: Some(&input_val),
-            item: Some(&item_val),
-            event: Some(&event_val),
-            diff: Some(&diff_val),
-            gates: Some(&gate_map),
+            spec: Some(SpecWhenView(&spec_val)),
+            input: Some(WhenPayloadView(&input_val)),
+            item: Some(WhenPayloadView(&item_val)),
+            event: Some(WhenPayloadView(&event_val)),
+            diff: Some(DiffWhenView(&diff_val)),
+            gates: Some(GateStatusMap(&gate_map)),
         };
         for &(raw, expected) in &[
             ("tags.code & !spec.tasks", true),

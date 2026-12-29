@@ -2,7 +2,7 @@
 
 use super::cleanup::{build_tombstone_cleanup_manifest, CleanupManifestInput};
 use super::specs::owning_collection_for;
-use crate::store::sqlite::backup::RestoredActiveRun;
+use crate::store::RestoredActiveRun;
 use crate::types::{RunTombstoneRecord, TerminalStatus};
 use acdd_core::config::SpecConfig;
 use acdd_core::contracts::ids::{CommitOid, RunName};
@@ -182,6 +182,7 @@ pub(crate) fn reconcile_restored_runs_with_archives(
     workspace_root: Option<&Path>,
     spec_collection_paths: &[String],
     spec_collections: &BTreeMap<String, SpecConfig>,
+    clock: &dyn acdd_core::platform::clock::Clock,
 ) -> Result<Vec<RunTombstoneRecord>, AcddError> {
     let effective_collections = acdd_core::spec::effective_spec_collections(spec_collections);
     let mut tombstones = Vec::new();
@@ -271,7 +272,7 @@ pub(crate) fn reconcile_restored_runs_with_archives(
             cleanup_manifest,
             summary_json: r#"{"reconciled_from_archive":true}"#.to_owned(),
             metrics_json: "{}".to_owned(),
-            closed_at: acdd_core::platform::telemetry::now_utc_iso_ms(),
+            closed_at: clock.now_utc_iso_ms(),
         });
     }
     Ok(tombstones)

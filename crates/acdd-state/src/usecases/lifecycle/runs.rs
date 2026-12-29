@@ -213,13 +213,20 @@ pub fn collect_integration_inputs(snapshot: &RunGraphSnapshot) -> Vec<TaskIntegr
         .filter_map(|n| n.task_ref.as_ref().map(|tr| (tr, n)))
         .collect();
 
-    let is_zero = |t: &acdd_core::contracts::ids::TreeOid| t.as_str().bytes().all(|b| b == b'0');
     let mut out = Vec::new();
     for (tref, task_node) in &completed_tasks {
-        let Some(initial_claim_tree) = task_node.claim_tree.as_ref().filter(|t| !is_zero(t)) else {
+        let Some(initial_claim_tree) =
+            crate::types::CandidateTree::from_tree_oid(task_node.claim_tree.as_ref())
+                .as_tree_oid()
+                .cloned()
+        else {
             continue;
         };
-        let Some(accepted_tree) = task_node.accepted_tree.as_ref().filter(|t| !is_zero(t)) else {
+        let Some(accepted_tree) =
+            crate::types::CandidateTree::from_tree_oid(task_node.accepted_tree.as_ref())
+                .as_tree_oid()
+                .cloned()
+        else {
             continue;
         };
         let mut downstream = Vec::new();
@@ -262,4 +269,38 @@ fn is_transitively_dependent<'a>(
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use acdd_core::contracts::ids::{RunId, TreeOid};
+
+    #[test]
+    fn collect_integration_inputs_skips_zero_claim_and_accepted_trees() {
+        let run_id = RunId::new("run-zero-tree").expect("run_id");
+        let zero = TreeOid::new("0".repeat(40)).expect("zero tree");
+        let real = TreeOid::new("a".repeat(40)).expect("real tree");
+        for (claim, accepted, expected_len) in [
+            (zero.clone(), real.clone(), 0),
+            (real.clone(), zero, 0),
+            (real.clone(), real, 1),
+        ] {
+            let mut snap = crate::types::sample_snapshot(&run_id);
+            let root = snap
+                .nodes
+                .iter_mut()
+                .find(|n| n.is_shard_root())
+                .expect("shard root");
+            root.status = NodeStatus::Completed;
+            root.claim_tree = Some(claim.clone());
+            root.accepted_tree = Some(accepted.clone());
+            let inputs = collect_integration_inputs(&snap);
+            assert_eq!(inputs.len(), expected_len);
+            if expected_len == 1 {
+                assert_eq!(inputs[0].initial_claim_tree, claim);
+                assert_eq!(inputs[0].accepted_tree, accepted);
+            }
+        }
+    }
 }

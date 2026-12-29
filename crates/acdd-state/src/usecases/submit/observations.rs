@@ -209,7 +209,7 @@ pub(super) fn prepare_submit_observations<'m>(
 
     validate_submit_claim_ownership(node, req)?;
 
-    let expected_digest = ensure_fresh_trace(pf, req, &scope_changed_paths, verified_hint)?;
+    let expected_digest = ensure_fresh_trace(pf, req, &scope_changed_paths, verified_hint, clock)?;
 
     let changed_paths = match (&node.claim_tree, &machine_gate.save) {
         (Some(claim_tree), SavePolicy::Handoff(h))

@@ -2,7 +2,7 @@
 
 use super::snapshot::find_latest_matching_tombstone;
 use crate::machine::MachineTaskDep;
-use crate::store::sqlite::SqliteStateReader;
+use crate::store::{StateStoreFactory, StateStoreUrl};
 use crate::types::{RunRecord, RunTombstoneRecord};
 use crate::usecases::config::StateEngineConfig;
 use crate::usecases::lifecycle::{list_all_runs, list_all_tombstones};
@@ -186,15 +186,15 @@ fn resolve_external_run_id(
     } else {
         resolve_ws_context_canon(ws_root, local_db)?.0
     };
-    let reader = SqliteStateReader::new(db_path);
-    let runs = list_all_runs(&reader, None)?;
+    let reader = StateStoreFactory::open_reader(StateStoreUrl::Sqlite(db_path))?;
+    let runs = list_all_runs(reader.as_ref(), None)?;
     if let Some(found) = runs
         .into_iter()
         .find(|r| (!scoped || run_in_checkout(r, ws_root)) && run_matches_selector(r, run_sel))
     {
         return Ok(found.run_id);
     }
-    let tombs: Vec<RunTombstoneRecord> = list_all_tombstones(&reader)?;
+    let tombs: Vec<RunTombstoneRecord> = list_all_tombstones(reader.as_ref())?;
     if let Some(found) = find_latest_matching_tombstone(&tombs, run_sel) {
         return Ok(found.run_id.clone());
     }

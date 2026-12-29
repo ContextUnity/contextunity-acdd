@@ -4,7 +4,9 @@ use crate::machine::inputs::{MachineGateDef, MachineProfileInput};
 use crate::machine::tree::gate_def::resolve_gate_def_in_snapshot;
 use crate::machine::tree::nav::find_shard_root;
 use crate::types::{GateNodeRecord, NodeKind, RunGraphSnapshot};
-use crate::workflow::when::{WhenEvalContext, WhenExpr};
+use crate::workflow::when::{
+    DiffWhenView, GateStatusMap, SpecWhenView, WhenEvalContext, WhenExpr, WhenPayloadView,
+};
 use acdd_core::errors::AcddError;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -52,12 +54,14 @@ impl SwarmEvalContext<'_> {
 
 /// Canonical scoped `@coordinator` mention token bound to `container_node_id`.
 pub(crate) fn scoped_coordinator_mention(agent: &str, container_node_id: &str) -> String {
-    format!("@agent:{agent}@{container_node_id}")
+    let base = acdd_core::contracts::swarm::BlackboardRecipient::Agent(agent.to_owned());
+    format!("{base}@{container_node_id}")
 }
 
 /// Canonical mention list for automatic coordinator notifications (`@agent:<name>` plus scoped token).
 pub(crate) fn coordinator_mentions(agent: &str, container_node_id: Option<&str>) -> Vec<String> {
-    let mut out = vec![format!("@agent:{agent}")];
+    let mut out =
+        vec![acdd_core::contracts::swarm::BlackboardRecipient::Agent(agent.to_owned()).to_string()];
     if let Some(cid) = container_node_id {
         out.push(scoped_coordinator_mention(agent, cid));
     }
@@ -258,11 +262,24 @@ pub(crate) fn eval_node_when(
     });
     Ok(expr.eval_with(&WhenEvalContext {
         tags: &node.tags,
-        spec: swarm_ctx.spec_json,
-        input: swarm_ctx.run_inputs,
-        item,
-        event: swarm_ctx.run_event,
-        diff: swarm_ctx.diff_json,
-        gates: gate_outputs.or(owned_out.as_ref()),
+        spec: swarm_ctx.spec_json.map(SpecWhenView),
+        input: swarm_ctx.run_inputs.map(WhenPayloadView),
+        item: item.map(WhenPayloadView),
+        event: swarm_ctx.run_event.map(WhenPayloadView),
+        diff: swarm_ctx.diff_json.map(DiffWhenView),
+        gates: gate_outputs.or(owned_out.as_ref()).map(GateStatusMap),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coordinator_mentions_uses_agent_prefix() {
+        assert_eq!(
+            coordinator_mentions("coord", Some("task:T1")),
+            vec!["@agent:coord", "@agent:coord@task:T1"]
+        );
+    }
 }

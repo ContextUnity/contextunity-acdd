@@ -8,8 +8,8 @@ use super::syntax::{
     checkout_scoped_target_selector, resolve_observation_context, run_in_checkout,
     run_matches_selector,
 };
-use crate::store::sqlite::SqliteStateReader;
 use crate::store::traits::StateReader;
+use crate::store::{StateStoreFactory, StateStoreUrl};
 use crate::types::{NodeStatus, RunGraphSnapshot, RunRecord, RunTombstoneRecord, TerminalStatus};
 use crate::usecases::config::StateEngineConfig;
 use crate::usecases::lifecycle::{list_all_runs, list_all_tombstones, primary_workspace_root};
@@ -106,7 +106,7 @@ pub(crate) type ExternalDepCache = BTreeMap<
     (PathBuf, String),
     (
         PathBuf,
-        SqliteStateReader,
+        Box<dyn StateReader>,
         BTreeMap<String, SpecConfig>,
         DepSnapshot,
     ),
@@ -144,14 +144,14 @@ fn is_dep_externally_satisfied_cached(
         };
         let (checkout, db_path, collections) =
             resolve_observation_context(ws_path, primary, config, Some(owned))?;
-        let reader = SqliteStateReader::new(db_path);
-        let (snapshot, _) = load_dep_snapshot(&checkout, &collections, &reader)?;
+        let reader = StateStoreFactory::open_reader(StateStoreUrl::Sqlite(db_path))?;
+        let (snapshot, _) = load_dep_snapshot(&checkout, &collections, reader.as_ref())?;
         contexts.insert(key.clone(), (checkout, reader, collections, snapshot));
     }
     let (checkout, reader, collections, snapshot) = &contexts[&key];
     let preloaded = snapshot.context();
     is_external_task_satisfied(
-        reader,
+        reader.as_ref(),
         checkout,
         collections,
         &dep.depends_on_run_id,
@@ -444,7 +444,7 @@ fn is_external_task_satisfied(
 type DepWorkspaceTarget = (
     PathBuf,
     BTreeMap<String, SpecConfig>,
-    Option<SqliteStateReader>,
+    Option<Box<dyn StateReader>>,
 );
 
 fn resolve_dep_workspace_target(
@@ -475,7 +475,13 @@ fn resolve_dep_workspace_target(
     }
     let (checkout, db_path, collections) =
         resolve_observation_context(&canon, primary, config, None)?;
-    Ok((checkout, collections, Some(SqliteStateReader::new(db_path))))
+    Ok((
+        checkout,
+        collections,
+        Some(StateStoreFactory::open_reader(StateStoreUrl::Sqlite(
+            db_path,
+        ))?),
+    ))
 }
 
 fn validate_dep_target_resolution(
@@ -577,9 +583,7 @@ fn verify_single_run_level_dep(
         ws_alias_opt.as_deref(),
         trimmed,
     )?;
-    let reader: &dyn StateReader = reader_owned
-        .as_ref()
-        .map_or(local_reader, |r| r as &dyn StateReader);
+    let reader: &dyn StateReader = reader_owned.as_deref().unwrap_or(local_reader);
     let overlay = ReaderRuntimeOverlay {
         reader,
         preloaded: None,

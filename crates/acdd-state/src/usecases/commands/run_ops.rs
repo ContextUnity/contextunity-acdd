@@ -27,11 +27,9 @@ use crate::workflow::ResolvedWorkflow;
 use acdd_core::config::{Adapter, SpecConfig, ACDD_DIR};
 use acdd_core::contracts::ids::RunId;
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::fs::atomic::atomic_write;
-use acdd_core::fs::confined_io::checked_child;
+use acdd_core::fs::confined_dir::ConfinedDir;
 use acdd_core::ports::CompositeDomainProvider;
 use acdd_core::spec::discovery::collections::parse_spec_at_relpath;
-use serde_json::json;
 use std::path::Path;
 
 use super::common::build_machine_spec_input;
@@ -250,9 +248,10 @@ fn write_rebound_profile_mirror(primary: &Path, run_id: &RunId, rebound: &Resolv
     };
     let rel = format!("{ACDD_DIR}/run/{run_id}/profile.resolved.yaml");
     // allow-discard: audit mirror is optional
-    if let Ok(dest) = checked_child(primary, Path::new(&rel)) {
+    if let Ok(dir) = ConfinedDir::open(primary) {
         #[expect(clippy::let_underscore_must_use, reason = "write-only audit mirror")]
-        let _ = atomic_write(&dest, resolved_yaml.as_bytes(), false); // allow-discard: write-only audit mirror
+        let _ = dir.atomic_write(Path::new(&rel), resolved_yaml.as_bytes(), 0o600);
+        // allow-discard: write-only audit mirror
     }
 }
 
@@ -399,18 +398,27 @@ fn build_clear_cleanup_manifest(
     manifest
 }
 
+#[derive(serde::Serialize)]
+struct ClearSummaryWithReason<'a> {
+    #[serde(flatten)]
+    summary: crate::observability::digest::RunTombstoneSummary,
+    cancellation_reason: &'a str,
+}
+
 fn attach_cancellation_reason(summary_json: String, reason: Option<&str>) -> String {
     let Some(reason) = reason else {
         return summary_json;
     };
-    let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&summary_json) else {
+    let Ok(summary) =
+        serde_json::from_str::<crate::observability::digest::RunTombstoneSummary>(&summary_json)
+    else {
         return summary_json;
     };
-    if let Some(obj) = v.as_object_mut() {
-        obj.insert("cancellation_reason".to_owned(), json!(reason));
-        return v.to_string();
-    }
-    summary_json
+    serde_json::to_string(&ClearSummaryWithReason {
+        summary,
+        cancellation_reason: reason,
+    })
+    .unwrap_or(summary_json)
 }
 
 fn handle_clear_purge(

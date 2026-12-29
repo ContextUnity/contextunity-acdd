@@ -199,10 +199,12 @@ pub fn prune_old_run_trace_dirs_for_state_db(
     max_total_bytes: Option<u64>,
     exempt_run_id: Option<&str>,
 ) -> Result<(), AcddError> {
-    let reader = crate::store::sqlite::SqliteStateReader::new(state_db);
+    let reader = crate::store::StateStoreFactory::open_reader(
+        crate::store::StateStoreUrl::Sqlite(state_db),
+    )?;
     prune_old_run_trace_dirs(
         primary_worktree,
-        &reader,
+        reader.as_ref(),
         retain_traces,
         max_total_bytes,
         exempt_run_id,

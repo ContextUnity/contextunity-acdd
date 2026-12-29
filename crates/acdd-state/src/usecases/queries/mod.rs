@@ -45,11 +45,29 @@ pub use readonly::{
 };
 
 /// Execute a read-only [`StateQuery`] over `reader` without opening any write handles.
+#[cfg(any(test, feature = "test-support"))]
 pub fn execute_query(
     config: &StateEngineConfig,
     reader: &dyn StateReader,
     provider: &CompositeDomainProvider,
     query: StateQuery,
+) -> Result<StateQueryOutput, AcddError> {
+    execute_query_with_clock(
+        config,
+        reader,
+        provider,
+        query,
+        &acdd_core::platform::clock::SystemClock,
+    )
+}
+
+/// Execute a read-only [`StateQuery`] over `reader` with an injected [`acdd_core::platform::clock::Clock`].
+pub(crate) fn execute_query_with_clock(
+    config: &StateEngineConfig,
+    reader: &dyn StateReader,
+    provider: &CompositeDomainProvider,
+    query: StateQuery,
+    clock: &dyn acdd_core::platform::clock::Clock,
 ) -> Result<StateQueryOutput, AcddError> {
     // Dispatch `Validate` before `ensure_state_enabled` so config/spec validation works with `modules.state: false`.
     if let StateQuery::Validate(req) = query {
@@ -76,7 +94,7 @@ pub fn execute_query(
 
     match query {
         StateQuery::Status(req) => Ok(StateQueryOutput::Status(Box::new(handle_status(
-            config, reader, req,
+            config, reader, req, clock,
         )?))),
         StateQuery::List(req) => Ok(StateQueryOutput::List(handle_list(reader, req)?)),
         StateQuery::Show(req) => Ok(StateQueryOutput::Show(Box::new(show::handle_show(
@@ -99,7 +117,9 @@ pub fn execute_query(
                 )
             },
         )?))),
-        StateQuery::Next(req) => Ok(StateQueryOutput::Next(handle_next(config, reader, req)?)),
+        StateQuery::Next(req) => Ok(StateQueryOutput::Next(handle_next(
+            config, reader, req, clock,
+        )?)),
         StateQuery::BlackboardRead(req) => {
             ensure_blackboard_enabled(config)?;
             Ok(StateQueryOutput::BlackboardRead(
@@ -135,6 +155,7 @@ fn handle_status(
     config: &StateEngineConfig,
     reader: &dyn StateReader,
     req: StatusReq,
+    clock: &dyn acdd_core::platform::clock::Clock,
 ) -> Result<StatusResp, AcddError> {
     let run_opt = match resolve_run_optional(config, reader, req.run.as_deref(), None, true) {
         Ok(found) => found,
@@ -168,7 +189,7 @@ fn handle_status(
         external_satisfied_deps: ext_deps,
         external_deps_authoritative: true,
         unintegrated_tasks,
-        now_utc: acdd_core::platform::telemetry::now_utc_iso_ms(),
+        now_utc: clock.now_utc_iso_ms(),
         ..ValidatedObservations::default()
     };
 
@@ -377,6 +398,7 @@ fn handle_next(
     config: &StateEngineConfig,
     reader: &dyn StateReader,
     req: NextReq,
+    clock: &dyn acdd_core::platform::clock::Clock,
 ) -> Result<NextResp, AcddError> {
     let run_opt = resolve_run_optional(config, reader, req.run.as_deref(), None, true)?;
     let Some(run) = run_opt else {
@@ -405,7 +427,7 @@ fn handle_next(
         external_satisfied_deps: ext_deps,
         external_deps_authoritative: true,
         unintegrated_tasks,
-        now_utc: acdd_core::platform::telemetry::now_utc_iso_ms(),
+        now_utc: clock.now_utc_iso_ms(),
         ..ValidatedObservations::default()
     };
     let schedule = compute_schedule_with_specs(&graph, &obs, Some(&config.spec_collections))?;
