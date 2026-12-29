@@ -1,4 +1,11 @@
-//! macOS Seatbelt sandbox backend shell (upgraded with SBPL/sandbox-exec in Wave 2B).
+//! macOS Seatbelt sandbox backend (SBPL profile generator and `/usr/bin/sandbox-exec` runner).
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) mod profile;
+#[cfg(target_os = "macos")]
+mod runner;
+#[cfg(test)]
+mod tests;
 
 #[cfg(target_os = "macos")]
 use super::policy::{
@@ -7,9 +14,9 @@ use super::policy::{
 #[cfg(target_os = "macos")]
 use super::probe::{probe_host_sandbox, SandboxCapabilities};
 #[cfg(target_os = "macos")]
-use acdd_core::errors::{AcddError, ErrorCode};
+use acdd_core::errors::AcddError;
 
-/// Minimal fail-closed Wave 1 macOS Seatbelt sandbox provider.
+/// macOS Seatbelt sandbox provider backed by `/usr/bin/sandbox-exec`.
 #[cfg(target_os = "macos")]
 pub(crate) struct SeatbeltSandboxBackend;
 
@@ -28,18 +35,6 @@ impl SandboxProvider for SeatbeltSandboxBackend {
         policy: &SandboxPolicy,
         cmd: &SandboxCommand,
     ) -> Result<SandboxChildOutput, AcddError> {
-        let _validation = policy.validate_against(&self.probe())?;
-        Err(AcddError::new(
-            ErrorCode::GuardIsolationUnavailable,
-            format!(
-                "macos seatbelt execution ({:?}) is not yet enabled for '{}' ({} args, {} env) in '{}'",
-                self.kind(),
-                cmd.program,
-                cmd.args.len(),
-                cmd.env.len(),
-                policy.worktree_root.display()
-            ),
-        )
-        .with_hint("Wave 2B (seatbelt-sandbox-backend) enables macOS sandbox-exec execution"))
+        runner::run_sandboxed(self.kind(), policy, cmd, &self.probe())
     }
 }
