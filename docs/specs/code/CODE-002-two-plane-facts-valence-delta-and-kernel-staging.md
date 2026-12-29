@@ -233,7 +233,7 @@ subtasks:
 
 ```yaml
 task_ref: single-pass-value-position-cursor
-target: "Replace recursive ValuePositionSyntax walks and dom_scope_chain re-walks with a single-pass TreeCursor ancestor stack, clean up ast/visitor/ for_path calls, and verify the TS/JS/Python/Rust/C value-position matrix"
+target: "Replace recursive ValuePositionSyntax walks and dom_scope_chain re-walks with a single-pass TreeCursor ancestor stack organized behind a file/phase-level FactExtractor registry (zero per-AST-node dynamic dispatch; each extractor declares its target Atom/Valence output plane), retire the last two `thread_local! RefCell` caches in `languages/types/{mod.rs,grammar.rs}` (`SYNTAX_GRAMMAR_CACHE` -> process-shared `OnceLock<RwLock<...>>`, `THREAD_LOCAL_PARSERS` -> rayon worker-lane init ahead of `GW-003` warm daemon mode), clean up ast/visitor/ for_path calls, and verify the TS/JS/Python/Rust/C value-position matrix"
 max_net_loc: 400
 contract_revision: 1
 depends_on: []
@@ -241,6 +241,8 @@ tags:
   - default
 scope:
   - crates/acdd-code/src/ast/visitor/
+  - crates/acdd-code/src/languages/types/mod.rs
+  - crates/acdd-code/src/languages/types/grammar.rs
   - crates/acdd-code/src/languages/support/value_flow_core.rs
   - crates/acdd-code/src/languages/programming/typescript/scope_facts.rs
   - crates/acdd-code/tests/languages/value_position.rs

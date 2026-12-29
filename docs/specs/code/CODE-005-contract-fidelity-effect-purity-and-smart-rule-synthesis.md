@@ -67,7 +67,7 @@ linked_to: []
 
 ```yaml
 task_ref: language-profile-contract-tables-and-type-fidelity-rules
-target: "Add declarative ContractPurityProfile tables in languages/profile/contract_purity.rs, single-pass AST extraction in ast/visitor/contract_facts.rs, and 4 built-in contract-fidelity & compat-shim rules under spectrum/lint/design_depth/contracts/ registered in lint_contract/"
+target: "Add declarative ContractPurityProfile tables in languages/profile/contract_purity.rs, migrate remaining `match LanguageId::` tables out of spectrum/lint/arch/perf_io.rs and languages/manifests/{syntax_validation,semantic,projections}.rs onto declarative LanguageProfile metadata, add single-pass AST extraction in ast/visitor/contract_facts.rs, and register 4 built-in contract-fidelity & compat-shim rules under spectrum/lint/design_depth/contracts/ via CODE-004's single-point LintPass + LintRegistry::register(...)"
 max_net_loc: 420
 contract_revision: 1
 depends_on: []
@@ -76,12 +76,14 @@ tags:
 scope:
   - crates/acdd-code/src/languages/profile/
   - crates/acdd-code/src/languages/programming/
+  - crates/acdd-code/src/languages/manifests/
   - crates/acdd-code/src/ast/visitor/mod.rs
   - crates/acdd-code/src/ast/visitor/contract_facts.rs
   - crates/acdd-code/src/lint_contract/
+  - crates/acdd-code/src/spectrum/lint/arch/perf_io.rs
   - crates/acdd-code/src/spectrum/lint/design_depth/mod.rs
   - crates/acdd-code/src/spectrum/lint/design_depth/contracts/
-  - crates/acdd-code/src/spectrum/lint/registry.rs
+  - crates/acdd-code/src/spectrum/lint/runner/
 invariants:
   - 'INV-SHARED-CODE-LANGUAGE-FREE: Dynamic types (`Value`/`dyn Any`/`Any`/`any`/`unknown`/`interface{}`/`Object`), opaque error types, wire-codec deserializers, compat-shim attributes, and ambient capability tables live strictly in `ContractPurityProfile` per language pack.'
   - 'INV-ZERO-NOISE-CONTRACT-GUARDRAILS: `dynamic_boundary` exempts wire/codec deserialization functions, FFI, and tests; `opaque_error_boundary` exempts `FileRole::Entrypoint`, `Test`, and `BuildScript`; all 4 rules default to `severity: warn`.'

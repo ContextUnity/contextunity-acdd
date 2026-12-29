@@ -160,7 +160,7 @@ subtasks:
   - subtask_ref: loopback-http-sse-server-roadmap-and-docs-api
     title: "Implement 127.0.0.1 HTTP router, bounded SSE /events with lag recovery, GET /api/roadmap, and confined GET /api/docs"
   - subtask_ref: live-gate-board-and-node-inspector-ui
-    title: "Build zero-dependency Live Gate Board (linear/parallel/swarm DAG) and click-on-gate Node Inspector UI"
+    title: "Build zero-dependency Live Gate Board (linear/parallel/swarm DAG) and click-on-gate Node Inspector UI with bounded live log tail (<= 32 KiB)"
 ```
 
 ### task: canvas-architecture-map-and-graph-export
@@ -247,7 +247,7 @@ acceptance_criteria:
 status: planned
 subtasks:
   - subtask_ref: local-ui-security-and-rendering-matrix
-    title: "Author crates/acdd-ui/tests/local_ui_matrix.rs covering TUI, Board, Map/GraphML, Docs, Diff, and SSE lag recovery"
+    title: "Author crates/acdd-ui/tests/local_ui_matrix.rs and synthetic --demo / ACDD_UI_DEMO=1 generator covering TUI, Board, Map/GraphML, Docs, Diff, and SSE lag recovery without live daemons"
   - subtask_ref: cli-acdd-ui-reference-doc
     title: "Author docs/reference/cli-acdd-ui.md documenting acdd-ui tui and local acdd-ui web flags and views"
 ```

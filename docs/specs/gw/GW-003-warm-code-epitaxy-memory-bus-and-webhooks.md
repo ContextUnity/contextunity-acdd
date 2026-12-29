@@ -171,7 +171,7 @@ subtasks:
 
 ```yaml
 task_ref: acdd-code-gw-warm-worker-mode
-target: "Implement warm L4 acdd-code --gw worker mode inside crates/acdd-code/src/cli/provider/gw/ and wire acdd-code describe-manifest in crates/acdd-code/src/cli/mod.rs (publishing the Class 3 BinaryManifestBundle for code, lint [requires: [code]], and map [requires: [code]] + binary-gated code:/lint:/map: config_schema per ADR 0023 ahead of Wave 5 CODE-005/STATE-005, keeping crates/acdd-code/src/ <= 15 and matching ARCH-CLAP-SINGLE-OWNER) while keeping code-map readers/extractors resident in memory for < 25 ms edit_pulse, query, and lint execution"
+target: "Implement warm L4 acdd-code --gw worker mode inside crates/acdd-code/src/cli/provider/gw/ and wire acdd-code describe-manifest in crates/acdd-code/src/cli/mod.rs (publishing the Class 3 BinaryManifestBundle for code, lint [requires: [code]], and map [requires: [code]] + binary-gated code:/lint:/map: config_schema per ADR 0023 including typed `code.warm: { max_rss_mb, max_resident_workspaces, idle_evict_secs }` and `code.timeouts` ceilings ahead of Wave 5 CODE-005/STATE-005, keeping crates/acdd-code/src/ <= 15 and matching ARCH-CLAP-SINGLE-OWNER) while keeping code-map readers/extractors resident in memory for < 25 ms edit_pulse, query, and lint execution"
 contract_revision: 3
 depends_on: []
 tags:

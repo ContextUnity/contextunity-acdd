@@ -75,14 +75,42 @@ linked_to: []
 
 ## Tasks in this milestone
 
+### task: lint-pass-registry-and-domain-split
+
+```yaml
+task_ref: lint-pass-registry-and-domain-split
+target: "Introduce a single-point `LintPass` trait (`descriptor`, `required_inputs: LintInputs`, `run(&self, cx: &mut LintCx)`) and `LintRegistry::register(...)` extension entry point in `crates/acdd-code/src/spectrum/lint/runner/` (compatible with ADR 0023 Plane-1/Plane-2 extensions without modifying `BuiltinRuleId` for external passes), and reorganize `spectrum/lint/hygiene/` into data-domain submodules (`ast/`, `graph/`, `diff/`, alongside `arch/` and `docs/`)"
+max_net_loc: 380
+contract_revision: 1
+depends_on: []
+tags:
+  - default
+scope:
+  - crates/acdd-code/AGENTS.md
+  - crates/acdd-code/src/lint_contract/
+  - crates/acdd-code/src/spectrum/lint/
+  - crates/acdd-code/tests/core/
+invariants:
+  - 'INV-LINT-PASS-SINGLE-REGISTRATION: Built-in and extension lint passes register through one `LintPass` + `LintRegistry::register(...)` seam declaring `LintInputs` preconditions, with `spectrum/lint/` organized by data domain (`ast/`, `graph/`, `diff/`, `arch/`, `docs/`) and zero `hygiene/` dumping-ground spillover.'
+acceptance_criteria:
+  - 'AC-0: Adding or registering a custom `LintPass` via `LintRegistry::register(...)` runs through the same live lint and `acdd-code lint eval` pipeline as built-in passes, declares its `LintInputs`, and passes all existing built-in lint tests with zero behavioral regressions.'
+status: planned
+subtasks:
+  - subtask_ref: define-lint-pass-trait-and-registry-register
+    title: "Define LintPass trait, LintInputs preconditions, and LintRegistry::register(...) in spectrum/lint/runner/"
+  - subtask_ref: reorganize-hygiene-into-ast-graph-diff-domains
+    title: "Reorganize spectrum/lint/hygiene/ into ast/, graph/, and diff/ data-domain modules and update crates/acdd-code/AGENTS.md"
+```
+
 ### task: file-role-bench-and-closed-world-precondition-contract
 
 ```yaml
 task_ref: file-role-bench-and-closed-world-precondition-contract
-target: "Add FileRole::is_test_only()/is_bench() helpers (alongside existing FileRole::Bench in crates/acdd-core/src/contracts/facts.rs) and ProfileFlags::NO_TYPE_NAMESPACE, migrate test-rule evaluators (hygiene/{test_strength,unresolved_imports,integrity_rules}.rs and design_depth/common.rs; syntax/mod.rs finishes in Task 4), wire the local/1-hop Poisoned/AnalysisGap bit (never transitively across callers) into unified ClosedWorldPrecondition across closed-world hygiene rules and code_map_explain DTOs in store/{symbols,reader}/inspect.rs (rendered via CompactRootDto flatten fallback without modifying root src/), and clarify unreachable cross-boundary over_wide_visibility messages"
+target: "Add FileRole::is_test_only()/is_bench() helpers (alongside existing FileRole::Bench in crates/acdd-core/src/contracts/facts.rs) and ProfileFlags::NO_TYPE_NAMESPACE, migrate test-rule evaluators (ast/graph/diff evaluators and design_depth/common.rs; syntax/mod.rs finishes in Task 4), wire the local/1-hop Poisoned/AnalysisGap bit (never transitively across callers) into unified ClosedWorldPrecondition across closed-world rules and code_map_explain DTOs in store/{symbols,reader}/inspect.rs (rendered via CompactRootDto flatten fallback without modifying root src/), and clarify unreachable cross-boundary over_wide_visibility messages"
 max_net_loc: 420
 contract_revision: 2
-depends_on: []
+depends_on:
+  - lint-pass-registry-and-domain-split
 tags:
   - default
 scope:

@@ -26,6 +26,7 @@ owners:
   - crates/acdd-gw/src/config/gw_yaml.rs
   - crates/acdd-gw/src/exec/mod.rs
   - crates/acdd-gw/src/exec/identity.rs
+  - crates/acdd-gw/src/exec/process_tree.rs
   - crates/acdd-gw/src/exec/runner.rs
   - crates/acdd-gw/src/net/mod.rs
   - crates/acdd-gw/src/net/peercred.rs
@@ -136,7 +137,7 @@ subtasks:
 
 ```yaml
 task_ref: pooled-mcp-cli-tool-broker
-target: "Implement pooled external MCP and CLI tool broker in crates/acdd-gw/src/tool/ (pub(crate) until acdd-up wiring) enforcing pool_size caps, env_allowlist scrubbing, health probes, and timeout teardown"
+target: "Implement pooled external MCP and CLI tool broker in crates/acdd-gw/src/tool/ (pub(crate) until acdd-up wiring) behind a clean ToolUpstream port (catalog, invoke, health; canonical ToolUri peer/upstream/name) enforcing pool_size caps, env_allowlist scrubbing, optional net_egress_only sandbox profile (no $HOME/~/.acdd/~/.ssh), health probes, and timeout teardown"
 contract_revision: 2
 depends_on:
   - socketpair-worker-identity-pinning
@@ -161,7 +162,7 @@ subtasks:
 
 ```yaml
 task_ref: services-supervisor-ready-check-and-teardown
-target: "Implement workflow companion services: supervisor in crates/acdd-gw/src/service/ (pub(crate) until acdd-up wiring; strictly separated from agents:, ready_check probes, env_allowlist scrubbing, scoped gw.sock/HTTP tokens, and SIGTERM -> timeout -> SIGKILL teardown)"
+target: "Implement workflow companion services: supervisor in crates/acdd-gw/src/service/ (pub(crate) until acdd-up wiring; strictly separated from agents:, ready_check probes, env_allowlist scrubbing, scoped gw.sock/HTTP tokens, and SIGTERM -> timeout -> SIGKILL teardown) sharing one cross-platform ProcessTreeGuard port in crates/acdd-gw/src/exec/process_tree.rs (Unix pgid today; Windows JobObject KILL_ON_JOB_CLOSE ready)"
 contract_revision: 2
 depends_on:
   - socketpair-worker-identity-pinning
@@ -170,16 +171,17 @@ tags:
 max_net_loc: 360
 scope:
   - crates/acdd-gw/src/service/
+  - crates/acdd-gw/src/exec/process_tree.rs
 invariants:
-  - 'INV-GW-SANDBOXED-FIXED-ARGV: Companion `services:` start only after `ready_check` succeeds, receive scrubbed environments + scoped API tokens, and terminate via `SIGTERM -> timeout -> SIGKILL` on container close.'
+  - 'INV-GW-SANDBOXED-FIXED-ARGV: Companion `services:` start only after `ready_check` succeeds, receive scrubbed environments + scoped API tokens, and terminate via a single cross-platform `ProcessTreeGuard` (`SIGTERM -> timeout -> SIGKILL` on Unix `pgid`; ready for Windows `JobObject`) on container close.'
 acceptance_criteria:
-  - 'AC-2: Services failing `ready_check` abort gate launch cleanly, and container closure sends `SIGTERM` followed by `SIGKILL` after grace timeout with zero orphan processes.'
+  - 'AC-2: Services failing `ready_check` abort gate launch cleanly, and container closure terminates the entire process tree via the shared `ProcessTreeGuard` (`SIGTERM` followed by `SIGKILL` after grace timeout) with zero orphan processes.'
 status: planned
 subtasks:
   - subtask_ref: service-spec-launch-and-ready-check
     title: "Launch companion services: with env_allowlist, scoped tokens, and HTTP/TCP/command ready_check polling"
   - subtask_ref: sigterm-to-sigkill-graceful-teardown
-    title: "Enforce deterministic process-group SIGTERM -> grace timeout -> SIGKILL shutdown on gate/group close"
+    title: "Unify cross-platform ProcessTreeGuard in exec/process_tree.rs and enforce deterministic SIGTERM -> grace timeout -> SIGKILL shutdown on gate/group close"
 ```
 
 ### task: dual-plane-metrics-endpoint

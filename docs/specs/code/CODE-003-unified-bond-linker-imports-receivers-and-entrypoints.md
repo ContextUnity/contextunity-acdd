@@ -86,7 +86,7 @@ Building on `CODE-002`'s `ValenceShell` / `CoreBody` plane split ([ADR 0022](../
 
 ```yaml
 task_ref: shared-import-resolver-python-guards-and-fragments
-target: "Unify Bond and arch.unresolved_import behind one import resolver enforcing INV-EXTERNAL-REQUIRES-NO-WORKSPACE-CANDIDATE, Python sys.path[0] siblings, try-body OptionalImportGuard, cross-platform vocabularies (_overlapped/_msi/ntpath, Pillow->PIL, generate_vocabularies.py --check), ambient_modules, and declarative package_fragments"
+target: "Unify Bond and arch.unresolved_import behind one import resolver and a named BondPass linker stage registry (ImportsPass -> TypeResolutionPass -> ReceiverPass -> ValueFlowPass -> EntrypointPass with explicit input/output contracts) enforcing INV-EXTERNAL-REQUIRES-NO-WORKSPACE-CANDIDATE, Python sys.path[0] siblings, try-body OptionalImportGuard, cross-platform vocabularies (_overlapped/_msi/ntpath, Pillow->PIL, generate_vocabularies.py --check), ambient_modules, and declarative package_fragments"
 max_net_loc: 450
 contract_revision: 1
 depends_on: []
@@ -123,7 +123,7 @@ subtasks:
 
 ```yaml
 task_ref: python-typeorigin-receivers-and-external-superclasses
-target: "Evaluate intra-file return/type transfers bottom-up as compact summaries over condensed Tarjan SCCs (bounded <= 8 fail-closed widening inside cyclic SCCs, reading cross-file returns from published ValenceShell ReturnContracts), propagate TypeOrigin::External across Python literals, comprehensions, stdlib factories (sqlite3.connect, open, Path, threading.Condition), self.<attr>, and verified external superclasses (BaseHTTPRequestHandler) short-circuiting before workspace collisions, harden structural polymorphism (transitive ContractKind for aliased/re-exported/subclassed Protocol, transitive ABC, and TS abstract class; @staticmethod symmetry; excluding Python __slots__/__doc__/ClassVar/_private from MemberRequirement::Data; blocking non-property methods from satisfying Data requirements; and explicit PolymorphicDispatch::StructuralOverflow diagnostic instead of silent target drops), remove ACDD_PROFILE_LINKER eprintln! from linker/mod.rs, and replace linker interner .expect() panics with typed CodeError returns"
+target: "Evaluate intra-file return/type transfers bottom-up as compact summaries over condensed Tarjan SCCs (bounded <= 8 fail-closed widening inside cyclic SCCs, reading cross-file returns from published ValenceShell ReturnContracts), propagate TypeOrigin::External across Python literals, comprehensions, stdlib factories (sqlite3.connect, open, Path, threading.Condition), self.<attr>, and verified external superclasses (BaseHTTPRequestHandler) short-circuiting before workspace collisions, harden structural polymorphism (transitive ContractKind for aliased/re-exported/subclassed Protocol, transitive ABC, and TS abstract class; @staticmethod symmetry; excluding Python __slots__/__doc__/ClassVar/_private from MemberRequirement::Data; blocking non-property methods from satisfying Data requirements; and explicit PolymorphicDispatch::StructuralOverflow diagnostic instead of silent target drops), split 976-LOC linker/python/profile_linker.rs along domain seams below 650 prod LOC, remove ACDD_PROFILE_LINKER eprintln! from linker/mod.rs, and replace linker interner .expect() panics with typed CodeError returns"
 max_net_loc: 440
 contract_revision: 2
 depends_on: []

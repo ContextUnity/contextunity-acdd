@@ -129,9 +129,9 @@ acceptance_criteria:
 status: planned
 subtasks:
   - subtask_ref: internal-ui-state-and-session-store
-    title: "Implement ~/.acdd/ui/ (0700/0600) SHA-256 session store, rotation, and acdd-ui session list|revoke"
+    title: "Implement ~/.acdd/ui/ (0700/0600) SHA-256 session store, rotation, and acdd-ui session list|revoke [--all]"
   - subtask_ref: qr-exchange-csrf-and-remote-diff-guard
-    title: "Implement 60s single-use QR exchange, HttpOnly SameSite=Strict middleware, CSRF checks, and paired-session /api/diff scope guard"
+    title: "Implement 60s single-use QR exchange, HttpOnly SameSite=Strict middleware, CSRF checks, atomic claim_revision CAS on Tap-to-Answer approvals (STALE_CLAIM_REVISION), and paired-session /api/diff scope guard"
 ```
 
 ### task: wayland-ksni-tray-and-notifications
@@ -184,7 +184,7 @@ subtasks:
   - subtask_ref: vapid-p256-push-encryptor-and-policy
     title: "Implement ~/.acdd/ui/ VAPID P-256 key generation/rotation, RFC 8291 payload encryption, and opaque-metadata content guard"
   - subtask_ref: mobile-pwa-deck-and-https-bind-guard
-    title: "Build offline Mobile PWA Deck, Service Worker, Portfolio switcher, and non-loopback TLS/HTTPS enforcement"
+    title: "Build offline Mobile PWA Deck (folded single-line turn stream, <= 32 KiB bounded live tail, Tap-to-Answer cards), Service Worker, Portfolio switcher, and non-loopback TLS/HTTPS enforcement"
 ```
 
 ### task: ui-remote-e2e-and-operator-runbook

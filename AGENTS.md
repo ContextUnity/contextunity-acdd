@@ -12,7 +12,7 @@
 
 Start every code, symbol, architecture, and Markdown documentation lookup with ACDD.
 
-- **Rule**: Use registered ACDD MCP tools first.
+- **Rule**: Use registered ACDD MCP tools first. All 17 `contextunity-acdd` MCP tools (`acdd_*`, `code_map_*`, `get_doc`, `ast_grep_search`) accept `worktree: ".worktrees/<name>"` — pass `worktree` when targeting a worktree instead of falling back to CLI `-C` or full-file `read_file`.
 - **Exception**: Use the `acdd` CLI directly in these cases:
   - MCP is absent, for example in `swarm` workers.
   - A worktree changes `acdd.yaml`, `.acdd/lint/`, or workflow schemas ahead of `~/.local/bin/acdd`.

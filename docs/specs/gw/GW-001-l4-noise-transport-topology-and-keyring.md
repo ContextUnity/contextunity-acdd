@@ -97,7 +97,7 @@ acceptance_criteria:
 status: planned
 subtasks:
   - subtask_ref: workspaces-yaml-schema-and-confinement
-    title: "Parse and validate ~/.acdd/workspaces.yaml (host_id, listen addresses, peers, ACLs, canonicalized workspace entries)"
+    title: "Parse and validate ~/.acdd/workspaces.yaml (host_id, listen addresses, peers, ACLs, and optional #[serde(default)] canonicalized workspace entries so acdd-gw can run standalone without local .acdd/)"
   - subtask_ref: workspace-registry-cli-commands
     title: "Implement acdd-gw workspace add|remove|list subcommands with slug validation and error diagnostics"
 ```

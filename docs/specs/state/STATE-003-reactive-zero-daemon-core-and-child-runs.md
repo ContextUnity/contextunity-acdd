@@ -301,7 +301,7 @@ subtasks:
 
 ```yaml
 task_ref: pause-and-spawn-child-runs
-target: "Implement unified pause_and_spawn_child_run supporting nested workflow: <name> gates (uniform with leaf gate / gates: containers, with nesting depth configured explicitly via gate limits.max_depth / WorkflowDef.limits), pass: <gate_id> back-edges (looping under gate/workflow limits), tail-call pass: workflow:<name> workflow chaining (including from non-terminal save: handoff, without growing the call stack), unified AttemptLedger.epoch (`SessionEpoch`) + uniform `reset_epoch: true` on `pass:`/`fail:`/`on_exhausted:` routes (placed once on `rearchitect` `pass: { to: build, reset_epoch: true }` so bumping `epoch` atomically resets per-gate `(gate, epoch)` `attempt_count` and invalidates prior-epoch builder/reviewer sessions with `context_reset_required = true`, while `AgentDef.reuse` stays intra-epoch and `limits.max_review_cycles` bounds total cycles across epochs), and acdd start --parent-run with GateDef.save commit integration, child failure/cancel routing, and parent wake-up receipts"
+target: "Implement unified pause_and_spawn_child_run supporting nested workflow: <name> gates (uniform with leaf gate / gates: containers, with nesting depth configured explicitly via gate limits.max_depth / WorkflowDef.limits), pass: <gate_id> back-edges (looping under gate/workflow limits), tail-call pass: workflow:<name> workflow chaining (including from non-terminal save: handoff, without growing the call stack), unified AttemptLedger.epoch (`SessionEpoch`) + uniform `reset_epoch: true` on `pass:`/`fail:`/`on_exhausted:` routes (placed once on `rearchitect` `pass: { to: build, reset_epoch: true }` so bumping `epoch` atomically resets per-gate `(gate, epoch)` `attempt_count` and invalidates prior-epoch builder/reviewer sessions with `context_reset_required = true`, while `AgentDef.reuse` stays intra-epoch and `limits.max_review_cycles` bounds total cycles across epochs), enforce shared `RouteTarget`/`GatePolicy` sub-structs + exhaustive destructuring (no `..` wildcards) in `workflow/inherit.rs` and `machine/inputs/lifecycle.rs` so adding any new `GateDef` field fails to compile unless wired through inheritance and `MachineGateDef`, and acdd start --parent-run with GateDef.save commit integration, child failure/cancel routing, and parent wake-up receipts"
 max_net_loc: 420
 contract_revision: 1
 depends_on:
@@ -314,8 +314,10 @@ scope:
   - crates/acdd-state/src/machine/reactive/child_run.rs
   - crates/acdd-state/src/usecases/run/mod.rs
   - crates/acdd-state/src/usecases/run/child.rs
+  - crates/acdd-state/src/workflow/inherit.rs
   - crates/acdd-state/src/workflow/schema/mod.rs
   - crates/acdd-state/src/workflow/schema/spawn.rs
+  - crates/acdd-state/src/machine/inputs/lifecycle.rs
 invariants:
   - 'INV-ZERO-DAEMON-REACTIVE-PULSE: Nested `workflow: <name>` gates enforce explicit gate `limits.max_depth` / `WorkflowDef.limits`, `pass: <gate_id>` loops enforce gate/workflow `limits`, and tail-call `pass: workflow:<name>` transitions (including from non-terminal `save: handoff`) chain cleanly without growing the call stack; nested child runs integrate commits strictly under `GateDef.save`, cascade parent cancellation, and route child failures to parent fail/escalation.'
 acceptance_criteria:
