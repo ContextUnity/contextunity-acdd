@@ -1,6 +1,7 @@
 //! Pure verification evaluation, RFC-8785 `execution_digest` computation, scope barrier checks,
 //! universal `proof: command` exit-code validation, and mechanical `fail:` routing.
 
+use crate::machine::gate::membrane::{detect_scope_violations, Membrane};
 use crate::machine::graph::{
     active_claim_for_node, build_preconditions, container_scope, resolve_gate_def_in_snapshot,
 };
@@ -9,14 +10,13 @@ use crate::machine::inputs::{
     VerifyEvaluation, VerifyInput,
 };
 use crate::types::{
-    ClaimOutcome, ClaimOutcomePatch, GateNodeRecord, NodeKind, NodeStatus, RunGraphSnapshot,
+    ClaimOutcome, ClaimOutcomePatch, GateNodeRecord, NodeStatus, RunGraphSnapshot,
     TraceFinishInput, TraceStartInput, TraceStatus, TransitionPlan, ValidatedObservations,
 };
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::format::json::canonical_json_sha256;
 use acdd_core::path_policy::WorkspacePathPolicy;
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
 
 /// Structured inputs hashed via RFC-8785 SHA-256 into `gate_traces.execution_digest`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -179,65 +179,6 @@ pub(crate) fn effective_path_policy(
     policy
 }
 
-/// Scope-barrier configuration for a single gate evaluation.
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct ScopeBarrierPolicy<'a> {
-    pub(crate) admitted_scope: &'a [String],
-    pub(crate) is_unscoped_root_gate: bool,
-    pub(crate) scope_mode: crate::machine::scope::ScopeMode,
-    pub(crate) gate_allow_protected: &'a [String],
-    pub(crate) static_task_scope: &'a [String],
-}
-
-/// Check pure scope barrier for changed paths against `policy`, `protected_paths`,
-/// and optional declarative `allow_protected_paths` / narrowed static `task.scope` exemptions.
-/// Exemptions never apply under `is_unscoped_root_gate` or `ScopeMode::Lazy`.
-pub(crate) fn detect_scope_violations(
-    snapshot: &RunGraphSnapshot,
-    profile: &MachineProfileInput,
-    obs: &ValidatedObservations,
-    barrier: ScopeBarrierPolicy<'_>,
-) -> Vec<String> {
-    let mut violations: BTreeSet<String> = obs.out_of_scope_paths.iter().cloned().collect();
-    let policy = effective_path_policy(snapshot, obs);
-    let protected_only = barrier.is_unscoped_root_gate
-        || barrier.scope_mode == crate::machine::scope::ScopeMode::Lazy;
-
-    for path in &obs.changed_paths {
-        let base_allowed = if protected_only {
-            policy.is_candidate_included(path)
-                && !policy.is_protected_path(path, &profile.protected_paths)
-        } else {
-            policy.is_agent_writable(path, barrier.admitted_scope, &profile.protected_paths)
-        };
-        let allowed = if base_allowed {
-            true
-        } else if barrier.is_unscoped_root_gate {
-            false
-        } else {
-            let in_gate_exempt = !barrier.gate_allow_protected.is_empty()
-                && policy.is_candidate_included(path)
-                && (barrier.scope_mode == crate::machine::scope::ScopeMode::Lazy
-                    || policy.is_scope_admitted(path, barrier.admitted_scope))
-                && policy.is_scope_admitted(path, barrier.gate_allow_protected);
-            let in_static_narrowed = !barrier.static_task_scope.is_empty()
-                && policy.is_candidate_included(path)
-                && barrier.static_task_scope.iter().any(|s| {
-                    crate::machine::scope::is_narrowed_non_wildcard_scope(
-                        &policy,
-                        s,
-                        &profile.protected_paths,
-                    ) && policy.is_scope_admitted(path, std::slice::from_ref(s))
-                });
-            in_gate_exempt || in_static_narrowed
-        };
-        if !allowed {
-            violations.insert(path.clone());
-        }
-    }
-    violations.into_iter().collect()
-}
-
 fn classify_verify_outcome(
     snapshot: &RunGraphSnapshot,
     profile: &MachineProfileInput,
@@ -261,23 +202,8 @@ fn classify_verify_outcome(
         );
     }
 
-    let is_unscoped_root =
-        node.task_ref.is_none() && node.kind == NodeKind::Gate && admitted_scope.is_empty();
-    let scope_mode = crate::machine::scope::effective_scope_mode(snapshot, node);
-    let static_task_scope: &[String] = crate::machine::graph::find_shard_root(snapshot, node)
-        .map_or(&[], |sr| sr.scope.as_slice());
-    let scope_violations = detect_scope_violations(
-        snapshot,
-        profile,
-        obs,
-        ScopeBarrierPolicy {
-            admitted_scope,
-            is_unscoped_root_gate: is_unscoped_root,
-            scope_mode,
-            gate_allow_protected: &gate.allow_protected_paths,
-            static_task_scope,
-        },
-    );
+    let barrier = Membrane::policy_for_node(snapshot, node, gate, admitted_scope);
+    let scope_violations = detect_scope_violations(snapshot, profile, obs, barrier);
     if !scope_violations.is_empty() {
         return (
             TraceStatus::ScopeViolation,
@@ -882,15 +808,15 @@ mod tests {
                 path_policy: Some(custom_policy.clone()),
                 ..ValidatedObservations::default()
             };
-            let v = super::detect_scope_violations(
+            let v = crate::machine::gate::membrane::detect_scope_violations(
                 &snapshot,
                 &custom_profile,
                 &custom_obs,
-                super::ScopeBarrierPolicy {
+                crate::machine::gate::membrane::ScopeBarrierPolicy {
                     admitted_scope: &scope,
                     is_unscoped_root_gate: unscoped_root,
-                    scope_mode: crate::machine::scope::ScopeMode::Strict,
-                    ..super::ScopeBarrierPolicy::default()
+                    scope_mode: crate::machine::gate::membrane::ScopeMode::Strict,
+                    ..crate::machine::gate::membrane::ScopeBarrierPolicy::default()
                 },
             );
             assert_eq!(
@@ -905,15 +831,15 @@ mod tests {
             path_policy: Some(custom_policy),
             ..ValidatedObservations::default()
         };
-        let lazy_violations = super::detect_scope_violations(
+        let lazy_violations = crate::machine::gate::membrane::detect_scope_violations(
             &snapshot,
             &custom_profile,
             &lazy_obs,
-            super::ScopeBarrierPolicy {
+            crate::machine::gate::membrane::ScopeBarrierPolicy {
                 admitted_scope: &["src/only_a.rs".to_owned()],
                 is_unscoped_root_gate: false,
-                scope_mode: crate::machine::scope::ScopeMode::Lazy,
-                ..super::ScopeBarrierPolicy::default()
+                scope_mode: crate::machine::gate::membrane::ScopeMode::Lazy,
+                ..crate::machine::gate::membrane::ScopeBarrierPolicy::default()
             },
         );
         assert_eq!(lazy_violations, vec!["Cargo.toml".to_owned()]);

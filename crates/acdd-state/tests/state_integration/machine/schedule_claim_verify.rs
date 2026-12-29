@@ -360,12 +360,12 @@ fn claim_idempotency_force_takeover_in_place_and_scope_conflict_matrix() {
         .find(|n| n.node_id.as_str() == "task:T3:build")
         .unwrap();
     assert_eq!(
-        acdd_state::machine::scope::effective_scope_mode(&shared_snap, t1_build),
-        acdd_state::machine::scope::ScopeMode::Strict
+        acdd_state::machine::gate::membrane::effective_scope_mode(&shared_snap, t1_build),
+        acdd_state::machine::gate::membrane::ScopeMode::Strict
     );
     assert_eq!(
-        acdd_state::machine::scope::effective_scope_mode(&shared_snap, t3_build),
-        acdd_state::machine::scope::ScopeMode::Strict
+        acdd_state::machine::gate::membrane::effective_scope_mode(&shared_snap, t3_build),
+        acdd_state::machine::gate::membrane::ScopeMode::Strict
     );
 
     // `in_place` permits concurrent `save: none` siblings in the same `swarm:` container,

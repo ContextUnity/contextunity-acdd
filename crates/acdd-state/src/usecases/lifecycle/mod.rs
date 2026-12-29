@@ -22,6 +22,75 @@ pub use io::{
     append_trace_event, current_session_fingerprint, is_local_pid_alive, list_all_runs,
     list_all_tombstones, prune_old_run_trace_dirs_for_state_db,
 };
+
+/// Parameters for refreshing or clearing `active-claim.json` in `publish_post_commit_telemetry`.
+pub(crate) struct ClaimMirrorUpdate<'a> {
+    pub(crate) worktree: &'a std::path::Path,
+    pub(crate) snapshot: Option<&'a crate::observability::ActiveClaimSnapshot>,
+    pub(crate) expected: Option<(&'a acdd_core::contracts::ids::NodeCursor, u32)>,
+}
+
+/// Refresh or clear `active-claim.json` and publish post-commit telemetry snapshots for `events`.
+pub(crate) fn publish_post_commit_telemetry(
+    backend: &dyn crate::store::traits::StateBackend,
+    primary_worktree: &std::path::Path,
+    claim: Option<ClaimMirrorUpdate<'_>>,
+    fallback_graph: &crate::types::RunGraphSnapshot,
+    reload_graph: bool,
+    events: impl FnOnce(
+        u64,
+        &crate::types::RunGraphSnapshot,
+    ) -> Vec<crate::types::TransitionEventEnvelope>,
+    mut warnings: Option<&mut Vec<String>>,
+) {
+    let mut record_err = |label: &str, err: acdd_core::errors::AcddError| {
+        if let Some(ws) = warnings.as_deref_mut() {
+            ws.push(format!("{label}: {err}"));
+        }
+    };
+    if let Some(c) = claim {
+        if c.snapshot.is_some() || c.expected.is_some() {
+            if let Err(err) = crate::observability::TelemetryTap
+                .write_active_claim(c.worktree, c.snapshot, c.expected)
+            {
+                record_err("post-commit active-claim update failed", err);
+            }
+        }
+    }
+    let post_graph = if reload_graph {
+        // allow-discard: falls back to pre-commit graph if run was pruned or reload failed
+        backend
+            .load_run_graph(&fallback_graph.run.run_id)
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
+    let seq_base = post_graph.as_ref().unwrap_or(fallback_graph);
+    let seq = match backend.write_seq() {
+        Ok(seq) => seq,
+        Err(err) => {
+            record_err("post-commit write_seq read failed", err);
+            seq_base.run.generation
+        }
+    };
+    let res = if let Some(ref pg) = post_graph {
+        crate::observability::TelemetryTap
+            .publish_committed_graph(primary_worktree, pg, seq)
+            .map(|_| ())
+    } else {
+        let built = events(seq, fallback_graph);
+        crate::observability::TelemetryTap.observe_events(
+            primary_worktree,
+            fallback_graph,
+            &built,
+            None,
+        )
+    };
+    if let Err(err) = res {
+        record_err("post-commit telemetry snapshot failed", err);
+    }
+}
 pub(crate) use profile_gate::apply_effective_isolation;
 pub use profile_gate::{
     effective_modules_for_profile, ensure_blackboard_enabled, ensure_state_enabled,

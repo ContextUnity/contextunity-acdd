@@ -1,4 +1,4 @@
-//! Pure cumulative build/review rejection cycle count per task (`INV-CUMULATIVE-REVIEW-LOOP`).
+//! `Prism` gate optic: cumulative build/review rejection cycle count per task (`INV-CUMULATIVE-REVIEW-LOOP`).
 
 use crate::types::{ArtifactKind, GateNodeRecord, NodeKind, ReviewCycles, RunGraphSnapshot};
 use std::collections::BTreeSet;

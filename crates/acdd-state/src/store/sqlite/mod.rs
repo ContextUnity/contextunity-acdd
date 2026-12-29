@@ -762,6 +762,16 @@ pub fn load_run_graph_with_version(
 crate::store::impl_state_reader_delegate!(SqliteStateBackend, |s| s.reader);
 
 impl StateBackend for SqliteStateBackend {
+    fn write_seq(&self) -> Result<u64, AcddError> {
+        let guard = self.write_conn.lock().map_err(|_| {
+            AcddError::new(
+                ErrorCode::BackendConflict,
+                "SQLite write connection mutex poisoned",
+            )
+        })?;
+        migrations::read_meta(&guard).map(|m| m.write_seq)
+    }
+
     fn exec_tx_dyn(
         &self,
         f: &mut dyn FnMut(&mut dyn StateTx) -> Result<(), AcddError>,

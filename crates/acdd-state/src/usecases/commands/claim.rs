@@ -12,11 +12,14 @@ use crate::machine::schedule::compute_schedule_with_specs;
 use crate::machine::{
     evaluate_transition, ClaimDecision, ClaimInput, TransitionInput, TransitionOutcome,
 };
+use crate::observability::{
+    ActiveClaimSnapshot, TelemetryTap, TraceEventKind, TraceRecord, STATE_SNAPSHOT_SCHEMA_VERSION,
+};
 use crate::store::traits::{exec_tx_with, StateBackend};
 use crate::types::{
     ClaimInsertInput, GateNodeRecord, IsolationMode, NodeKind, NodeStatus, NodeStatusPatch,
-    NodeVersionExpectation, RunGraphSnapshot, RunRecord, StoragePreconditions, TransitionPlan,
-    ValidatedObservations, WorktreeLifecycle,
+    NodeVersionExpectation, RunGraphSnapshot, RunRecord, StoragePreconditions, TransitionEvent,
+    TransitionEventEnvelope, TransitionPlan, ValidatedObservations, WorktreeLifecycle,
 };
 use crate::usecases::config::StateEngineConfig;
 use crate::usecases::deps::collect_external_satisfied_deps;
@@ -35,7 +38,6 @@ use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::format::hash::sha256_hex;
 use acdd_core::platform::telemetry::SpanId;
 use acdd_core::ports::CompositeDomainProvider;
-use serde_json::json;
 use std::path::{Path, PathBuf};
 
 pub(crate) fn handle_claim_dyn(
@@ -88,10 +90,11 @@ fn handle_claim_with_container(
 ) -> Result<crate::context::ClaimResp, AcddError> {
     ensure_state_enabled(config)?;
     let primary = primary_workspace_root(config);
+    let layout_opt = crate::usecases::lifecycle::resolve_repo_layout_optional(&primary)?;
     let repo = ClaimRepo {
-        has_git: crate::usecases::lifecycle::resolve_repo_layout_optional(&primary)?.is_some(),
+        has_git: layout_opt.is_some(),
         primary: &primary,
-        layout: None,
+        layout: layout_opt.as_ref(),
         clock,
     };
 
@@ -329,17 +332,58 @@ fn claim_with_loaded(
         repo.layout,
         repo.primary,
         &run_id,
-        &json!({
-            "kind": "gate_claim",
-            "run_id": run_id.as_str(),
-            "node_cursor": claim_resp.node_cursor.to_string(),
-            "claim_revision": claim_resp.claim_revision,
-            "worker_id": claim_resp.worker_id.as_str(),
-            "worktree": claim_resp.worktree,
-            "session_action": claim_resp.session_action,
-            "session_reason": claim_resp.session_reason.as_deref(),
-            "timestamp": now_utc,
+        &TraceRecord::new(
+            run_id.clone(),
+            Some(now_utc),
+            TraceEventKind::GateClaim {
+                node_cursor: claim_resp.node_cursor.clone(),
+                claim_revision: claim_resp.claim_revision,
+                worker_id: claim_resp.worker_id.clone(),
+                worktree: claim_resp.worktree.clone(),
+                session_action: claim_resp.session_action,
+                session_reason: claim_resp.session_reason.clone(),
+            },
+        ),
+    );
+    let claimed_scope = crate::machine::container_scope(&loaded.snapshot, node);
+    if let Some(layout) = repo.layout {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "git info/exclude is best-effort"
+        )]
+        // allow-discard: best-effort .acdd/run/ exclude registration
+        let _ = TelemetryTap.ensure_git_info_exclude(&layout.git_common_dir);
+    }
+    crate::usecases::lifecycle::publish_post_commit_telemetry(
+        backend,
+        repo.primary,
+        Some(crate::usecases::lifecycle::ClaimMirrorUpdate {
+            worktree: Path::new(&claim_resp.worktree),
+            snapshot: Some(&ActiveClaimSnapshot {
+                schema_version: STATE_SNAPSHOT_SCHEMA_VERSION,
+                run_id: run_id.clone(),
+                node_cursor: claim_resp.node_cursor.clone(),
+                claim_revision: claim_resp.claim_revision,
+                worker_id: claim_resp.worker_id.clone(),
+                scope: claimed_scope.clone(),
+            }),
+            expected: None,
         }),
+        &loaded.snapshot,
+        true,
+        |store_seq, _| {
+            vec![TransitionEventEnvelope::new(
+                store_seq,
+                run_id.clone(),
+                TransitionEvent::Claimed {
+                    node_id: node.node_id.clone(),
+                    claim_revision: claim_resp.claim_revision,
+                    worker_id: claim_resp.worker_id.clone(),
+                    scope: claimed_scope,
+                },
+            )]
+        },
+        None,
     );
 
     Ok(claim_resp)

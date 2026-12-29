@@ -433,7 +433,7 @@ fn extend_scope_reserves_task_scopes_and_lazy_admission_matches_manual_policy() 
         ("crates/shared/x.rs", OWNERS),
     ] {
         let manual = extend_t1(&snap, &profile, path, owners);
-        let lazy = acdd_state::machine::scope::plan_auto_admit_lazy_scope(
+        let lazy = acdd_state::machine::gate::membrane::plan_auto_admit_lazy_scope(
             &snap,
             &profile,
             &ValidatedObservations::default(),

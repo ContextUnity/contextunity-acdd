@@ -6,6 +6,7 @@ use crate::git_ops::worktree::{
     RepoWorktreeLayout,
 };
 use crate::machine::{BuildGraphInput, MachineSpecInput};
+use crate::observability::{TraceEventKind, TraceRecord};
 use crate::store::traits::{exec_tx_with, StateBackend};
 use crate::types::{
     AttachedSpecRecord, IsolationMode, NodeStatus, RunGraphSnapshot, ValidatedObservations,
@@ -23,14 +24,13 @@ use crate::workflow::{resolve_optional_workflow_ref_with_dirs, ResolvedWorkflow}
 use acdd_core::config::{Adapter, ACDD_CONFIG_FILE, ACDD_DIR, WORKTREES_DIR};
 use acdd_core::contracts::ids::{RunId, RunName};
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::fs::atomic::atomic_write;
+use acdd_core::fs::confined_dir::ConfinedDir;
 use acdd_core::fs::confined_io::checked_child;
 use acdd_core::platform::clock::Clock;
 use acdd_core::platform::telemetry::TraceId;
 use acdd_core::ports::CompositeDomainProvider;
 use acdd_core::spec::discovery::collections::parse_spec_at_relpath;
 use acdd_core::spec::{materialize_ephemeral_goal_spec_with_options, parse_spec};
-use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -286,26 +286,43 @@ fn start_holding_repo_lock(
         return Err(err);
     }
 
-    if let Some((eph_abs, rendered_spec)) = prepared.ephemeral_spec_to_write {
-        atomic_write(&eph_abs, rendered_spec.as_bytes(), false).map_err(|err| {
-            AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
-                format!(
-                    "failed to materialize ephemeral spec '{}': {err}",
-                    eph_abs.display()
-                ),
-            )
-        })?;
-    }
-    atomic_write(&profile_snapshot_path, resolved_yaml.as_bytes(), false).map_err(|err| {
+    let confined_primary = ConfinedDir::open(primary).map_err(|err| {
         AcddError::new(
             ErrorCode::WorkflowSchemaInvalid,
             format!(
-                "failed to write resolved profile snapshot '{}': {err}",
-                profile_snapshot_path.display()
+                "failed to open confined primary workspace '{}': {err}",
+                primary.display()
             ),
         )
     })?;
+    if let Some((eph_abs, rendered_spec)) = prepared.ephemeral_spec_to_write {
+        let rel = eph_abs.strip_prefix(primary).unwrap_or(&eph_abs);
+        confined_primary
+            .atomic_write(rel, rendered_spec.as_bytes(), 0o600)
+            .map_err(|err| {
+                AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!(
+                        "failed to materialize ephemeral spec '{}': {err}",
+                        eph_abs.display()
+                    ),
+                )
+            })?;
+    }
+    let profile_rel = profile_snapshot_path
+        .strip_prefix(primary)
+        .unwrap_or(&profile_snapshot_path);
+    confined_primary
+        .atomic_write(profile_rel, resolved_yaml.as_bytes(), 0o600)
+        .map_err(|err| {
+            AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!(
+                    "failed to write resolved profile snapshot '{}': {err}",
+                    profile_snapshot_path.display()
+                ),
+            )
+        })?;
 
     #[expect(clippy::let_underscore_must_use, reason = "trace log is best-effort")]
     // allow-discard: post-commit trace JSONL is best-effort
@@ -313,15 +330,16 @@ fn start_holding_repo_lock(
         layout,
         primary,
         &prepared.run_id,
-        &json!({
-            "kind": "run_start",
-            "run_id": prepared.run_id.as_str(),
-            "run_name": graph.run.run_name.as_str(),
-            "profile_id": graph.run.profile_id,
-            "isolation": graph.run.isolation.as_str(),
-            "is_ephemeral": graph.run.is_ephemeral,
-            "timestamp": graph.run.created_at,
-        }),
+        &TraceRecord::new(
+            prepared.run_id.clone(),
+            Some(graph.run.created_at.clone()),
+            TraceEventKind::RunStart {
+                run_name: graph.run.run_name.as_str().to_owned(),
+                profile_id: graph.run.profile_id.clone(),
+                isolation: graph.run.isolation.as_str().to_owned(),
+                is_ephemeral: graph.run.is_ephemeral,
+            },
+        ),
     );
 
     let gate_plan = ResolvedWorkflow::dispatch_plan(&prepared.resolved_profile);

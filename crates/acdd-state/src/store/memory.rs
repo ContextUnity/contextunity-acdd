@@ -38,6 +38,10 @@ impl StateBackend for MemoryStateBackend {
         self.inner.exec_tx_dyn(f)
     }
 
+    fn write_seq(&self) -> Result<u64, AcddError> {
+        self.read_meta().map(|m| m.write_seq)
+    }
+
     fn after_commit_maintenance(&self) -> Result<(), AcddError> {
         // Backups are intentionally skipped for `:memory:` test backends.
         Ok(())

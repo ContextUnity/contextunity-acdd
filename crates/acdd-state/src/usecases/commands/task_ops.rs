@@ -507,6 +507,15 @@ pub(crate) fn handle_extend_scope_dyn(
         exec_tx_with(backend, |tx| {
             tx.apply_transition_plan(&loaded.snapshot.run.run_id, &plan)
         })?;
+        publish_extend_scope_telemetry(
+            config,
+            backend,
+            &loaded.snapshot,
+            run_wt,
+            &cursor,
+            &node_id,
+            &admitted_scope,
+        );
 
         Ok(ExtendScopeResp {
             run_id: loaded.snapshot.run.run_id,
@@ -515,6 +524,66 @@ pub(crate) fn handle_extend_scope_dyn(
             admitted_scope,
         })
     })
+}
+
+fn publish_extend_scope_telemetry(
+    config: &StateEngineConfig,
+    backend: &dyn StateBackend,
+    snapshot: &crate::types::RunGraphSnapshot,
+    run_wt: &Path,
+    cursor: &NodeCursor,
+    node_id: &str,
+    admitted_scope: &[String],
+) {
+    let active_orig = snapshot.nodes.iter().find(|n| {
+        n.node_id.as_str() == node_id && n.status == crate::types::NodeStatus::InProgress
+    });
+    let claim_wt = active_orig
+        .and_then(|o| o.worktree.as_deref())
+        .map(Path::new)
+        .unwrap_or(run_wt);
+    let claim_snap = active_orig.and_then(|orig| {
+        orig.worker_id
+            .as_ref()
+            .map(|wid| crate::observability::ActiveClaimSnapshot {
+                schema_version: crate::observability::STATE_SNAPSHOT_SCHEMA_VERSION,
+                run_id: snapshot.run.run_id.clone(),
+                node_cursor: cursor.clone(),
+                claim_revision: orig.claim_revision,
+                worker_id: wid.clone(),
+                scope: admitted_scope.to_vec(),
+            })
+    });
+    let expected = active_orig.map(|orig| (cursor, orig.claim_revision));
+    let primary = crate::usecases::lifecycle::primary_workspace_root(config);
+    crate::usecases::lifecycle::publish_post_commit_telemetry(
+        backend,
+        &primary,
+        Some(crate::usecases::lifecycle::ClaimMirrorUpdate {
+            worktree: claim_wt,
+            snapshot: claim_snap.as_ref(),
+            expected,
+        }),
+        snapshot,
+        true,
+        |store_seq, post_graph| {
+            let target_node_id = post_graph
+                .nodes
+                .iter()
+                .find(|n| n.node_id.as_str() == node_id)
+                .map(|n| n.node_id.clone())
+                .unwrap_or_else(|| post_graph.nodes[0].node_id.clone());
+            vec![crate::types::TransitionEventEnvelope::new(
+                store_seq,
+                post_graph.run.run_id.clone(),
+                crate::types::TransitionEvent::ScopeAutoAdmitted {
+                    node_id: target_node_id,
+                    paths: admitted_scope.to_vec(),
+                },
+            )]
+        },
+        None,
+    );
 }
 
 pub(crate) fn handle_reopen_dyn(

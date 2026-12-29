@@ -1,14 +1,19 @@
 use super::*;
 #[cfg(feature = "store-sqlite")]
 use crate::harness::RunHarness;
+use crate::types::ObservabilitySnapshot;
+#[cfg(feature = "store-sqlite")]
 use crate::types::{
-    ClaimOutcome, GateClaimRecord, GateTraceRecord, NodeStatus, ObservabilitySnapshot,
-    RunTombstoneRecord, TerminalStatus, TraceStatus,
+    ClaimOutcome, GateClaimRecord, GateTraceRecord, NodeStatus, RunTombstoneRecord, TerminalStatus,
+    TraceStatus,
 };
+#[cfg(feature = "store-sqlite")]
 use acdd_core::contracts::ids::{
     CommitOid, GateId, NodeCursor, RunId, RunName, TaskRef, TreeOid, WorkerId,
 };
+#[cfg(feature = "store-sqlite")]
 use acdd_core::spec::{ClosureSummary, InvariantsState, Receipt, ReceiptRollup, SpecStatus};
+#[cfg(feature = "store-sqlite")]
 use serde_json::Value;
 use std::collections::BTreeMap;
 

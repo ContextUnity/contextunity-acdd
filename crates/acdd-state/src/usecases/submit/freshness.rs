@@ -19,8 +19,8 @@ pub(crate) fn save_none_verify_paths(
         && !admitted_scope.is_empty()
         && gate.independent_from.is_empty()
         && gate.need.is_empty()
-        && crate::machine::scope::effective_scope_mode(snapshot, node)
-            == crate::machine::scope::ScopeMode::Lazy;
+        && crate::machine::gate::membrane::effective_scope_mode(snapshot, node)
+            == crate::machine::gate::membrane::ScopeMode::Lazy;
     let changed = if has_call || observes_paths || check_scope {
         save_none_changed_paths(target_worktree, node, policy)?
     } else {
@@ -70,7 +70,7 @@ pub(crate) fn save_none_changed_paths(
         None => Ok(Vec::new()),
     }
 }
-use crate::machine::verify::{detect_scope_violations, ScopeBarrierPolicy};
+use crate::machine::gate::membrane::{detect_scope_violations, ScopeBarrierPolicy};
 use crate::machine::{
     compute_execution_digest, container_scope, evaluate_submit, ExecutionDigestInput,
     MachineGateDef, MachineProfileInput, MachineProofKind, SubmitEvaluation, SubmitInput,
@@ -265,7 +265,7 @@ pub(super) fn inspect_submit_preflight<'a>(
         now_utc: acdd_core::platform::telemetry::now_utc_iso_ms(),
         ..ValidatedObservations::default()
     };
-    let scope_mode = crate::machine::scope::effective_scope_mode(snapshot, node);
+    let scope_mode = crate::machine::gate::membrane::effective_scope_mode(snapshot, node);
     let static_task_scope: &[String] = crate::machine::graph::find_shard_root(snapshot, node)
         .map_or(&[], |sr| sr.scope.as_slice());
     if !detect_scope_violations(

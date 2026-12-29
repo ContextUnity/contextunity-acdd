@@ -3,13 +3,12 @@
 //! This module MUST remain completely free of `std::fs`, `std::process`, `std::net`, and `rusqlite`.
 
 pub mod claim;
-pub(crate) mod contention;
+pub mod gate;
 pub mod graph;
+pub mod impulse;
 pub mod inputs;
 pub mod reopen;
-mod review_cycles;
 pub mod schedule;
-pub mod scope;
 pub mod submit;
 pub mod swarm;
 pub mod sync;
@@ -20,6 +19,7 @@ pub mod verify;
 mod tests;
 
 use claim::admit_claim;
+pub(crate) use gate::task_review_cycles;
 #[cfg(any(test, feature = "test-support"))]
 pub use graph::build_initial_run_graph;
 #[cfg(feature = "store-sqlite")]
@@ -31,7 +31,6 @@ pub use inputs::{
     SyncPlan, TransitionInput, TransitionOutcome, VerifyExecutionObservation, VerifyInput,
 };
 pub(crate) use reopen::plan_reopen;
-pub(crate) use review_cycles::task_review_cycles;
 pub use submit::{evaluate_submit, plan_container_blackboard_cleanup};
 pub(crate) use sync::plan_sync;
 pub use tree::gate_def::container_scope;
@@ -152,7 +151,7 @@ pub fn evaluate_transition(
             snapshot, profile, obs, req,
         )?))),
         TransitionInput::ExtendScope(req) => Ok(TransitionOutcome::Plan(Box::new(
-            scope::plan_extend_scope_with_obs(snapshot, profile, obs, req)?,
+            gate::membrane::plan_extend_scope_with_obs(snapshot, profile, obs, req)?,
         ))),
         TransitionInput::Reopen(req) => Ok(TransitionOutcome::Plan(Box::new(plan_reopen(
             snapshot, profile, obs, req,

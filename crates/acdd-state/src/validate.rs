@@ -3,7 +3,7 @@
 //! Owned by `acdd-state` so `acdd validate`, `acdd start`, `acdd draft`, `acdd sync`,
 //! `StateQuery::Validate`, and `docs check` share structural, profile, and state-backed checks.
 
-use crate::machine::scope::{validate_tasks_against_profile, ScopeValidationIssue};
+use crate::machine::gate::membrane::{validate_tasks_against_profile, ScopeValidationIssue};
 use crate::store::traits::StateReader;
 use crate::usecases::config::StateEngineConfig;
 use crate::usecases::deps::try_resolve_effective_state_db;
@@ -744,7 +744,7 @@ fn collect_task_scope_warnings(
             let missing = !prefix.is_empty()
                 && checked_child(root, Path::new(&prefix.join("/"))).is_ok_and(|p| !p.exists());
             let outside = !spec.owners.is_empty()
-                && !crate::machine::scope::within_owners(&policy, pat, &spec.owners);
+                && !crate::machine::gate::membrane::within_owners(&policy, pat, &spec.owners);
             let task_ref = task.task_ref.as_str();
             if missing {
                 warnings.push(ScopeValidationIssue::NonexistentPath.warning(

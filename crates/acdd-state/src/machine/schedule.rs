@@ -1,7 +1,7 @@
 //! Pure DAG readiness, pre/post-task barriers, `in_place` single-active constraints,
 //! non-overlapping scope checks, and topological wave scheduling.
 
-use crate::machine::contention::claimed_unfinished_mutating_scopes;
+use crate::machine::gate::membrane::claimed_unfinished_mutating_scopes;
 use crate::machine::graph::{
     container_scope, has_settled_ancestor, is_post_task_root_node, is_pre_task_root_node,
     resolve_gate_def_in_snapshot, shares_parallel_ancestor,
@@ -297,7 +297,7 @@ pub(crate) fn is_task_schedule_eligible(
             .iter()
             .find(|n| n.is_shard_root() && n.task_ref.as_ref() == Some(other_ref))
             .is_some_and(|other_node| {
-                crate::machine::contention::tasks_have_distinct_worktrees(
+                crate::machine::gate::membrane::tasks_have_distinct_worktrees(
                     snapshot, task_node, None, other_node,
                 )
             });

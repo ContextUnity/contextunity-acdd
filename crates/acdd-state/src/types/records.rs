@@ -187,8 +187,9 @@ impl GateNodeRecord {
 
     /// Claim-time tree OID as a string unless it is the all-zero placeholder.
     pub fn claim_tree_ref(&self) -> Option<String> {
-        let tree = self.claim_tree.as_ref()?;
-        (!tree.as_str().bytes().all(|b| b == b'0')).then(|| tree.to_string())
+        CandidateTree::from_tree_oid(self.claim_tree.as_ref())
+            .as_tree_oid()
+            .map(ToString::to_string)
     }
     /// Marks this node `Completed`.
     pub fn complete(&mut self) {
@@ -372,23 +373,100 @@ pub struct BlackboardRecord {
     pub seq: i64,
 }
 
-impl BlackboardRecord {
-    /// Parse `{"approved_max_net_loc": N, ...}` or an `approved_budget: N` line;
-    /// anything else (including JSON without an integer `approved_max_net_loc`) is not an approval.
-    pub(crate) fn parse_numeric_budget_approval(payload: &str) -> Option<i64> {
-        const TEXT_PREFIX: &str = "approved_budget:";
-        let trimmed = payload.trim();
-        if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
-            return val
-                .get("approved_max_net_loc")
-                .and_then(serde_json::Value::as_i64);
+/// Explicit candidate tree state distinguishing state-only placeholders from real Git trees.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum CandidateTree {
+    /// No real Git candidate tree (state-only or all-zero placeholder).
+    StateOnly,
+    /// Real Git candidate tree OID.
+    Tree(TreeOid),
+}
+
+impl CandidateTree {
+    /// Classify an optional [`TreeOid`]; `None` or all-zero placeholders map to [`Self::StateOnly`].
+    pub fn from_tree_oid(tree: Option<&TreeOid>) -> Self {
+        match tree {
+            Some(t) if !t.as_str().bytes().all(|b| b == b'0') => Self::Tree(t.clone()),
+            _ => Self::StateOnly,
         }
-        trimmed.lines().find_map(|raw_line| {
+    }
+
+    /// Borrow the real Git [`TreeOid`], if present.
+    pub fn as_tree_oid(&self) -> Option<&TreeOid> {
+        match self {
+            Self::StateOnly => None,
+            Self::Tree(t) => Some(t),
+        }
+    }
+}
+
+/// Typed payload parsed from a blackboard entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+pub enum BlackboardPayload {
+    /// Informational note payload.
+    Note(String),
+    /// Structured or free-text decision payload.
+    Decision(DecisionPayload),
+    /// Review finding payload.
+    Finding(String),
+    /// Blocker payload.
+    Blocker(String),
+}
+
+/// Typed decision payload; malformed JSON fails closed into [`Self::Text`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "decision_kind", content = "value", rename_all = "snake_case")]
+pub enum DecisionPayload {
+    /// Numeric budget override approval.
+    BudgetOverride {
+        /// Approved maximum net LOC ceiling.
+        approved_max_net_loc: i64,
+    },
+    /// Non-override free-text decision.
+    Text(String),
+}
+
+impl BlackboardPayload {
+    /// Parse a decision entry payload; malformed JSON or non-numeric overrides fail closed to [`DecisionPayload::Text`].
+    pub fn parse_decision(raw: &str) -> Self {
+        const TEXT_PREFIX: &str = "approved_budget:";
+        let trimmed = raw.trim();
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
+            return match val
+                .get("approved_max_net_loc")
+                .and_then(serde_json::Value::as_i64)
+            {
+                Some(n) => Self::Decision(DecisionPayload::BudgetOverride {
+                    approved_max_net_loc: n,
+                }),
+                None => Self::Decision(DecisionPayload::Text(trimmed.to_owned())),
+            };
+        }
+        if let Some(n) = trimmed.lines().find_map(|raw_line| {
             let line = raw_line.trim();
             line.get(..TEXT_PREFIX.len())
                 .filter(|head| head.eq_ignore_ascii_case(TEXT_PREFIX))?;
             line[TEXT_PREFIX.len()..].trim().parse::<i64>().ok()
-        })
+        }) {
+            return Self::Decision(DecisionPayload::BudgetOverride {
+                approved_max_net_loc: n,
+            });
+        }
+        Self::Decision(DecisionPayload::Text(trimmed.to_owned()))
+    }
+}
+
+impl BlackboardRecord {
+    /// Parse `{"approved_max_net_loc": N, ...}` or an `approved_budget: N` line;
+    /// anything else (including JSON without an integer `approved_max_net_loc`) is not an approval.
+    pub(crate) fn parse_numeric_budget_approval(payload: &str) -> Option<i64> {
+        match BlackboardPayload::parse_decision(payload) {
+            BlackboardPayload::Decision(DecisionPayload::BudgetOverride {
+                approved_max_net_loc,
+            }) => Some(approved_max_net_loc),
+            _ => None,
+        }
     }
 }
 

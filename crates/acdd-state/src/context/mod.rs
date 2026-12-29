@@ -17,7 +17,7 @@ pub use types::{BudgetStatus, ClaimContextRequest, ClaimResp, REFERENCE_PATTERNS
 use self::slices::{
     collect_dependency_receipts, extract_slice_and_proof_pointers, read_spec_readonly,
 };
-use crate::machine::contention::{contended_task_nodes, ScopeContention::Reserved};
+use crate::machine::gate::membrane::{contended_task_nodes, ScopeContention::Reserved};
 use crate::machine::{container_scope, graph::find_shard_root};
 use crate::types::{BlackboardListReq, BlackboardStatus, ClaimOutcome, NodeKind};
 use crate::workflow::{ProofDef, ProofKind};

@@ -1,7 +1,7 @@
 //! Pure claim admission, idempotent session re-claim, `--force` takeover rules,
 //! `in_place` single-active enforcement, and non-overlapping scope checks.
 
-use crate::machine::contention::{check_task_scope_overlap, ScopeContention};
+use crate::machine::gate::membrane::{check_task_scope_overlap, ScopeContention};
 use crate::machine::graph::{
     active_claim_for_node, build_preconditions, container_scope, find_node, is_post_task_root_node,
     is_pre_task_root_node,

@@ -284,7 +284,7 @@ pub fn resolve_bound_node_worktree(
         .map(|c| c.worktree.as_str())
         .or_else(|| {
             crate::machine::graph::find_shard_root(snapshot, node)
-                .and_then(|t| crate::machine::contention::task_bound_worktree(snapshot, t))
+                .and_then(|t| crate::machine::gate::membrane::task_bound_worktree(snapshot, t))
         })
         .or_else(|| {
             node.worktree

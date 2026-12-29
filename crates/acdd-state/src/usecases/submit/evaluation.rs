@@ -1,8 +1,10 @@
 use crate::git_ops::worktree::RepoWorktreeLayout;
 use crate::machine::{MachineProfileInput, SubmitEvaluation, SubmitInput, SwarmSubmitEvaluation};
+use crate::observability::{TraceEventKind, TraceRecord};
 use crate::store::traits::{exec_tx_with, StateBackend};
 use crate::types::{
-    NodeKind, NodeStatus, RunGraphSnapshot, SubmitAction, TransitionPlan, ValidatedObservations,
+    NodeKind, NodeStatus, RunGraphSnapshot, SubmitAction, TransitionEvent, TransitionEventEnvelope,
+    TransitionPlan, ValidatedObservations,
 };
 use crate::usecases::config::StateEngineConfig;
 use crate::usecases::dto::{SubmitReq, SubmitResp};
@@ -11,7 +13,6 @@ use crate::usecases::lifecycle::{
 };
 use acdd_core::contracts::ids::NodeCursor;
 use acdd_core::errors::AcddError;
-use serde_json::json;
 
 pub(super) fn handle_reject(
     backend: &dyn StateBackend,
@@ -80,16 +81,62 @@ pub(super) fn handle_reject(
         trace_layout,
         &primary,
         &snapshot.run.run_id,
-        &json!({
-            "kind": "gate_submit",
-            "action": "reject",
-            "run_id": snapshot.run.run_id.as_str(),
-            "node_cursor": cursor.to_string(),
-            "new_node_status": new_node_status.as_str(),
-            "timestamp": obs.now_utc,
-        }),
+        &TraceRecord::new(
+            snapshot.run.run_id.clone(),
+            Some(obs.now_utc.clone()),
+            TraceEventKind::GateSubmitReject {
+                node_cursor: cursor.clone(),
+                new_node_status: new_node_status.as_str().to_owned(),
+            },
+        ),
     ) {
         warnings.push(format!("post-commit trace event append failed: {err}"));
+    }
+    if let Some(node) = snapshot
+        .nodes
+        .iter()
+        .find(|n| n.node_id.as_str() == node_id)
+    {
+        let claim_update = match resolve_bound_node_worktree(config, snapshot, node, None) {
+            Ok(wt) => Some((wt, node.claim_revision)),
+            Err(err) => {
+                warnings.push(format!(
+                    "post-commit active-claim worktree lookup failed: {err}"
+                ));
+                None
+            }
+        };
+        let (wt_buf, expected) = match claim_update {
+            Some((wt, rev)) => (Some(wt), Some((cursor, rev))),
+            None => (None, None),
+        };
+        let claim_opt =
+            wt_buf
+                .as_deref()
+                .map(|worktree| crate::usecases::lifecycle::ClaimMirrorUpdate {
+                    worktree,
+                    snapshot: None,
+                    expected,
+                });
+        crate::usecases::lifecycle::publish_post_commit_telemetry(
+            backend,
+            &primary,
+            claim_opt,
+            snapshot,
+            true,
+            |store_seq, _| {
+                vec![TransitionEventEnvelope::new(
+                    store_seq,
+                    snapshot.run.run_id.clone(),
+                    TransitionEvent::Rejected {
+                        node_id: node.node_id.clone(),
+                        claim_revision: node.claim_revision,
+                        new_status: new_node_status,
+                    },
+                )]
+            },
+            Some(&mut warnings),
+        );
     }
 
     Ok(SubmitResp {

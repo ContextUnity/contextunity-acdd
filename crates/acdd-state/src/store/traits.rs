@@ -310,6 +310,11 @@ pub trait StateBackend: StateReader + Send + Sync {
         exec_tx_with(self, f)
     }
 
+    /// Return the store-wide monotonic write sequence counter (`_sqlite_meta.write_seq`).
+    fn write_seq(&self) -> Result<u64, AcddError> {
+        Ok(0)
+    }
+
     /// Perform post-commit maintenance (e.g. `<git_common_dir>/acdd/state.bak.sqlite` backup under `backup.lock`).
     ///
     /// MUST be invoked AFTER releasing `<git_common_dir>/acdd/repo.lock`.

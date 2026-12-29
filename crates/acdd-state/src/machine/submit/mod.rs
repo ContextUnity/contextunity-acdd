@@ -1,6 +1,7 @@
 //! Pure gate submission (`pass` vs `reject`), `independent_from` checks, trace freshness,
 //! `immutable` / `need:` drift detection, `receipt: true` container closure, and DAG advancement.
 
+use crate::machine::gate::membrane::{detect_scope_violations, ScopeBarrierPolicy};
 use crate::machine::graph::{
     active_claim_for_node, build_preconditions, container_scope, find_node, find_shard_root,
     is_post_task_root_node, resolve_gate_def_in_snapshot,
@@ -12,7 +13,6 @@ use crate::machine::schedule::{
     all_non_cancelled_tasks_completed, check_post_task_integration_barrier,
 };
 use crate::machine::swarm::SwarmEvalContext;
-use crate::machine::verify::{detect_scope_violations, ScopeBarrierPolicy};
 use crate::types::{
     ArtifactKind, BlackboardStatus, BlackboardStatusPatch, BlackboardTopic, ClaimOutcome,
     ClaimOutcomePatch, GateNodeRecord, NodeKind, NodeStatus, NodeStatusPatch, RunGraphSnapshot,
@@ -208,7 +208,7 @@ fn evaluate_pass(
     let admitted_scope = container_scope(snapshot, node);
     let is_unscoped_root =
         node.task_ref.is_none() && node.kind == NodeKind::Gate && admitted_scope.is_empty();
-    let scope_mode = crate::machine::scope::effective_scope_mode(snapshot, node);
+    let scope_mode = crate::machine::gate::membrane::effective_scope_mode(snapshot, node);
     let static_task_scope: &[String] =
         find_shard_root(snapshot, node).map_or(&[], |sr| sr.scope.as_slice());
     let violations = detect_scope_violations(

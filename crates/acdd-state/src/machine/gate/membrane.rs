@@ -1,20 +1,304 @@
-//! Pure `extend_scope` planning, `is_agent_writable` / `protected_paths` validation,
-//! spec `owners` confinement, and `TASK_SCOPE_CONFLICT` checks against every non-terminal
-//! task's reserved scope.
+//! `Membrane` gate optic: worktree binding, scope contention, `extend_scope`,
+//! `protected_paths` validation, spec `owners` confinement, and `ScopeBarrierPolicy`.
 
-use crate::machine::contention::{
-    check_task_scope_overlap, is_task_claimed_unfinished, task_bound_worktree, ScopeContention,
-};
-use crate::machine::graph::{build_preconditions, container_scope};
-use crate::machine::inputs::{ExtendScopeInput, MachineProfileInput};
+use crate::machine::graph::{build_preconditions, container_scope, resolve_gate_def_in_snapshot};
+use crate::machine::inputs::{ExtendScopeInput, MachineGateDef, MachineProfileInput};
 use crate::types::{
     GateNodeRecord, IsolationMode, NodeKind, NodeStatus, NodeStatusPatch, RunGraphSnapshot,
     TransitionPlan, ValidatedObservations,
 };
 use crate::workflow::ResolvedWorkflow;
+use acdd_core::contracts::ids::TaskRef;
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::path_policy::{is_valid_scope_glob, normalize_rel_path, scopes_overlap};
+use acdd_core::path_policy::{
+    is_valid_scope_glob, normalize_rel_path, scopes_overlap, WorkspacePathPolicy,
+};
 use acdd_core::spec::{ExtendedScopeEntry, SpecDocument};
+use std::collections::BTreeSet;
+
+/// Pure `Membrane` optic constructor facade for scope-barrier evaluation.
+pub(crate) struct Membrane;
+
+impl Membrane {
+    /// Build a [`ScopeBarrierPolicy`] for `node` using its gate definition and static task scope.
+    pub(crate) fn policy_for_node<'a>(
+        snapshot: &'a RunGraphSnapshot,
+        node: &'a GateNodeRecord,
+        gate: &'a MachineGateDef,
+        admitted_scope: &'a [String],
+    ) -> ScopeBarrierPolicy<'a> {
+        let is_unscoped_root_gate =
+            node.task_ref.is_none() && node.kind == NodeKind::Gate && admitted_scope.is_empty();
+        let scope_mode = effective_scope_mode(snapshot, node);
+        let static_task_scope: &[String] = crate::machine::graph::find_shard_root(snapshot, node)
+            .map_or(&[], |sr| sr.scope.as_slice());
+        ScopeBarrierPolicy {
+            admitted_scope,
+            is_unscoped_root_gate,
+            scope_mode,
+            gate_allow_protected: &gate.allow_protected_paths,
+            static_task_scope,
+        }
+    }
+}
+
+/// Scope-barrier configuration for a single gate evaluation.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct ScopeBarrierPolicy<'a> {
+    pub(crate) admitted_scope: &'a [String],
+    pub(crate) is_unscoped_root_gate: bool,
+    pub(crate) scope_mode: ScopeMode,
+    pub(crate) gate_allow_protected: &'a [String],
+    pub(crate) static_task_scope: &'a [String],
+}
+
+/// Check pure scope barrier for changed paths against `policy`, `protected_paths`,
+/// and optional declarative `allow_protected_paths` / narrowed static `task.scope` exemptions.
+/// Exemptions never apply under `is_unscoped_root_gate` or `ScopeMode::Lazy`.
+pub(crate) fn detect_scope_violations(
+    snapshot: &RunGraphSnapshot,
+    profile: &MachineProfileInput,
+    obs: &ValidatedObservations,
+    barrier: ScopeBarrierPolicy<'_>,
+) -> Vec<String> {
+    let mut violations: BTreeSet<String> = obs.out_of_scope_paths.iter().cloned().collect();
+    let policy = crate::machine::verify::effective_path_policy(snapshot, obs);
+    let protected_only = barrier.is_unscoped_root_gate || barrier.scope_mode == ScopeMode::Lazy;
+
+    for path in &obs.changed_paths {
+        let base_allowed = if protected_only {
+            policy.is_candidate_included(path)
+                && !policy.is_protected_path(path, &profile.protected_paths)
+        } else {
+            policy.is_agent_writable(path, barrier.admitted_scope, &profile.protected_paths)
+        };
+        let allowed = if base_allowed {
+            true
+        } else if barrier.is_unscoped_root_gate {
+            false
+        } else {
+            let in_gate_exempt = !barrier.gate_allow_protected.is_empty()
+                && policy.is_candidate_included(path)
+                && (barrier.scope_mode == ScopeMode::Lazy
+                    || policy.is_scope_admitted(path, barrier.admitted_scope))
+                && policy.is_scope_admitted(path, barrier.gate_allow_protected);
+            let in_static_narrowed = !barrier.static_task_scope.is_empty()
+                && policy.is_candidate_included(path)
+                && barrier.static_task_scope.iter().any(|s| {
+                    is_narrowed_non_wildcard_scope(&policy, s, &profile.protected_paths)
+                        && policy.is_scope_admitted(path, std::slice::from_ref(s))
+                });
+            in_gate_exempt || in_static_narrowed
+        };
+        if !allowed {
+            violations.insert(path.clone());
+        }
+    }
+    violations.into_iter().collect()
+}
+
+/// Resolve the concrete bound canonical worktree string for a task container from `snapshot`.
+///
+/// Prefers `task_node.worktree`, then any descendant gate's `worktree`, then any active claim's
+/// `worktree` for the task or its descendant gates. Returns `None` when unresolved or blank.
+pub(crate) fn task_bound_worktree<'a>(
+    snapshot: &'a RunGraphSnapshot,
+    task_node: &'a GateNodeRecord,
+) -> Option<&'a str> {
+    let non_empty = |s: &'a str| {
+        let trimmed = s.trim();
+        (!trimmed.is_empty()).then_some(trimmed)
+    };
+    if let Some(wt) = task_node.worktree.as_deref().and_then(non_empty) {
+        return Some(wt);
+    }
+    if let Some(wt) = snapshot
+        .nodes
+        .iter()
+        .filter(|n| !n.is_shard_root() && n.task_ref == task_node.task_ref)
+        .find_map(|n| n.worktree.as_deref().and_then(non_empty))
+    {
+        return Some(wt);
+    }
+    snapshot
+        .claims
+        .iter()
+        .filter(|c| {
+            c.outcome == crate::types::ClaimOutcome::Active
+                && (c.node_id == task_node.node_id
+                    || snapshot.nodes.iter().any(|n| {
+                        n.node_id == c.node_id
+                            && n.task_ref == task_node.task_ref
+                            && !n.is_shard_root()
+                    }))
+        })
+        .find_map(|c| non_empty(&c.worktree))
+}
+
+/// Return `true` iff both tasks are `Worktree`-isolated and resolve to concrete, distinct
+/// canonical worktree paths.
+pub(crate) fn tasks_have_distinct_worktrees(
+    snapshot: &RunGraphSnapshot,
+    task_a: &GateNodeRecord,
+    task_a_worktree_override: Option<&str>,
+    task_b: &GateNodeRecord,
+) -> bool {
+    if snapshot.run.isolation != IsolationMode::Worktree
+        || task_a.isolation != IsolationMode::Worktree
+        || task_b.isolation != IsolationMode::Worktree
+    {
+        return false;
+    }
+    let wt_a = task_a_worktree_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| task_bound_worktree(snapshot, task_a));
+    let wt_b = task_bound_worktree(snapshot, task_b);
+    match (wt_a, wt_b) {
+        (Some(a), Some(b)) => a != b,
+        _ => false,
+    }
+}
+
+/// Return `true` if a task has already been claimed (`claim_revision >= 1` on task or any child gate)
+/// and has not yet reached a terminal or cascade-stale state (`Completed`, `Cancelled`, or `Stale`).
+pub(crate) fn is_task_claimed_unfinished(
+    snapshot: &RunGraphSnapshot,
+    task_node: &GateNodeRecord,
+) -> bool {
+    if matches!(
+        task_node.status,
+        NodeStatus::Completed | NodeStatus::Cancelled | NodeStatus::Stale
+    ) {
+        return false;
+    }
+    if task_node.claim_revision >= 1 || task_node.status == NodeStatus::InProgress {
+        return true;
+    }
+    snapshot.nodes.iter().any(|n| {
+        n.parent_id.as_ref().map(|p| p.as_str()) == Some(task_node.node_id.as_str())
+            && (n.claim_revision >= 1 || n.status == NodeStatus::InProgress)
+    })
+}
+
+/// Which other tasks a candidate scope is checked against.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScopeContention {
+    /// Claim-time scheduling: already-claimed unfinished tasks, bypassed when both tasks are
+    /// `Worktree`-isolated and resolve to concrete, distinct canonical worktree paths.
+    ClaimedUnfinished,
+    /// `extend_scope` reservation: every non-terminal (not `Completed`/`Cancelled`) task's
+    /// declared `scope ∪ extended_scope`, regardless of worktree isolation.
+    Reserved,
+}
+
+/// Return shard roots contended by `excluding` under `contention`.
+pub(crate) fn contended_task_nodes<'a>(
+    snapshot: &'a RunGraphSnapshot,
+    profile: Option<&'a MachineProfileInput>,
+    excluding: &'a str,
+    worktree: Option<&'a str>,
+    contention: ScopeContention,
+) -> Result<Vec<&'a GateNodeRecord>, AcddError> {
+    let mine = crate::machine::graph::find_node(snapshot, excluding).ok(); // allow-discard: missing node yields no task_ref exclusion
+    let my_task_ref = mine.and_then(|m| m.task_ref.as_ref());
+    let mut out = Vec::new();
+    for o in &snapshot.nodes {
+        if !o.is_shard_root()
+            || o.node_id.as_str() == excluding
+            || (my_task_ref.is_some() && o.task_ref.as_ref() == my_task_ref)
+        {
+            continue;
+        }
+        let contended = match contention {
+            ScopeContention::ClaimedUnfinished => {
+                is_task_mutating_claimed_unfinished(snapshot, profile, o)?
+                    && !mine
+                        .is_some_and(|m| tasks_have_distinct_worktrees(snapshot, m, worktree, o))
+            }
+            ScopeContention::Reserved => {
+                !matches!(o.status, NodeStatus::Completed | NodeStatus::Cancelled)
+            }
+        };
+        if contended {
+            out.push(o);
+        }
+    }
+    Ok(out)
+}
+
+/// Reject `candidate_scope` if it overlaps another task selected by `contention`.
+pub(crate) fn check_task_scope_overlap(
+    snapshot: &RunGraphSnapshot,
+    profile: Option<&MachineProfileInput>,
+    excluding: &str,
+    candidate_worktree: Option<&str>,
+    candidate_scope: &[String],
+    conflict_prefix: &str,
+    contention: ScopeContention,
+) -> Result<(), AcddError> {
+    let hint = matches!(contention, ScopeContention::Reserved).then_some(
+        "extend only into paths no other open task declares, or escalate the task boundary",
+    );
+    let label = if hint.is_some() {
+        "the reserved scope of non-terminal"
+    } else {
+        "already-claimed unfinished"
+    };
+    for other in contended_task_nodes(snapshot, profile, excluding, candidate_worktree, contention)?
+    {
+        if scopes_overlap(candidate_scope, &container_scope(snapshot, other)) {
+            let err = AcddError::new(
+                ErrorCode::TaskScopeConflict,
+                format!("{conflict_prefix} {label} task '{}'", other.node_id),
+            );
+            return Err(hint.map_or(err.clone(), |h| err.with_hint(h)));
+        }
+    }
+    Ok(())
+}
+
+/// Returns `(task_ref, effective_scope)` for every task that is currently claimed, unfinished, and mutating.
+pub(crate) fn claimed_unfinished_mutating_scopes(
+    snapshot: &RunGraphSnapshot,
+    profile: Option<&MachineProfileInput>,
+) -> Result<Vec<(TaskRef, Vec<String>)>, AcddError> {
+    let mut out = Vec::new();
+    for n in &snapshot.nodes {
+        if n.is_shard_root() && is_task_mutating_claimed_unfinished(snapshot, profile, n)? {
+            if let Some(tr) = n.task_ref.clone() {
+                out.push((tr, container_scope(snapshot, n)));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn is_task_mutating_claimed_unfinished(
+    snapshot: &RunGraphSnapshot,
+    profile: Option<&MachineProfileInput>,
+    task_node: &GateNodeRecord,
+) -> Result<bool, AcddError> {
+    if !is_task_claimed_unfinished(snapshot, task_node) {
+        return Ok(false);
+    }
+    let Some(profile) = profile else {
+        return Ok(true);
+    };
+    for n in &snapshot.nodes {
+        if n.kind == NodeKind::Gate
+            && n.task_ref == task_node.task_ref
+            && n.status != NodeStatus::Cancelled
+            && (n.claim_revision >= 1
+                || matches!(n.status, NodeStatus::InProgress | NodeStatus::Completed))
+            && resolve_gate_def_in_snapshot(snapshot, profile, n)?.save
+                != crate::workflow::SavePolicy::None
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
 
 /// Scope enforcement mode for a gate or task node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -194,7 +478,7 @@ pub fn plan_auto_admit_lazy_scope(
 fn check_scope_admission(
     snapshot: &RunGraphSnapshot,
     profile: &MachineProfileInput,
-    policy: &acdd_core::path_policy::WorkspacePathPolicy,
+    policy: &WorkspacePathPolicy,
     task_id: &str,
     norm: &str,
     owners: &[String],
@@ -223,11 +507,7 @@ fn check_scope_admission(
 /// Whether `norm` (a path or glob) stays inside the spec `owners`. A glob candidate is admitted
 /// only when an owner equals it or is recursive (`dir/` or `dir/**`) and contains its literal
 /// prefix, so a single-segment owner such as `src/*` can never be widened to `src/**`.
-pub(crate) fn within_owners(
-    policy: &acdd_core::path_policy::WorkspacePathPolicy,
-    norm: &str,
-    owners: &[String],
-) -> bool {
+pub(crate) fn within_owners(policy: &WorkspacePathPolicy, norm: &str, owners: &[String]) -> bool {
     let is_glob = |s: &str| s.contains(['*', '?', '[']);
     if !is_glob(norm) {
         return policy.is_scope_admitted(norm, owners);
@@ -282,7 +562,7 @@ fn resolve_extend_scope_target<'a>(
 fn validate_extend_scope_path(
     snapshot: &RunGraphSnapshot,
     profile: &MachineProfileInput,
-    policy: &acdd_core::path_policy::WorkspacePathPolicy,
+    policy: &WorkspacePathPolicy,
     task_node_id: &str,
     raw_path: &str,
     owners: &[String],
@@ -416,7 +696,7 @@ pub(crate) fn plan_extend_scope_with_obs(
 /// Whether `pat` is a non-wildcard static scope entry narrowed inside/equal to every overlapping
 /// `protected_paths` glob (so broad prefixes like `.acdd/` or wildcards like `**` fail closed).
 pub(crate) fn is_narrowed_non_wildcard_scope(
-    policy: &acdd_core::path_policy::WorkspacePathPolicy,
+    policy: &WorkspacePathPolicy,
     pat: &str,
     protected_paths: &[String],
 ) -> bool {
@@ -440,7 +720,7 @@ pub(crate) fn validate_tasks_against_profile(
     profile: &ResolvedWorkflow,
 ) -> Result<(), AcddError> {
     crate::machine::swarm::validate_task_swarm_matches(spec, profile)?;
-    let policy = acdd_core::path_policy::WorkspacePathPolicy::default();
+    let policy = WorkspacePathPolicy::default();
     for task in &spec.tasks {
         validate_task_scopes(
             task.task_ref.as_str(),
@@ -464,7 +744,7 @@ fn validate_task_scopes<'a>(
     task_ref: &str,
     scopes: impl Iterator<Item = &'a String>,
     protected_paths: &[String],
-    policy: &acdd_core::path_policy::WorkspacePathPolicy,
+    policy: &WorkspacePathPolicy,
     allow_static_narrowed: bool,
 ) -> Result<(), AcddError> {
     for pat in scopes {

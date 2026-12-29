@@ -1,7 +1,7 @@
 //! Runtime overlay implementations bridging `StateReader` / `StateBackend` into `acdd_core::spec`.
 
 use crate::context::slices::read_spec_readonly;
-use crate::machine::contention::claimed_unfinished_mutating_scopes;
+use crate::machine::gate::membrane::claimed_unfinished_mutating_scopes;
 use crate::machine::graph::container_scope;
 use crate::machine::schedule::{
     is_dep_satisfied_against_statuses, is_task_schedule_eligible, task_dependencies_satisfied,

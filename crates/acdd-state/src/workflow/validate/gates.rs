@@ -822,7 +822,7 @@ fn validate_allow_protected_paths(
                 ),
             ));
         }
-        if !crate::machine::scope::within_owners(&policy, pat, expanded_scope) {
+        if !crate::machine::gate::membrane::within_owners(&policy, pat, expanded_scope) {
             return Err(AcddError::new(
                 ErrorCode::WorkflowSchemaInvalid,
                 format!(

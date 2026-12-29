@@ -17,10 +17,11 @@ use crate::git_ops::snapshot::current_scope_tree;
 use crate::git_ops::temp_index::remove_confined_file;
 use crate::git_ops::worktree::RepoWorktreeLayout;
 use crate::machine::{MachineProfileInput, SubmitInput};
+use crate::observability::{TraceEventKind, TraceRecord};
 use crate::store::traits::{exec_tx_with, StateBackend};
 use crate::types::{
-    ArtifactKind, GateNodeRecord, NodeKind, NodeStatus, RunStatus, SubmitAction, TransitionPlan,
-    ValidatedObservations,
+    ArtifactKind, GateNodeRecord, NodeKind, NodeStatus, RunStatus, SubmitAction, TransitionEvent,
+    TransitionEventEnvelope, TransitionPlan, ValidatedObservations,
 };
 use crate::usecases::config::StateEngineConfig;
 use crate::usecases::dto::{SubmitReq, SubmitResp};
@@ -36,7 +37,6 @@ use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::confined_io::checked_child;
 use acdd_core::ports::{BudgetTestFacts, CompositeDomainProvider};
 use acdd_core::spec::Receipt;
-use serde_json::json;
 use std::path::Path;
 
 use archive::{finalize_with_prune, probe_interrupted_archive};
@@ -520,17 +520,17 @@ fn submit_inner(
         trace_layout,
         &pf.primary,
         &snapshot.run.run_id,
-        &json!({
-            "kind": "gate_submit",
-            "action": "pass",
-            "run_id": snapshot.run.run_id.as_str(),
-            "node_cursor": pf.cursor.to_string(),
-            "claim_revision": node.claim_revision,
-            "committed_oid": committed_oid.as_ref().map(|c| c.as_str()),
-            "archive_path": archive_path_written,
-            "report_path": report_path_written,
-            "timestamp": obs.now_utc,
-        }),
+        &TraceRecord::new(
+            snapshot.run.run_id.clone(),
+            Some(obs.now_utc.clone()),
+            TraceEventKind::GateSubmitPass {
+                node_cursor: pf.cursor.clone(),
+                claim_revision: node.claim_revision,
+                committed_oid: committed_oid.clone(),
+                archive_path: archive_path_written.clone(),
+                report_path: report_path_written.clone(),
+            },
+        ),
     ) {
         warnings.push(format!("post-commit trace event append failed: {err}"));
     }
@@ -541,6 +541,32 @@ fn submit_inner(
         .find(|p| p.node_id.as_str() == node_id)
         .map(|p| p.new_status)
         .unwrap_or(NodeStatus::Completed);
+    let is_terminal = matches!(
+        final_run_status,
+        RunStatus::Completed | RunStatus::Cancelled
+    );
+    crate::usecases::lifecycle::publish_post_commit_telemetry(
+        backend,
+        &pf.primary,
+        Some(crate::usecases::lifecycle::ClaimMirrorUpdate {
+            worktree: &pf.target_worktree,
+            snapshot: None,
+            expected: Some((&pf.cursor, node.claim_revision)),
+        }),
+        snapshot,
+        true,
+        |next_seq, _| {
+            build_submit_pass_events(
+                next_seq,
+                snapshot,
+                node,
+                new_node_status,
+                final_run_status,
+                is_terminal,
+            )
+        },
+        Some(&mut warnings),
+    );
 
     Ok(SubmitResp {
         run_id: snapshot.run.run_id.clone(),
@@ -555,6 +581,49 @@ fn submit_inner(
         unblocked_nodes,
         warnings,
     })
+}
+
+fn build_submit_pass_events(
+    next_seq: u64,
+    snapshot: &crate::types::RunGraphSnapshot,
+    node: &GateNodeRecord,
+    new_node_status: NodeStatus,
+    final_run_status: RunStatus,
+    is_terminal: bool,
+) -> Vec<TransitionEventEnvelope> {
+    if is_terminal {
+        let terminal_status = if final_run_status == RunStatus::Completed {
+            crate::types::TerminalStatus::Completed
+        } else {
+            crate::types::TerminalStatus::Cleared
+        };
+        return vec![
+            TransitionEventEnvelope::new(
+                next_seq,
+                snapshot.run.run_id.clone(),
+                TransitionEvent::Passed {
+                    node_id: node.node_id.clone(),
+                    claim_revision: node.claim_revision,
+                    new_status: new_node_status,
+                },
+            ),
+            TransitionEventEnvelope::new(
+                next_seq,
+                snapshot.run.run_id.clone(),
+                TransitionEvent::RunCompleted { terminal_status },
+            ),
+        ];
+    }
+    vec![TransitionEventEnvelope::new(
+        next_seq,
+        snapshot.run.run_id.clone(),
+        TransitionEvent::Verified {
+            node_id: node.node_id.clone(),
+            claim_revision: node.claim_revision,
+            execution_digest: String::new(),
+            passed: true,
+        },
+    )]
 }
 
 fn make_submit_pass_input(

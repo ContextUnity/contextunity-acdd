@@ -3,19 +3,22 @@
 
 use crate::git_ops::snapshot::{current_scope_tree, diff_scope_changed_paths};
 use crate::git_ops::worktree::RepoWorktreeLayout;
-use crate::machine::scope::{effective_scope_mode, plan_auto_admit_lazy_scope, ScopeMode};
-use crate::machine::verify::{detect_scope_violations, ScopeBarrierPolicy};
+use crate::machine::gate::membrane::{
+    detect_scope_violations, effective_scope_mode, plan_auto_admit_lazy_scope, ScopeBarrierPolicy,
+    ScopeMode,
+};
 use crate::machine::{
     compute_execution_digest, container_scope, evaluate_verify, require_active_claim,
     ActionExecutionOutcome, ExecutionDigestInput, MachineGateDef, MachineProfileInput,
     VerifyExecutionObservation, VerifyInput,
 };
+use crate::observability::{TelemetryTap, TraceEventKind, TraceRecord};
 use crate::runner::command::CommandExecOutcome;
 use crate::runner::{execute_gate_commands, render_deduped_segments, CommandExecReq};
 use crate::store::traits::{exec_tx_with, StateBackend};
 use crate::types::{
     GateNodeRecord, NodeKind, RunGraphSnapshot, TraceFinishInput, TraceStartInput, TraceStatus,
-    TransitionPlan, ValidatedObservations,
+    TransitionEvent, TransitionEventEnvelope, TransitionPlan, ValidatedObservations,
 };
 use crate::usecases::config::StateEngineConfig;
 use crate::usecases::dto::{VerifyReq, VerifyResp};
@@ -246,17 +249,40 @@ impl VerifyEnv<'_> {
             self.layout.as_ref(),
             &self.primary,
             &snapshot.run.run_id,
-            &json!({
-                "kind": "gate_verify",
-                "run_id": snapshot.run.run_id.as_str(),
-                "node_cursor": verify_input.node_cursor.to_string(),
-                "claim_revision": eval.trace_start.claim_revision,
-                "execution_digest": eval.execution_digest,
-                "trace_status": eval.trace_finish.status.as_str(),
-                "timestamp": eval.trace_finish.finished_at,
-            }),
+            &TraceRecord::new(
+                snapshot.run.run_id.clone(),
+                Some(eval.trace_finish.finished_at.clone()),
+                TraceEventKind::GateVerify {
+                    node_cursor: verify_input.node_cursor.clone(),
+                    claim_revision: eval.trace_start.claim_revision,
+                    execution_digest: eval.execution_digest.clone(),
+                    trace_status: eval.trace_finish.status.as_str().to_owned(),
+                },
+            ),
         ) {
             warnings.push(format!("post-commit trace event append failed: {err}"));
+        }
+        let store_seq = match self.backend.write_seq() {
+            Ok(seq) => seq,
+            Err(err) => {
+                warnings.push(format!("post-commit write_seq read failed: {err}"));
+                snapshot.run.generation
+            }
+        };
+        let verify_event = TransitionEventEnvelope::new(
+            store_seq,
+            snapshot.run.run_id.clone(),
+            TransitionEvent::Verified {
+                node_id: eval.trace_start.node_id.clone(),
+                claim_revision: eval.trace_start.claim_revision,
+                execution_digest: eval.execution_digest.clone(),
+                passed: eval.outcome.is_ok(),
+            },
+        );
+        if let Err(err) =
+            TelemetryTap.observe_events(&self.primary, snapshot, &[verify_event], None)
+        {
+            warnings.push(format!("post-commit telemetry snapshot failed: {err}"));
         }
 
         let passed = if eval.outcome.is_ok() {
@@ -402,7 +428,70 @@ impl VerifyEnv<'_> {
         exec_tx_with(self.backend, |tx| {
             tx.apply_transition_plan(&loaded.snapshot.run.run_id, &lazy_plan)
         })?;
-        loaded.reload_snapshot(self.backend)
+        loaded.reload_snapshot(self.backend)?;
+        if let Some(node) = loaded
+            .snapshot
+            .nodes
+            .iter()
+            .find(|n| n.node_id.as_str() == node_id)
+        {
+            let scope = container_scope(&loaded.snapshot, node);
+            let admitted_paths: Vec<String> = lazy_plan
+                .node_patches
+                .iter()
+                .filter_map(|p| p.extended_scope.as_ref())
+                .flat_map(|entries| entries.iter().map(|e| e.path.clone()))
+                .collect();
+            // allow-discard: best-effort post-commit telemetry sequence fallback
+            let store_seq = self
+                .backend
+                .write_seq()
+                .unwrap_or(loaded.snapshot.run.generation);
+            let ev = TransitionEventEnvelope::new(
+                store_seq,
+                loaded.snapshot.run.run_id.clone(),
+                TransitionEvent::ScopeAutoAdmitted {
+                    node_id: node.node_id.clone(),
+                    paths: admitted_paths,
+                },
+            );
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "telemetry snapshot is best-effort"
+            )]
+            // allow-discard: post-commit telemetry snapshot is best-effort
+            let _ = TelemetryTap.observe_events(&self.primary, &loaded.snapshot, &[ev], None);
+            if let Some(ref wid) = node.worker_id {
+                if let (Ok(wt), Ok(node_cursor)) = (
+                    resolve_bound_node_worktree(
+                        self.config,
+                        &loaded.snapshot,
+                        node,
+                        req.worktree.as_deref(),
+                    ),
+                    parse_cursor_for_snapshot(&loaded.snapshot, &req.node),
+                ) {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "active claim mirror is best-effort"
+                    )]
+                    // allow-discard: post-commit active claim mirror refresh is best-effort
+                    let _ = TelemetryTap.write_active_claim(
+                        &wt,
+                        Some(&crate::observability::ActiveClaimSnapshot {
+                            schema_version: crate::observability::STATE_SNAPSHOT_SCHEMA_VERSION,
+                            run_id: loaded.snapshot.run.run_id.clone(),
+                            node_cursor,
+                            claim_revision: node.claim_revision,
+                            worker_id: wid.clone(),
+                            scope,
+                        }),
+                        None,
+                    );
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Whether the gate's mutating `call:` already has a `Running` trace to recover.

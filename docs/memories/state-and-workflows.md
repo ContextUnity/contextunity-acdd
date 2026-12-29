@@ -133,7 +133,7 @@ evidence:
 ```yaml
 scope:
   - crates/acdd-state/src/context/slices.rs
-  - crates/acdd-state/src/machine/scope.rs
+  - crates/acdd-state/src/machine/gate/membrane.rs
   - crates/acdd-state/src/usecases/**
 symbols:
   - read_spec_readonly
@@ -143,13 +143,13 @@ status: active
 evidence:
   - AC-011-governance-enforcement-and-review-loop-integrity
   - crates/acdd-state/src/context/slices.rs
-  - crates/acdd-state/src/machine/scope.rs
+  - crates/acdd-state/src/machine/gate/membrane.rs
 ```
 
 ### rule: lazy-scope-parity-and-save-none-locking
 ```yaml
 scope:
-  - crates/acdd-state/src/machine/scope.rs
+  - crates/acdd-state/src/machine/gate/membrane.rs
   - crates/acdd-state/src/usecases/verify/**
 symbols:
   - plan_auto_admit_lazy_scope

@@ -1,6 +1,7 @@
 //! Filesystem confinement, deterministic directory sorting, PID liveness, and trace logging.
 
 use crate::git_ops::worktree::RepoWorktreeLayout;
+use crate::observability::TraceRecord;
 use crate::store::traits::StateReader;
 use crate::types::{ListRunsPage, ListRunsReq, RunRecord, RunStatus, RunTombstoneRecord};
 use acdd_core::config::ACDD_DIR;
@@ -10,7 +11,6 @@ use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::confined_dir::ConfinedDir;
 use acdd_core::fs::confined_io::{checked_child, open_confined};
 use acdd_core::platform::lock::{acquire_ranked, LockRank};
-use serde_json::Value;
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -215,7 +215,7 @@ pub fn append_trace_event(
     layout: Option<&RepoWorktreeLayout>,
     primary_worktree: &Path,
     run_id: &RunId,
-    event: &Value,
+    event: &TraceRecord,
 ) -> Result<(), AcddError> {
     let lock_path = layout
         .map(|l| l.traces_lock_path.clone())

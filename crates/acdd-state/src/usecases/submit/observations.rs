@@ -3,8 +3,8 @@ use super::freshness::ensure_fresh_trace;
 use super::freshness::SubmitPreflight;
 use crate::git_ops::integrate::verify_tasks_integrated_with_mode;
 use crate::git_ops::snapshot::{current_scope_tree, diff_scope_changed_paths};
+use crate::machine::gate::membrane::{detect_scope_violations, ScopeBarrierPolicy};
 use crate::machine::graph::is_post_task_root_node;
-use crate::machine::verify::{detect_scope_violations, ScopeBarrierPolicy};
 use crate::machine::{MachineGateDef, MachineProfileInput};
 use crate::types::{
     GateNodeRecord, NodeKind, NodeStatus, RunGraphSnapshot, SaveAction, ValidatedObservations,
@@ -191,7 +191,7 @@ pub(super) fn prepare_submit_observations<'m>(
         now_utc: acdd_core::platform::telemetry::now_utc_iso_ms(),
         ..ValidatedObservations::default()
     };
-    let scope_mode = crate::machine::scope::effective_scope_mode(snapshot, node);
+    let scope_mode = crate::machine::gate::membrane::effective_scope_mode(snapshot, node);
     let static_task_scope: &[String] = crate::machine::graph::find_shard_root(snapshot, node)
         .map_or(&[], |sr| sr.scope.as_slice());
     let scope_violations = detect_scope_violations(
