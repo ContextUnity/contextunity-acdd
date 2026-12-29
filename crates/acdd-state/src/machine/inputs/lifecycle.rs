@@ -330,9 +330,7 @@ fn convert_gate_def(
         ProofDef::Kind(ProofKind::None) => MachineProofKind::None,
         ProofDef::Kind(ProofKind::Command) => MachineProofKind::Command,
         ProofDef::Kind(ProofKind::Call) => MachineProofKind::Call,
-        ProofDef::Named(name) | ProofDef::ResolvedNamed { name, .. } => {
-            MachineProofKind::CustomSchema(name.clone())
-        }
+        ProofDef::Named(name) => MachineProofKind::CustomSchema(name.clone()),
         ProofDef::Scheme { scheme, .. } => {
             let dig = acdd_core::format::json::canonical_json_sha256(
                 &serde_json::to_value(scheme.as_ref())

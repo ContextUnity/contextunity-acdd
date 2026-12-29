@@ -263,9 +263,18 @@ fn embedded_code_profile_shape_and_dispatch_plan() {
         .unwrap();
     assert!(matches!(
         &code_bp_rev.proof,
-        ProofDef::Named(name) | ProofDef::ResolvedNamed { name, .. } if name == "blueprint_review"
+        ProofDef::Named(name) if name == "blueprint_review"
     ));
     assert!(code_p.proofs.contains_key("blueprint_review"));
+    for raw in [r#""lint""#, r#"{"check":"lint"}"#] {
+        let err = serde_json::from_str::<acdd_state::workflow::schema::CheckRef>(raw)
+            .expect_err("unqualified CheckRef must fail");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("lint") && msg.contains("<domain>.<check>"),
+            "unexpected CheckRef error: {msg}"
+        );
+    }
     for key in ["milestone.synthesis", "milestone.blueprint_review"] {
         let rendered = serde_json::to_string(&code_p.guidance[key]).unwrap();
         assert!(

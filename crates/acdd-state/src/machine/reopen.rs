@@ -11,7 +11,7 @@ use crate::machine::tree::nav::ancestors;
 use crate::machine::tree::patch::is_precompleted_skip;
 use crate::types::{
     ClaimOutcome, ClaimOutcomePatch, GateNodeRecord, NodeKind, NodeStatus, NodeStatusPatch,
-    RunGraphSnapshot, TransitionPlan, ValidatedObservations,
+    PatchField, RunGraphSnapshot, TransitionPlan, ValidatedObservations,
 };
 use acdd_core::contracts::ids::TaskRef;
 use acdd_core::errors::{AcddError, ErrorCode};
@@ -119,7 +119,7 @@ fn push_reopen_patch_once(
     }
     let mut p = NodeStatusPatch::status_only(node.node_id.as_str(), status);
     if close {
-        p.accepted_tree = Some(None);
+        p.accepted_tree = PatchField::Clear;
     }
     transition.push_node_patch(p);
 }
@@ -303,7 +303,7 @@ fn reopen_parent_container_node<'a>(
 
     watch_ids.insert(parent.node_id.as_str());
     let mut p = NodeStatusPatch::status_only(parent.node_id.as_str(), target_status);
-    p.accepted_tree = Some(None);
+    p.accepted_tree = PatchField::Clear;
     transition.push_node_patch(p);
 }
 
@@ -428,7 +428,7 @@ pub(crate) fn plan_reopen(
                     );
                     let mut p =
                         NodeStatusPatch::status_only(post.node_id.as_str(), NodeStatus::Stale);
-                    p.accepted_tree = Some(None);
+                    p.accepted_tree = PatchField::Clear;
                     transition.push_node_patch(p);
                 }
                 _ => {}

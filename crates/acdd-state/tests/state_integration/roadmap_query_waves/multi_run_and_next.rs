@@ -143,7 +143,6 @@ impl MultiRunFixture {
             new_blackboard: Vec::new(),
             blackboard_patches: Vec::new(),
             new_subtasks: Vec::new(),
-            significant_transition: true,
         };
         backend
             .exec_tx(|tx| tx.apply_transition_plan(run_id, &plan))

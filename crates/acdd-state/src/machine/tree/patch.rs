@@ -1,7 +1,8 @@
 //! Patch-overlay status queries and claim/subtree reset patches.
 
 use crate::types::{
-    GateNodeRecord, NodeKind, NodeStatus, NodeStatusPatch, RunGraphSnapshot, TransitionPlan,
+    GateNodeRecord, NodeKind, NodeStatus, NodeStatusPatch, PatchField, RunGraphSnapshot,
+    TransitionPlan,
 };
 
 /// Construct a [`NodeStatusPatch`] that clears active claim ownership (and optionally accepted tree/digest).
@@ -12,12 +13,12 @@ pub(crate) fn clear_claim_patch(
 ) -> NodeStatusPatch {
     let mut patch = NodeStatusPatch::status_only(node_id, status);
     if clear_accepted {
-        patch.accepted_tree = Some(None);
-        patch.accepted_definition_digest = Some(None);
+        patch.accepted_tree = PatchField::Clear;
+        patch.accepted_definition_digest = PatchField::Clear;
     }
-    patch.worker_id = Some(None);
-    patch.session_fingerprint = Some(None);
-    patch.active_span_id = Some(None);
+    patch.worker_id = PatchField::Clear;
+    patch.session_fingerprint = PatchField::Clear;
+    patch.active_span_id = PatchField::Clear;
     patch
 }
 
@@ -75,8 +76,8 @@ pub(crate) fn reset_subtree<'a>(
             clear_claim_patch(id, status, true)
         } else {
             let mut p = NodeStatusPatch::status_only(id, status);
-            p.accepted_tree = Some(None);
-            p.accepted_definition_digest = Some(None);
+            p.accepted_tree = PatchField::Clear;
+            p.accepted_definition_digest = PatchField::Clear;
             p
         };
         upsert_patch(watch_ids, plan, id, patch, None);
@@ -124,7 +125,8 @@ pub(crate) fn is_precompleted_skip(
             == Some(NodeStatus::Completed)
         && node.claim_revision == 0
         && node.accepted_tree.is_none()
-        && !patches.iter().rev().any(|p| {
-            p.node_id == node.node_id && p.accepted_tree.as_ref().is_some_and(Option::is_some)
-        })
+        && !patches
+            .iter()
+            .rev()
+            .any(|p| p.node_id == node.node_id && matches!(p.accepted_tree, PatchField::Set(_)))
 }

@@ -256,7 +256,6 @@ pub(crate) fn plan_sync(
             new_blackboard: Vec::new(),
             blackboard_patches: Vec::new(),
             new_subtasks: sync.new_subtasks,
-            significant_transition: true,
         },
         added_nodes: sync.added_nodes,
         added_dependencies: sync.added_dependencies,

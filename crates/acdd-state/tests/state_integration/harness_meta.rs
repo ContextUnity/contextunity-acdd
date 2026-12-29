@@ -222,7 +222,6 @@ fn plan(preconditions: StoragePreconditions, node_patch: NodeStatusPatch) -> Tra
         new_blackboard: Vec::new(),
         blackboard_patches: Vec::new(),
         new_subtasks: Vec::new(),
-        significant_transition: true,
     }
 }
 
@@ -445,7 +444,7 @@ fn cas_trace_transition_plan_pagination_and_archive_prune() {
 
     // Apply valid transition plan (completes node, closes claim, satisfies T1->T2 dep, adds subtask, blackboard, artifact)
     let mut node_patch = NodeStatusPatch::status_only(T1_BUILD, NodeStatus::Completed);
-    node_patch.accepted_tree = Some(Some(oid_tree('b')));
+    node_patch.accepted_tree = acdd_state::types::PatchField::Set(oid_tree('b'));
     let bb_item = BlackboardRecord {
         id: None,
         run_id: rid.clone(),

@@ -277,13 +277,6 @@ pub enum ProofDef {
     },
     /// Reference to a named schema in `profile.proofs`.
     Named(String),
-    /// Catalog proof resolved during profile resolution.
-    ResolvedNamed {
-        /// Catalog entry name.
-        name: String,
-        /// Resolved schema from `profile.proofs`.
-        schema: Box<SchemaDef>,
-    },
 }
 
 impl Default for ProofDef {
@@ -299,7 +292,7 @@ impl Serialize for ProofDef {
     {
         match self {
             Self::Kind(k) => serializer.serialize_str(k.as_str()),
-            Self::Named(name) | Self::ResolvedNamed { name, .. } => serializer.serialize_str(name),
+            Self::Named(name) => serializer.serialize_str(name),
             Self::Scheme {
                 scheme,
                 rejection_kinds,
@@ -371,7 +364,7 @@ impl ProofDef {
             Self::Kind(ProofKind::None | ProofKind::Command | ProofKind::Call) => {
                 return BTreeSet::new()
             }
-            Self::Named(name) | Self::ResolvedNamed { name, .. } => catalog
+            Self::Named(name) => catalog
                 .get(name)
                 .map(|e| e.rejection_kinds.as_slice())
                 .unwrap_or(&[]),
@@ -466,11 +459,119 @@ pub struct ContourDef {
     pub criteria: Vec<String>,
 }
 
+/// Validated qualified domain check identifier (`<domain>.<check>`).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DomainCheckId {
+    qualified: String,
+    dot: usize,
+}
+
+impl DomainCheckId {
+    /// Parse a `<domain>.<check>` identifier into a typed `DomainCheckId`.
+    pub fn parse(raw: impl Into<String>) -> Result<Self, acdd_core::errors::AcddError> {
+        let qualified = raw.into();
+        let dot = qualified
+            .find('.')
+            .filter(|&idx| idx > 0 && idx + 1 < qualified.len())
+            .ok_or_else(|| {
+                acdd_core::errors::AcddError::new(
+                    acdd_core::errors::ErrorCode::WorkflowSchemaInvalid,
+                    format!("check '{qualified}' must be qualified as '<domain>.<check>'"),
+                )
+            })?;
+        Ok(Self { qualified, dot })
+    }
+
+    /// Full qualified `<domain>.<check>` string.
+    pub fn as_str(&self) -> &str {
+        &self.qualified
+    }
+
+    /// Domain prefix before the first `.`.
+    pub fn domain(&self) -> &str {
+        &self.qualified[..self.dot]
+    }
+
+    /// Check name suffix after the first `.`.
+    pub fn name(&self) -> &str {
+        &self.qualified[self.dot + 1..]
+    }
+}
+
+impl std::ops::Deref for DomainCheckId {
+    type Target = str;
+
+    fn deref(&self) -> &Self::Target {
+        self.as_str()
+    }
+}
+
+impl AsRef<str> for DomainCheckId {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl std::fmt::Display for DomainCheckId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl PartialEq<&str> for DomainCheckId {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+impl PartialEq<str> for DomainCheckId {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl std::str::FromStr for DomainCheckId {
+    type Err = acdd_core::errors::AcddError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse(s)
+    }
+}
+
+impl Serialize for DomainCheckId {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for DomainCheckId {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        Self::parse(raw).map_err(de::Error::custom)
+    }
+}
+
+impl JsonSchema for DomainCheckId {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        std::borrow::Cow::Borrowed("DomainCheckId")
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        String::json_schema(generator)
+    }
+}
+
 /// Domain check reference on a `GateDef` (`"domain.check"` or `{ check, with? }`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CheckRef {
     /// Qualified check name (`<domain>.<check>`).
-    pub check: String,
+    pub check: DomainCheckId,
     /// Optional parameters validated against `CheckCapability.input_schema`.
     #[serde(default = "default_empty_object")]
     pub with: Value,
@@ -485,31 +586,50 @@ impl<'de> Deserialize<'de> for CheckRef {
     where
         D: Deserializer<'de>,
     {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct MapRepr {
-            check: String,
-            #[serde(default = "default_empty_object")]
-            with: Value,
+        struct CheckRefVisitor;
+
+        impl<'de> de::Visitor<'de> for CheckRefVisitor {
+            type Value = CheckRef;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a '<domain>.<check>' string or { check, with? } mapping")
+            }
+
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(CheckRef {
+                    check: DomainCheckId::parse(v).map_err(de::Error::custom)?,
+                    with: default_empty_object(),
+                })
+            }
+
+            fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut check: Option<DomainCheckId> = None;
+                let mut with: Option<Value> = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "check" => {
+                            if check.is_some() {
+                                return Err(de::Error::duplicate_field("check"));
+                            }
+                            check = Some(map.next_value()?);
+                        }
+                        "with" => {
+                            if with.is_some() {
+                                return Err(de::Error::duplicate_field("with"));
+                            }
+                            with = Some(map.next_value()?);
+                        }
+                        other => return Err(de::Error::unknown_field(other, &["check", "with"])),
+                    }
+                }
+                Ok(CheckRef {
+                    check: check.ok_or_else(|| de::Error::missing_field("check"))?,
+                    with: with.unwrap_or_else(default_empty_object),
+                })
+            }
         }
 
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Helper {
-            Str(String),
-            Map(MapRepr),
-        }
-
-        match Helper::deserialize(deserializer)? {
-            Helper::Str(check) => Ok(Self {
-                check,
-                with: default_empty_object(),
-            }),
-            Helper::Map(m) => Ok(Self {
-                check: m.check,
-                with: m.with,
-            }),
-        }
+        deserializer.deserialize_any(CheckRefVisitor)
     }
 }
 

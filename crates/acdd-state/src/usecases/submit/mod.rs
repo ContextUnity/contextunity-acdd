@@ -35,7 +35,7 @@ use crate::usecases::verify::find_machine_gate;
 use acdd_core::contracts::ids::{CommitOid, NodeCursor, TreeOid};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::confined_io::checked_child;
-use acdd_core::platform::clock::{Clock, SystemClock};
+use acdd_core::platform::clock::Clock;
 use acdd_core::ports::{BudgetTestFacts, CompositeDomainProvider};
 use acdd_core::spec::Receipt;
 use std::path::Path;
@@ -67,15 +67,6 @@ pub(crate) fn retry_on_backend_conflict<T>(
             Err(err) => return Err(err),
         }
     }
-}
-
-pub(crate) fn handle_submit_dyn(
-    config: &StateEngineConfig,
-    backend: &dyn StateBackend,
-    provider: &CompositeDomainProvider,
-    req: SubmitReq,
-) -> Result<SubmitResp, AcddError> {
-    handle_submit_dyn_with_clock(config, backend, provider, req, &SystemClock)
 }
 
 pub(crate) fn handle_submit_dyn_with_clock(

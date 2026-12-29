@@ -317,7 +317,7 @@ pub(in crate::machine::submit) fn close_shard_root<'a>(
                     .unwrap_or_else(|| current_tree.clone())
             }
         };
-    task_patch.accepted_tree = Some(Some(effective_accepted_tree));
+    task_patch.accepted_tree = crate::types::PatchField::Set(effective_accepted_tree);
     let mut inv = shard_root.invariants.clone();
     if let Some(input) = receipt_input {
         for v in &input.verified_invariants {

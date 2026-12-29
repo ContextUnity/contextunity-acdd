@@ -849,9 +849,9 @@ fn seam_in_memory_lifecycle_subtask_blackboard_extend_scope_reopen_sync_clear() 
                 .unwrap();
             let tree = TreeOid::new("fedcba9876543210fedcba9876543210fedcba98").unwrap();
             let mut p1 = NodeStatusPatch::status_only("task:t1", NodeStatus::Completed);
-            p1.accepted_tree = Some(Some(tree.clone()));
+            p1.accepted_tree = acdd_state::types::PatchField::Set(tree.clone());
             let mut p2 = NodeStatusPatch::status_only("task:t1:build", NodeStatus::Completed);
-            p2.accepted_tree = Some(Some(tree));
+            p2.accepted_tree = acdd_state::types::PatchField::Set(tree);
             tx.apply_transition_plan(
                 &snap.run.run_id,
                 &TransitionPlan {
@@ -883,7 +883,6 @@ fn seam_in_memory_lifecycle_subtask_blackboard_extend_scope_reopen_sync_clear() 
                     new_blackboard: Vec::new(),
                     blackboard_patches: Vec::new(),
                     new_subtasks: Vec::new(),
-                    significant_transition: true,
                 },
             )
         })

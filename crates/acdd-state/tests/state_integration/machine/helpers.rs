@@ -111,7 +111,6 @@ pub(super) fn apply_claim_in_memory(snap: &mut RunGraphSnapshot, decision: &Clai
                         new_blackboard: Vec::new(),
                         blackboard_patches: Vec::new(),
                         new_subtasks: Vec::new(),
-                        significant_transition: true,
                     },
                 )?;
             }

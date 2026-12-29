@@ -67,7 +67,7 @@ pub(crate) fn serialize_checks_params(checks: &[crate::machine::inputs::MachineC
     let entries: Vec<CheckParamEntry<'_>> = checks
         .iter()
         .map(|c| CheckParamEntry {
-            name: &c.qualified_name,
+            name: c.qualified_name.as_str(),
             params: &c.params,
         })
         .collect();
@@ -331,12 +331,8 @@ fn verify_required_checks(
 ) -> Result<(), AcddError> {
     let mut used = vec![false; observed.len()];
     for req in &gate.checks {
-        let Some((domain, check)) = req.qualified_name.split_once('.') else {
-            return Err(AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
-                format!("invalid check identifier '{}'", req.qualified_name),
-            ));
-        };
+        let domain = req.qualified_name.domain();
+        let check = req.qualified_name.name();
         let Some(pos) = observed
             .iter()
             .enumerate()
@@ -751,7 +747,8 @@ mod tests {
             gate.command = has_cmd.then(|| "build_check".to_owned());
             gate.checks = (0..checks_count)
                 .map(|i| MachineCheckDef {
-                    qualified_name: "code.seam".to_owned(),
+                    qualified_name: crate::workflow::schema::DomainCheckId::parse("code.seam")
+                        .unwrap(),
                     params: json!({ "idx": i }),
                 })
                 .collect();

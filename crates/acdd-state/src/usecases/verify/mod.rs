@@ -42,7 +42,6 @@ pub(crate) mod claims;
 mod memory_evidence;
 
 use action::{mark_trace_failed_if_contract_error, recover_running_mutating_trace};
-pub(crate) use checks::split_qualified_check;
 use checks::{refresh_checks_if_stale, run_gate_checks, PostCommandRefreshCtx};
 use memory_evidence::verify_memory_spec_evidence;
 

@@ -1,8 +1,8 @@
 //! SQLite write-transaction helpers for CAS preconditions, node patches, and row inserts.
 
 use crate::types::{
-    BlackboardRecord, GateArtifactRecord, GateNodeRecord, NodeStatusPatch, StoragePreconditions,
-    SubtaskRecord,
+    BlackboardRecord, GateArtifactRecord, GateNodeRecord, NodeStatusPatch, PatchField,
+    StoragePreconditions, SubtaskRecord,
 };
 use acdd_core::contracts::ids::RunId;
 use acdd_core::errors::{AcddError, ErrorCode};
@@ -274,8 +274,8 @@ impl SqlSetBuilder {
     }
 }
 
-fn opt_str<T>(val: &Option<Option<T>>, f: impl Fn(&T) -> &str) -> Option<Option<String>> {
-    val.as_ref().map(|o| o.as_ref().map(|v| f(v).to_owned()))
+fn patch_str<T>(val: &PatchField<T>, f: impl Fn(&T) -> &str) -> Option<Option<String>> {
+    val.to_sql_option().map(|o| o.map(|v| f(v).to_owned()))
 }
 impl SqliteTx<'_> {
     pub(super) fn bump_write_seq(&self) -> Result<(), AcddError> {
@@ -597,22 +597,40 @@ impl SqliteTx<'_> {
             "contract_revision = ?",
             patch.contract_revision.map(i64::from),
         );
-        b.set("worker_id = ?", opt_str(&patch.worker_id, |w| w.as_str()));
-        b.set("session_fingerprint = ?", patch.session_fingerprint.clone());
-        b.set("branch = ?", patch.branch.clone());
-        b.set("worktree = ?", patch.worktree.clone());
+        b.set("worker_id = ?", patch_str(&patch.worker_id, |w| w.as_str()));
+        b.set(
+            "session_fingerprint = ?",
+            patch
+                .session_fingerprint
+                .to_sql_option()
+                .map(|o| o.cloned()),
+        );
+        b.set(
+            "branch = ?",
+            patch.branch.to_sql_option().map(|o| o.cloned()),
+        );
+        b.set(
+            "worktree = ?",
+            patch.worktree.to_sql_option().map(|o| o.cloned()),
+        );
         b.set(
             "baseline_commit = ?",
-            opt_str(&patch.baseline_commit, |c| c.as_str()),
+            patch_str(&patch.baseline_commit, |c| c.as_str()),
         );
-        b.set("claim_tree = ?", opt_str(&patch.claim_tree, |t| t.as_str()));
+        b.set(
+            "claim_tree = ?",
+            patch_str(&patch.claim_tree, |t| t.as_str()),
+        );
         b.set(
             "accepted_tree = ?",
-            opt_str(&patch.accepted_tree, |t| t.as_str()),
+            patch_str(&patch.accepted_tree, |t| t.as_str()),
         );
         b.set(
             "accepted_definition_digest = ?",
-            patch.accepted_definition_digest.clone(),
+            patch
+                .accepted_definition_digest
+                .to_sql_option()
+                .map(|o| o.cloned()),
         );
         b.set_json("tags_json = ?", patch.tags.as_ref(), "gate_nodes.tags_json")?;
         b.set_json(
@@ -632,18 +650,19 @@ impl SqliteTx<'_> {
         )?;
         b.set(
             "active_span_id = ?",
-            patch.active_span_id.map(|opt| opt.map(|s| s.to_string())),
+            patch
+                .active_span_id
+                .to_sql_option()
+                .map(|opt| opt.map(ToString::to_string)),
         );
         b.set(
             "last_session_id = ?",
-            patch
-                .last_session_id
-                .as_ref()
-                .map(|opt| opt.as_ref().map(|s| s.as_str().to_owned())),
+            patch_str(&patch.last_session_id, |s| s.as_str()),
         );
         b.set("reuse_count = ?", patch.reuse_count.map(i64::from));
-        if let Some(ref opt_tokens) = patch.last_context_tokens {
+        if let Some(opt_tokens) = patch.last_context_tokens.to_sql_option() {
             let tok_i64 = opt_tokens
+                .copied()
                 .map(|v| {
                     i64::try_from(v).map_err(|_| {
                         AcddError::new(

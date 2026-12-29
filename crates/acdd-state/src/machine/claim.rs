@@ -37,13 +37,14 @@ fn build_claim_admission(
 
     let mut patch = NodeStatusPatch::status_only(node.node_id.as_str(), NodeStatus::InProgress);
     patch.claim_revision = Some(new_claim_rev);
-    patch.worker_id = Some(Some(input.worker_id.clone()));
-    patch.session_fingerprint = Some(input.session_fingerprint.clone());
-    patch.worktree = Some(Some(input.worktree.clone()));
-    patch.branch = Some(input.branch.clone());
-    patch.baseline_commit = Some(input.baseline_commit.clone());
-    patch.claim_tree = Some(Some(input.claim_tree.clone()));
-    patch.active_span_id = Some(Some(input.span_id));
+    patch.worker_id = crate::types::PatchField::Set(input.worker_id.clone());
+    patch.session_fingerprint =
+        crate::types::PatchField::from_option(input.session_fingerprint.clone());
+    patch.worktree = crate::types::PatchField::Set(input.worktree.clone());
+    patch.branch = crate::types::PatchField::from_option(input.branch.clone());
+    patch.baseline_commit = crate::types::PatchField::from_option(input.baseline_commit.clone());
+    patch.claim_tree = crate::types::PatchField::Set(input.claim_tree.clone());
+    patch.active_span_id = crate::types::PatchField::Set(input.span_id);
     (claim_insert, patch)
 }
 
@@ -108,8 +109,8 @@ fn admit_reclaim_in_progress(
     }) {
         let mut parent_patch =
             NodeStatusPatch::status_only(parent_task.node_id.as_str(), parent_task.status);
-        parent_patch.worktree = Some(Some(input.worktree.clone()));
-        parent_patch.branch = Some(input.branch.clone());
+        parent_patch.worktree = crate::types::PatchField::Set(input.worktree.clone());
+        parent_patch.branch = crate::types::PatchField::from_option(input.branch.clone());
         node_patches.push(parent_patch);
     }
 
@@ -131,7 +132,6 @@ fn admit_reclaim_in_progress(
         new_blackboard: Vec::new(),
         blackboard_patches: Vec::new(),
         new_subtasks: Vec::new(),
-        significant_transition: true,
     };
 
     Ok(ClaimDecision::Admit {
@@ -363,13 +363,14 @@ fn prepare_task_claim_patch<'a>(
         parent_patch.claim_revision = Some(parent_task.claim_revision.max(1));
     }
     if bind_mutating_worktree {
-        parent_patch.worktree = Some(Some(input.worktree.clone()));
-        parent_patch.branch = Some(input.branch.clone());
+        parent_patch.worktree = crate::types::PatchField::Set(input.worktree.clone());
+        parent_patch.branch = crate::types::PatchField::from_option(input.branch.clone());
         if parent_task.baseline_commit.is_none() {
-            parent_patch.baseline_commit = Some(input.baseline_commit.clone());
+            parent_patch.baseline_commit =
+                crate::types::PatchField::from_option(input.baseline_commit.clone());
         }
         if parent_task.claim_tree.is_none() {
-            parent_patch.claim_tree = Some(Some(input.claim_tree.clone()));
+            parent_patch.claim_tree = crate::types::PatchField::Set(input.claim_tree.clone());
         }
     }
     Ok((parent_task.node_id.as_str(), Some(parent_patch)))
@@ -462,7 +463,6 @@ pub fn admit_claim(
         new_blackboard: Vec::new(),
         blackboard_patches: Vec::new(),
         new_subtasks: Vec::new(),
-        significant_transition: true,
     };
 
     Ok(ClaimDecision::Admit {

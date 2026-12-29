@@ -7,7 +7,7 @@ use crate::machine::SyncPlan;
 use crate::store::traits::StateTx;
 use crate::types::{
     BlackboardRecord, BlackboardStatusPatch, ClaimInsertInput, ClaimOutcome, GateClaimRecord,
-    GateTraceRecord, NodeStatus, NodeStatusPatch, RunGraphSnapshot, RunTombstoneRecord,
+    GateTraceRecord, NodeStatus, NodeStatusPatch, PatchField, RunGraphSnapshot, RunTombstoneRecord,
     StoragePreconditions, SubtaskRecord, TraceFinishInput, TraceStartInput, TraceStatus,
     TransitionPlan,
 };
@@ -382,9 +382,9 @@ impl StateTx for SqliteTx<'_> {
 
         for node_id in node_ids {
             let patch = NodeStatusPatch {
-                worker_id: Some(None),
-                session_fingerprint: Some(None),
-                active_span_id: Some(None),
+                worker_id: PatchField::Clear,
+                session_fingerprint: PatchField::Clear,
+                active_span_id: PatchField::Clear,
                 ..NodeStatusPatch::status_only(node_id.clone(), NodeStatus::Stale)
             };
             self.apply_node_patch(
@@ -474,7 +474,7 @@ impl StateTx for SqliteTx<'_> {
             self.upsert_subtask_row(subtask)?;
         }
 
-        if plan.significant_transition {
+        if plan.bump_run_generation || plan.new_run_status.is_some() {
             self.significant_dirty = true;
         }
         self.bump_write_seq()?;

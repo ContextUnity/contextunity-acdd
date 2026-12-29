@@ -9,7 +9,9 @@ use acdd_core::contracts::ids::{NodeCursor, RunId, WorkerId};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::format::hash::sha256_hex;
 use acdd_core::git::scrub_git_env;
-use acdd_core::platform::clock::{Clock, SystemClock};
+use acdd_core::platform::clock::Clock;
+#[cfg(any(test, feature = "test-support"))]
+use acdd_core::platform::clock::SystemClock;
 use acdd_core::AgentReuseMode;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -69,6 +71,7 @@ pub struct RoleSpawnOutcome {
 }
 
 /// Spawn a role runner with `stdin` prompt delivery, `ACDD_*` env, and process-group timeout enforcement.
+#[cfg(any(test, feature = "test-support"))]
 pub fn spawn_role_runner_borrowed(
     req: &RoleSpawnBorrow<'_>,
     session_cache: &mut BTreeMap<(RunId, String, String), String>,
@@ -76,7 +79,7 @@ pub fn spawn_role_runner_borrowed(
     spawn_role_runner_borrowed_inner(req, session_cache, None, &SystemClock)
 }
 
-pub(super) fn spawn_role_runner_borrowed_inner(
+pub(crate) fn spawn_role_runner_borrowed_inner(
     req: &RoleSpawnBorrow<'_>,
     session_cache: &mut BTreeMap<(RunId, String, String), String>,
     timeout_override: Option<Duration>,

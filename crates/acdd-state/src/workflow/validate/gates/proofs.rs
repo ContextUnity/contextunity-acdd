@@ -86,7 +86,7 @@ pub(super) fn validate_gate_proof(
                 ));
             }
         }
-        ProofDef::Named(name) | ProofDef::ResolvedNamed { name, .. } => {
+        ProofDef::Named(name) => {
             let Some(catalog_entry) = profile.proofs.get(name) else {
                 return Err(AcddError::new(
                     ErrorCode::WorkflowSchemaInvalid,

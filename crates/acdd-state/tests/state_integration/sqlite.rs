@@ -424,7 +424,6 @@ fn sqlite_v1_to_v2_migration_and_readonly_wal_without_shm() {
                 new_blackboard: Vec::new(),
                 blackboard_patches: Vec::new(),
                 new_subtasks: Vec::new(),
-                significant_transition: true,
             },
             added_nodes: Vec::new(),
             added_dependencies: Vec::new(),
@@ -935,6 +934,42 @@ fn disk_security_read_only_zero_create_and_backup_reconciliation_matrix() {
         let meta_after_note = backend.read_meta().unwrap();
         assert_eq!(meta_after_note.write_seq, 3);
         assert_eq!(meta_after_note.last_backup_seq, 2);
+
+        // Significant TransitionPlan (bump_run_generation = true) must trigger SQLite backup
+        backend
+            .exec_tx(|tx| {
+                tx.apply_transition_plan(
+                    &RunId::new("run-011").unwrap(),
+                    &TransitionPlan::new(StoragePreconditions {
+                        expected_run_generation: g_active.run.generation,
+                        expected_node_versions: Vec::new(),
+                        expected_claim_revision: None,
+                        expected_contract_revision: None,
+                        expected_worker_id: None,
+                        required_predecessor_trees: Vec::new(),
+                    }),
+                )
+            })
+            .unwrap();
+        backend.after_commit_maintenance().unwrap();
+        let meta_after_plan = backend.read_meta().unwrap();
+        assert_eq!(meta_after_plan.write_seq, 4);
+        assert_eq!(meta_after_plan.last_backup_seq, 4);
+        let mut s = TransitionPlan::new(StoragePreconditions {
+            expected_run_generation: g_active.run.generation + 1,
+            expected_node_versions: Vec::new(),
+            expected_claim_revision: None,
+            expected_contract_revision: None,
+            expected_worker_id: None,
+            required_predecessor_trees: Vec::new(),
+        });
+        s.bump_run_generation = false;
+        s.new_run_status = Some(acdd_state::types::RunStatus::Active);
+        backend
+            .exec_tx(|tx| tx.apply_transition_plan(&RunId::new("run-011").unwrap(), &s))
+            .unwrap();
+        backend.after_commit_maintenance().unwrap();
+        assert_eq!(backend.read_meta().unwrap().last_backup_seq, 5);
         drop(backend);
 
         // Simulate state.sqlite loss (including WAL/SHM sidecars), reopen -> restore + archive reconciliation

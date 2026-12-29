@@ -491,7 +491,6 @@ fn build_extended_scope_plan(
         new_blackboard: Vec::new(),
         blackboard_patches: Vec::new(),
         new_subtasks: Vec::new(),
-        significant_transition: significant,
     }
 }
 

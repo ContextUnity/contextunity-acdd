@@ -87,7 +87,7 @@ use crate::usecases::lifecycle::{
     compute_archive_relpath, parse_cursor_for_snapshot, primary_workspace_root,
     resolve_bound_node_worktree, LoadedRunGraph,
 };
-use crate::usecases::verify::{find_machine_gate, resolve_commands, split_qualified_check};
+use crate::usecases::verify::{find_machine_gate, resolve_commands};
 use crate::workflow::ResolvedWorkflow;
 use acdd_core::config::CLAIM_TRAILER_KEY;
 use acdd_core::contracts::ids::{GateId, NodeCursor, TreeOid};
@@ -388,8 +388,9 @@ pub(super) fn observe_existing_trace_freshness(
     let mut live_index_gens = Vec::new();
     let mut live_salts = Vec::new();
     for chk in &gate_def.checks {
-        let (domain, check_name) = split_qualified_check(&chk.check)?;
-        match provider.observe_freshness(&chk.check, &chk.with, &check_req)? {
+        let domain = chk.check.domain();
+        let check_name = chk.check.name();
+        match provider.observe_freshness(chk.check.as_str(), &chk.with, &check_req)? {
             FreshnessObservation::Passed {
                 index_generation,
                 execution_digest_salt,

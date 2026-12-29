@@ -116,7 +116,6 @@ fn evaluate_parallel_reject(
             new_blackboard: Vec::new(),
             blackboard_patches: Vec::new(),
             new_subtasks: Vec::new(),
-            significant_transition: true,
         }));
     }
     finalize_parallel_barrier_failure(

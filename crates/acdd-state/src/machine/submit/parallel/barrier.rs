@@ -348,7 +348,7 @@ fn settle_escalated_trailing<'a>(
         }
         sink.watch(cid);
         let mut cpatch = NodeStatusPatch::status_only(cid, NodeStatus::Completed);
-        cpatch.accepted_tree = Some(accepted_tree.clone());
+        cpatch.accepted_tree = crate::types::PatchField::from_option(accepted_tree.clone());
         sink.plan.push_node_patch(cpatch);
     }
 }
@@ -398,7 +398,7 @@ fn apply_escalated_barrier_settlement<'a>(
                     current_node.node_id.as_str(),
                     NodeStatus::Completed,
                 );
-                p.accepted_tree = Some(accepted_tree.clone());
+                p.accepted_tree = crate::types::PatchField::from_option(accepted_tree.clone());
                 p
             };
             sink.plan.push_node_patch(cur_patch);
@@ -1223,9 +1223,15 @@ mod tests {
             .find(|p| p.node_id.as_str() == "root:checks.c")
             .unwrap();
         assert_eq!(c_patch.new_status, NodeStatus::Completed);
-        assert_eq!(c_patch.accepted_tree, Some(Some(tree.clone())));
-        assert_eq!(c_patch.active_span_id, Some(None));
-        assert_eq!(c_patch.worker_id, Some(Some(WorkerId::new("w1").unwrap())));
+        assert_eq!(
+            c_patch.accepted_tree,
+            crate::types::PatchField::Set(tree.clone())
+        );
+        assert_eq!(c_patch.active_span_id, crate::types::PatchField::Clear);
+        assert_eq!(
+            c_patch.worker_id,
+            crate::types::PatchField::Set(WorkerId::new("w1").unwrap())
+        );
         assert!(plan
             .new_artifacts
             .iter()

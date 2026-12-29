@@ -4,7 +4,7 @@ use crate::types::{
     GateNodeRecord, IsolationMode, NodeKind, RejectionKind, RunGraphSnapshot, SaveAction,
     WorktreeLifecycle,
 };
-use crate::workflow::schema::{NeedRequirement, ParallelRetryPolicy};
+use crate::workflow::schema::{DomainCheckId, NeedRequirement, ParallelRetryPolicy};
 use crate::workflow::SavePolicy;
 use acdd_core::contracts::ids::GateId;
 use acdd_core::contracts::schema::SchemaDef;
@@ -49,7 +49,7 @@ pub enum MachineProofKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MachineCheckDef {
     /// Qualified `<domain>.<check>` identifier.
-    pub qualified_name: String,
+    pub qualified_name: DomainCheckId,
     /// JSON parameters validated against the domain check schema.
     pub params: Value,
 }

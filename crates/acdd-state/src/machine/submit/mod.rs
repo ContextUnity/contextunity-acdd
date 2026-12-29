@@ -16,8 +16,8 @@ use crate::machine::schedule::{
 use crate::machine::swarm::SwarmEvalContext;
 use crate::types::{
     ArtifactKind, BlackboardStatus, BlackboardStatusPatch, BlackboardTopic, ClaimOutcome,
-    ClaimOutcomePatch, GateNodeRecord, NodeStatus, NodeStatusPatch, RunGraphSnapshot, SubmitAction,
-    TransitionPlan, ValidatedObservations,
+    ClaimOutcomePatch, GateNodeRecord, NodeStatus, NodeStatusPatch, PatchField, RunGraphSnapshot,
+    SubmitAction, TransitionPlan, ValidatedObservations,
 };
 use acdd_core::contracts::ids::{CommitOid, GateId, NodeCursor, RunId, TreeOid, WorkerId};
 use acdd_core::errors::{AcddError, ErrorCode};
@@ -380,10 +380,10 @@ fn evaluate_pass(
 
     let mut complete_patch =
         NodeStatusPatch::status_only(node.node_id.as_str(), NodeStatus::Completed);
-    complete_patch.accepted_tree = Some(Some(current_tree.clone()));
-    complete_patch.accepted_definition_digest = Some(Some(gate.definition_digest.clone()));
-    complete_patch.worker_id = Some(Some(input.worker_id.clone()));
-    complete_patch.active_span_id = Some(None);
+    complete_patch.accepted_tree = PatchField::Set(current_tree.clone());
+    complete_patch.accepted_definition_digest = PatchField::Set(gate.definition_digest.clone());
+    complete_patch.worker_id = PatchField::Set(input.worker_id.clone());
+    complete_patch.active_span_id = PatchField::Clear;
     transition.push_node_patch(complete_patch);
     let mut sink = TransitionSink {
         watch_ids,

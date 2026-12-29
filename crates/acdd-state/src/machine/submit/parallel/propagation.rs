@@ -100,7 +100,7 @@ fn complete_parent_container_node<'a>(
     }
     sink.watch(parent_id);
     let mut parent_patch = NodeStatusPatch::status_only(parent_id, NodeStatus::Completed);
-    parent_patch.accepted_tree = Some(Some(current_tree.clone()));
+    parent_patch.accepted_tree = crate::types::PatchField::Set(current_tree.clone());
     sink.plan.push_node_patch(parent_patch);
     Ok(())
 }

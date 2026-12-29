@@ -3,18 +3,18 @@
 
 use crate::context::render_claim_prompt_markdown;
 use crate::machine::graph::build_preconditions;
-use crate::runner::{spawn_role_runner_borrowed, verify_runner_submitted, RoleSpawnBorrow};
+use crate::runner::{spawn_role_runner_borrowed_inner, verify_runner_submitted, RoleSpawnBorrow};
 use crate::store::traits::{exec_tx_with, StateBackend};
 use crate::types::{
-    ClaimOutcome, GateNodeRecord, NodeStatus, NodeStatusPatch, RunGraphSnapshot, SubmitAction,
-    TerminalStatus, TransitionPlan,
+    ClaimOutcome, GateNodeRecord, NodeStatus, NodeStatusPatch, PatchField, RunGraphSnapshot,
+    SubmitAction, TerminalStatus, TransitionPlan,
 };
 use crate::usecases::commands::{handle_claim_dyn, is_context_reset_required};
 use crate::usecases::config::StateEngineConfig;
 use crate::usecases::dto::{ClaimReq, SubmitReq, VerifyReq};
 use crate::usecases::lifecycle::{parse_profile_from_run, primary_workspace_root};
 use crate::usecases::queries::find_profile_gate_def_for_node_ref;
-use crate::usecases::submit::handle_submit_dyn;
+use crate::usecases::submit::handle_submit_dyn_with_clock;
 use crate::usecases::verify::handle_verify_with_failure_return;
 use crate::workflow::{GateDef, ResolvedWorkflow};
 use acdd_core::contracts::ids::{NodeCursor, NodeId, RunId, WorkerId};
@@ -191,7 +191,7 @@ fn execute_agent_gate(
         max_log_bytes: profile.limits.max_log_bytes,
         max_line_bytes: profile.limits.max_line_bytes,
     };
-    let outcome = spawn_role_runner_borrowed(&spawn_req, &mut local_cache)?;
+    let outcome = spawn_role_runner_borrowed_inner(&spawn_req, &mut local_cache, None, clock)?;
 
     let log_rel = format!(
         ".acdd/run/{}/{}",
@@ -242,16 +242,15 @@ fn persist_runner_session_telemetry(
         };
         let mut patch =
             NodeStatusPatch::status_only(current_node.node_id.as_str(), current_node.status);
-        patch.last_session_id = Some(Some(session_id.clone()));
+        patch.last_session_id = PatchField::Set(session_id.clone());
         patch.reuse_count = Some(reuse_count);
-        patch.last_context_tokens = Some(parsed_tokens);
+        patch.last_context_tokens = PatchField::from_option(parsed_tokens);
         let mut plan = TransitionPlan::new(build_preconditions(
             &after_graph,
             &[current_node.node_id.as_str()],
             None,
         ));
         plan.bump_run_generation = false;
-        plan.significant_transition = false;
         plan.node_patches.push(patch);
         exec_tx_with(backend, |tx| tx.apply_transition_plan(run_id, &plan))
     })
@@ -318,7 +317,7 @@ fn execute_mechanical_gate(
         });
     }
 
-    let submit_resp = handle_submit_dyn(
+    let submit_resp = handle_submit_dyn_with_clock(
         config,
         backend,
         provider,
@@ -336,6 +335,7 @@ fn execute_mechanical_gate(
             allow_main,
             worktree: None,
         },
+        clock,
     )?;
 
     Ok(StepOutcome {

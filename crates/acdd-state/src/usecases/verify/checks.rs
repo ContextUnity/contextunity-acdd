@@ -1,6 +1,7 @@
 //! Domain `checks:` execution and freshness observation for `verify`.
 
 use crate::types::CheckResultRecord;
+use crate::workflow::schema::DomainCheckId;
 use crate::workflow::GateDef;
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::ports::{
@@ -8,15 +9,6 @@ use acdd_core::ports::{
 };
 
 pub(super) type GateChecksOutput = (Vec<CheckResultRecord>, Option<String>, Option<String>);
-
-pub(crate) fn split_qualified_check(check: &str) -> Result<(&str, &str), AcddError> {
-    check.split_once('.').ok_or_else(|| {
-        AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
-            format!("check '{check}' must be qualified as '<domain>.<check>'"),
-        )
-    })
-}
 
 pub(super) fn run_gate_checks(
     provider: &CompositeDomainProvider,
@@ -145,13 +137,14 @@ fn collect_check_observations(
 /// Runs one qualified domain check into its result record; provider errors fail the gate.
 fn run_check(
     provider: &CompositeDomainProvider,
-    check: &str,
+    check: &DomainCheckId,
     with: &serde_json::Value,
     req: &DomainCheckReq,
 ) -> Result<CheckResultRecord, AcddError> {
-    let (domain, check_name) = split_qualified_check(check)?;
+    let domain = check.domain();
+    let check_name = check.name();
     let (passed, summary, diagnostics, execution_digest_salt) =
-        match provider.run_check(check, with, req) {
+        match provider.run_check(check.as_str(), with, req) {
             Ok(DomainCheckOutcome::Passed {
                 summary,
                 diagnostics,

@@ -274,7 +274,6 @@ impl DocFlow {
                             new_blackboard: Vec::new(),
                             blackboard_patches: Vec::new(),
                             new_subtasks: Vec::new(),
-                            significant_transition: true,
                         },
                     )?;
                 }
@@ -641,7 +640,6 @@ fn blueprint_behavior_contract_matrix() {
                             new_blackboard: Vec::new(),
                             blackboard_patches: Vec::new(),
                             new_subtasks: Vec::new(),
-                            significant_transition: true,
                         },
                     )?;
                 }

@@ -263,8 +263,7 @@ fn validate_gate_execution_refs(
         providers.validate_action_ref(call_ref, params)?;
     }
     for chk in &gate.checks {
-        let domain = chk.check.split('.').next().unwrap_or("");
-        ensure_domain_enabled(domain, &profile.modules, opts.acdd_modules, ctx)?;
+        ensure_domain_enabled(chk.check.domain(), &profile.modules, opts.acdd_modules, ctx)?;
         providers.validate_check_ref(&chk.check, &chk.with)?;
     }
     for entry in &gate.context {

@@ -3,8 +3,8 @@
 //! Reduces ordered [`TransitionEventEnvelope`] slices into a single [`TransitionPlan`] with zero I/O.
 
 use crate::types::{
-    NodeStatus, NodeStatusPatch, RunGraphSnapshot, RunStatus, StoragePreconditions, TerminalStatus,
-    TransitionEvent, TransitionEventEnvelope, TransitionPlan,
+    NodeStatus, NodeStatusPatch, PatchField, RunGraphSnapshot, RunStatus, StoragePreconditions,
+    TerminalStatus, TransitionEvent, TransitionEventEnvelope, TransitionPlan,
 };
 
 /// Reduce an ordered batch of committed [`TransitionEventEnvelope`] records into a deterministic
@@ -33,7 +33,6 @@ pub fn reduce_events(
         new_blackboard: Vec::new(),
         blackboard_patches: Vec::new(),
         new_subtasks: Vec::new(),
-        significant_transition: false,
     };
     for env in events {
         match &env.event {
@@ -46,10 +45,9 @@ pub fn reduce_events(
                 let mut patch =
                     NodeStatusPatch::status_only(node_id.as_str(), NodeStatus::InProgress);
                 patch.claim_revision = Some(*claim_revision);
-                patch.worker_id = Some(Some(worker_id.clone()));
+                patch.worker_id = PatchField::Set(worker_id.clone());
                 plan.node_patches.push(patch);
                 plan.bump_run_generation = true;
-                plan.significant_transition = true;
             }
             TransitionEvent::ScopeAutoAdmitted { node_id, paths } => {
                 if let Some(node) = snapshot.nodes.iter().find(|n| n.node_id == *node_id) {
@@ -83,7 +81,6 @@ pub fn reduce_events(
                 plan.node_patches
                     .push(NodeStatusPatch::status_only(node_id.as_str(), *new_status));
                 plan.bump_run_generation = true;
-                plan.significant_transition = true;
             }
             TransitionEvent::BarrierParked { node_id, .. } => {
                 plan.node_patches.push(NodeStatusPatch::status_only(
@@ -97,7 +94,6 @@ pub fn reduce_events(
                 patch.attempt = Some(*attempts);
                 plan.node_patches.push(patch);
                 plan.bump_run_generation = true;
-                plan.significant_transition = true;
             }
             TransitionEvent::Settled {
                 node_id,
@@ -108,7 +104,6 @@ pub fn reduce_events(
                     *final_status,
                 ));
                 plan.bump_run_generation = true;
-                plan.significant_transition = true;
             }
             TransitionEvent::RunCompleted { terminal_status } => {
                 plan.new_run_status = Some(match terminal_status {
@@ -116,7 +111,6 @@ pub fn reduce_events(
                     TerminalStatus::Cleared => RunStatus::Cancelled,
                 });
                 plan.bump_run_generation = true;
-                plan.significant_transition = true;
             }
         }
     }

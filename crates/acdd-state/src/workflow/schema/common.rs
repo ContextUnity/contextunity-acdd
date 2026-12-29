@@ -1,74 +1,13 @@
 //! Shared patch wrappers, Git policy, and subsystem patch types for `WorkflowDef`.
 
+pub use crate::types::PatchField;
 use crate::types::{IsolationMode, WorktreeLifecycle};
 use acdd_core::subsystems::{SubsystemPreset, SubsystemRegistry};
-use serde::de::Deserializer;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Default maximum gate retry/cycle attempts when omitted on a `GateDef`.
 pub(crate) const DEFAULT_MAX_ATTEMPTS: u32 = 3;
-
-/// Three-state patch wrapper distinguishing omitted (`Unset`), explicit `null` (`Clear`), and value (`Set`).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub enum PatchField<T> {
-    /// Key was omitted in YAML; keep inherited value.
-    #[default]
-    Unset,
-    /// Key was explicitly set to `null`; clear inherited value to `None`/empty.
-    Clear,
-    /// Key was explicitly set to a non-null value.
-    Set(T),
-}
-
-impl<T> PatchField<T> {
-    /// Returns `true` when this field was omitted in YAML.
-    pub fn is_unset(&self) -> bool {
-        matches!(self, Self::Unset)
-    }
-
-    /// Apply this patch to an `Option<U>` target using `map_fn`.
-    pub fn apply_to_option<U>(&self, target: &mut Option<U>, map_fn: impl FnOnce(&T) -> U) {
-        match self {
-            Self::Unset => {}
-            Self::Clear => *target = None,
-            Self::Set(val) => *target = Some(map_fn(val)),
-        }
-    }
-
-    /// Apply this patch to `target`, resetting it to `cleared()` on an explicit `null`.
-    pub fn apply(self, target: &mut T, cleared: impl FnOnce() -> T) {
-        match self {
-            Self::Unset => {}
-            Self::Clear => *target = cleared(),
-            Self::Set(val) => *target = val,
-        }
-    }
-}
-
-impl<T: Serialize> Serialize for PatchField<T> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        match self {
-            Self::Unset | Self::Clear => serializer.serialize_none(),
-            Self::Set(val) => val.serialize(serializer),
-        }
-    }
-}
-
-impl<'de, T: Deserialize<'de>> Deserialize<'de> for PatchField<T> {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        match Option::<T>::deserialize(deserializer)? {
-            None => Ok(Self::Clear),
-            Some(v) => Ok(Self::Set(v)),
-        }
-    }
-}
 
 /// Flexible Git isolation and worktree policy (`git:`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
