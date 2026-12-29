@@ -420,6 +420,8 @@ tags:
 scope:
   - crates/acdd-state/src/types/records.rs
   - crates/acdd-state/src/machine/gate/prism.rs
+  - crates/acdd-state/src/machine/inputs/profile.rs
+  - crates/acdd-state/src/machine/inputs/lifecycle.rs
   - crates/acdd-state/src/machine/submit/reject.rs
   - crates/acdd-state/src/machine/submit/exhaustion.rs
   - crates/acdd-state/src/machine/submit/parallel/
