@@ -228,10 +228,7 @@ fn context_proof_schema_pointer_manifest_and_non_circular_hints_matrix() {
             rejection_kinds: Vec::new(),
         },
     );
-    req.gate.proof = ProofDef::ResolvedNamed {
-        name: "blueprint".to_owned(),
-        schema: Box::new(bp_schema),
-    };
+    req.gate.proof = ProofDef::Named("blueprint".to_owned());
     let with_schema =
         GateContextAssembler::assemble(&req, &CompositeDomainProvider::default(), None).unwrap();
     assert_eq!(

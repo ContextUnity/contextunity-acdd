@@ -499,7 +499,7 @@ fn context_blackboard_filters_sibling_notes_and_keeps_latest_budget_override() {
     let base_bytes = tier1_only_bytes(&tight_req, &empty_provider);
     tight_req.response_max_bytes = base_bytes;
     tight_req.hard_max_bytes = Some(base_bytes);
-    let envelope = crate::usecases::config::ClaimEnvelopeBudget {
+    let envelope = ClaimEnvelopeBudget {
         max_bytes: base_bytes,
         measure: std::sync::Arc::new(|resp: &ClaimResp| {
             serde_json::to_string(resp)
@@ -519,7 +519,7 @@ fn context_blackboard_filters_sibling_notes_and_keeps_latest_budget_override() {
         Some(".acdd/run/r-test/claim-task-t1-build.md")
     );
     assert!(tight_resp.total_bytes <= base_bytes);
-    let tight_err_envelope = crate::usecases::config::ClaimEnvelopeBudget {
+    let tight_err_envelope = ClaimEnvelopeBudget {
         max_bytes: base_bytes.saturating_sub(1),
         measure: envelope.measure,
     };
@@ -1107,4 +1107,104 @@ fn context_code_workflow_orders_review_signals_before_heavy_lenses() {
             "code.review_signals ({review_signals_idx}) must precede {heavy} ({heavy_idx}): {review_ctx:?}"
         );
     }
+}
+
+#[test]
+fn lens_single_pass_template_tail_read_and_exact_json_deltas() {
+    use crate::machine::gate::lens::Lens;
+
+    // 1. Single-pass template expansion never recursively expands placeholders inside substituted values.
+    let mut req = base_request();
+    req.gate.context.clear();
+    req.profile.guidance.insert(
+        "g1".to_owned(),
+        GuidanceEntry::Text("literal {blackboard} and {claim_json}".to_owned()),
+    );
+    let resp =
+        GateContextAssembler::assemble(&req, &CompositeDomainProvider::default(), None).unwrap();
+    let md = render_claim_prompt_markdown(&resp, Some("{contract}\n{guidance}\n{blackboard}"));
+    assert!(md.contains("literal {blackboard} and {claim_json}"), "{md}");
+
+    // 2. SeekFrom::End tail read handles multibyte UTF-8 boundary cleanly in memory.
+    let content = format!("{}étail", "a".repeat(200));
+    let len = content.len() as u64;
+    let mut cursor = std::io::Cursor::new(content.as_bytes());
+    let tail = super::diagnostics::read_tail_utf8(&mut cursor, len, 6).expect("tail");
+    assert_eq!(tail, "étail");
+    let full = super::diagnostics::read_tail_utf8(&mut cursor, len, 1024).expect("full");
+    assert_eq!(full, content);
+
+    // 3. Exact JSON delta helpers match serialized byte growth without magic offsets.
+    let payload = json!({ "a": 1 });
+    assert_eq!(
+        Lens::json_field_delta("unresolved_findings", &payload),
+        23 + acdd_core::format::json::estimate_json_bytes(&payload)
+    );
+    assert_eq!(
+        Lens::json_field_delta("pre_task_slice", &payload),
+        18 + acdd_core::format::json::estimate_json_bytes(&payload)
+    );
+    assert_eq!(
+        Lens::json_array_item_delta("dependency_receipts", true, &payload),
+        25 + acdd_core::format::json::estimate_json_bytes(&payload)
+    );
+    assert_eq!(
+        Lens::json_array_item_delta("blackboard", true, &payload),
+        16 + acdd_core::format::json::estimate_json_bytes(&payload)
+    );
+    assert_eq!(
+        Lens::json_array_item_delta("blackboard", false, &payload),
+        1 + acdd_core::format::json::estimate_json_bytes(&payload)
+    );
+
+    // 4. Full-detail reserve and omitted-section ceiling direction.
+    assert_eq!(
+        Lens::optional_target_cap(Lens::FULL_MAX_BYTES, Lens::FULL_MAX_BYTES, true),
+        Lens::FULL_MAX_BYTES - 4_096
+    );
+    assert_eq!(
+        Lens::optional_target_cap(Lens::COMPACT_MAX_BYTES, Lens::COMPACT_MAX_BYTES, false),
+        Lens::COMPACT_MAX_BYTES
+    );
+    assert_eq!(Lens::omitted_budget_cap(100, 500, 1_000), 500);
+    assert_eq!(Lens::omitted_budget_cap(600, 500, 1_000), 1_000);
+
+    // 5. Blackboard pagination fetches beyond 100 entries with generation pinning.
+    let total = 230usize;
+    let mut seen = Vec::new();
+    let all = super::paginate_open_blackboard(|offset, generation| {
+        seen.push((offset, generation));
+        let end = (offset + 100).min(total);
+        let items = (offset..end)
+            .map(|i| {
+                let n = i64::try_from(i).expect("index fits in i64") + 1;
+                BlackboardRecord {
+                    id: Some(n),
+                    run_id: RunId::new("run-1").unwrap(),
+                    node_id: None,
+                    recipient_node_id: None,
+                    subtask_ref: None,
+                    gate: None,
+                    author: "w".to_owned(),
+                    topic: BlackboardTopic::Notes,
+                    status: BlackboardStatus::Open,
+                    payload: format!("n-{i}"),
+                    created_at: "2026-01-01T00:00:00Z".to_owned(),
+                    mentions: Vec::new(),
+                    thread_id: None,
+                    seq: n,
+                }
+            })
+            .collect();
+        Ok(crate::types::BlackboardPage {
+            items,
+            total,
+            generation: 42,
+            limit: 100,
+            offset,
+        })
+    })
+    .expect("paginate");
+    assert_eq!(all.len(), total);
+    assert_eq!(seen, vec![(0, None), (100, Some(42)), (200, Some(42))]);
 }

@@ -37,29 +37,59 @@ pub fn render_claim_prompt_markdown(claim: &ClaimResp, template: Option<&str>) -
         serde_json::to_string_pretty(&claim.context_lenses).unwrap_or_else(|_| "{}".to_owned());
 
     let includes_authority = tpl.contains("{contract}") || tpl.contains("{claim_json}");
-    let rendered = tpl
-        .replace("{run_id}", claim.run_id.as_str())
-        .replace("{node_cursor}", &claim.node_cursor.to_string())
-        .replace("{claim_revision}", &claim.claim_revision.to_string())
-        .replace("{contract_revision}", &claim.contract_revision.to_string())
-        .replace("{worker_id}", claim.worker_id.as_str())
-        .replace("{worktree}", &claim.worktree)
-        .replace("{candidate_tree}", claim.candidate_tree.as_str())
-        .replace("{inspect_cmd}", &claim.inspect_cmd)
-        .replace("{contract}", &contract_json)
-        .replace("{guidance}", &guidance_md)
-        .replace("{unresolved_findings}", &findings_json)
-        .replace("{pre_task_slice}", &pre_task_json)
-        .replace("{dependency_receipts}", &receipts_json)
-        .replace("{blackboard}", &blackboard_json)
-        .replace("{context_lenses}", &lenses_json)
-        .replace("{claim_json}", &claim_json);
+    let node_cursor = claim.node_cursor.to_string();
+    let claim_rev = claim.claim_revision.to_string();
+    let contract_rev = claim.contract_revision.to_string();
+    let rendered = render_template_single_pass(tpl, |key| match key {
+        "run_id" => Some(claim.run_id.as_str()),
+        "node_cursor" => Some(&node_cursor),
+        "claim_revision" => Some(&claim_rev),
+        "contract_revision" => Some(&contract_rev),
+        "worker_id" => Some(claim.worker_id.as_str()),
+        "worktree" => Some(&claim.worktree),
+        "candidate_tree" => Some(claim.candidate_tree.as_str()),
+        "inspect_cmd" => Some(&claim.inspect_cmd),
+        "contract" => Some(&contract_json),
+        "guidance" => Some(&guidance_md),
+        "unresolved_findings" => Some(&findings_json),
+        "pre_task_slice" => Some(&pre_task_json),
+        "dependency_receipts" => Some(&receipts_json),
+        "blackboard" => Some(&blackboard_json),
+        "context_lenses" => Some(&lenses_json),
+        "claim_json" => Some(&claim_json),
+        _ => None,
+    });
 
     if includes_authority {
         rendered
     } else {
         format!("{rendered}\n\n{default_md}")
     }
+}
+
+/// Expand `{placeholder}` tokens in a single left-to-right pass so substituted values
+/// are never re-scanned or recursively expanded.
+fn render_template_single_pass<'a>(tpl: &str, lookup: impl Fn(&str) -> Option<&'a str>) -> String {
+    let mut out = String::with_capacity(tpl.len());
+    let mut rest = tpl;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let after_open = &rest[open + 1..];
+        let Some(close) = after_open.find('}') else {
+            out.push_str(&rest[open..]);
+            return out;
+        };
+        let key = &after_open[..close];
+        if let Some(val) = lookup(key) {
+            out.push_str(val);
+            rest = &after_open[close + 1..];
+        } else {
+            out.push('{');
+            rest = after_open;
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 fn render_guidance_lines(guidance: &[Value]) -> String {

@@ -1,220 +1,19 @@
-//! Tier 2–6 `ClaimResp` section assembly, rework diagnostics, blackboard filtering, and context lenses.
+//! Tier 3 (pre-task slice), Tier 4 (dependency receipts), and Tier 6 (dynamic context lenses).
 
-use super::budget::{
-    is_pre_task_root_in_profile, pack_json_lens, record_omitted_section, MAX_BLACKBOARD_CHARS,
-    MAX_BLACKBOARD_ITEMS, MIN_LENS_BUDGET_BYTES,
-};
+use super::budget::{is_pre_task_root_in_profile, record_omitted_section, MIN_LENS_BUDGET_BYTES};
+use super::pack::{is_empty_items_lens, is_exhausted_items_lens, pack_oversized_items_lens};
 use super::types::{
     baseline_ref_from_node_record, ClaimContextRequest, ClaimResp, REFERENCE_PATTERNS_PARAM,
 };
-use crate::types::{
-    ArtifactKind, BlackboardRecord, BlackboardStatus, BlackboardTopic, ClaimOutcome,
-    GateArtifactRecord, GateNodeRecord, NodeKind, NodeStatus, RejectionFindings, RunGraphSnapshot,
-    TraceStatus,
-};
-use crate::workflow::GateDef;
-use acdd_core::config::ACDD_DIR;
+use crate::machine::gate::lens::Lens;
+use crate::types::NodeKind;
 use acdd_core::contracts::ids::{GateId, NodeCursor};
 use acdd_core::errors::AcddError;
-use acdd_core::format::json::{estimate_json_bytes, utf8_tail};
-use acdd_core::fs::confined_io::open_confined;
+use acdd_core::format::json::estimate_json_bytes;
 use acdd_core::ports::{CompositeDomainProvider, ContextRef, ContextScopeMode, DomainContextReq};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
-use std::fs;
-use std::io::Read;
-use std::path::{Path, PathBuf};
-
-fn latest_container_findings<'a>(
-    snapshot: &'a RunGraphSnapshot,
-    node: &GateNodeRecord,
-) -> (BTreeSet<&'a str>, Option<&'a GateArtifactRecord>) {
-    let container_node_ids: BTreeSet<&str> = snapshot
-        .nodes
-        .iter()
-        .filter(|n| {
-            (n.parent_id == node.parent_id
-                && matches!(n.kind, NodeKind::Gate | NodeKind::Container))
-                || (node.parent_id.as_ref().map(|p| p.as_str()) == Some(n.node_id.as_str())
-                    && n.kind == NodeKind::Container)
-        })
-        .map(|n| n.node_id.as_str())
-        .collect();
-    let latest_findings = snapshot
-        .artifacts
-        .iter()
-        .enumerate()
-        .filter(|(_, a)| {
-            a.kind == ArtifactKind::Findings && container_node_ids.contains(a.node_id.as_str())
-        })
-        .max_by(|(idx_a, a), (idx_b, b)| {
-            a.created_at
-                .cmp(&b.created_at)
-                .then_with(|| a.claim_revision.cmp(&b.claim_revision))
-                .then_with(|| idx_a.cmp(idx_b))
-        })
-        .map(|(_, a)| a);
-    (container_node_ids, latest_findings)
-}
-
-/// Return whether a prior rejection route with `reset_context: true` requires discarding cached worker context.
-pub(crate) fn is_context_reset_required(
-    snapshot: &RunGraphSnapshot,
-    node: &GateNodeRecord,
-    gate: &GateDef,
-) -> bool {
-    let (_, latest_findings) = latest_container_findings(snapshot, node);
-    let last_passed_at = snapshot
-        .claims
-        .iter()
-        .filter(|c| c.node_id == node.node_id && c.outcome == ClaimOutcome::Passed)
-        .filter_map(|c| c.ended_at.as_deref())
-        .max();
-    let Some(art) = latest_findings else {
-        return false;
-    };
-    if let Some(passed_ts) = last_passed_at {
-        if art.created_at.as_str() < passed_ts {
-            return false;
-        }
-        if art.created_at.as_str() == passed_ts
-            && node.status == NodeStatus::Completed
-            && node.accepted_tree.is_some()
-        {
-            return false;
-        }
-    }
-    let Some(stored) = crate::machine::submit::parse_findings_artifact(&art.payload_json) else {
-        return false;
-    };
-    if !stored.reset_worker_context {
-        return false;
-    }
-    match stored.reset_gate_id.as_ref() {
-        Some(target_gate_id) => target_gate_id == &node.gate_id,
-        None => node.parent_id.is_some() && gate.agent.as_deref() == Some("builder"),
-    }
-}
-
-pub(super) fn resolve_rework_diagnostics(
-    snapshot: &RunGraphSnapshot,
-    node: &GateNodeRecord,
-    primary: &Path,
-    max_bytes: usize,
-) -> (Option<RejectionFindings>, Option<String>) {
-    let (container_node_ids, latest_findings) = latest_container_findings(snapshot, node);
-
-    let unresolved_findings = latest_findings.and_then(|art| {
-        let art_node_resolved = snapshot.claims.iter().any(|c| {
-            c.node_id == art.node_id
-                && c.outcome == ClaimOutcome::Passed
-                && c.claim_revision >= art.claim_revision
-        });
-        let container_completed = snapshot.nodes.iter().any(|n| {
-            n.node_id == art.node_id
-                && n.kind == NodeKind::Container
-                && n.status == NodeStatus::Completed
-        });
-        if art_node_resolved || container_completed {
-            return None;
-        }
-        let show_findings = if art.node_id == node.node_id {
-            node.status == NodeStatus::Escalated
-        } else {
-            node.status != NodeStatus::Completed
-        };
-        if !show_findings {
-            return None;
-        }
-        crate::machine::submit::parse_findings_artifact(&art.payload_json)
-            .map(|stored| stored.findings)
-    });
-
-    let failed_trace_log_tail = snapshot
-        .traces
-        .iter()
-        .filter(|t| container_node_ids.contains(t.node_id.as_str()))
-        .max_by(|a, b| {
-            a.trace_row_id
-                .unwrap_or(0)
-                .cmp(&b.trace_row_id.unwrap_or(0))
-                .then_with(|| a.started_at.cmp(&b.started_at))
-        })
-        .filter(|t| !matches!(t.status, TraceStatus::Running | TraceStatus::Passed))
-        .and_then(|trace| {
-            let rel = Path::new(ACDD_DIR)
-                .join("run")
-                .join(snapshot.run.run_id.as_str())
-                .join(&trace.log_relpath);
-            let mut file = open_confined(primary, &rel, fs::OpenOptions::new().read(true)).ok()?; // allow-discard: missing trace log yields None tail
-            let mut content = String::new();
-            file.read_to_string(&mut content).ok()?;
-            Some(utf8_tail(&content, max_bytes).to_owned())
-        });
-
-    (unresolved_findings, failed_trace_log_tail)
-}
-
-pub(super) fn apply_tier2_findings(
-    resp: &mut ClaimResp,
-    running_bytes: &mut usize,
-    req: &ClaimContextRequest,
-    target_cap: usize,
-    hard_cap: usize,
-) -> Result<(), AcddError> {
-    if req.unresolved_findings.is_none() && req.failed_trace_log_tail.is_none() {
-        return Ok(());
-    }
-    let optional_target_cap = req.optional_target_cap();
-    let tail = req
-        .failed_trace_log_tail
-        .as_deref()
-        .map(|s| utf8_tail(s, req.profile.limits.diagnostic_inline_bytes));
-    let base_bytes = *running_bytes;
-    // `,"unresolved_findings":` = 23 bytes
-    let candidates = [
-        Some(json!({ "findings": req.unresolved_findings, "failed_trace_log_tail": tail })),
-        (req.unresolved_findings.is_some() && tail.is_some())
-            .then(|| json!({ "findings": req.unresolved_findings })),
-    ]
-    .into_iter()
-    .flatten()
-    .chain(
-        std::iter::once_with(move || {
-            if req.unresolved_findings.is_some() {
-                return None;
-            }
-            let full_tail = req.failed_trace_log_tail.as_deref()?;
-            let overhead =
-                23 + estimate_json_bytes(&json!({ "findings": null, "failed_trace_log_tail": "" }));
-            let available = optional_target_cap.saturating_sub(base_bytes + overhead);
-            (available >= 64).then(|| {
-                json!({
-                    "findings": Value::Null,
-                    "failed_trace_log_tail": utf8_tail(full_tail, available),
-                })
-            })
-        })
-        .flatten(),
-    );
-    for payload in candidates {
-        let delta = 23 + estimate_json_bytes(&payload);
-        if *running_bytes + delta <= optional_target_cap {
-            resp.attach_findings(payload);
-            *running_bytes += delta;
-            return Ok(());
-        }
-    }
-    record_omitted_section(
-        resp,
-        running_bytes,
-        "unresolved_findings",
-        target_cap,
-        hard_cap,
-        None,
-    )?;
-    Ok(())
-}
+use std::path::PathBuf;
 
 /// Implementation-critical `pre_task_slice` keys kept when the full slice exceeds the claim budget.
 const PROJECTED_SLICE_KEYS: [&str; 7] = [
@@ -238,8 +37,7 @@ pub(super) fn apply_tier3_pre_task_slice(
     let Some(slice) = &req.pre_task_slice else {
         return Ok(());
     };
-    // `,"pre_task_slice":` = 18 bytes
-    let slice_delta = 18 + estimate_json_bytes(slice);
+    let slice_delta = Lens::json_field_delta("pre_task_slice", slice);
     if *running_bytes + slice_delta <= optional_target_cap {
         resp.attach_pre_task_slice(slice.clone());
         *running_bytes += slice_delta;
@@ -252,9 +50,12 @@ pub(super) fn apply_tier3_pre_task_slice(
         .iter()
         .filter_map(|key| Some(((*key).to_owned(), slice.get(*key)?.clone())))
         .collect();
-    let core_delta = 18 + estimate_json_bytes(&core);
-    let section = if !core.is_empty() && *running_bytes + core_delta <= optional_target_cap {
-        resp.attach_pre_task_slice(Value::Object(core));
+    let core_val = Value::Object(core);
+    let core_delta = Lens::json_field_delta("pre_task_slice", &core_val);
+    let section = if !core_val.as_object().is_some_and(Map::is_empty)
+        && *running_bytes + core_delta <= optional_target_cap
+    {
+        resp.attach_pre_task_slice(core_val);
         *running_bytes += core_delta;
         "pre_task_slice (projected core)"
     } else {
@@ -285,13 +86,11 @@ pub(super) fn apply_tier4_receipts(
         }
         obj.insert("accepted_at".to_owned(), json!(receipt.accepted_at));
         let val = Value::Object(obj);
-        // `,"dependency_receipts":[]` = 25 bytes on first element, `,` = 1 byte thereafter.
-        let overhead = if resp.dependency_receipts.is_empty() {
-            25
-        } else {
-            1
-        };
-        let delta = overhead + estimate_json_bytes(&val);
+        let delta = Lens::json_array_item_delta(
+            "dependency_receipts",
+            resp.dependency_receipts.is_empty(),
+            &val,
+        );
         if *running_bytes + delta <= optional_target_cap {
             resp.push_dependency_receipt(val);
             *running_bytes += delta;
@@ -313,244 +112,6 @@ pub(super) fn apply_tier4_receipts(
     Ok(())
 }
 
-fn blackboard_target_matches_node(
-    candidate: &str,
-    node: &GateNodeRecord,
-    include_task_siblings: bool,
-) -> bool {
-    if candidate == node.node_id.as_str()
-        || node.parent_id.as_ref().map(|p| p.as_str()) == Some(candidate)
-    {
-        return true;
-    }
-    node.task_ref.as_ref().is_some_and(|tref| {
-        let prefix = format!("task:{tref}");
-        candidate == prefix
-            || (include_task_siblings
-                && candidate
-                    .strip_prefix(&prefix)
-                    .is_some_and(|rest| rest.starts_with(':')))
-    })
-}
-
-fn is_blackboard_relevant_to_node(item: &BlackboardRecord, node: &GateNodeRecord) -> bool {
-    if !(node.kind == NodeKind::Gate && node.task_ref.is_some()) {
-        return true;
-    }
-    let Some(source_node) = item.node_id.as_ref().map(|n| n.as_str()) else {
-        return true;
-    };
-    if source_node.starts_with("root:") {
-        return true;
-    }
-    blackboard_target_matches_node(source_node, node, true)
-        || item
-            .recipient_node_id
-            .as_ref()
-            .is_some_and(|rec| blackboard_target_matches_node(rec.as_str(), node, true))
-}
-
-fn is_budget_decision_payload(trimmed: &str) -> bool {
-    trimmed.starts_with("BUDGET_OVERRIDE:")
-        || BlackboardRecord::parse_numeric_budget_approval(trimmed).is_some()
-}
-
-fn blackboard_dedup_key(item: &BlackboardRecord) -> (String, String) {
-    let trimmed = item.payload.trim();
-    if item.topic == BlackboardTopic::Decisions && is_budget_decision_payload(trimmed) {
-        let scope_key = match item
-            .node_id
-            .as_ref()
-            .or(item.recipient_node_id.as_ref())
-            .map(|n| n.as_str())
-        {
-            Some(nid) if nid.starts_with("task:") => {
-                let rest = &nid["task:".len()..];
-                let task_part = rest.split(':').next().unwrap_or(rest);
-                format!("task:{task_part}")
-            }
-            Some(nid) => nid.to_owned(),
-            None => String::new(),
-        };
-        return ("decisions:budget_override".to_owned(), scope_key);
-    }
-    (item.topic.to_string(), trimmed.to_owned())
-}
-
-fn is_priority_blackboard_topic(topic: BlackboardTopic) -> bool {
-    matches!(
-        topic,
-        BlackboardTopic::Decisions | BlackboardTopic::Blockers
-    )
-}
-
-fn select_blackboard_items(req: &ClaimContextRequest) -> (Vec<&BlackboardRecord>, usize) {
-    let mut priority = Vec::new();
-    let mut notes = Vec::new();
-    for item in &req.blackboard_items {
-        if item.status != BlackboardStatus::Open
-            || matches!(
-                item.topic,
-                BlackboardTopic::Deferred | BlackboardTopic::Findings
-            )
-            || !is_blackboard_relevant_to_node(item, &req.node)
-        {
-            continue;
-        }
-        if is_priority_blackboard_topic(item.topic) {
-            priority.push(item);
-        } else {
-            notes.push(item);
-        }
-    }
-    if priority.is_empty() && notes.is_empty() {
-        return (Vec::new(), 0);
-    }
-    let mut deduped = Vec::new();
-    let mut seen_keys = BTreeSet::new();
-    for item in priority.iter().chain(notes.iter()).rev() {
-        if seen_keys.insert(blackboard_dedup_key(item)) {
-            deduped.push(*item);
-        }
-    }
-    deduped.reverse();
-    let relevant_total = deduped.len();
-    let (mut priority_dedup, notes_dedup): (Vec<_>, Vec<_>) = deduped
-        .into_iter()
-        .partition(|item| is_priority_blackboard_topic(item.topic));
-    let selected = if priority_dedup.len() >= MAX_BLACKBOARD_ITEMS {
-        let start = priority_dedup.len().saturating_sub(MAX_BLACKBOARD_ITEMS);
-        priority_dedup.drain(start..).collect()
-    } else {
-        let remaining_slots = MAX_BLACKBOARD_ITEMS - priority_dedup.len();
-        let notes_start = notes_dedup.len().saturating_sub(remaining_slots);
-        priority_dedup.extend(&notes_dedup[notes_start..]);
-        priority_dedup
-    };
-    (selected, relevant_total)
-}
-
-const MAX_BLACKBOARD_POINTER_CHARS: usize = 120;
-
-fn is_blackboard_targeting_claimed_node(item: &BlackboardRecord, node: &GateNodeRecord) -> bool {
-    item.node_id
-        .as_ref()
-        .is_some_and(|c| blackboard_target_matches_node(c.as_str(), node, false))
-        || item
-            .recipient_node_id
-            .as_ref()
-            .is_some_and(|c| blackboard_target_matches_node(c.as_str(), node, false))
-}
-
-fn compact_blackboard_summary(payload: &str) -> String {
-    const ELLIPSIS: &str = "...";
-    let body_limit = MAX_BLACKBOARD_POINTER_CHARS.saturating_sub(ELLIPSIS.len());
-    let mut out = String::new();
-    let mut count = 0usize;
-    let mut truncated = false;
-    for word in payload.split_whitespace() {
-        if !out.is_empty() {
-            if count >= MAX_BLACKBOARD_POINTER_CHARS {
-                truncated = true;
-                break;
-            }
-            out.push(' ');
-            count += 1;
-        }
-        for ch in word.chars() {
-            if count >= MAX_BLACKBOARD_POINTER_CHARS {
-                truncated = true;
-                break;
-            }
-            out.push(ch);
-            count += 1;
-        }
-        if truncated {
-            break;
-        }
-    }
-    if truncated {
-        let mut cut: String = out.chars().take(body_limit).collect();
-        cut.push_str(ELLIPSIS);
-        cut
-    } else {
-        out
-    }
-}
-
-pub(super) fn apply_tier5_blackboard(
-    resp: &mut ClaimResp,
-    running_bytes: &mut usize,
-    req: &ClaimContextRequest,
-    target_cap: usize,
-    hard_cap: usize,
-) -> Result<usize, AcddError> {
-    let (selected, relevant_total) = select_blackboard_items(req);
-    if relevant_total == 0 {
-        return Ok(0);
-    }
-    let latest_target_decision_id = selected
-        .iter()
-        .rev()
-        .find(|item| {
-            item.topic == BlackboardTopic::Decisions
-                && is_blackboard_targeting_claimed_node(item, &req.node)
-        })
-        .and_then(|item| item.id);
-    let optional_target_cap = req.optional_target_cap();
-    for item in selected {
-        let keep_full = req.full_detail
-            || item.topic == BlackboardTopic::Blockers
-            || (item.topic == BlackboardTopic::Decisions
-                && (is_budget_decision_payload(item.payload.trim())
-                    || (item.id.is_some() && item.id == latest_target_decision_id)));
-        let entry = if keep_full {
-            let truncated_payload: String =
-                item.payload.chars().take(MAX_BLACKBOARD_CHARS).collect();
-            json!({
-                "id": item.id,
-                "author": item.author,
-                "topic": item.topic,
-                "status": item.status,
-                "gate": item.gate,
-                "payload": truncated_payload,
-                "created_at": item.created_at,
-            })
-        } else {
-            json!({
-                "id": item.id,
-                "author": item.author,
-                "topic": item.topic,
-                "status": item.status,
-                "gate": item.gate,
-                "payload": compact_blackboard_summary(&item.payload),
-                "compact": true,
-                "created_at": item.created_at,
-            })
-        };
-        // `,"blackboard":[]` = 16 bytes on first element, `,` = 1 byte thereafter.
-        let overhead = if resp.blackboard.is_empty() { 16 } else { 1 };
-        let delta = overhead + estimate_json_bytes(&entry);
-        if *running_bytes + delta <= optional_target_cap {
-            resp.push_blackboard_entry(entry);
-            *running_bytes += delta;
-        } else {
-            break;
-        }
-    }
-    if resp.blackboard.len() < relevant_total {
-        record_omitted_section(
-            resp,
-            running_bytes,
-            "blackboard",
-            target_cap,
-            hard_cap,
-            Some(relevant_total),
-        )?;
-    }
-    Ok(relevant_total)
-}
-
 fn admitted_scope_for_request(req: &ClaimContextRequest) -> Vec<String> {
     let mut combined = Vec::new();
     let mut seen: BTreeSet<&str> = BTreeSet::new();
@@ -570,46 +131,6 @@ fn admitted_scope_for_request(req: &ClaimContextRequest) -> Vec<String> {
 }
 
 const CONTEXT_LENSES_OVERHEAD: usize = ",\"context_lenses\":{}".len();
-
-fn is_empty_items_lens(val: &Value) -> bool {
-    val.as_object().is_some_and(|obj| {
-        obj.get("items")
-            .and_then(Value::as_array)
-            .is_some_and(Vec::is_empty)
-            && obj.get("total").and_then(Value::as_u64).unwrap_or(0) == 0
-            && obj.get("truncated").and_then(Value::as_bool) != Some(true)
-    })
-}
-
-fn is_exhausted_items_lens(val: &Value) -> bool {
-    val.as_object().is_some_and(|obj| {
-        obj.get("items")
-            .and_then(Value::as_array)
-            .is_some_and(Vec::is_empty)
-            && (obj.get("truncated").and_then(Value::as_bool) == Some(true)
-                || obj.get("total").and_then(Value::as_u64).unwrap_or(0) > 0)
-    })
-}
-
-fn pack_oversized_items_lens(val: Value, max_bytes: usize) -> Option<(Value, usize)> {
-    let Value::Object(mut obj) = val else {
-        return None;
-    };
-    let Value::Array(items) = obj.remove("items")? else {
-        return None;
-    };
-    let total = items.len();
-    let scored = items
-        .into_iter()
-        .enumerate()
-        .map(|(idx, item)| (u64::try_from(total - idx).unwrap_or(u64::MAX), item));
-    let (packed, bytes) = pack_json_lens(obj, scored, max_bytes);
-    (bytes <= max_bytes
-        && packed["items"]
-            .as_array()
-            .is_some_and(|items| !items.is_empty()))
-    .then_some((packed, bytes))
-}
 
 fn omit_context_lens(
     resp: &mut ClaimResp,

@@ -1,28 +1,12 @@
 //! Host configuration for [`super::StateEngine`] and [`super::StateQueryEngine`].
 
+pub use crate::context::types::ClaimEnvelopeBudget;
 use crate::store::sqlite::SqliteBackendOptions;
 use acdd_core::config::{SpecConfig, DEFAULT_STATE_DB};
 use acdd_core::response::ResponsePolicy;
 use acdd_core::subsystems::SubsystemRegistry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-
-/// Optional caller-supplied serialized envelope budget for [`crate::context::ClaimResp`].
-#[derive(Clone)]
-pub struct ClaimEnvelopeBudget {
-    /// Maximum serialized envelope size in bytes.
-    pub max_bytes: usize,
-    /// Computes the exact serialized envelope byte length for a candidate [`crate::context::ClaimResp`].
-    pub measure: std::sync::Arc<dyn Fn(&crate::context::ClaimResp) -> usize + Send + Sync>,
-}
-
-impl std::fmt::Debug for ClaimEnvelopeBudget {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ClaimEnvelopeBudget")
-            .field("max_bytes", &self.max_bytes)
-            .finish_non_exhaustive()
-    }
-}
 
 /// Host configuration passed into [`super::StateEngine`] and [`super::StateQueryEngine`].
 #[derive(Debug, Clone)]
@@ -85,5 +69,24 @@ impl StateEngineConfig {
             spec_collections: self.spec_collections.clone(),
             is_custom_db,
         }
+    }
+}
+
+impl crate::context::types::ContextRuntimeConfig for StateEngineConfig {
+    fn spec_collections(&self) -> &BTreeMap<String, SpecConfig> {
+        &self.spec_collections
+    }
+
+    fn primary_workspace_root(&self) -> PathBuf {
+        crate::usecases::lifecycle::primary_workspace_root(self)
+    }
+
+    fn blackboard_enabled(&self) -> bool {
+        self.modules
+            .is_enabled(acdd_core::subsystems::SubsystemId::Blackboard.as_str())
+    }
+
+    fn max_output_bytes(&self) -> usize {
+        self.response_policy.max_output_bytes
     }
 }

@@ -1,33 +1,94 @@
 //! Claim context assembly (`ClaimResp`) enforcing 6-tier budget reservation and prompt rendering.
 
+mod blackboard;
 pub mod budget;
+mod diagnostics;
 pub mod markdown;
+pub mod pack;
 pub(crate) mod slices;
 pub mod tiers;
 pub mod types;
 
-pub(crate) use budget::{CLAIM_DEFAULT_MAX_BYTES, CLAIM_FULL_MAX_BYTES};
+#[cfg(test)]
+pub(crate) use budget::CLAIM_DEFAULT_MAX_BYTES;
+pub(crate) use budget::CLAIM_FULL_MAX_BYTES;
+pub(crate) use diagnostics::is_context_reset_required;
 pub use markdown::render_claim_prompt_markdown;
 #[cfg(test)]
 mod tests;
-pub(crate) use tiers::is_context_reset_required;
-pub(crate) use types::{baseline_ref_for_node, SnapshotContextInput};
+pub(crate) use types::{baseline_ref_for_node, ClaimEnvelopeBudget};
 pub use types::{BudgetStatus, ClaimContextRequest, ClaimResp, REFERENCE_PATTERNS_PARAM};
+
+/// Parameters for [`GateContextAssembler::build_request_from_snapshot`].
+pub(crate) struct SnapshotContextInput<'a> {
+    pub config: &'a dyn types::ContextRuntimeConfig,
+    pub reader: &'a dyn crate::store::traits::StateReader,
+    pub snapshot: &'a crate::types::RunGraphSnapshot,
+    pub node: &'a crate::types::GateNodeRecord,
+    pub gate: &'a crate::workflow::GateDef,
+    pub profile: &'a crate::workflow::ResolvedWorkflow,
+    pub claim_revision: u32,
+    pub worker_id: acdd_core::contracts::ids::WorkerId,
+    pub worktree: std::path::PathBuf,
+    pub candidate_tree: acdd_core::contracts::ids::TreeOid,
+    pub path_policy: acdd_core::path_policy::WorkspacePathPolicy,
+    pub primary: &'a std::path::Path,
+    pub detail: acdd_core::response::Detail,
+}
 
 use self::slices::{
     collect_dependency_receipts, extract_slice_and_proof_pointers, read_spec_readonly,
 };
+use crate::machine::gate::lens::Lens;
 use crate::machine::gate::membrane::{contended_task_nodes, ScopeContention::Reserved};
 use crate::machine::{container_scope, graph::find_shard_root};
-use crate::types::{BlackboardListReq, BlackboardStatus, ClaimOutcome, NodeKind};
+use crate::types::{BlackboardListReq, BlackboardRecord, BlackboardStatus, ClaimOutcome, NodeKind};
 use crate::workflow::{ProofDef, ProofKind};
-use acdd_core::contracts::ids::TreeOid;
+use acdd_core::contracts::ids::{RunId, TreeOid};
 use acdd_core::errors::AcddError;
 use acdd_core::format::json::estimate_json_bytes;
 use acdd_core::fs::path_identity::canonicalize_macos_var;
 use acdd_core::ports::{CompositeDomainProvider, DomainTaskScope};
+use acdd_core::response::{Detail, MAX_PAGE_SIZE};
 use acdd_core::spec::{Subtask, SubtaskStatus};
-use acdd_core::subsystems::SubsystemId;
+
+fn paginate_open_blackboard(
+    mut fetch_page: impl FnMut(usize, Option<u64>) -> Result<crate::types::BlackboardPage, AcddError>,
+) -> Result<Vec<BlackboardRecord>, AcddError> {
+    let mut items = Vec::new();
+    let mut offset = 0usize;
+    let mut generation = None;
+    loop {
+        let page = fetch_page(offset, generation)?;
+        generation = Some(page.generation);
+        let fetched = page.items.len();
+        items.extend(page.items);
+        offset = offset.saturating_add(fetched);
+        if fetched == 0 || offset >= page.total {
+            break;
+        }
+    }
+    Ok(items)
+}
+
+/// Load all open blackboard entries for `run_id` using generation-pinned pagination.
+fn load_all_open_blackboard(
+    reader: &dyn crate::store::traits::StateReader,
+    run_id: &RunId,
+) -> Result<Vec<BlackboardRecord>, AcddError> {
+    paginate_open_blackboard(|offset, generation| {
+        reader.list_blackboard(
+            run_id,
+            &BlackboardListReq {
+                status: Some(BlackboardStatus::Open),
+                limit: MAX_PAGE_SIZE,
+                offset,
+                generation,
+                ..BlackboardListReq::default()
+            },
+        )
+    })
+}
 
 /// Single authoritative context builder shared by `claim`, `show`, and `run`.
 pub struct GateContextAssembler;
@@ -56,7 +117,7 @@ impl GateContextAssembler {
         let skip_enrichment = matches!(gate.proof, ProofDef::Kind(ProofKind::None))
             && gate.pass.is_none()
             && gate.save.produces_receipt();
-        let (unresolved_findings, failed_trace_log_tail) = tiers::resolve_rework_diagnostics(
+        let (unresolved_findings, failed_trace_log_tail) = diagnostics::resolve_rework_diagnostics(
             snapshot,
             node,
             primary,
@@ -69,18 +130,8 @@ impl GateContextAssembler {
             } else {
                 let (slice, pointers) = extract_slice_and_proof_pointers(snapshot, node);
                 let receipts = collect_dependency_receipts(snapshot, node);
-                let bb = if config.modules.is_enabled(SubsystemId::Blackboard.as_str()) {
-                    reader
-                        .list_blackboard(
-                            &snapshot.run.run_id,
-                            &BlackboardListReq {
-                                status: Some(BlackboardStatus::Open),
-                                limit: 100,
-                                offset: 0,
-                                ..BlackboardListReq::default()
-                            },
-                        )?
-                        .items
+                let bb = if config.blackboard_enabled() {
+                    load_all_open_blackboard(reader, &snapshot.run.run_id)?
                 } else {
                     Vec::new()
                 };
@@ -171,18 +222,15 @@ impl GateContextAssembler {
             shard_baseline_ref,
             rejected_claim_trees,
             reserved_task_scopes,
-            response_max_bytes: config.response_policy.max_output_bytes.min(match detail {
-                acdd_core::response::Detail::Compact => CLAIM_DEFAULT_MAX_BYTES,
-                acdd_core::response::Detail::Full => CLAIM_FULL_MAX_BYTES,
-            }),
-            hard_max_bytes: Some(match detail {
-                acdd_core::response::Detail::Compact => config.response_policy.max_output_bytes,
-                acdd_core::response::Detail::Full => config
-                    .response_policy
-                    .max_output_bytes
-                    .min(CLAIM_FULL_MAX_BYTES),
-            }),
-            full_detail: matches!(detail, acdd_core::response::Detail::Full),
+            response_max_bytes: Lens::response_max_bytes(
+                config.max_output_bytes(),
+                matches!(detail, Detail::Full),
+            ),
+            hard_max_bytes: Some(Lens::hard_max_bytes(
+                config.max_output_bytes(),
+                matches!(detail, Detail::Full),
+            )),
+            full_detail: matches!(detail, Detail::Full),
             proof_pointers,
             budget: None,
             full_claim_path: None,
@@ -203,7 +251,7 @@ impl GateContextAssembler {
         req: &ClaimContextRequest,
         provider: &CompositeDomainProvider,
         inputs: Option<&serde_json::Value>,
-        envelope_budget: Option<&crate::usecases::config::ClaimEnvelopeBudget>,
+        envelope_budget: Option<&ClaimEnvelopeBudget>,
     ) -> Result<ClaimResp, AcddError> {
         Self::assemble_inner(req, provider, inputs, envelope_budget)
     }
@@ -212,7 +260,7 @@ impl GateContextAssembler {
         req: &ClaimContextRequest,
         provider: &CompositeDomainProvider,
         inputs: Option<&serde_json::Value>,
-        envelope_budget: Option<&crate::usecases::config::ClaimEnvelopeBudget>,
+        envelope_budget: Option<&ClaimEnvelopeBudget>,
     ) -> Result<ClaimResp, AcddError> {
         let (mut resp, node_cursor, mut running_bytes) = budget::preflight_mandatory(req)?;
         let response_hard_cap = req.effective_hard_max_bytes();
@@ -232,7 +280,7 @@ impl GateContextAssembler {
         );
 
         // Tier 2: Unresolved findings + tail of failed trace log.
-        tiers::apply_tier2_findings(
+        diagnostics::apply_tier2_findings(
             &mut resp,
             &mut running_bytes,
             req,
@@ -259,7 +307,7 @@ impl GateContextAssembler {
         )?;
 
         // Tier 5: Blackboard items (up to 8 x 1200 chars).
-        let bb_relevant_total = tiers::apply_tier5_blackboard(
+        let bb_relevant_total = blackboard::apply_tier5_blackboard(
             &mut resp,
             &mut running_bytes,
             req,

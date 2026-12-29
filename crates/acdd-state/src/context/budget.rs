@@ -1,6 +1,8 @@
 //! Tiered `ClaimResp` budget reservation constants and Tier 1 contract/subtask sizing.
 
+pub use super::pack::pack_json_lens;
 use super::types::{ClaimContextRequest, ClaimResp};
+use crate::machine::gate::lens::Lens;
 use crate::types::GateNodeRecord;
 use crate::workflow::{
     check_guidance_budget, resolve_and_budget_guidance, ProofDef, ResolvedWorkflow,
@@ -11,7 +13,6 @@ use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::format::json::estimate_json_bytes;
 use acdd_core::spec::document::TaskSpec;
 use acdd_core::spec::{SpecDocument, Subtask};
-use acdd_core::{pack_knapsack_indices, KnapsackItem};
 use serde_json::{json, Map, Value};
 
 /// Maximum blackboard messages included in Tier 5 (`ADR-0006`).
@@ -27,9 +28,10 @@ const MAX_PROJECTED_SUBTASKS: usize = 16;
 /// Maximum byte cap for inline completed/cancelled subtask evidence inside `contract.subtasks`.
 const SUBTASK_EVIDENCE_BUDGET_CAP_BYTES: usize = 1_536;
 /// Default soft byte ceiling for compact `ClaimResp` envelopes (`24 KiB`).
-pub(crate) const CLAIM_DEFAULT_MAX_BYTES: usize = 24_576;
+#[cfg(test)]
+pub(crate) const CLAIM_DEFAULT_MAX_BYTES: usize = Lens::COMPACT_MAX_BYTES;
 /// Opt-in `detail="full"` byte ceiling for `ClaimResp` envelopes (`48 KiB`).
-pub(crate) const CLAIM_FULL_MAX_BYTES: usize = 49_152;
+pub(crate) const CLAIM_FULL_MAX_BYTES: usize = Lens::FULL_MAX_BYTES;
 
 fn pop_contract_array_row(contract: &mut Value, array_key: &str, omitted_key: &str) -> Option<u64> {
     let obj = contract.as_object_mut()?;
@@ -70,7 +72,7 @@ pub(super) fn preflight_mandatory(
         response_hard_cap,
     )?;
 
-    let reuse_decision = crate::runner::waves::evaluate_node_agent_reuse(
+    let reuse_decision = crate::machine::gate::lens::evaluate_node_agent_reuse(
         &req.profile.agents,
         req.gate.agent.as_deref(),
         &req.node,
@@ -350,7 +352,7 @@ pub(super) fn enforce_hard_cap_with_reclaim(
     resp: &mut ClaimResp,
     response_hard_cap: usize,
     relevant_blackboard_total: usize,
-    envelope_budget: Option<&crate::usecases::config::ClaimEnvelopeBudget>,
+    envelope_budget: Option<&super::types::ClaimEnvelopeBudget>,
 ) -> Result<(usize, bool), AcddError> {
     let mut reclaimed = false;
     let mut settled = resp.settle_total_bytes();
@@ -427,65 +429,6 @@ pub(super) fn record_omitted_section(
     Ok(reclaimed)
 }
 
-/// Packs scored items into a JSON lens, preserving any prior truncation and
-/// counting the compact envelope and array separators against the byte limit.
-pub fn pack_json_lens<K: Into<String>>(
-    envelope: impl IntoIterator<Item = (K, Value)>,
-    items: impl ExactSizeIterator<Item = (u64, Value)>,
-    max_bytes: usize,
-) -> (Value, usize) {
-    let mut envelope: Map<String, Value> =
-        envelope.into_iter().map(|(k, v)| (k.into(), v)).collect();
-    let total = items.len();
-    let already_truncated = envelope.get("truncated").and_then(Value::as_bool) == Some(true);
-    envelope.entry("total").or_insert_with(|| json!(total));
-    envelope.insert("truncated".into(), json!(already_truncated));
-    envelope.insert("items".into(), Value::Array(Vec::new()));
-    let items: Vec<_> = items.collect();
-    let candidates: Vec<_> = items
-        .iter()
-        .map(|(score, item)| KnapsackItem {
-            weight: estimate_json_bytes(item).saturating_add(1),
-            score: *score,
-        })
-        .collect();
-    let sum = candidates.iter().fold(0_usize, |sum, candidate| {
-        sum.saturating_add(candidate.weight)
-    });
-    let complete_bytes = estimate_json_bytes(&envelope).saturating_add(sum.saturating_sub(1));
-    let kept = if total == 0
-        || (complete_bytes <= max_bytes && candidates.iter().all(|item| item.score > 0))
-    {
-        items.into_iter().map(|(_, item)| item).collect()
-    } else {
-        envelope.insert("truncated".into(), json!(true));
-        let mut capacity = max_bytes
-            .checked_sub(estimate_json_bytes(&envelope))
-            .map_or(0, |remaining| remaining.saturating_add(1));
-        // A complete lens must fit with its longer `false` flag.
-        if !already_truncated {
-            capacity = capacity.min(sum.saturating_sub(1));
-        }
-        let mut selected = pack_knapsack_indices(&candidates, capacity)
-            .into_iter()
-            .peekable();
-        items
-            .into_iter()
-            .enumerate()
-            .filter_map(|(index, (_, item))| {
-                (selected.peek() == Some(&index)).then(|| {
-                    selected.next();
-                    item
-                })
-            })
-            .collect()
-    };
-    envelope.insert("items".into(), Value::Array(kept));
-    let packed = Value::Object(envelope);
-    let packed_bytes = estimate_json_bytes(&packed);
-    (packed, packed_bytes)
-}
-
 fn build_contract_value(req: &ClaimContextRequest) -> Value {
     let contours: Map<String, Value> = req
         .gate
@@ -511,7 +454,6 @@ fn build_contract_value(req: &ClaimContextRequest) -> Value {
     obj.insert("proof".to_owned(), json!(req.gate.proof));
     let proof_schema = match &req.gate.proof {
         ProofDef::Scheme { scheme, .. } => Some(scheme.as_ref()),
-        ProofDef::ResolvedNamed { schema, .. } => Some(schema.as_ref()),
         ProofDef::Named(name) => req.profile.proofs.get(name).map(|p| &p.schema),
         _ => None,
     };

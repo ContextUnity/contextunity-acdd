@@ -139,7 +139,7 @@ fn resolve_commands_context_reset_and_v060_compat_unit() {
     .unwrap();
     assert_ne!(cmds_src, cmds_docs);
 
-    // Custom non-`builder` role context reset uses persisted `reset_gate_id` when present, falling back to `builder` only when absent.
+    // Context reset matches only an explicit persisted `reset_gate_id` (no hardcoded `builder` fallback).
     let mut reset_snap = seed_minimal_graph("run-loc-unit", "AC-LOC", FAKE_WORKSPACE);
     let loc_rid = reset_snap.run.run_id.clone();
     let impl_node = reset_snap
@@ -193,7 +193,7 @@ fn resolve_commands_context_reset_and_v060_compat_unit() {
         &impl_gate
     ));
     impl_gate.agent = Some("builder".to_owned());
-    assert!(crate::usecases::commands::is_context_reset_required(
+    assert!(!crate::usecases::commands::is_context_reset_required(
         &reset_snap,
         &impl_node,
         &impl_gate

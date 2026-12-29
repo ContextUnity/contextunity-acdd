@@ -1,10 +1,9 @@
 //! Shared data types and helper functions for `ClaimResp` assembly and context lenses.
 
-use crate::store::traits::StateReader;
+use crate::machine::gate::lens::Lens;
 use crate::types::{
     BlackboardRecord, GateNodeRecord, RejectionFindings, ReviewCycles, RunGraphSnapshot, RunRecord,
 };
-use crate::usecases::config::StateEngineConfig;
 use crate::workflow::{GateDef, ResolvedWorkflow};
 use acdd_core::contracts::ids::{NodeCursor, RunId, TreeOid, WorkerId};
 use acdd_core::path_policy::WorkspacePathPolicy;
@@ -12,10 +11,41 @@ use acdd_core::ports::DomainTaskScope;
 use acdd_core::spec::{Receipt, SpecDocument, Subtask};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// `pre_task_slice` key and lens `params` property carrying reference-pattern selectors to lenses that declare it.
 pub const REFERENCE_PATTERNS_PARAM: &str = "reference_patterns";
+
+/// Narrow host configuration view consumed by `context/` without depending on `usecases`.
+pub(crate) trait ContextRuntimeConfig {
+    /// Configured spec collections from `acdd.yaml`.
+    fn spec_collections(
+        &self,
+    ) -> &std::collections::BTreeMap<String, acdd_core::config::SpecConfig>;
+    /// Primary workspace root for resolving non-worktree specs.
+    fn primary_workspace_root(&self) -> PathBuf;
+    /// Whether the blackboard subsystem is enabled.
+    fn blackboard_enabled(&self) -> bool;
+    /// Configured response output byte ceiling.
+    fn max_output_bytes(&self) -> usize;
+}
+
+/// Optional caller-supplied serialized envelope budget for [`ClaimResp`].
+#[derive(Clone)]
+pub struct ClaimEnvelopeBudget {
+    /// Maximum serialized envelope size in bytes.
+    pub max_bytes: usize,
+    /// Computes the exact serialized envelope byte length for a candidate [`ClaimResp`].
+    pub measure: std::sync::Arc<dyn Fn(&ClaimResp) -> usize + Send + Sync>,
+}
+
+impl std::fmt::Debug for ClaimEnvelopeBudget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClaimEnvelopeBudget")
+            .field("max_bytes", &self.max_bytes)
+            .finish_non_exhaustive()
+    }
+}
 
 /// Live production net-LOC budget of a budget-enforced task gate; `remaining` is measured against the latest
 /// numeric approval when one exists, else against the blueprint `max_net_loc`.
@@ -111,24 +141,21 @@ impl ClaimContextRequest {
 
     /// Soft target ceiling for optional Tiers 2–6, never exceeding `effective_hard_max_bytes()`.
     pub(crate) fn optional_target_cap(&self) -> usize {
-        let base = self.response_max_bytes.min(self.effective_hard_max_bytes());
-        if self.full_detail {
-            base.saturating_sub(4_096)
-        } else {
-            base
-        }
+        Lens::optional_target_cap(
+            self.response_max_bytes,
+            self.effective_hard_max_bytes(),
+            self.full_detail,
+        )
     }
 
     /// Byte ceiling for recording `omitted_sections`: uses `optional_target_cap()` when Tier 1 fits,
     /// and expands to `effective_hard_max_bytes()` when mandatory Tier 1 exceeds `optional_target_cap()`.
     pub(crate) fn omitted_budget_cap(&self, tier1_bytes: usize) -> usize {
-        let response_hard_cap = self.effective_hard_max_bytes();
-        let optional_target_cap = self.optional_target_cap();
-        if tier1_bytes > optional_target_cap {
-            response_hard_cap
-        } else {
-            optional_target_cap
-        }
+        Lens::omitted_budget_cap(
+            tier1_bytes,
+            self.optional_target_cap(),
+            self.effective_hard_max_bytes(),
+        )
     }
 }
 
@@ -162,7 +189,7 @@ pub struct ClaimResp {
     pub budget: Option<BudgetStatus>,
     /// Agent session reuse decision (`fresh` or `reuse`) evaluated from `AgentReusePolicy`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_action: Option<crate::runner::waves::SessionAction>,
+    pub session_action: Option<crate::types::SessionAction>,
     /// Human-readable reason for `session_action`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_reason: Option<String>,
@@ -312,21 +339,4 @@ pub(crate) fn baseline_ref_for_node(
     earliest
         .or_else(|| parent_task.and_then(|p| p.claim_tree_ref()))
         .or_else(|| baseline_ref_from_node_record(node))
-}
-
-/// Parameters for [`super::GateContextAssembler::build_request_from_snapshot`].
-pub(crate) struct SnapshotContextInput<'a> {
-    pub config: &'a StateEngineConfig,
-    pub reader: &'a dyn StateReader,
-    pub snapshot: &'a RunGraphSnapshot,
-    pub node: &'a GateNodeRecord,
-    pub gate: &'a GateDef,
-    pub profile: &'a ResolvedWorkflow,
-    pub claim_revision: u32,
-    pub worker_id: WorkerId,
-    pub worktree: PathBuf,
-    pub candidate_tree: TreeOid,
-    pub path_policy: WorkspacePathPolicy,
-    pub primary: &'a Path,
-    pub detail: acdd_core::response::Detail,
 }

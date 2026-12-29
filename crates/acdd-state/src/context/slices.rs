@@ -1,25 +1,27 @@
 //! Read-only blueprint slice, dependency receipt, and specification loaders for context & submit paths.
 
+use super::types::ContextRuntimeConfig;
 use crate::types::{ArtifactKind, GateNodeRecord, NodeKind, NodeStatus, RunGraphSnapshot};
-use crate::usecases::config::StateEngineConfig;
-use crate::usecases::lifecycle::{primary_workspace_root, read_confined_utf8};
 use acdd_core::config::ACDD_DIR;
 use acdd_core::spec::discovery::collections::{effective_spec_collections, parse_spec_at_relpath};
-use acdd_core::spec::{Receipt, SpecDocument};
+use acdd_core::spec::{read_confined_utf8, Receipt, SpecDocument};
 
 /// Checkout that owns `run`'s spec (INV-RUN-SCOPED-SPEC-SSOT): the run worktree of a
 /// non-ephemeral run while it exists on disk, otherwise the primary checkout.
-fn run_spec_root(config: &StateEngineConfig, run: &crate::types::RunRecord) -> std::path::PathBuf {
+fn run_spec_root(
+    config: &dyn ContextRuntimeConfig,
+    run: &crate::types::RunRecord,
+) -> std::path::PathBuf {
     match run.worktree.as_deref().map(std::path::Path::new) {
         Some(wt) if !run.is_ephemeral && wt.is_dir() => wt.to_path_buf(),
-        _ => primary_workspace_root(config),
+        _ => config.primary_workspace_root(),
     }
 }
 
 /// Spec `owners` roots confining scope admission (`extend_scope` and lazy verify admission).
 /// Ephemeral goal specs declare none; an unreadable non-ephemeral spec fails closed.
 pub(crate) fn spec_owners_for_admission(
-    config: &StateEngineConfig,
+    config: &dyn ContextRuntimeConfig,
     run: &crate::types::RunRecord,
 ) -> Result<Vec<String>, acdd_core::errors::AcddError> {
     use acdd_core::errors::{AcddError, ErrorCode};
@@ -40,7 +42,7 @@ pub(crate) fn spec_owners_for_admission(
 
 /// Read and parse the specification Markdown file for `run` read-only from its owning checkout.
 pub(crate) fn read_spec_readonly(
-    config: &StateEngineConfig,
+    config: &dyn ContextRuntimeConfig,
     run: &crate::types::RunRecord,
 ) -> Option<SpecDocument> {
     read_spec_readonly_at(config, run, &run_spec_root(config, run))
@@ -48,7 +50,7 @@ pub(crate) fn read_spec_readonly(
 
 /// Read and parse the specification Markdown file for `run` read-only from checkout `root`.
 fn read_spec_readonly_at(
-    config: &StateEngineConfig,
+    config: &dyn ContextRuntimeConfig,
     run: &crate::types::RunRecord,
     root: &std::path::Path,
 ) -> Option<SpecDocument> {
@@ -60,7 +62,7 @@ fn read_spec_readonly_at(
         return None;
     };
     let raw = read_confined_utf8(root, &rel).ok()?; // allow-discard: missing spec returns None
-    let collections = effective_spec_collections(&config.spec_collections);
+    let collections = effective_spec_collections(config.spec_collections());
     parse_spec_at_relpath(&raw, &rel, &collections) // allow-discard: unparseable spec returns None
         .ok()
         .map(|(_, doc)| doc)
@@ -412,7 +414,7 @@ mod tests {
             created_at: "2026-01-01T00:02:00Z".to_owned(),
         };
 
-        let mut rejected_snap = crate::usecases::archive_notes::tests::sample_snapshot(&run_id);
+        let mut rejected_snap = crate::types::sample_snapshot(&run_id);
         rejected_snap.nodes[0].node_id =
             acdd_core::contracts::ids::NodeId::new("blueprint_synthesis.synthesize").unwrap();
         rejected_snap.nodes[0].kind = NodeKind::Gate;
