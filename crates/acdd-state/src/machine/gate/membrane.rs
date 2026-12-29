@@ -801,3 +801,218 @@ impl ScopeValidationIssue {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::machine::inputs::{MachineGitPolicy, MachineProfileInput};
+    use crate::types::{RunRecord, RunStatus, SaveAction};
+    use acdd_core::contracts::ids::{GateId, NodeGateId, NodeId, ProfileId, RunId, RunName};
+    use acdd_core::spec::InvariantsState;
+    use std::collections::BTreeMap;
+
+    fn make_node(
+        run_id: &RunId,
+        id: &str,
+        parent: Option<&str>,
+        kind: NodeKind,
+        task_ref: Option<&str>,
+        gate_id: NodeGateId,
+        scope: Vec<&str>,
+    ) -> GateNodeRecord {
+        GateNodeRecord {
+            run_id: run_id.clone(),
+            node_id: NodeId::new(id).unwrap(),
+            parent_id: parent.map(|p| NodeId::new(p).unwrap()),
+            kind,
+            task_ref: task_ref.map(|t| TaskRef::new(t).unwrap()),
+            gate_id,
+            seq_order: 1,
+            status: NodeStatus::Pending,
+            node_version: 1,
+            isolation: IsolationMode::Worktree,
+            attempt: 0,
+            cycle_count: 0,
+            max_attempts: 3,
+            claim_revision: 0,
+            contract_revision: 1,
+            worker_id: None,
+            session_fingerprint: None,
+            branch: None,
+            worktree: None,
+            baseline_commit: None,
+            claim_tree: None,
+            accepted_tree: None,
+            accepted_definition_digest: None,
+            tags: Vec::new(),
+            invariants: InvariantsState::default(),
+            scope: scope.into_iter().map(str::to_owned).collect(),
+            extended_scope: Vec::new(),
+            active_span_id: None,
+            last_session_id: None,
+            reuse_count: 0,
+            last_context_tokens: None,
+        }
+    }
+
+    #[test]
+    fn membrane_policy_and_lazy_admission_contract_matrix() {
+        let run_id = RunId::new("run-membrane").unwrap();
+        let snapshot = RunGraphSnapshot {
+            run: RunRecord {
+                run_id: run_id.clone(),
+                run_name: RunName::new("run-membrane").unwrap(),
+                collection: None,
+                workspace: "/tmp/ws".to_owned(),
+                profile_id: ProfileId::new("code").unwrap(),
+                profile_json: "{}".to_owned(),
+                spec_path: None,
+                spec_id: None,
+                spec_digest: "d".to_owned(),
+                attached_specs: Vec::new(),
+                is_ephemeral: false,
+                isolation: IsolationMode::Worktree,
+                target_base: None,
+                target_base_commit: None,
+                branch: None,
+                worktree: None,
+                trace_id: "0123456789abcdef0123456789abcdef".parse().unwrap(),
+                status: RunStatus::Active,
+                cancellation_reason: None,
+                root_cycle_count: 0,
+                generation: 1,
+                created_at: "2026-01-01T00:00:00Z".to_owned(),
+                completed_at: None,
+            },
+            nodes: vec![
+                make_node(
+                    &run_id,
+                    "task:T1",
+                    None,
+                    NodeKind::Container,
+                    Some("T1"),
+                    NodeGateId::task_container(),
+                    vec!["src/a/**"],
+                ),
+                make_node(
+                    &run_id,
+                    "task:T1:build",
+                    Some("task:T1"),
+                    NodeKind::Gate,
+                    Some("T1"),
+                    NodeGateId::new("build").unwrap(),
+                    vec![],
+                ),
+                make_node(
+                    &run_id,
+                    "task:T2",
+                    None,
+                    NodeKind::Container,
+                    Some("T2"),
+                    NodeGateId::task_container(),
+                    vec!["src/reserved/**"],
+                ),
+            ],
+            dependencies: Vec::new(),
+            claims: Vec::new(),
+            traces: Vec::new(),
+            artifacts: Vec::new(),
+            subtasks: Vec::new(),
+        };
+        let profile = MachineProfileInput {
+            profile_id: ProfileId::new("code").unwrap(),
+            profile_json: "{}".to_owned(),
+            git: MachineGitPolicy::default(),
+            default_save: SaveAction::Commit,
+            protected_paths: vec!["Cargo.toml".to_owned(), ".acdd/**".to_owned()],
+            tags: BTreeSet::new(),
+            proof_schemas: BTreeMap::new(),
+            max_review_cycles: 3,
+            gates: Vec::new(),
+        };
+        let build_node = &snapshot.nodes[1];
+        let mut gate = MachineGateDef::minimal(GateId::new("build").unwrap());
+        let admitted = vec!["src/a/**".to_owned()];
+
+        // 1. Protected path blocked under ScopeMode::Lazy without exemption.
+        let obs_prot = ValidatedObservations {
+            changed_paths: vec!["Cargo.toml".to_owned(), "src/a/ok.rs".to_owned()],
+            ..ValidatedObservations::default()
+        };
+        let barrier = Membrane::policy_for_node(&snapshot, build_node, &gate, &admitted);
+        assert_eq!(barrier.scope_mode, ScopeMode::Lazy);
+        assert_eq!(
+            detect_scope_violations(&snapshot, &profile, &obs_prot, barrier),
+            vec!["Cargo.toml".to_owned()]
+        );
+
+        // 2. Declarative allow_protected_paths exempts the exact protected path.
+        gate.allow_protected_paths = vec!["Cargo.toml".to_owned()];
+        let barrier_allow = Membrane::policy_for_node(&snapshot, build_node, &gate, &admitted);
+        assert!(detect_scope_violations(&snapshot, &profile, &obs_prot, barrier_allow).is_empty());
+
+        // 3. Narrowed non-wildcard static_task_scope exempts via policy_for_node; wildcard does not.
+        gate.allow_protected_paths.clear();
+        let obs_static = ValidatedObservations {
+            changed_paths: vec![".acdd/lint/rules.yaml".to_owned()],
+            ..ValidatedObservations::default()
+        };
+        let mut static_snap = snapshot.clone();
+        static_snap.nodes[0]
+            .scope
+            .push(".acdd/lint/rules.yaml".to_owned());
+        let barrier_narrow =
+            Membrane::policy_for_node(&static_snap, &static_snap.nodes[1], &gate, &admitted);
+        assert!(
+            detect_scope_violations(&static_snap, &profile, &obs_static, barrier_narrow).is_empty()
+        );
+        let mut wildcard_snap = snapshot.clone();
+        wildcard_snap.nodes[0].scope.push(".acdd/**".to_owned());
+        let barrier_wild =
+            Membrane::policy_for_node(&wildcard_snap, &wildcard_snap.nodes[1], &gate, &admitted);
+        assert_eq!(
+            detect_scope_violations(&wildcard_snap, &profile, &obs_static, barrier_wild),
+            vec![".acdd/lint/rules.yaml".to_owned()]
+        );
+
+        // 4. Lazy auto-admission rejects pending sibling reserved scope with TaskScopeConflict.
+        let conflict_err = plan_auto_admit_lazy_scope(
+            &snapshot,
+            &profile,
+            &obs_prot,
+            build_node,
+            &["src/reserved/mod.rs".to_owned()],
+            &["src/**".to_owned()],
+        )
+        .unwrap_err();
+        assert_eq!(conflict_err.code, ErrorCode::TaskScopeConflict);
+
+        // 5. Lazy auto-admission rejects path outside spec owners with OutOfScopeChanges.
+        let owner_err = plan_auto_admit_lazy_scope(
+            &snapshot,
+            &profile,
+            &obs_prot,
+            build_node,
+            &["docs/other.md".to_owned()],
+            &["src/**".to_owned()],
+        )
+        .unwrap_err();
+        assert_eq!(owner_err.code, ErrorCode::OutOfScopeChanges);
+
+        // 6. Non-protected path inside owners with no sibling conflict auto-admits cleanly.
+        let plan = plan_auto_admit_lazy_scope(
+            &snapshot,
+            &profile,
+            &obs_prot,
+            build_node,
+            &["src/shared/helper.rs".to_owned()],
+            &["src/**".to_owned()],
+        )
+        .unwrap()
+        .expect("should auto-admit");
+        assert!(plan.node_patches.iter().any(|p| p
+            .extended_scope
+            .as_ref()
+            .is_some_and(|es| es.iter().any(|e| e.path == "src/shared/helper.rs"))));
+    }
+}

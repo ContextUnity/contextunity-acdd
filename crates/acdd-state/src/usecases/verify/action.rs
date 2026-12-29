@@ -40,6 +40,7 @@ pub(super) fn mark_trace_failed_if_contract_error(
     trace_row_id: i64,
     candidate_tree_before: &TreeOid,
     err: &AcddError,
+    clock: &dyn acdd_core::platform::clock::Clock,
 ) -> Result<(), AcddError> {
     if !matches!(
         err.code,
@@ -60,7 +61,7 @@ pub(super) fn mark_trace_failed_if_contract_error(
                     check_results: Vec::new(),
                     candidate_tree_after: Some(candidate_tree_before.clone()),
                     execution_digest: None,
-                    finished_at: acdd_core::platform::telemetry::now_utc_iso_ms(),
+                    finished_at: clock.now_utc_iso_ms(),
                 })
             }) {
                 primary
@@ -95,8 +96,15 @@ mod tests {
             .with_diag_code("CUSTOM_CAP_DIAG")
             .with_hint("register the capability");
         let tree = TreeOid::new("0".repeat(40)).unwrap();
-        let err = mark_trace_failed_if_contract_error(&backend, None, 999_999, &tree, &primary)
-            .unwrap_err();
+        let err = mark_trace_failed_if_contract_error(
+            &backend,
+            None,
+            999_999,
+            &tree,
+            &primary,
+            &acdd_core::platform::clock::SystemClock,
+        )
+        .unwrap_err();
         assert_eq!(err.code, ErrorCode::DomainCapabilityUnavailable);
         assert_eq!(err.diag_code.as_deref(), Some("CUSTOM_CAP_DIAG"));
         assert_eq!(err.hint.as_deref(), Some("register the capability"));

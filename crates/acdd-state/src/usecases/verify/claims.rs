@@ -8,7 +8,8 @@ use acdd_core::fs::confined_io::{checked_child, read_confined_utf8};
 use acdd_core::fs::workspace_paths::is_normalized_relative;
 use acdd_core::git::git_commits_in_head_ancestry;
 use acdd_core::ports::{CompositeDomainProvider, DomainCheckOutcome, DomainCheckReq};
-use serde_json::{json, Value};
+use serde::Serialize;
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 
@@ -176,15 +177,19 @@ impl ClaimGrounder<'_> {
         sources: &[(String, String)],
         held: &mut Vec<HeldClaim>,
     ) {
-        let payload = json!({
-            "symbols": batch
+        let payload = serde_json::to_value(CodeClaimsPayload {
+            symbols: batch
                 .iter()
                 .map(|(_, path, sym)| match path {
-                    Some(p) => json!({ "path": p, "symbol": sym }),
-                    None => json!(sym),
+                    Some(p) => SymbolClaimArg::Scoped {
+                        path: p,
+                        symbol: sym,
+                    },
+                    None => SymbolClaimArg::Bare(sym),
                 })
-                .collect::<Vec<_>>()
-        });
+                .collect(),
+        })
+        .unwrap_or(Value::Null);
         match self
             .provider
             .run_check("code.claims", &payload, self.check_req)
@@ -225,6 +230,18 @@ impl ClaimGrounder<'_> {
             }
         }
     }
+}
+
+#[derive(Serialize)]
+struct CodeClaimsPayload<'a> {
+    symbols: Vec<SymbolClaimArg<'a>>,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum SymbolClaimArg<'a> {
+    Scoped { path: &'a str, symbol: &'a str },
+    Bare(&'a str),
 }
 
 fn parse_claim_diag_index(diag: &str) -> Option<usize> {

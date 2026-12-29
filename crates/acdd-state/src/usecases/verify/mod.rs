@@ -4,8 +4,7 @@
 use crate::git_ops::snapshot::{current_scope_tree, diff_scope_changed_paths};
 use crate::git_ops::worktree::RepoWorktreeLayout;
 use crate::machine::gate::membrane::{
-    detect_scope_violations, effective_scope_mode, plan_auto_admit_lazy_scope, ScopeBarrierPolicy,
-    ScopeMode,
+    detect_scope_violations, plan_auto_admit_lazy_scope, Membrane, ScopeMode,
 };
 use crate::machine::{
     compute_execution_digest, container_scope, evaluate_verify, require_active_claim,
@@ -17,7 +16,7 @@ use crate::runner::command::CommandExecOutcome;
 use crate::runner::{execute_gate_commands, render_deduped_segments, CommandExecReq};
 use crate::store::traits::{exec_tx_with, StateBackend};
 use crate::types::{
-    GateNodeRecord, NodeKind, RunGraphSnapshot, TraceFinishInput, TraceStartInput, TraceStatus,
+    GateNodeRecord, RunGraphSnapshot, TraceFinishInput, TraceStartInput, TraceStatus,
     TransitionEvent, TransitionEventEnvelope, TransitionPlan, ValidatedObservations,
 };
 use crate::usecases::config::StateEngineConfig;
@@ -32,8 +31,9 @@ use crate::workflow::{resolve_command_for_scope, GateDef, ResolvedWorkflow};
 use acdd_core::contracts::ids::{GateId, NodeCursor, RunId, TreeOid, WorkerId};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::path_policy::WorkspacePathPolicy;
+use acdd_core::platform::clock::{Clock, SystemClock};
 use acdd_core::ports::{CompositeDomainProvider, DomainActionReq, DomainCheckReq};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::path::{Path, PathBuf};
 
 mod action;
@@ -175,6 +175,7 @@ struct VerifyEnv<'a> {
     config: &'a StateEngineConfig,
     backend: &'a dyn StateBackend,
     provider: &'a CompositeDomainProvider,
+    clock: &'a dyn Clock,
     primary: PathBuf,
     layout: Option<RepoWorktreeLayout>,
     apply_failure_transition: bool,
@@ -330,7 +331,7 @@ impl VerifyEnv<'_> {
             req.worktree.as_deref(),
         )?;
         let policy = loaded.path_policy(self.config, self.backend, Some(&target_worktree))?;
-        let started_at = acdd_core::platform::telemetry::now_utc_iso_ms();
+        let started_at = self.clock.now_utc_iso_ms();
         let before = observe_scope(
             self.provider,
             &loaded.snapshot,
@@ -347,25 +348,12 @@ impl VerifyEnv<'_> {
             now_utc: started_at.clone(),
             ..ValidatedObservations::default()
         };
-        let is_unscoped_root =
-            node.task_ref.is_none() && node.kind == NodeKind::Gate && admitted_scope.is_empty();
-        let scope_mode = effective_scope_mode(&loaded.snapshot, node);
-        let static_task_scope: &[String] =
-            crate::machine::graph::find_shard_root(&loaded.snapshot, node)
-                .map_or(&[], |sr| sr.scope.as_slice());
-        let has_violations = !detect_scope_violations(
-            &loaded.snapshot,
-            &loaded.machine_profile,
-            &obs,
-            ScopeBarrierPolicy {
-                admitted_scope: &admitted_scope,
-                is_unscoped_root_gate: is_unscoped_root,
-                scope_mode,
-                gate_allow_protected: &machine_gate.allow_protected_paths,
-                static_task_scope,
-            },
-        )
-        .is_empty();
+        let barrier =
+            Membrane::policy_for_node(&loaded.snapshot, node, machine_gate, &admitted_scope);
+        let scope_mode = barrier.scope_mode;
+        let has_violations =
+            !detect_scope_violations(&loaded.snapshot, &loaded.machine_profile, &obs, barrier)
+                .is_empty();
         if !has_violations && scope_mode == ScopeMode::Lazy && !obs.changed_paths.is_empty() {
             self.admit_lazy_scope(loaded, req, node_id, &obs, !is_save_none)?;
             // Commands and post-run scope checks see the paths admitted above.
@@ -523,7 +511,11 @@ impl VerifyEnv<'_> {
             return Ok((None, None));
         };
         let cap = self.provider.action_capability(call_ref)?;
-        let with_params = g.gate_def.with.clone().unwrap_or_else(|| json!({}));
+        let with_params = g
+            .gate_def
+            .with
+            .clone()
+            .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
         self.provider.validate_action_ref(call_ref, &with_params)?;
         let idempotency_key = format!(
             "{}:{}:{}:{}",
@@ -589,7 +581,7 @@ impl VerifyEnv<'_> {
                     check_results: Vec::new(),
                     candidate_tree_after: Some(g.candidate_tree_before.clone()),
                     execution_digest: None,
-                    finished_at: acdd_core::platform::telemetry::now_utc_iso_ms(),
+                    finished_at: self.clock.now_utc_iso_ms(),
                 })?;
             }
             tx.start_trace(
@@ -645,6 +637,7 @@ impl VerifyEnv<'_> {
                     trace_row_id,
                     g.candidate_tree_before,
                     &err,
+                    self.clock,
                 )?;
                 ActionExecutionOutcome::Failed(err.to_string())
             }
@@ -761,10 +754,12 @@ pub(crate) fn handle_verify_with_failure_return(
 ) -> Result<VerifyResp, AcddError> {
     ensure_state_enabled(config)?;
     let primary = primary_workspace_root(config);
+    let clock = SystemClock;
     let env = VerifyEnv {
         config,
         backend,
         provider,
+        clock: &clock,
         layout: resolve_repo_layout_optional(&primary)?,
         primary,
         apply_failure_transition,
@@ -878,13 +873,7 @@ pub(crate) fn handle_verify_with_failure_return(
         &mut check_results,
     )?;
 
-    let checks_params = Value::Array(
-        machine_gate
-            .checks
-            .iter()
-            .map(|c| json!({ "name": c.qualified_name, "params": c.params }))
-            .collect(),
-    );
+    let checks_params = crate::machine::verify::serialize_checks_params(&machine_gate.checks);
     let execution_digest = compute_execution_digest(&ExecutionDigestInput {
         contract_revision: node.contract_revision,
         gate_def_digest: machine_gate.definition_digest.clone(),
@@ -965,7 +954,7 @@ pub(crate) fn handle_verify_with_failure_return(
         current_tree: Some(after.tree.clone()),
         changed_paths: after.changed_paths,
         path_policy: Some(scope.policy.clone()),
-        now_utc: acdd_core::platform::telemetry::now_utc_iso_ms(),
+        now_utc: env.clock.now_utc_iso_ms(),
         ..ValidatedObservations::default()
     };
 

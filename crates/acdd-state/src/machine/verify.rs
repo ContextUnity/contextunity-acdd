@@ -13,10 +13,12 @@ use crate::types::{
     ClaimOutcome, ClaimOutcomePatch, GateNodeRecord, NodeStatus, RunGraphSnapshot,
     TraceFinishInput, TraceStartInput, TraceStatus, TransitionPlan, ValidatedObservations,
 };
+use acdd_core::config::{DEFAULT_CODE_DB, DEFAULT_STATE_DB};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::format::json::canonical_json_sha256;
 use acdd_core::path_policy::WorkspacePathPolicy;
-use serde_json::{json, Value};
+use serde::Serialize;
+use serde_json::Value;
 
 /// Structured inputs hashed via RFC-8785 SHA-256 into `gate_traces.execution_digest`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,19 +43,56 @@ pub struct ExecutionDigestInput {
     pub live_files_digest: Option<String>,
 }
 
+#[derive(Serialize)]
+struct ExecutionDigestPayload<'a> {
+    contract_revision: u32,
+    gate_def_digest: &'a str,
+    admitted_scope: &'a [String],
+    resolved_commands: &'a [String],
+    test_target: &'a Option<String>,
+    call_with: &'a Value,
+    checks_params: &'a Value,
+    index_generation: &'a Option<String>,
+    live_files_digest: &'a Option<String>,
+}
+
+#[derive(Serialize)]
+struct CheckParamEntry<'a> {
+    name: &'a str,
+    params: &'a Value,
+}
+
+/// Serialize gate check definitions deterministically for `execution_digest` hashing.
+pub(crate) fn serialize_checks_params(checks: &[crate::machine::inputs::MachineCheckDef]) -> Value {
+    let entries: Vec<CheckParamEntry<'_>> = checks
+        .iter()
+        .map(|c| CheckParamEntry {
+            name: &c.qualified_name,
+            params: &c.params,
+        })
+        .collect();
+    serde_json::to_value(entries).unwrap_or_else(|_| Value::Array(Vec::new()))
+}
+
 /// Compute the deterministic RFC-8785 SHA-256 `execution_digest`.
 pub fn compute_execution_digest(input: &ExecutionDigestInput) -> Result<String, AcddError> {
-    let payload = json!({
-        "contract_revision": input.contract_revision,
-        "gate_def_digest": input.gate_def_digest,
-        "admitted_scope": input.admitted_scope,
-        "resolved_commands": input.resolved_commands,
-        "test_target": input.test_target,
-        "call_with": input.call_with,
-        "checks_params": input.checks_params,
-        "index_generation": input.index_generation,
-        "live_files_digest": input.live_files_digest,
-    });
+    let payload = serde_json::to_value(ExecutionDigestPayload {
+        contract_revision: input.contract_revision,
+        gate_def_digest: &input.gate_def_digest,
+        admitted_scope: &input.admitted_scope,
+        resolved_commands: &input.resolved_commands,
+        test_target: &input.test_target,
+        call_with: &input.call_with,
+        checks_params: &input.checks_params,
+        index_generation: &input.index_generation,
+        live_files_digest: &input.live_files_digest,
+    })
+    .map_err(|err| {
+        AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!("failed to serialize execution digest payload: {err}"),
+        )
+    })?;
     Ok(canonical_json_sha256(&payload))
 }
 
@@ -74,12 +113,7 @@ pub fn evaluate_verify(
 
     let gate = resolve_gate_def_in_snapshot(snapshot, profile, node)?;
     let admitted_scope = container_scope(snapshot, node);
-    let checks_params = Value::Array(
-        gate.checks
-            .iter()
-            .map(|c| json!({ "name": c.qualified_name, "params": c.params }))
-            .collect(),
-    );
+    let checks_params = serialize_checks_params(&gate.checks);
 
     let execution_digest = compute_execution_digest(&ExecutionDigestInput {
         contract_revision: node.contract_revision,
@@ -167,8 +201,8 @@ pub(crate) fn effective_path_policy(
     let mut policy = obs.path_policy.clone().unwrap_or_else(|| {
         WorkspacePathPolicy::new(
             snapshot.run.spec_path.iter().cloned(),
-            ".acdd/state.sqlite",
-            ".acdd/code-map.sqlite",
+            DEFAULT_STATE_DB,
+            DEFAULT_CODE_DB,
         )
     });
     if let Some(ref spec_path) = snapshot.run.spec_path {
@@ -794,6 +828,13 @@ mod tests {
             gates: Vec::new(),
         };
         let scope = vec!["**".to_owned()];
+        let strict_gate = MachineGateDef::minimal(build_gate.clone());
+        let strict_node = &snapshot.nodes[1];
+        let mut unscoped_root_node = strict_node.clone();
+        unscoped_root_node.task_ref = None;
+        unscoped_root_node.parent_id = None;
+        unscoped_root_node.kind = NodeKind::Gate;
+        unscoped_root_node.scope = Vec::new();
         for &(changed, unscoped_root, expect_violation) in &[
             ("var/custom-state.sqlite", false, true),
             ("var/custom-state.sqlite-wal", false, true),
@@ -808,16 +849,22 @@ mod tests {
                 path_policy: Some(custom_policy.clone()),
                 ..ValidatedObservations::default()
             };
+            let (node, admitted): (&GateNodeRecord, &[String]) = if unscoped_root {
+                (&unscoped_root_node, &[])
+            } else {
+                (strict_node, &scope)
+            };
+            let barrier = crate::machine::gate::membrane::Membrane::policy_for_node(
+                &snapshot,
+                node,
+                &strict_gate,
+                admitted,
+            );
             let v = crate::machine::gate::membrane::detect_scope_violations(
                 &snapshot,
                 &custom_profile,
                 &custom_obs,
-                crate::machine::gate::membrane::ScopeBarrierPolicy {
-                    admitted_scope: &scope,
-                    is_unscoped_root_gate: unscoped_root,
-                    scope_mode: crate::machine::gate::membrane::ScopeMode::Strict,
-                    ..crate::machine::gate::membrane::ScopeBarrierPolicy::default()
-                },
+                barrier,
             );
             assert_eq!(
                 !v.is_empty(),
@@ -826,21 +873,27 @@ mod tests {
             );
         }
         // ScopeMode::Lazy admits non-protected out-of-scope paths while keeping protected_paths blocked.
+        let mut lazy_snapshot = snapshot.clone();
+        lazy_snapshot.run.isolation = IsolationMode::Worktree;
+        lazy_snapshot.nodes[0].isolation = IsolationMode::Worktree;
+        lazy_snapshot.nodes[1].isolation = IsolationMode::Worktree;
         let lazy_obs = ValidatedObservations {
             changed_paths: vec!["src/outside.rs".to_owned(), "Cargo.toml".to_owned()],
             path_policy: Some(custom_policy),
             ..ValidatedObservations::default()
         };
+        let lazy_admitted = ["src/only_a.rs".to_owned()];
+        let lazy_barrier = crate::machine::gate::membrane::Membrane::policy_for_node(
+            &lazy_snapshot,
+            &lazy_snapshot.nodes[1],
+            &strict_gate,
+            &lazy_admitted,
+        );
         let lazy_violations = crate::machine::gate::membrane::detect_scope_violations(
-            &snapshot,
+            &lazy_snapshot,
             &custom_profile,
             &lazy_obs,
-            crate::machine::gate::membrane::ScopeBarrierPolicy {
-                admitted_scope: &["src/only_a.rs".to_owned()],
-                is_unscoped_root_gate: false,
-                scope_mode: crate::machine::gate::membrane::ScopeMode::Lazy,
-                ..crate::machine::gate::membrane::ScopeBarrierPolicy::default()
-            },
+            lazy_barrier,
         );
         assert_eq!(lazy_violations, vec!["Cargo.toml".to_owned()]);
         custom_profile.protected_paths.clear();
