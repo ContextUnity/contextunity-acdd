@@ -144,7 +144,6 @@ pub(super) fn evaluate_reject(
         gate,
         claim_revision,
     } = attempt;
-    let max_review_cycles = profile.max_review_cycles;
     let findings = input.rejection_findings.as_ref().ok_or_else(|| {
         AcddError::new(
             ErrorCode::WorkflowSchemaInvalid,
@@ -197,16 +196,29 @@ pub(super) fn evaluate_reject(
         AttemptLedger::for_reject(snapshot, node, gate.max_attempts, resolved_route.is_some());
     let new_attempt = ledger.attempt;
 
-    let _ = max_review_cycles;
-    let candidate = gate.on_exhausted.as_deref().map(|tid| (node, tid));
-    let (escalated, exhaustion_target) = resolve_exhaustion_decision(
-        snapshot,
-        profile,
-        node,
-        ExhaustionMode::ReviewRejection,
-        ledger.attempts_exhausted,
-        candidate,
-    )?;
+    let forward_remediation = resolved_route
+        .as_ref()
+        .map(|resolved| {
+            super::parallel::is_forward_remediation_route(
+                snapshot, profile, node, resolved, swarm_ctx,
+            )
+        })
+        .transpose()?
+        .unwrap_or(false);
+
+    let (escalated, exhaustion_target) = if forward_remediation {
+        (false, None)
+    } else {
+        let candidate = gate.on_exhausted.as_deref().map(|tid| (node, tid));
+        resolve_exhaustion_decision(
+            snapshot,
+            profile,
+            node,
+            ExhaustionMode::ReviewRejection,
+            ledger.attempts_exhausted,
+            candidate,
+        )?
+    };
     if let Some(ex_target) = exhaustion_target {
         resolved_route = Some(super::parallel::ResolvedFailRoute {
             fail_id: &ex_target.gate_id,

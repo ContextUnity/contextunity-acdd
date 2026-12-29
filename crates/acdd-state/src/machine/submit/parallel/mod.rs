@@ -7,7 +7,7 @@ mod propagation;
 mod task_unlock;
 
 pub(crate) use barrier::finalize_parallel_barrier_failure;
-pub(super) use barrier::{compute_reset_gate_id, resolve_fail_route};
+pub(super) use barrier::{compute_reset_gate_id, is_forward_remediation_route, resolve_fail_route};
 pub(in crate::machine) use barrier::{reset_reentry_before_anchor, ResolvedFailRoute};
 pub(super) use findings::{build_findings_artifact, BarrierPendingState, FindingsMeta};
 pub(crate) use findings::{has_barrier_pending_siblings, parse_findings_artifact};

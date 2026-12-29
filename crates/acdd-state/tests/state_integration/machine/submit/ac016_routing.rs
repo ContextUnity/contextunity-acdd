@@ -584,3 +584,114 @@ fn ac016_on_exhausted_routing_counter_reset_and_any_of_need() {
         );
     }
 }
+
+#[test]
+fn ac016_forward_remediation_bypasses_review_cycle_escalation() {
+    use acdd_state::workflow::schema::NeedRequirement;
+
+    let mut qf_profile = ac016_base_profile();
+    qf_profile.max_review_cycles = 2;
+    qf_profile.gates[0].swarm.as_mut().unwrap().gates = vec![
+        MachineGateDef {
+            pass: Some("review".to_owned()),
+            ..MachineGateDef::minimal(g("build"))
+        },
+        MachineGateDef {
+            max_attempts: 3,
+            on_exhausted: Some("rearchitect".to_owned()),
+            fail: Some(MachineFailRouting::Routes(vec![
+                acdd_state::machine::inputs::MachineFailRoute {
+                    kind: acdd_state::types::RejectionKind::new("defect").unwrap(),
+                    to: "build".to_owned(),
+                    reset_context: false,
+                },
+                acdd_state::machine::inputs::MachineFailRoute {
+                    kind: acdd_state::types::RejectionKind::new("minor_defect").unwrap(),
+                    to: "quick_fix".to_owned(),
+                    reset_context: false,
+                },
+            ])),
+            pass: Some("deliver".to_owned()),
+            ..MachineGateDef::minimal(g("review"))
+        },
+        MachineGateDef {
+            pass: Some("deliver".to_owned()),
+            ..MachineGateDef::minimal(g("quick_fix"))
+        },
+        MachineGateDef {
+            need: vec![NeedRequirement::AnyOf {
+                any_of: vec![ac016_sel("review"), ac016_sel("quick_fix")],
+            }],
+            ..MachineGateDef::minimal(g("deliver"))
+        },
+        MachineGateDef {
+            pass: Some("build".to_owned()),
+            ..MachineGateDef::minimal(g("rearchitect"))
+        },
+    ];
+    let obs1 = obs_with_tree(tree('1'));
+    let mut qf_snap = ac016_graph(&qf_profile);
+    ac016_claim_and_submit(
+        &mut qf_snap,
+        &qf_profile,
+        &obs1,
+        vec!["build"],
+        "wb",
+        SubmitAction::Pass,
+        None,
+    );
+    ac016_claim_and_submit(
+        &mut qf_snap,
+        &qf_profile,
+        &obs1,
+        vec!["review"],
+        "wr",
+        SubmitAction::Reject,
+        Some(ac016_reject_findings("defect", "qf1")),
+    );
+    assert_eq!(
+        find_node(&qf_snap, "task:t1:build").status,
+        NodeStatus::Ready
+    );
+    ac016_claim_and_submit(
+        &mut qf_snap,
+        &qf_profile,
+        &obs1,
+        vec!["build"],
+        "wb",
+        SubmitAction::Pass,
+        None,
+    );
+    // Rejection #2 hits max_review_cycles=2, but `minor_defect -> quick_fix -> deliver` exits the
+    // review loop instead of opening another cycle, so it activates `quick_fix` without escalating.
+    ac016_claim_and_submit(
+        &mut qf_snap,
+        &qf_profile,
+        &obs1,
+        vec!["review"],
+        "wr",
+        SubmitAction::Reject,
+        Some(ac016_reject_findings("minor_defect", "qf2")),
+    );
+    assert_eq!(
+        find_node(&qf_snap, "task:t1:quick_fix").status,
+        NodeStatus::Ready
+    );
+    assert_eq!(
+        find_node(&qf_snap, "task:t1:review").status,
+        NodeStatus::Pending
+    );
+    ac016_claim_and_submit(
+        &mut qf_snap,
+        &qf_profile,
+        &obs1,
+        vec!["quick_fix"],
+        "wqf",
+        SubmitAction::Pass,
+        None,
+    );
+    assert_eq!(
+        find_node(&qf_snap, "task:t1:deliver").status,
+        NodeStatus::Ready
+    );
+}

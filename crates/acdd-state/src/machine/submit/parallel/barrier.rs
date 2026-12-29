@@ -796,6 +796,24 @@ fn resolve_reentry_gate<'a>(
     Ok(None)
 }
 
+/// Returns `true` when `resolved` routes strictly forward inside the same container and its
+/// continuation chain never re-enters before `anchor_node` (e.g., `minor_defect -> quick_fix ->
+/// deliver`), so it exits the review loop rather than starting another review cycle.
+pub(in crate::machine::submit) fn is_forward_remediation_route(
+    snapshot: &RunGraphSnapshot,
+    profile: &MachineProfileInput,
+    anchor_node: &GateNodeRecord,
+    resolved: &ResolvedFailRoute<'_>,
+    swarm_ctx: Option<&SwarmEvalContext<'_>>,
+) -> Result<bool, AcddError> {
+    if resolved.target.parent_id != anchor_node.parent_id
+        || resolved.target.seq_order <= anchor_node.seq_order
+    {
+        return Ok(false);
+    }
+    Ok(resolve_reentry_gate(snapshot, profile, anchor_node, resolved, swarm_ctx)?.is_none())
+}
+
 /// Determine the `reset_gate_id` whose cached worker context must be discarded, preferring the
 /// earlier re-entry gate when the route targets a post-anchor recovery gate with an earlier
 /// continuation edge.
