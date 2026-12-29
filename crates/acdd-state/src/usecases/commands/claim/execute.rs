@@ -4,7 +4,7 @@ use super::snapshot::{assemble_claim_response, publish_prepared_claim_snapshot};
 use super::worktree::{ensure_claimed_spec_matches_run, ClaimRepo};
 use crate::context::SnapshotContextInput;
 use crate::git_ops::snapshot::current_scope_tree;
-use crate::machine::{evaluate_transition, ClaimDecision, ClaimInput, TransitionInput};
+use crate::machine::{ClaimDecision, ClaimInput};
 use crate::store::traits::{exec_tx_with, StateBackend};
 use crate::types::{
     ClaimInsertInput, GateNodeRecord, NodeStatus, NodeStatusPatch, NodeVersionExpectation,
@@ -45,7 +45,13 @@ pub(super) struct ClaimExecutionInput {
 pub(super) fn execute_claim_in_worktree(
     ctx: ClaimExecCtx<'_>,
     input: ClaimExecutionInput,
-) -> Result<crate::context::ClaimResp, AcddError> {
+) -> Result<
+    (
+        crate::context::ClaimResp,
+        Option<Vec<crate::types::TransitionEvent>>,
+    ),
+    AcddError,
+> {
     let ClaimExecCtx {
         config,
         backend,
@@ -86,17 +92,14 @@ pub(super) fn execute_claim_in_worktree(
         previous_local_pid_alive: input.previous_local_pid_alive,
     };
 
-    let decision = evaluate_transition(
+    let (decision, committed_events) = crate::machine::claim::admit_claim_with_events(
         &loaded.snapshot,
         &loaded.machine_profile,
         sched_obs,
-        &TransitionInput::Claim(claim_input),
+        &claim_input,
     )?;
-    let crate::machine::TransitionOutcome::Claim(decision) = decision else {
-        unreachable!("Claim input always yields Claim outcome");
-    };
 
-    match *decision {
+    match decision {
         ClaimDecision::Idempotent(existing) => {
             let worker_id = input.worker_id.clone();
             let prepared = assemble_claim_response(
@@ -120,7 +123,7 @@ pub(super) fn execute_claim_in_worktree(
                     detail: input.detail,
                 },
             )?;
-            publish_prepared_claim_snapshot(
+            let resp = publish_prepared_claim_snapshot(
                 repo.primary,
                 backend,
                 &loaded.snapshot.run.run_id,
@@ -128,7 +131,8 @@ pub(super) fn execute_claim_in_worktree(
                 existing.claim_revision,
                 &worker_id,
                 prepared,
-            )
+            )?;
+            Ok((resp, None))
         }
         ClaimDecision::Admit { claim, transition } => {
             let mut candidate_node = (*node).clone();
@@ -164,7 +168,7 @@ pub(super) fn execute_claim_in_worktree(
                 },
             )?;
             commit_admitted_claim(backend, &loaded.snapshot, &claim, &transition)?;
-            publish_prepared_claim_snapshot(
+            let resp = publish_prepared_claim_snapshot(
                 repo.primary,
                 backend,
                 &loaded.snapshot.run.run_id,
@@ -172,7 +176,8 @@ pub(super) fn execute_claim_in_worktree(
                 claim.claim_revision,
                 &claim.worker_id,
                 prepared,
-            )
+            )?;
+            Ok((resp, committed_events))
         }
     }
 }

@@ -43,7 +43,8 @@ lint_guard:
 finding_id: AUD-002-02
 category: security
 severity: high
-status: active
+status: completed
+verified_in: STATE-001-impulse-bus-and-gate-optics
 discovered_at: "2026-12-28"
 owner_spec: STATE-001-impulse-bus-and-gate-optics
 owner_task: feature-gated-store-sqlite-and-mvcc-cas-seam
@@ -64,13 +65,14 @@ lint_guard:
   detail: "Confines all SQLite opens to store/sqlite/ behind StateStoreFactory; PRAGMA trusted_schema=OFF and busy_timeout are verified by sqlite connection-hardening contract tests."
 ```
 
-### finding: world-readable-state-db-logs-and-waiters
+### finding: world-readable-state-db-and-logs
 
 ```yaml
 finding_id: AUD-002-03
 category: security
 severity: high
-status: active
+status: completed
+verified_in: STATE-001-impulse-bus-and-gate-optics
 discovered_at: "2026-12-28"
 owner_spec: STATE-001-impulse-bus-and-gate-optics
 owner_task: feature-gated-store-sqlite-and-mvcc-cas-seam
@@ -82,15 +84,35 @@ locations:
   - crates/acdd-state/src/store/sqlite/backup.rs:103
   - crates/acdd-state/src/store/sqlite/backup.rs:334
   - crates/acdd-state/src/runner/process.rs:108-145
-  - crates/acdd-state/src/store/sqlite/notify.rs:176-241
-  - crates/acdd-state/src/store/sqlite/notify.rs:345
-summary: "state.sqlite, state.bak.sqlite, runner stdout/stderr log files, and waiter files/sockets use default umask (0o644 world-readable) or unconfined /tmp/acdd-w-*.sock; notify.rs:345 reads waiter JSON with unbounded fs::read."
-remediation: "Enforce 0o600 file / 0o700 dir permissions on state.sqlite, backups, run logs (STATE-001), and confined runtime-dir waiter files/sockets with bounded take(MAX) reads (STATE-003)."
+summary: "state.sqlite, state.bak.sqlite, and runner stdout/stderr log files used default umask (0o644 world-readable). Remaining waiter socket confinement and bounded registration reads are split into AUD-002-12 for STATE-003."
+remediation: "Enforce 0o600 file / 0o700 dir permissions on state.sqlite, backups, and run logs (STATE-001). Waiter socket confinement and bounded reads are tracked in AUD-002-12 (STATE-003)."
 lint_guard:
   kind: rule
   rules:
     - ARCH-V010-NO-UNCONFINED-ATOMIC-WRITE
-  detail: "ConfinedDir enforces confined writes; Unix 0o600/0o700 permission bits and bounded waiter reads are verified by Unix permission-mode contract tests."
+  detail: "ConfinedDir enforces confined writes; Unix 0o600/0o700 permission bits on state.sqlite, backups, and runner logs are verified by Unix permission-mode contract tests."
+```
+
+### finding: waiter-socket-confinement-and-unbounded-read
+
+```yaml
+finding_id: AUD-002-12
+category: security
+severity: medium
+status: active
+discovered_at: "2026-12-28"
+owner_spec: STATE-003-reactive-zero-daemon-core-and-child-runs
+owner_task: sqlite-v7-reactive-schema-and-lease-stamp
+affected_paths:
+  - crates/acdd-state/src/store/sqlite/notify.rs
+locations:
+  - crates/acdd-state/src/store/sqlite/notify.rs:224
+  - crates/acdd-state/src/store/sqlite/notify.rs:328
+summary: "Split from AUD-002-03 during STATE-001 integration polish: waiter socket paths still use unconfined /tmp/acdd-w-*.sock and waiter registration JSON is read without a bounded take(MAX) limit."
+remediation: "Move waiter files/sockets under a confined 0o700 runtime directory and bound waiter registration JSON reads with take(MAX) in STATE-003."
+lint_guard:
+  kind: not_lintable
+  detail: "Runtime socket directory confinement and bounded take(MAX) registration reads require behavioral contract tests in state_integration waiter/notify suites."
 ```
 
 ### finding: runner-command-inherits-host-secrets
@@ -171,7 +193,8 @@ lint_guard:
 finding_id: AUD-002-07
 category: architecture
 severity: high
-status: active
+status: completed
+verified_in: STATE-001-impulse-bus-and-gate-optics
 discovered_at: "2026-12-28"
 owner_spec: STATE-001-impulse-bus-and-gate-optics
 owner_task: prism-attempt-ledger-and-failed-only-barrier
@@ -184,16 +207,38 @@ locations:
   - crates/acdd-state/src/machine/scope.rs
   - crates/acdd-state/src/machine/verify.rs
 summary: "Four overlapping attempt/cycle counters (attempt, cycle_count, root_cycle_count, task_review_cycles), double evaluate_submit calls, manual TransitionPlan literals, and scattered ScopeBarrierPolicy checks create drift and retry bugs."
-remediation: "Introduce Impulse reducer, four gate optics (Lens, Membrane, Resonator, Prism with unified AttemptLedger), two-phase PreparedSubmit -> finalize_with_commit_oid, and drop legacy columns in STATE-003 v7 DDL."
+remediation: "Introduce Impulse reducer, four gate optics (Lens, Membrane, Resonator, Prism with unified AttemptLedger), two-phase PreparedSubmit -> finalize_with_commit_oid; remaining legacy columns/counters split to AUD-002-11 (STATE-003 v7 DDL)."
 lint_guard:
   kind: rule
   rules:
-    - ARCH-V010-NO-LEGACY-STATE-COUNTERS
     - ARCH-V010-NO-DOTTED-ID-SPLIT
     - ARCH-V010-NO-VALUE-IN-WHEN-CTX
     - ARCH-V010-NO-RAW-MENTION-STR
     - ARCH-V010-RUNNER-NO-VALUE
-  detail: "Five active ratchet rules forbid legacy cycle counters, dotted-ID string splits, untyped when contexts, raw @mention strings, and Value plumbing in runner/."
+  detail: "Four promoted error-level rules at 0 violations guard dotted-ID splits, untyped when contexts, raw @mention strings, and Value plumbing in runner/; ARCH-V010-NO-LEGACY-STATE-COUNTERS (30 sites) moved to AUD-002-11 (STATE-003)."
+```
+
+### finding: legacy-state-counters-and-compat-shims
+
+```yaml
+finding_id: AUD-002-11
+category: architecture
+severity: medium
+status: active
+discovered_at: "2026-12-28"
+owner_spec: STATE-003-reactive-zero-daemon-core-and-child-runs
+owner_task: sqlite-v7-reactive-schema-and-lease-stamp
+affected_paths:
+  - crates/acdd-state/src/
+locations:
+  - crates/acdd-state/src/
+summary: "Split from AUD-002-07 during STATE-001 reconcile: 30 remaining ARCH-V010-NO-LEGACY-STATE-COUNTERS sites (cycle_count, root_cycle_count, tasks# prefix heuristics, parse_node_kind_compat) require state schema v7 DDL."
+remediation: "Drop legacy cycle_count/root_cycle_count columns, tasks# prefix shims, and parse_node_kind_compat during STATE-003 SQLite v7 migration."
+lint_guard:
+  kind: rule
+  rules:
+    - ARCH-V010-NO-LEGACY-STATE-COUNTERS
+  detail: "Tracks all 30 remaining legacy state counter and compat-shim sites until STATE-003 v7 DDL closes them."
 ```
 
 ### finding: state-overlay-lock-poison-and-notify-registry-leak
@@ -204,8 +249,8 @@ category: reliability
 severity: medium
 status: active
 discovered_at: "2026-12-28"
-owner_spec: STATE-001-impulse-bus-and-gate-optics
-owner_task: state-store-factory-clock-and-typed-contracts
+owner_spec: STATE-003-reactive-zero-daemon-core-and-child-runs
+owner_task: sqlite-v7-reactive-schema-and-lease-stamp
 affected_paths:
   - crates/acdd-state/src/usecases/overlay.rs
   - crates/acdd-state/src/store/sqlite/notify.rs
@@ -215,7 +260,7 @@ locations:
   - crates/acdd-state/src/usecases/overlay.rs:329
   - crates/acdd-state/src/usecases/overlay.rs:394
   - crates/acdd-state/src/store/sqlite/notify.rs:130-147
-summary: "usecases/overlay.rs panics via .expect() on poisoned cache/roadmap Mutexes, and notify.rs global REGISTRY HashMap never evicts closed worktrees."
+summary: "usecases/overlay.rs panics via .expect() on poisoned cache/roadmap Mutexes (closed in STATE-001; 2 remaining workspace hits in crates/acdd-index/src/languages/context.rs), and notify.rs global REGISTRY HashMap never evicts closed worktrees."
 remediation: "Recover cleanly from poisoned Mutexes in usecases/overlay.rs (STATE-001) and switch notify.rs REGISTRY to Weak-ref eviction (STATE-003)."
 lint_guard:
   kind: rule
@@ -230,7 +275,8 @@ lint_guard:
 finding_id: AUD-002-09
 category: concurrency
 severity: medium
-status: active
+status: completed
+verified_in: STATE-001-impulse-bus-and-gate-optics
 discovered_at: "2026-12-28"
 owner_spec: STATE-001-impulse-bus-and-gate-optics
 owner_task: platform-sys-ffi-consolidation-and-runner-hygiene
@@ -255,7 +301,8 @@ lint_guard:
 finding_id: AUD-002-10
 category: hygiene
 severity: medium
-status: active
+status: completed
+verified_in: STATE-001-impulse-bus-and-gate-optics
 discovered_at: "2026-12-28"
 owner_spec: STATE-001-impulse-bus-and-gate-optics
 owner_task: state-store-factory-clock-and-typed-contracts

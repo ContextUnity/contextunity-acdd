@@ -9,6 +9,10 @@ mod evaluation;
 mod freshness;
 pub use budget::{compute_scoped_prod_net_loc, git_blobs_at_paths, git_diff_z, parse_numstat};
 pub(crate) use budget::{is_unbound_budget_approval, live_budget_status, BudgetTarget};
+#[cfg(any(test, feature = "test-support"))]
+pub use freshness::lint_diff_changed_paths;
+#[cfg(not(any(test, feature = "test-support")))]
+pub(crate) use freshness::lint_diff_changed_paths;
 pub(crate) use freshness::save_none_verify_paths;
 mod observations;
 mod post_save;
@@ -17,11 +21,11 @@ use crate::git_ops::snapshot::current_scope_tree;
 use crate::git_ops::temp_index::remove_confined_file;
 use crate::git_ops::worktree::RepoWorktreeLayout;
 use crate::machine::{MachineProfileInput, SubmitInput};
-use crate::observability::{TraceEventKind, TraceRecord};
+use crate::observability::{OutboxTap, TraceEventKind, TraceRecord};
 use crate::store::traits::{exec_tx_with, StateBackend};
 use crate::types::{
-    ArtifactKind, GateNodeRecord, NodeKind, NodeStatus, RunStatus, SubmitAction, TransitionEvent,
-    TransitionEventEnvelope, TransitionPlan, ValidatedObservations,
+    ArtifactKind, GateNodeRecord, NodeKind, NodeStatus, RunStatus, SubmitAction, TransitionPlan,
+    ValidatedObservations,
 };
 use crate::usecases::config::StateEngineConfig;
 use crate::usecases::dto::{SubmitReq, SubmitResp};
@@ -75,6 +79,7 @@ pub(crate) fn handle_submit_dyn_with_clock(
     provider: &CompositeDomainProvider,
     req: SubmitReq,
     clock: &dyn Clock,
+    outbox: Option<&dyn OutboxTap>,
 ) -> Result<SubmitResp, AcddError> {
     ensure_state_enabled(config)?;
     let primary = primary_workspace_root(config);
@@ -151,6 +156,7 @@ pub(crate) fn handle_submit_dyn_with_clock(
                     verified_hint: verified_hint.as_ref(),
                     skip_git: skip_git_tree,
                     budget_facts: None,
+                    outbox,
                 },
                 clock,
             )
@@ -161,7 +167,20 @@ pub(crate) fn handle_submit_dyn_with_clock(
 
     if req.action == SubmitAction::Reject {
         return with_repo_lock_and_maintenance(config, backend, |_primary, layout| {
-            submit_holding_repo_lock(config, backend, layout, req, None, None, clock)
+            submit_holding_repo_lock(
+                config,
+                backend,
+                clock,
+                req,
+                SubmitOpts {
+                    locked_layout: layout,
+                    trace_layout: layout,
+                    verified_hint: None,
+                    skip_git: false,
+                    budget_facts: None,
+                    outbox,
+                },
+            )
         });
     }
 
@@ -201,11 +220,16 @@ pub(crate) fn handle_submit_dyn_with_clock(
         submit_holding_repo_lock(
             config,
             backend,
-            lock_layout,
-            req,
-            verified_hint.as_ref(),
-            budget_facts,
             clock,
+            req,
+            SubmitOpts {
+                locked_layout: lock_layout,
+                trace_layout: lock_layout,
+                verified_hint: verified_hint.as_ref(),
+                skip_git: false,
+                budget_facts,
+                outbox,
+            },
         )
     })
 }
@@ -270,26 +294,11 @@ fn ground_submit_custom_evidence(
 fn submit_holding_repo_lock(
     config: &StateEngineConfig,
     backend: &dyn StateBackend,
-    layout: Option<&RepoWorktreeLayout>,
-    req: SubmitReq,
-    verified_hint: Option<&(TreeOid, String)>,
-    budget_facts: Option<BudgetTestFacts>,
     clock: &dyn Clock,
+    req: SubmitReq,
+    opts: SubmitOpts<'_>,
 ) -> Result<SubmitResp, AcddError> {
-    submit_inner(
-        config,
-        backend,
-        req,
-        None,
-        SubmitOpts {
-            locked_layout: layout,
-            trace_layout: layout,
-            verified_hint,
-            skip_git: false,
-            budget_facts,
-        },
-        clock,
-    )
+    submit_inner(config, backend, req, None, opts, clock)
 }
 
 /// Lock, trace, and git-skip context of one submit attempt.
@@ -300,6 +309,7 @@ struct SubmitOpts<'a> {
     /// Skip Git tree observation and post-save Git mutation (lock-free `save: none`).
     skip_git: bool,
     budget_facts: Option<BudgetTestFacts>,
+    outbox: Option<&'a dyn OutboxTap>,
 }
 
 type PostSaveGitResult = (Option<CommitOid>, Option<String>, Option<String>);
@@ -360,6 +370,7 @@ fn submit_inner(
         verified_hint,
         skip_git: skip_git_tree,
         budget_facts,
+        outbox,
     } = opts;
     let skip_post_save_git = skip_git_tree;
     let loaded = match preloaded {
@@ -380,6 +391,7 @@ fn submit_inner(
             &loaded.machine_profile,
             &cursor,
             req,
+            outbox,
         );
     }
 
@@ -463,7 +475,16 @@ fn submit_inner(
             (expected_scoped_tree, skip_post_save_git),
         )?
     };
-    let (mut plan, swarm_eval) = prepared.finalize_with_commit_oid(committed_oid.as_ref())?;
+    let (raw_plan, swarm_eval) = prepared.finalize_with_commit_oid(committed_oid.as_ref())?;
+    let impulse = crate::machine::impulse::reduce_submit(
+        snapshot,
+        &node.node_id,
+        node.claim_revision,
+        true,
+        raw_plan,
+    );
+    let mut plan = impulse.plan;
+    let pass_events = impulse.events;
 
     let closes_container =
         effective_machine_profile.gate_closes_container(snapshot, node, machine_gate)?;
@@ -546,10 +567,6 @@ fn submit_inner(
         .find(|p| p.node_id.as_str() == node_id)
         .map(|p| p.new_status)
         .unwrap_or(NodeStatus::Completed);
-    let is_terminal = matches!(
-        final_run_status,
-        RunStatus::Completed | RunStatus::Cancelled
-    );
     crate::usecases::lifecycle::publish_post_commit_telemetry(
         backend,
         &pf.primary,
@@ -559,16 +576,9 @@ fn submit_inner(
             expected: Some((&pf.cursor, node.claim_revision)),
         }),
         snapshot,
-        true,
+        outbox,
         |next_seq, _| {
-            build_submit_pass_events(
-                next_seq,
-                snapshot,
-                node,
-                new_node_status,
-                final_run_status,
-                is_terminal,
-            )
+            crate::machine::impulse::stamp_envelopes(&snapshot.run.run_id, next_seq, &pass_events)
         },
         Some(&mut warnings),
     );
@@ -586,49 +596,6 @@ fn submit_inner(
         unblocked_nodes,
         warnings,
     })
-}
-
-fn build_submit_pass_events(
-    next_seq: u64,
-    snapshot: &crate::types::RunGraphSnapshot,
-    node: &GateNodeRecord,
-    new_node_status: NodeStatus,
-    final_run_status: RunStatus,
-    is_terminal: bool,
-) -> Vec<TransitionEventEnvelope> {
-    if is_terminal {
-        let terminal_status = if final_run_status == RunStatus::Completed {
-            crate::types::TerminalStatus::Completed
-        } else {
-            crate::types::TerminalStatus::Cleared
-        };
-        return vec![
-            TransitionEventEnvelope::new(
-                next_seq,
-                snapshot.run.run_id.clone(),
-                TransitionEvent::Passed {
-                    node_id: node.node_id.clone(),
-                    claim_revision: node.claim_revision,
-                    new_status: new_node_status,
-                },
-            ),
-            TransitionEventEnvelope::new(
-                next_seq,
-                snapshot.run.run_id.clone(),
-                TransitionEvent::RunCompleted { terminal_status },
-            ),
-        ];
-    }
-    vec![TransitionEventEnvelope::new(
-        next_seq,
-        snapshot.run.run_id.clone(),
-        TransitionEvent::Verified {
-            node_id: node.node_id.clone(),
-            claim_revision: node.claim_revision,
-            execution_digest: String::new(),
-            passed: true,
-        },
-    )]
 }
 
 fn make_submit_pass_input(

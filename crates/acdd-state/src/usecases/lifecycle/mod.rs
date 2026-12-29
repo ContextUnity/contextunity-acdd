@@ -30,65 +30,74 @@ pub(crate) struct ClaimMirrorUpdate<'a> {
     pub(crate) expected: Option<(&'a acdd_core::contracts::ids::NodeCursor, u32)>,
 }
 
-/// Refresh or clear `active-claim.json` and publish post-commit telemetry snapshots for `events`.
+fn read_post_commit_graph_and_seq(
+    backend: &dyn crate::store::traits::StateBackend,
+    fallback_graph: &crate::types::RunGraphSnapshot,
+    warnings: &mut Option<&mut Vec<String>>,
+) -> (Option<crate::types::RunGraphSnapshot>, u64) {
+    match backend.load_run_graph_with_seq(&fallback_graph.run.run_id) {
+        Ok(pair) => pair,
+        Err(err) => {
+            record_warning(warnings, "post-commit graph+seq read failed", err);
+            (None, fallback_graph.run.generation)
+        }
+    }
+}
+
+fn record_warning(
+    warnings: &mut Option<&mut Vec<String>>,
+    label: &str,
+    err: acdd_core::errors::AcddError,
+) {
+    if let Some(ws) = warnings.as_deref_mut() {
+        ws.push(format!("{label}: {err}"));
+    }
+}
+
+/// Refresh or clear `active-claim.json`, publish atomic post-commit telemetry snapshots, and
+/// notify the passive [`crate::observability::OutboxTap`] even on the committed-graph path.
 pub(crate) fn publish_post_commit_telemetry(
     backend: &dyn crate::store::traits::StateBackend,
     primary_worktree: &std::path::Path,
     claim: Option<ClaimMirrorUpdate<'_>>,
     fallback_graph: &crate::types::RunGraphSnapshot,
-    reload_graph: bool,
+    outbox: Option<&dyn crate::observability::OutboxTap>,
     events: impl FnOnce(
         u64,
         &crate::types::RunGraphSnapshot,
     ) -> Vec<crate::types::TransitionEventEnvelope>,
     mut warnings: Option<&mut Vec<String>>,
 ) {
-    let mut record_err = |label: &str, err: acdd_core::errors::AcddError| {
-        if let Some(ws) = warnings.as_deref_mut() {
-            ws.push(format!("{label}: {err}"));
-        }
-    };
     if let Some(c) = claim {
         if c.snapshot.is_some() || c.expected.is_some() {
             if let Err(err) = crate::observability::TelemetryTap
                 .write_active_claim(c.worktree, c.snapshot, c.expected)
             {
-                record_err("post-commit active-claim update failed", err);
+                record_warning(&mut warnings, "post-commit active-claim update failed", err);
             }
         }
     }
-    let post_graph = if reload_graph {
-        // allow-discard: falls back to pre-commit graph if run was pruned or reload failed
-        backend
-            .load_run_graph(&fallback_graph.run.run_id)
-            .ok()
-            .flatten()
-    } else {
-        None
-    };
+    let (post_graph, seq) = read_post_commit_graph_and_seq(backend, fallback_graph, &mut warnings);
     let seq_base = post_graph.as_ref().unwrap_or(fallback_graph);
-    let seq = match backend.write_seq() {
-        Ok(seq) => seq,
-        Err(err) => {
-            record_err("post-commit write_seq read failed", err);
-            seq_base.run.generation
+    let built = events(seq, seq_base);
+    if let Some(ref pg) = post_graph {
+        if let Err(err) =
+            crate::observability::TelemetryTap.publish_committed_graph(primary_worktree, pg, seq)
+        {
+            record_warning(&mut warnings, "post-commit telemetry snapshot failed", err);
         }
-    };
-    let res = if let Some(ref pg) = post_graph {
-        crate::observability::TelemetryTap
-            .publish_committed_graph(primary_worktree, pg, seq)
-            .map(|_| ())
-    } else {
-        let built = events(seq, fallback_graph);
-        crate::observability::TelemetryTap.observe_events(
-            primary_worktree,
-            fallback_graph,
-            &built,
-            None,
-        )
-    };
-    if let Err(err) = res {
-        record_err("post-commit telemetry snapshot failed", err);
+        if let Some(tap) = outbox.filter(|_| !built.is_empty()) {
+            if let Err(err) = tap.on_events(&built) {
+                record_warning(&mut warnings, "post-commit outbox tap failed", err);
+            }
+        }
+    } else if let Err(err) = crate::observability::TelemetryTap.observe_events(
+        primary_worktree,
+        fallback_graph,
+        &built,
+        outbox,
+    ) {
+        record_warning(&mut warnings, "post-commit telemetry snapshot failed", err);
     }
 }
 pub(crate) use profile_gate::apply_effective_isolation;

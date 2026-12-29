@@ -601,8 +601,14 @@ fn apply_parsed_layer(working: &mut WorkingWorkflow, parsed: WorkflowDef) -> Res
 }
 
 #[cfg(test)]
-pub(crate) fn resolve_overlay_in_memory(base_yaml: &str, patch_yaml: &str) -> Result<ResolvedWorkflow, AcddError> {
-    let mut w = WorkingWorkflow { resolved: ResolvedWorkflow::default(), gates: Vec::new() };
+pub(crate) fn resolve_overlay_in_memory(
+    base_yaml: &str,
+    patch_yaml: &str,
+) -> Result<ResolvedWorkflow, AcddError> {
+    let mut w = WorkingWorkflow {
+        resolved: ResolvedWorkflow::default(),
+        gates: Vec::new(),
+    };
     apply_parsed_layer(&mut w, parse_workflow(base_yaml)?)?;
     apply_parsed_layer(&mut w, parse_workflow(patch_yaml)?)?;
     finalize_working_workflow(w, &BTreeSet::new())

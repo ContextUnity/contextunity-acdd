@@ -11,13 +11,13 @@ use crate::machine::{
     ActionExecutionOutcome, ExecutionDigestInput, MachineGateDef, MachineProfileInput,
     VerifyExecutionObservation, VerifyInput,
 };
-use crate::observability::{TelemetryTap, TraceEventKind, TraceRecord};
+use crate::observability::{OutboxTap, TelemetryTap, TraceEventKind, TraceRecord};
 use crate::runner::command::CommandExecOutcome;
 use crate::runner::{execute_gate_commands, render_deduped_segments, CommandExecReq};
 use crate::store::traits::{exec_tx_with, StateBackend};
 use crate::types::{
     GateNodeRecord, RunGraphSnapshot, TraceFinishInput, TraceStartInput, TraceStatus,
-    TransitionEvent, TransitionEventEnvelope, TransitionPlan, ValidatedObservations,
+    TransitionPlan, ValidatedObservations,
 };
 use crate::usecases::config::StateEngineConfig;
 use crate::usecases::dto::{VerifyReq, VerifyResp};
@@ -150,9 +150,11 @@ fn observe_scope(
         node.claim_tree.as_ref(),
         policy,
     )?;
+    let lint_paths =
+        crate::usecases::submit::lint_diff_changed_paths(snapshot, node, target_worktree, policy)?;
     Ok(ScopeObservation {
         tree: current_scope_tree(target_worktree, None, policy)?,
-        lint_paths: changed_paths.clone(),
+        lint_paths,
         changed_paths,
     })
 }
@@ -178,6 +180,7 @@ struct VerifyEnv<'a> {
     primary: PathBuf,
     layout: Option<RepoWorktreeLayout>,
     apply_failure_transition: bool,
+    outbox: Option<&'a dyn OutboxTap>,
 }
 
 /// Immutable per-claim inputs of the `call:` and `command:` phases.
@@ -222,6 +225,15 @@ impl VerifyEnv<'_> {
             .failure_transition
             .as_ref()
             .filter(|_| self.apply_failure_transition);
+        let (verify_events, reduced_failure_plan) = crate::machine::impulse::reduce_verify(
+            snapshot,
+            &eval.trace_start.node_id,
+            eval.trace_start.claim_revision,
+            &eval.execution_digest,
+            eval.outcome.is_ok(),
+            failure_transition.cloned(),
+        );
+        let failure_transition_applied = reduced_failure_plan.is_some();
         exec_tx_with(self.backend, |tx| {
             let trace_row_id = match existing_running_trace_id {
                 Some(id) => id,
@@ -238,7 +250,7 @@ impl VerifyEnv<'_> {
             let mut finish = eval.trace_finish.clone();
             finish.trace_row_id = trace_row_id;
             tx.finish_trace(&finish)?;
-            if let Some(failure_plan) = failure_transition {
+            if let Some(ref failure_plan) = reduced_failure_plan {
                 tx.apply_transition_plan(&snapshot.run.run_id, failure_plan)?;
             }
             Ok(())
@@ -262,32 +274,25 @@ impl VerifyEnv<'_> {
         ) {
             warnings.push(format!("post-commit trace event append failed: {err}"));
         }
-        let store_seq = match self.backend.write_seq() {
-            Ok(seq) => seq,
-            Err(err) => {
-                warnings.push(format!("post-commit write_seq read failed: {err}"));
-                snapshot.run.generation
-            }
-        };
-        let verify_event = TransitionEventEnvelope::new(
-            store_seq,
-            snapshot.run.run_id.clone(),
-            TransitionEvent::Verified {
-                node_id: eval.trace_start.node_id.clone(),
-                claim_revision: eval.trace_start.claim_revision,
-                execution_digest: eval.execution_digest.clone(),
-                passed: eval.outcome.is_ok(),
+        crate::usecases::lifecycle::publish_post_commit_telemetry(
+            self.backend,
+            &self.primary,
+            None,
+            snapshot,
+            self.outbox,
+            |store_seq, post_graph| {
+                crate::machine::impulse::stamp_envelopes(
+                    &post_graph.run.run_id,
+                    store_seq,
+                    &verify_events,
+                )
             },
+            Some(&mut warnings),
         );
-        if let Err(err) =
-            TelemetryTap.observe_events(&self.primary, snapshot, &[verify_event], None)
-        {
-            warnings.push(format!("post-commit telemetry snapshot failed: {err}"));
-        }
 
         let passed = if eval.outcome.is_ok() {
             true
-        } else if failure_transition.is_some() {
+        } else if failure_transition_applied {
             false
         } else {
             eval.outcome?;
@@ -412,8 +417,9 @@ impl VerifyEnv<'_> {
             lazy_plan = fresh_plan;
             guard
         };
+        let impulse = crate::machine::impulse::reduce_scope_admission(&loaded.snapshot, lazy_plan);
         exec_tx_with(self.backend, |tx| {
-            tx.apply_transition_plan(&loaded.snapshot.run.run_id, &lazy_plan)
+            tx.apply_transition_plan(&loaded.snapshot.run.run_id, &impulse.plan)
         })?;
         loaded.reload_snapshot(self.backend)?;
         if let Some(node) = loaded
@@ -423,31 +429,21 @@ impl VerifyEnv<'_> {
             .find(|n| n.node_id.as_str() == node_id)
         {
             let scope = container_scope(&loaded.snapshot, node);
-            let admitted_paths: Vec<String> = lazy_plan
-                .node_patches
-                .iter()
-                .filter_map(|p| p.extended_scope.as_ref())
-                .flat_map(|entries| entries.iter().map(|e| e.path.clone()))
-                .collect();
-            // allow-discard: best-effort post-commit telemetry sequence fallback
-            let store_seq = self
-                .backend
-                .write_seq()
-                .unwrap_or(loaded.snapshot.run.generation);
-            let ev = TransitionEventEnvelope::new(
-                store_seq,
-                loaded.snapshot.run.run_id.clone(),
-                TransitionEvent::ScopeAutoAdmitted {
-                    node_id: node.node_id.clone(),
-                    paths: admitted_paths,
+            crate::usecases::lifecycle::publish_post_commit_telemetry(
+                self.backend,
+                &self.primary,
+                None,
+                &loaded.snapshot,
+                self.outbox,
+                |store_seq, post_graph| {
+                    crate::machine::impulse::stamp_envelopes(
+                        &post_graph.run.run_id,
+                        store_seq,
+                        &impulse.events,
+                    )
                 },
+                None,
             );
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "telemetry snapshot is best-effort"
-            )]
-            // allow-discard: post-commit telemetry snapshot is best-effort
-            let _ = TelemetryTap.observe_events(&self.primary, &loaded.snapshot, &[ev], None);
             if let Some(ref wid) = node.worker_id {
                 if let (Ok(wt), Ok(node_cursor)) = (
                     resolve_bound_node_worktree(
@@ -740,8 +736,9 @@ pub(crate) fn handle_verify_dyn(
     backend: &dyn StateBackend,
     provider: &CompositeDomainProvider,
     req: VerifyReq,
+    outbox: Option<&dyn OutboxTap>,
 ) -> Result<VerifyResp, AcddError> {
-    handle_verify_with_failure_return(config, backend, provider, req, false)
+    handle_verify_with_failure_return(config, backend, provider, req, false, outbox)
 }
 
 pub(crate) fn handle_verify_with_failure_return(
@@ -750,6 +747,7 @@ pub(crate) fn handle_verify_with_failure_return(
     provider: &CompositeDomainProvider,
     req: VerifyReq,
     apply_failure_transition: bool,
+    outbox: Option<&dyn OutboxTap>,
 ) -> Result<VerifyResp, AcddError> {
     ensure_state_enabled(config)?;
     let primary = primary_workspace_root(config);
@@ -762,6 +760,7 @@ pub(crate) fn handle_verify_with_failure_return(
         layout: resolve_repo_layout_optional(&primary)?,
         primary,
         apply_failure_transition,
+        outbox,
     };
 
     // Phase 1 (`repo.lock` unless `save: none`): bind the claim, observe the scope, auto-admit lazy scope.

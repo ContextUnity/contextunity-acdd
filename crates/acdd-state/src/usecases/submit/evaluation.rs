@@ -1,10 +1,9 @@
 use crate::git_ops::worktree::RepoWorktreeLayout;
 use crate::machine::{MachineProfileInput, SubmitEvaluation, SubmitInput, SwarmSubmitEvaluation};
-use crate::observability::{TraceEventKind, TraceRecord};
+use crate::observability::{OutboxTap, TraceEventKind, TraceRecord};
 use crate::store::traits::{exec_tx_with, StateBackend};
 use crate::types::{
-    NodeKind, NodeStatus, RunGraphSnapshot, SubmitAction, TransitionEvent, TransitionEventEnvelope,
-    TransitionPlan, ValidatedObservations,
+    NodeKind, NodeStatus, RunGraphSnapshot, SubmitAction, TransitionPlan, ValidatedObservations,
 };
 use crate::usecases::config::StateEngineConfig;
 use crate::usecases::dto::{SubmitReq, SubmitResp};
@@ -23,6 +22,7 @@ pub(super) fn handle_reject(
     machine_profile: &MachineProfileInput,
     cursor: &NodeCursor,
     req: SubmitReq,
+    outbox: Option<&dyn OutboxTap>,
 ) -> Result<SubmitResp, AcddError> {
     let node_id = cursor.to_node_id()?;
     if let Some(node) = snapshot
@@ -49,7 +49,7 @@ pub(super) fn handle_reject(
         summary: req.summary,
     };
 
-    let (plan, swarm_eval) = prepare_submit_with_swarm_or_mark_stale(
+    let (raw_plan, swarm_eval) = prepare_submit_with_swarm_or_mark_stale(
         config,
         backend,
         snapshot,
@@ -58,6 +58,21 @@ pub(super) fn handle_reject(
         &input,
     )?
     .finalize_with_commit_oid(None)?;
+    let primary_node_id = acdd_core::contracts::ids::NodeId::new(node_id.as_str())?;
+    let claimed_rev = snapshot
+        .nodes
+        .iter()
+        .find(|n| n.node_id == primary_node_id)
+        .map_or(0, |n| n.claim_revision);
+    let impulse = crate::machine::impulse::reduce_submit(
+        snapshot,
+        &primary_node_id,
+        claimed_rev,
+        false,
+        raw_plan,
+    );
+    let plan = impulse.plan;
+    let reject_events = impulse.events;
 
     exec_tx_with(backend, |tx| {
         apply_swarm_plan_tx(
@@ -125,17 +140,13 @@ pub(super) fn handle_reject(
             &primary,
             claim_opt,
             snapshot,
-            true,
+            outbox,
             |store_seq, _| {
-                vec![TransitionEventEnvelope::new(
+                crate::machine::impulse::stamp_envelopes(
+                    &snapshot.run.run_id,
                     store_seq,
-                    snapshot.run.run_id.clone(),
-                    TransitionEvent::Rejected {
-                        node_id: node.node_id.clone(),
-                        claim_revision: node.claim_revision,
-                        new_status: new_node_status,
-                    },
-                )]
+                    &reject_events,
+                )
             },
             Some(&mut warnings),
         );

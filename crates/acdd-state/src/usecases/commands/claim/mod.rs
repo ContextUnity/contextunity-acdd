@@ -13,12 +13,11 @@ use crate::git_ops::worktree::{
 };
 use crate::machine::{evaluate_transition, ClaimInput, TransitionInput};
 use crate::observability::{
-    ActiveClaimSnapshot, TelemetryTap, TraceEventKind, TraceRecord, STATE_SNAPSHOT_SCHEMA_VERSION,
+    ActiveClaimSnapshot, OutboxTap, TelemetryTap, TraceEventKind, TraceRecord,
+    STATE_SNAPSHOT_SCHEMA_VERSION,
 };
 use crate::store::traits::StateBackend;
-use crate::types::{
-    NodeKind, NodeStatus, TransitionEvent, TransitionEventEnvelope, ValidatedObservations,
-};
+use crate::types::{NodeKind, NodeStatus, ValidatedObservations};
 use crate::usecases::config::StateEngineConfig;
 use crate::usecases::deps::collect_external_satisfied_deps;
 use crate::usecases::dto::{ClaimReq, SwarmClaimReq};
@@ -40,8 +39,9 @@ pub(crate) fn handle_claim_dyn(
     provider: &CompositeDomainProvider,
     req: ClaimReq,
     clock: &dyn acdd_core::platform::clock::Clock,
+    outbox: Option<&dyn OutboxTap>,
 ) -> Result<crate::context::ClaimResp, AcddError> {
-    handle_claim_with_container(config, backend, provider, req, None, clock)
+    handle_claim_with_container(config, backend, provider, req, None, clock, outbox)
 }
 
 pub(crate) fn handle_swarm_claim_dyn(
@@ -50,6 +50,7 @@ pub(crate) fn handle_swarm_claim_dyn(
     provider: &CompositeDomainProvider,
     req: SwarmClaimReq,
     clock: &dyn acdd_core::platform::clock::Clock,
+    outbox: Option<&dyn OutboxTap>,
 ) -> Result<crate::context::ClaimResp, AcddError> {
     handle_claim_with_container(
         config,
@@ -58,6 +59,7 @@ pub(crate) fn handle_swarm_claim_dyn(
         req.claim,
         req.container.as_deref(),
         clock,
+        outbox,
     )
 }
 
@@ -94,6 +96,7 @@ fn handle_claim_with_container(
     req: ClaimReq,
     container: Option<&str>,
     clock: &dyn acdd_core::platform::clock::Clock,
+    outbox: Option<&dyn OutboxTap>,
 ) -> Result<crate::context::ClaimResp, AcddError> {
     ensure_state_enabled(config)?;
     let primary = primary_workspace_root(config);
@@ -139,6 +142,7 @@ fn handle_claim_with_container(
             sched_obs_base,
             Some(planned_wt),
             true,
+            outbox,
         )
         .map(Some)
     })?;
@@ -167,6 +171,7 @@ fn handle_claim_with_container(
             sched_obs_base,
             None,
             false,
+            outbox,
         )
     })
 }
@@ -186,6 +191,7 @@ fn claim_with_loaded(
     sched_obs_base: ValidatedObservations,
     preplanned_wt: Option<PlannedWorktree>,
     lock_free: bool,
+    outbox: Option<&dyn OutboxTap>,
 ) -> Result<crate::context::ClaimResp, AcddError> {
     let run_id = loaded.snapshot.run.run_id.clone();
     let node_id = cursor.to_node_id()?;
@@ -301,8 +307,8 @@ fn claim_with_loaded(
         },
     );
 
-    let claim_resp = match result {
-        Ok(resp) => resp,
+    let (claim_resp, committed_events) = match result {
+        Ok(pair) => pair,
         Err(err) => {
             if let Some((wt, br)) = created_managed {
                 #[expect(clippy::let_underscore_must_use, reason = "error-path cleanup")]
@@ -313,10 +319,20 @@ fn claim_with_loaded(
         }
     };
 
-    publish_claim_telemetry(backend, repo, &loaded, node, &claim_resp, now_utc);
+    publish_claim_telemetry(
+        backend,
+        repo,
+        &loaded,
+        node,
+        &claim_resp,
+        now_utc,
+        committed_events,
+        outbox,
+    );
     Ok(claim_resp)
 }
 
+#[expect(clippy::too_many_arguments, reason = "internal telemetry helper")]
 fn publish_claim_telemetry(
     backend: &dyn StateBackend,
     repo: ClaimRepo<'_>,
@@ -324,6 +340,8 @@ fn publish_claim_telemetry(
     node: &crate::types::GateNodeRecord,
     claim_resp: &crate::context::ClaimResp,
     now_utc: String,
+    committed_events: Option<Vec<crate::types::TransitionEvent>>,
+    outbox: Option<&dyn OutboxTap>,
 ) {
     let run_id = &loaded.snapshot.run.run_id;
     #[expect(clippy::let_underscore_must_use, reason = "trace log is best-effort")]
@@ -370,19 +388,57 @@ fn publish_claim_telemetry(
             expected: None,
         }),
         &loaded.snapshot,
-        true,
-        |store_seq, _| {
-            vec![TransitionEventEnvelope::new(
-                store_seq,
-                run_id.clone(),
-                TransitionEvent::Claimed {
-                    node_id: node.node_id.clone(),
-                    claim_revision: claim_resp.claim_revision,
-                    worker_id: claim_resp.worker_id.clone(),
-                    scope: claimed_scope,
-                },
-            )]
+        outbox,
+        |store_seq, post_graph| {
+            committed_events.map_or_else(Vec::new, |events| {
+                crate::machine::impulse::stamp_envelopes(&post_graph.run.run_id, store_seq, &events)
+            })
         },
         None,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::snapshot::claim_snapshot_paths;
+    use acdd_core::contracts::ids::RunId;
+
+    #[test]
+    fn claim_snapshot_paths_separate_root_task_and_revisions() {
+        let run_id = RunId::new("run-snap").unwrap();
+        let (_, _, root_r1) = claim_snapshot_paths(&run_id, "root:phase.build", 1);
+        let (_, _, task_r1) = claim_snapshot_paths(&run_id, "task:phase:build", 1);
+        let (_, _, task_r2) = claim_snapshot_paths(&run_id, "task:phase:build", 2);
+        let (_, _, underscore_r1) = claim_snapshot_paths(&run_id, "root:a_b", 1);
+        let (_, _, hex_literal_r1) = claim_snapshot_paths(&run_id, "root:a_5fb", 1);
+        let (_, _, upper_r1) = claim_snapshot_paths(&run_id, "task:Foo:build", 1);
+        let (_, _, lower_r1) = claim_snapshot_paths(&run_id, "task:foo:build", 1);
+        let long_id = format!("task:{}:build", "A".repeat(290));
+        let (_, long_rel, _) = claim_snapshot_paths(&run_id, &long_id, 1);
+        let long_name = long_rel.file_name().unwrap().to_string_lossy();
+
+        assert_ne!(root_r1, task_r1, "root: and task: must not collide");
+        assert_ne!(task_r1, task_r2, "revisions must not share a snapshot path");
+        assert_ne!(
+            underscore_r1, hex_literal_r1,
+            "encoding must remain injective for underscores"
+        );
+        assert_ne!(
+            upper_r1, lower_r1,
+            "case-only node IDs must not collide on case-insensitive filesystems"
+        );
+        assert_eq!(
+            upper_r1,
+            upper_r1.to_ascii_lowercase(),
+            "snapshot path must be lowercase"
+        );
+        assert!(
+            long_name.len() <= 255,
+            "snapshot filename must stay <= 255 bytes, got {}: {long_name}",
+            long_name.len()
+        );
+        assert!(root_r1.ends_with("-r1.md"));
+        assert!(task_r2.ends_with("-r2.md"));
+        assert!(long_name.ends_with("-r1.md"));
+    }
 }

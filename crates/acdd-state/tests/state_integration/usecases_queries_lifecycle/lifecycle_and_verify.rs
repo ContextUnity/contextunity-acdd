@@ -1222,3 +1222,64 @@ gates:
         assert_eq!(final_graph.run.root_cycle_count, cycles, "{case}");
     }
 }
+
+#[test]
+fn root_gate_lint_diff_changed_paths_matches_target_base_commit() {
+    use acdd_core::contracts::ids::{CommitOid, TaskRef};
+    use acdd_core::path_policy::WorkspacePathPolicy;
+    use acdd_state::git_ops::snapshot::diff_scope_changed_paths;
+    use acdd_state::harness::RunHarness;
+    use acdd_state::types::IsolationMode;
+    use acdd_state::usecases::submit::lint_diff_changed_paths;
+
+    let tmp = make_temp_dir("lint-diff-target-base");
+    let root = tmp.path();
+    init_git_repo(root, "main");
+    let base_oid = CommitOid::new(git_ok(root, &["rev-parse", "HEAD"])).unwrap();
+
+    // Advance HEAD with a committed change; the worktree itself stays clean.
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("src/moved.rs"), "fn moved() {}\n").unwrap();
+    git_ok(root, &["add", "src/moved.rs"]);
+    git_ok(root, &["commit", "-m", "advance ahead of target_base"]);
+    let head_oid = CommitOid::new(git_ok(root, &["rev-parse", "HEAD"])).unwrap();
+
+    let root_str = root.to_str().unwrap();
+    let mut graph =
+        RunHarness::build_sample_graph("r-lint", "lint", root_str, Some(root_str), &["t1"])
+            .unwrap();
+    graph.run.target_base_commit = Some(base_oid);
+    let policy = WorkspacePathPolicy::default();
+
+    // Root gate with clean HEAD ahead of target_base:
+    // - scope diff against node.baseline_commit (HEAD) is empty.
+    // - lint diff against target_base_commit includes src/moved.rs.
+    let mut root_node = graph.nodes[0].clone();
+    root_node.task_ref = None;
+    root_node.isolation = IsolationMode::Worktree;
+    root_node.baseline_commit = Some(head_oid.clone());
+    root_node.claim_tree = None;
+    let scope_paths = diff_scope_changed_paths(
+        root,
+        root_node.isolation,
+        root_node.baseline_commit.as_ref(),
+        root_node.claim_tree.as_ref(),
+        &policy,
+    )
+    .unwrap();
+    assert!(
+        scope_paths.is_empty(),
+        "clean worktree scope diff must stay empty: {scope_paths:?}"
+    );
+    let root_lint_paths = lint_diff_changed_paths(&graph, &root_node, root, &policy).unwrap();
+    assert_eq!(root_lint_paths, vec!["src/moved.rs".to_owned()]);
+
+    // Task gate still diffs against node.baseline_commit (HEAD), not target_base_commit.
+    let mut task_node = root_node;
+    task_node.task_ref = Some(TaskRef::new("t1").unwrap());
+    let task_lint_paths = lint_diff_changed_paths(&graph, &task_node, root, &policy).unwrap();
+    assert!(
+        task_lint_paths.is_empty(),
+        "task gate lint diff must stay bound to node.baseline_commit: {task_lint_paths:?}"
+    );
+}

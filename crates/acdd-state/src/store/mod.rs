@@ -172,6 +172,13 @@ macro_rules! impl_state_reader_delegate {
                 $crate::store::impl_state_reader_delegate!(@call self, $self_ident, $mode, $target, load_run_graph(run_id))
             }
 
+            fn load_run_graph_with_seq(
+                &self,
+                run_id: &acdd_core::contracts::ids::RunId,
+            ) -> Result<(Option<$crate::types::RunGraphSnapshot>, u64), acdd_core::errors::AcddError> {
+                $crate::store::impl_state_reader_delegate!(@call self, $self_ident, $mode, $target, load_run_graph_with_seq(run_id))
+            }
+
             fn load_swarm_runtime_state(
                 &self,
                 run_id: &acdd_core::contracts::ids::RunId,

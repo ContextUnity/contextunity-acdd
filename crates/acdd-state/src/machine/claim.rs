@@ -48,12 +48,36 @@ fn build_claim_admission(
     (claim_insert, patch)
 }
 
+fn reduce_admit_decision(
+    snapshot: &RunGraphSnapshot,
+    node: &crate::types::GateNodeRecord,
+    claim_insert: crate::types::ClaimInsertInput,
+    transition: TransitionPlan,
+) -> (ClaimDecision, Option<Vec<crate::types::TransitionEvent>>) {
+    let scope = crate::machine::container_scope(snapshot, node);
+    let impulse = crate::machine::impulse::reduce_claim(
+        snapshot,
+        &node.node_id,
+        claim_insert.claim_revision,
+        &claim_insert.worker_id,
+        &scope,
+        transition,
+    );
+    (
+        ClaimDecision::Admit {
+            claim: claim_insert,
+            transition: Box::new(impulse.plan),
+        },
+        Some(impulse.events),
+    )
+}
+
 fn admit_reclaim_in_progress(
     snapshot: &RunGraphSnapshot,
     obs: &ValidatedObservations,
     input: &ClaimInput,
     node: &crate::types::GateNodeRecord,
-) -> Result<ClaimDecision, AcddError> {
+) -> Result<(ClaimDecision, Option<Vec<crate::types::TransitionEvent>>), AcddError> {
     let node_id = node.node_id.as_str();
     let active = active_claim_for_node(snapshot, node_id).ok_or_else(|| {
         AcddError::new(
@@ -66,7 +90,7 @@ fn admit_reclaim_in_progress(
         && active.session_fingerprint == input.session_fingerprint
         && active.worktree == input.worktree
     {
-        return Ok(ClaimDecision::Idempotent(active.clone()));
+        return Ok((ClaimDecision::Idempotent(active.clone()), None));
     }
 
     if !input.force {
@@ -134,10 +158,12 @@ fn admit_reclaim_in_progress(
         new_subtasks: Vec::new(),
     };
 
-    Ok(ClaimDecision::Admit {
-        claim: claim_insert,
-        transition: Box::new(transition),
-    })
+    Ok(reduce_admit_decision(
+        snapshot,
+        node,
+        claim_insert,
+        transition,
+    ))
 }
 
 fn collect_active_mutating_leaves<'a>(
@@ -383,6 +409,18 @@ pub fn admit_claim(
     obs: &ValidatedObservations,
     input: &ClaimInput,
 ) -> Result<ClaimDecision, AcddError> {
+    admit_claim_with_events(snapshot, profile, obs, input).map(|(decision, _)| decision)
+}
+
+/// Evaluate a claim or re-claim request through `machine::impulse::reduce_claim`, returning
+/// both the [`ClaimDecision`] and the exact committed [`TransitionEvent`] list (`None` for
+/// idempotent re-claims).
+pub(crate) fn admit_claim_with_events(
+    snapshot: &RunGraphSnapshot,
+    profile: &MachineProfileInput,
+    obs: &ValidatedObservations,
+    input: &ClaimInput,
+) -> Result<(ClaimDecision, Option<Vec<crate::types::TransitionEvent>>), AcddError> {
     let node =
         crate::machine::require_active_claimable_node(snapshot, &input.node_cursor, "claim node")?;
     let node_id = node.node_id.clone();
@@ -465,10 +503,12 @@ pub fn admit_claim(
         new_subtasks: Vec::new(),
     };
 
-    Ok(ClaimDecision::Admit {
-        claim: claim_insert,
-        transition: Box::new(transition),
-    })
+    Ok(reduce_admit_decision(
+        snapshot,
+        node,
+        claim_insert,
+        transition,
+    ))
 }
 
 /// Return the first active non-container node blocking `node` under `in_place` single-active

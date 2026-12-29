@@ -164,6 +164,78 @@ pub trait OutboxTap: Send + Sync {
     fn on_events(&self, events: &[TransitionEventEnvelope]) -> Result<(), AcddError>;
 }
 
+/// Production passive [`OutboxTap`] appending `schema_version = 1` [`TransitionEventEnvelope`]
+/// JSONL records to `.acdd/run/<run_id>/events.jsonl` under `LockRank::Traces` (`0o600`).
+#[cfg(feature = "store-sqlite")]
+pub struct EventLogOutboxTap {
+    primary_worktree: std::path::PathBuf,
+}
+
+#[cfg(feature = "store-sqlite")]
+impl EventLogOutboxTap {
+    /// Construct an [`EventLogOutboxTap`] rooted at `primary_worktree`.
+    pub fn new(primary_worktree: impl Into<std::path::PathBuf>) -> Self {
+        Self {
+            primary_worktree: primary_worktree.into(),
+        }
+    }
+}
+
+#[cfg(feature = "store-sqlite")]
+impl OutboxTap for EventLogOutboxTap {
+    fn on_events(&self, events: &[TransitionEventEnvelope]) -> Result<(), AcddError> {
+        use std::io::Write;
+        if events.is_empty() {
+            return Ok(());
+        }
+        let run_id = &events[0].run_id;
+        let lock_path = self.primary_worktree.join(ACDD_DIR).join("traces.lock");
+        let _guard = acquire_ranked(
+            LockRank::Traces,
+            &lock_path,
+            Duration::from_millis(STATE_BUSY_TIMEOUT_MS),
+            Duration::from_millis(25),
+        )
+        .map_err(|err| {
+            AcddError::new(
+                ErrorCode::BackendConflict,
+                format!("failed to acquire traces.lock: {err}"),
+            )
+        })?;
+        let dir = ConfinedDir::open(&self.primary_worktree).map_err(|e| {
+            TelemetryTap::storage_err(format!("open primary for events.jsonl: {e}"))
+        })?;
+        let parent_rel = format!("{ACDD_DIR}/run/{}", run_id.as_str());
+        dir.ensure_dir(&parent_rel)
+            .map_err(|e| TelemetryTap::storage_err(format!("create {parent_rel}: {e}")))?;
+        let mut buf = String::new();
+        for env in events {
+            let line = serde_json::to_string(env).map_err(|e| {
+                TelemetryTap::storage_err(format!("serialize transition event envelope: {e}"))
+            })?;
+            buf.push_str(&line);
+            buf.push('\n');
+        }
+        let rel = std::path::Path::new(ACDD_DIR)
+            .join("run")
+            .join(run_id.as_str())
+            .join("events.jsonl");
+        let mut opts = std::fs::OpenOptions::new();
+        opts.create(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file =
+            acdd_core::fs::confined_io::open_confined(&self.primary_worktree, &rel, &mut opts)
+                .map_err(|e| TelemetryTap::storage_err(format!("open events.jsonl: {e}")))?;
+        file.write_all(buf.as_bytes())
+            .map_err(|e| TelemetryTap::storage_err(format!("append transition events: {e}")))?;
+        Ok(())
+    }
+}
+
 /// Confined, monotonic post-commit telemetry snapshot publisher (zero `unsafe`).
 #[derive(Debug, Default, Clone, Copy)]
 pub struct TelemetryTap;
@@ -204,26 +276,37 @@ impl TelemetryTap {
         })?;
 
         let snap_rel = format!("{ACDD_DIR}/state-snapshot.json");
-        if let Ok(raw) = dir.read_utf8(&snap_rel) {
-            if let Ok(existing) = serde_json::from_str::<StateRunSnapshot>(&raw) {
-                if existing.write_seq >= snapshot.write_seq {
-                    return Ok(false);
-                }
-            }
+        let metrics_rel = format!("{ACDD_DIR}/state-metrics.json");
+        let snap_seq = dir
+            .read_utf8(&snap_rel)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<StateRunSnapshot>(&raw).ok())
+            .map(|existing| existing.write_seq);
+        let metrics_seq = dir
+            .read_utf8(&metrics_rel)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<StateMetricsSnapshot>(&raw).ok())
+            .map(|existing| existing.write_seq);
+        let seq = snapshot.write_seq;
+        if snap_seq.is_some_and(|s| s > seq)
+            || metrics_seq.is_some_and(|m| m > seq)
+            || (snap_seq == Some(seq) && metrics_seq == Some(seq))
+        {
+            return Ok(false);
         }
 
-        let snap_bytes = serde_json::to_vec(snapshot)
-            .map_err(|e| Self::storage_err(format!("serialize state-snapshot.json: {e}")))?;
-        let metrics_bytes = serde_json::to_vec(metrics)
-            .map_err(|e| Self::storage_err(format!("serialize state-metrics.json: {e}")))?;
-        dir.atomic_write(&snap_rel, &snap_bytes, 0o600)
-            .map_err(|e| Self::storage_err(format!("write state-snapshot.json: {e}")))?;
-        dir.atomic_write(
-            format!("{ACDD_DIR}/state-metrics.json"),
-            &metrics_bytes,
-            0o600,
-        )
-        .map_err(|e| Self::storage_err(format!("write state-metrics.json: {e}")))?;
+        if metrics_seq != Some(seq) {
+            let metrics_bytes = serde_json::to_vec(metrics)
+                .map_err(|e| Self::storage_err(format!("serialize state-metrics.json: {e}")))?;
+            dir.atomic_write(&metrics_rel, &metrics_bytes, 0o600)
+                .map_err(|e| Self::storage_err(format!("write state-metrics.json: {e}")))?;
+        }
+        if snap_seq != Some(seq) {
+            let snap_bytes = serde_json::to_vec(snapshot)
+                .map_err(|e| Self::storage_err(format!("serialize state-snapshot.json: {e}")))?;
+            dir.atomic_write(&snap_rel, &snap_bytes, 0o600)
+                .map_err(|e| Self::storage_err(format!("write state-snapshot.json: {e}")))?;
+        }
         Ok(true)
     }
 

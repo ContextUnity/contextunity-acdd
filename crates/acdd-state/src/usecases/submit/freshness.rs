@@ -3,6 +3,35 @@
 use crate::git_ops::commit::find_claim_commit_in_range;
 use crate::git_ops::snapshot::{current_scope_tree, diff_scope_changed_paths};
 
+/// Compute `changed_paths` for `DomainCheckReq` so root gates with `target_base_commit` diff
+/// against the exact same ref as `baseline_ref_for_node` (preventing false `syntax.weakened_assertion`
+/// on readonly/clean root gates ahead of `target_base_commit`).
+pub fn lint_diff_changed_paths(
+    snapshot: &RunGraphSnapshot,
+    node: &GateNodeRecord,
+    target_worktree: &Path,
+    policy: &WorkspacePathPolicy,
+) -> Result<Vec<String>, AcddError> {
+    if node.task_ref.is_none() {
+        if let Some(ref target_base) = snapshot.run.target_base_commit {
+            return diff_scope_changed_paths(
+                target_worktree,
+                crate::types::IsolationMode::Worktree,
+                Some(target_base),
+                None,
+                policy,
+            );
+        }
+    }
+    diff_scope_changed_paths(
+        target_worktree,
+        node.isolation,
+        node.baseline_commit.as_ref(),
+        node.claim_tree.as_ref(),
+        policy,
+    )
+}
+
 pub(crate) fn save_none_verify_paths(
     provider: &acdd_core::ports::CompositeDomainProvider,
     snapshot: &crate::types::RunGraphSnapshot,
@@ -371,13 +400,7 @@ pub(super) fn observe_existing_trace_freshness(
             Vec::new()
         }
     } else {
-        diff_scope_changed_paths(
-            target_worktree,
-            node.isolation,
-            node.baseline_commit.as_ref(),
-            node.claim_tree.as_ref(),
-            policy,
-        )?
+        lint_diff_changed_paths(snapshot, node, target_worktree, policy)?
     };
     let check_req = build_check_req(
         preflight,

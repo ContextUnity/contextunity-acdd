@@ -370,6 +370,15 @@ impl StateReader for SqliteStateReader {
         })
     }
 
+    fn load_run_graph_with_seq(
+        &self,
+        run_id: &RunId,
+    ) -> Result<(Option<RunGraphSnapshot>, u64), AcddError> {
+        self.with_versioned_conn_or_default((None, 0), |conn, schema_version| {
+            reader::load_run_graph_with_seq_with_version(conn, run_id, schema_version)
+        })
+    }
+
     fn load_swarm_runtime_state(
         &self,
         run_id: &RunId,

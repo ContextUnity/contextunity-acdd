@@ -53,6 +53,42 @@ const LEGACY_TOOL_NAMES: &[&str] = &[
     "check-write",
 ];
 
+/// Removed check, lens, and scope names with their migration hint (no aliases are accepted).
+/// Coordinated retirement alongside `tests/acdd/spec_schemas/paths.rs` is tracked in `STATE-003`.
+const REMOVED_REFS: &[(&str, &str)] = &[
+    (
+        "docs.instructions",
+        "Replace 'docs.instructions' with 'paths.instructions' and declare 'paths.instructions' (or inherit 'base')",
+    ),
+    (
+        "docs.adrs",
+        "Replace 'docs.adrs' with 'paths.adrs' and declare 'paths.adrs' (or inherit 'base')",
+    ),
+    (
+        "code.lint",
+        "Replace check 'code.lint' with 'lint.lint' (the lint subsystem owns lint checks)",
+    ),
+    (
+        "code.edit_pulse",
+        "Replace lens 'code.edit_pulse' with 'lint.edit_pulse' (the lint subsystem owns the edit-pulse lens)",
+    ),
+];
+
+pub(super) fn reject_legacy_lens_or_scope(
+    raw: &str,
+    ctx: &str,
+    field: &str,
+) -> Result<(), AcddError> {
+    match REMOVED_REFS.iter().find(|(name, _)| *name == raw) {
+        Some((_, hint)) => Err(AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!("{ctx}: legacy '{raw}' in {field} is no longer supported"),
+        )
+        .with_hint(*hint)),
+        None => Ok(()),
+    }
+}
+
 pub(super) fn validate_tool_name(
     tool: &str,
     profile_modules: &SubsystemRegistry,

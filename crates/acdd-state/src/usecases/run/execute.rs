@@ -117,6 +117,8 @@ fn execute_agent_gate(
         .as_ref()
         .map_or(node.node_id.as_str(), |p| p.as_str());
     let worker_id = WorkerId::new(format!("runner-{role_name}"))?;
+    let primary = primary_workspace_root(config);
+    let outbox = crate::observability::EventLogOutboxTap::new(&primary);
     let claim_resp = handle_claim_dyn(
         config,
         backend,
@@ -132,11 +134,11 @@ fn execute_agent_gate(
             detail: acdd_core::response::Detail::Compact,
         },
         clock,
+        Some(&outbox),
     )?;
 
     let prompt_markdown =
         render_claim_prompt_markdown(&claim_resp, role_def.prompt_template.as_deref());
-    let primary = primary_workspace_root(config);
     let worktree = std::path::PathBuf::from(&claim_resp.worktree);
     let (state_db_path, _) = config.resolved_state_db_path();
     let trace_parent = TraceParent::new(snapshot.run.trace_id, SpanId::new()).to_string();
@@ -266,6 +268,7 @@ fn execute_mechanical_gate(
     allow_main: bool,
 ) -> Result<StepOutcome, AcddError> {
     let worker_id = WorkerId::new("acdd-run-auto")?;
+    let outbox = crate::observability::EventLogOutboxTap::new(primary_workspace_root(config));
     let claim_resp = handle_claim_dyn(
         config,
         backend,
@@ -281,6 +284,7 @@ fn execute_mechanical_gate(
             detail: acdd_core::response::Detail::Compact,
         },
         clock,
+        Some(&outbox),
     )?;
 
     let verify_resp = handle_verify_with_failure_return(
@@ -296,6 +300,7 @@ fn execute_mechanical_gate(
             worktree: None,
         },
         true,
+        Some(&outbox),
     )?;
 
     if !verify_resp.passed {
@@ -336,6 +341,7 @@ fn execute_mechanical_gate(
             worktree: None,
         },
         clock,
+        Some(&outbox),
     )?;
 
     Ok(StepOutcome {

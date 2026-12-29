@@ -473,9 +473,15 @@ mod tests {
         let provider = CompositeDomainProvider::default();
         let run_id = RunId::new("run-ceil").unwrap();
         let task_ref = TaskRef::new("t1").unwrap();
-        let run_state =
-            drive_run_loop((&cfg, &SystemClock), &backend, &provider, &run_id, (1, false), 0)
-                .unwrap();
+        let run_state = drive_run_loop(
+            (&cfg, &SystemClock),
+            &backend,
+            &provider,
+            &run_id,
+            (1, false),
+            0,
+        )
+        .unwrap();
         assert!(run_state
             .halted_reason
             .as_deref()

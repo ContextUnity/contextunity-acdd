@@ -109,6 +109,26 @@ pub(crate) fn load_run_graph_with_version(
     })
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn load_run_graph_with_seq(
+    conn: &Connection,
+    run_id: &RunId,
+) -> Result<(Option<RunGraphSnapshot>, u64), AcddError> {
+    load_run_graph_with_seq_with_version(conn, run_id, super::schema::CURRENT_SCHEMA_VERSION)
+}
+
+pub(crate) fn load_run_graph_with_seq_with_version(
+    conn: &Connection,
+    run_id: &RunId,
+    schema_version: u32,
+) -> Result<(Option<RunGraphSnapshot>, u64), AcddError> {
+    with_read_tx(conn, "begin load_run_graph_with_seq", || {
+        let write_seq = super::migrations::read_meta(conn)?.write_seq;
+        let graph = load_run_graph_inner(conn, run_id, schema_version)?;
+        Ok((graph, write_seq))
+    })
+}
+
 fn load_run_graph_inner(
     conn: &Connection,
     run_id: &RunId,

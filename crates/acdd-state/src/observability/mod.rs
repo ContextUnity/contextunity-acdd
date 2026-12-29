@@ -9,6 +9,9 @@ mod tests;
 
 pub use digest::build_completed_run_digest;
 pub use metrics::PrometheusText;
+#[cfg(feature = "store-sqlite")]
+pub use taps::EventLogOutboxTap;
 pub use taps::{
-    ActiveClaimSnapshot, TelemetryTap, TraceEventKind, TraceRecord, STATE_SNAPSHOT_SCHEMA_VERSION,
+    ActiveClaimSnapshot, OutboxTap, TelemetryTap, TraceEventKind, TraceRecord,
+    STATE_SNAPSHOT_SCHEMA_VERSION,
 };

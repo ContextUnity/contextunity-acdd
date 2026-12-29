@@ -4,7 +4,10 @@ mod parallel;
 mod proofs;
 mod topology;
 
-use super::options::{ensure_domain_enabled, validate_tool_name, WorkflowValidationOptions};
+use super::options::{
+    ensure_domain_enabled, reject_legacy_lens_or_scope, validate_tool_name,
+    WorkflowValidationOptions,
+};
 use crate::types::SaveAction;
 use crate::workflow::schema::{
     CommandDef, ContextEntry, GateDef, GateGuidanceRef, NeedRequirement, ResolvedWorkflow,
@@ -263,6 +266,7 @@ fn validate_gate_execution_refs(
         providers.validate_action_ref(call_ref, params)?;
     }
     for chk in &gate.checks {
+        reject_legacy_lens_or_scope(chk.check.as_str(), ctx, "checks:")?;
         ensure_domain_enabled(chk.check.domain(), &profile.modules, opts.acdd_modules, ctx)?;
         providers.validate_check_ref(&chk.check, &chk.with)?;
     }
@@ -377,6 +381,7 @@ fn validate_gate_context_entry(
     ctx: &str,
 ) -> Result<(), AcddError> {
     let lens = entry.as_str();
+    reject_legacy_lens_or_scope(lens, ctx, "context:")?;
     let empty_providers = CompositeDomainProvider::default();
     let providers = opts.domain_providers.unwrap_or(&empty_providers);
     let empty_specs = BTreeMap::new();

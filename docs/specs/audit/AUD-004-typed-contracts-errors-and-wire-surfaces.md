@@ -102,7 +102,8 @@ lint_guard:
 finding_id: AUD-004-04
 category: contracts
 severity: high
-status: active
+status: completed
+verified_in: STATE-001-impulse-bus-and-gate-optics
 discovered_at: "2026-12-28"
 owner_spec: STATE-001-impulse-bus-and-gate-optics
 owner_task: state-store-factory-clock-and-typed-contracts
@@ -112,6 +113,8 @@ affected_paths:
   - crates/acdd-state/src/machine/submit/parallel/findings.rs
   - crates/acdd-state/src/machine/submit/proofs.rs
   - crates/acdd-state/src/usecases/archive_notes.rs
+  - crates/acdd-state/src/usecases/commands/run_ops.rs
+  - crates/acdd-state/src/machine/graph.rs
 locations:
   - crates/acdd-state/src/observability/digest.rs:76
   - crates/acdd-state/src/observability/digest.rs:127
@@ -121,13 +124,37 @@ locations:
   - crates/acdd-state/src/usecases/archive_notes.rs:50
   - crates/acdd-state/src/usecases/commands/run_ops.rs:403
 summary: "State persistence artifacts (GateReportArtifact, RunTombstoneSummary, FindingsArtifact, AcceptedSnapshotArtifact, ArchiveMetricsSummary) are assembled via raw json! and mutated as Value, and findings.rs drops trace_row_id on deserialization."
-remediation: "Replace all raw json! state artifacts with derived schema_version: 1 #[serde(deny_unknown_fields)] structs and fix dropped trace_row_id."
+remediation: "Replace all raw json! state artifacts with derived schema_version: 1 #[serde(deny_unknown_fields)] structs and fix dropped trace_row_id; remaining ClaimResp/gate IO Value fields split to AUD-004-08 (STATE-003)."
 lint_guard:
   kind: rule
   rules:
     - ARCH-V010-STATE-NO-RAW-JSON-ARTIFACTS
+  detail: "Promoted to error at 0 violations and widened to include run_ops.rs and machine/graph.rs; ARCH-V010-NO-VALUE-IN-GATE-IO (14 sites) moved to AUD-004-08 (STATE-003)."
+```
+
+### finding: untyped-value-in-gate-io-and-claim-resp
+
+```yaml
+finding_id: AUD-004-08
+category: contracts
+severity: medium
+status: active
+discovered_at: "2026-12-28"
+owner_spec: STATE-003-reactive-zero-daemon-core-and-child-runs
+owner_task: sqlite-v7-reactive-schema-and-lease-stamp
+affected_paths:
+  - crates/acdd-state/src/context/types.rs
+  - crates/acdd-state/src/usecases/lifecycle/io.rs
+locations:
+  - crates/acdd-state/src/context/types.rs
+  - crates/acdd-state/src/usecases/lifecycle/io.rs
+summary: "Split from AUD-004-04 during STATE-001 reconcile: 14 remaining ARCH-V010-NO-VALUE-IN-GATE-IO sites across ClaimResp/ShowResp and gate IO awaiting STATE-003 typed DTO cutover."
+remediation: "Replace remaining serde_json::Value fields/parameters on ClaimResp/ShowResp and gate IO with typed ClaimContract/GuidanceBlock/BlackboardEntryDto/ContextLensSection/ClaimBrief structs in STATE-003."
+lint_guard:
+  kind: rule
+  rules:
     - ARCH-V010-NO-VALUE-IN-GATE-IO
-  detail: "Bans raw json! across all 5 state artifact files (7 live hits) and bans Value in gate I/O; promotes to error in STATE-005."
+  detail: "Tracks all 14 remaining Value-in-gate-IO sites until STATE-003 burns the rule to 0."
 ```
 
 ### finding: raw-json-in-engine-state-bridge-docs-check-and-mcp

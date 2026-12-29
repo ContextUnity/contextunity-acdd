@@ -376,6 +376,84 @@ fn telemetry_tap_enforces_monotonic_write_seq_active_claim_and_outbox() {
     )
     .unwrap();
     assert_eq!(exact_metrics.active_claims, 0);
+
+    // Concurrent writer/reader on WAL SqliteStateBackend: load_run_graph_with_seq must never
+    // pair an older graph.run.generation with a newer _sqlite_meta.write_seq.
+    {
+        use acdd_state::store::sqlite::SqliteStateBackend;
+        use acdd_state::store::traits::{StateBackend, StateReader};
+        use acdd_state::types::{StoragePreconditions, TransitionPlan};
+        use std::sync::{atomic::AtomicBool, Arc};
+
+        let db_dir = ScopedTempDir::create("impulse-wal-seq").unwrap();
+        let db_path = db_dir.path().join(".acdd/state.sqlite");
+        let backend = Arc::new(SqliteStateBackend::open(&db_path).unwrap());
+        let wal_run = RunId::new("r-wal-seq").unwrap();
+        let sample = RunHarness::build_sample_graph(
+            wal_run.as_str(),
+            "wal-seq",
+            "/tmp/ws",
+            Some("/tmp/ws"),
+            &["t1"],
+        )
+        .unwrap();
+        backend.exec_tx(|tx| tx.insert_run_graph(&sample)).unwrap();
+        let (base_g, base_seq) = backend.load_run_graph_with_seq(&wal_run).unwrap();
+        let base_gen = base_g.unwrap().run.generation;
+
+        let done = Arc::new(AtomicBool::new(false));
+        let reader_backend = Arc::clone(&backend);
+        let reader_done = Arc::clone(&done);
+        let reader_run = wal_run.clone();
+        let reader_handle = std::thread::spawn(move || {
+            let mut reads = 0usize;
+            while !reader_done.load(Ordering::Acquire) || reads < 5 {
+                let (g_opt, seq) = reader_backend.load_run_graph_with_seq(&reader_run).unwrap();
+                if let Some(g) = g_opt {
+                    assert_eq!(
+                        seq - base_seq,
+                        g.run.generation - base_gen,
+                        "torn snapshot: write_seq delta ({}) != generation delta ({})",
+                        seq - base_seq,
+                        g.run.generation - base_gen
+                    );
+                    reads += 1;
+                }
+            }
+            reads
+        });
+
+        for expected_gen in base_gen..(base_gen + 25) {
+            let mut plan = TransitionPlan::new(StoragePreconditions {
+                expected_run_generation: expected_gen,
+                expected_node_versions: Vec::new(),
+                expected_claim_revision: None,
+                expected_contract_revision: None,
+                expected_worker_id: None,
+                required_predecessor_trees: Vec::new(),
+            });
+            plan.bump_run_generation = true;
+            backend
+                .exec_tx(|tx| tx.apply_transition_plan(&wal_run, &plan))
+                .unwrap();
+        }
+        done.store(true, Ordering::Release);
+        let observed_reads = reader_handle.join().unwrap();
+        assert!(observed_reads > 0);
+
+        let (final_g, final_seq) = backend.load_run_graph_with_seq(&wal_run).unwrap();
+        let final_g = final_g.unwrap();
+        assert_eq!(final_g.run.generation, base_gen + 25);
+        assert_eq!(final_seq, base_seq + 25);
+        // Out-of-order publish_committed_graph skips stale seqs.
+        let pub_dir = ScopedTempDir::create("impulse-wal-pub").unwrap();
+        assert!(TelemetryTap
+            .publish_committed_graph(pub_dir.path(), &final_g, final_seq)
+            .unwrap());
+        assert!(!TelemetryTap
+            .publish_committed_graph(pub_dir.path(), &sample, base_seq)
+            .unwrap());
+    }
 }
 
 #[test]
@@ -536,7 +614,22 @@ fn telemetry_live_save_none_lifecycle_matches_db_and_excludes_mirror() {
     assert_files_match_db("reject review", &rid);
 
     // Terminal pass: completed run publishes exact DB status, node counts, and active_claims == 0.
+    // Execute live StateCommand::Verify (save: none proof: none) before passing polish.
     engine.execute(claim(&rid, "polish", &w1)).unwrap();
+    let StateCommandOutput::Verify(ver) = engine
+        .execute(StateCommand::Verify(acdd_state::usecases::dto::VerifyReq {
+            run: Some(rid.to_string()),
+            node: "goal.polish".into(),
+            worker_id: Some(w1.clone()),
+            test_target: None,
+            claim_revision: None,
+            worktree: None,
+        }))
+        .unwrap()
+    else {
+        panic!("expected Verify")
+    };
+    assert!(ver.passed);
     engine
         .execute(submit(&rid, "polish", SubmitAction::Pass, &w1, None))
         .unwrap();
@@ -546,4 +639,317 @@ fn telemetry_live_save_none_lifecycle_matches_db_and_excludes_mirror() {
         .unwrap();
     assert!(!root.join(".acdd/run/active-claim.json").exists());
     assert_files_match_db("terminal pass review", &rid);
+
+    // Default EventLogOutboxTap persisted versioned JSONL events across the live lifecycle.
+    let events_path = root.join(format!(".acdd/run/{}/events.jsonl", rid.as_str()));
+    assert!(
+        events_path.exists(),
+        "live StateEngine must persist events.jsonl via EventLogOutboxTap"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&events_path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "events.jsonl must be 0o600");
+    }
+    let logged_lines: Vec<TransitionEventEnvelope> = std::fs::read_to_string(&events_path)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert!(
+        logged_lines.iter().all(|e| e.schema_version == 1),
+        "all logged envelopes must be schema_version = 1"
+    );
+    assert!(
+        logged_lines
+            .iter()
+            .any(|e| matches!(e.event, TransitionEvent::Claimed { .. })),
+        "expected live Claimed event"
+    );
+    assert!(
+        logged_lines
+            .iter()
+            .any(|e| matches!(e.event, TransitionEvent::ScopeAutoAdmitted { .. })),
+        "expected live ScopeAutoAdmitted event"
+    );
+    assert!(
+        logged_lines
+            .iter()
+            .any(|e| matches!(e.event, TransitionEvent::Verified { passed: true, .. })),
+        "expected live Verified(passed=true) event"
+    );
+    assert!(
+        logged_lines
+            .iter()
+            .any(|e| matches!(e.event, TransitionEvent::Passed { .. })),
+        "expected live Passed event"
+    );
+    assert!(
+        logged_lines
+            .iter()
+            .any(|e| matches!(e.event, TransitionEvent::Rejected { .. })),
+        "expected live Rejected event"
+    );
+    assert!(
+        logged_lines
+            .iter()
+            .any(|e| matches!(e.event, TransitionEvent::Settled { .. })),
+        "expected live Settled event"
+    );
+    assert!(
+        logged_lines
+            .iter()
+            .any(|e| matches!(e.event, TransitionEvent::RunCompleted { .. })),
+        "expected live RunCompleted event"
+    );
+
+    // Verify escalating submit(Reject) emits BOTH Rejected and Exhausted via OutboxTap.
+    let esc_tmp = make_temp_dir("impulse-esc-e2e");
+    let esc_root = esc_tmp.path();
+    init_git_repo(esc_root, "main");
+    let esc_wf = esc_root.join("esc.yaml");
+    std::fs::write(
+        &esc_wf,
+        "version: 2\ninherit: base\ngit:\n  isolation: in_place\nagents:\n  w: { mode: subagent }\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: polish\n          proof: none\n          save: none\n          agent: w\n          max_attempts: 1\n",
+    )
+    .unwrap();
+    let esc_events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    struct CaptureOutbox(std::sync::Arc<std::sync::Mutex<Vec<TransitionEventEnvelope>>>);
+    impl OutboxTap for CaptureOutbox {
+        fn on_events(&self, events: &[TransitionEventEnvelope]) -> Result<(), AcddError> {
+            self.0.lock().unwrap().extend_from_slice(events);
+            Ok(())
+        }
+    }
+    let esc_cfg = base_config(esc_root);
+    let engine_esc = StateEngine::open(
+        esc_cfg.clone(),
+        build_provider_with_mock(&esc_cfg.modules).1,
+    )
+    .unwrap()
+    .with_outbox_tap(std::sync::Arc::new(CaptureOutbox(esc_events.clone())));
+    let StateCommandOutput::Start(esc_started) = engine_esc
+        .execute(StateCommand::Start(StartReq {
+            goal: Some("esc".into()),
+            workflow: Some("esc.yaml".into()),
+            scope: vec!["src/".into()],
+            in_place: true,
+            ..StartReq::default()
+        }))
+        .unwrap()
+    else {
+        panic!("expected Start")
+    };
+    let esc_rid = esc_started.run.run_id;
+    engine_esc.execute(claim(&esc_rid, "polish", &w1)).unwrap();
+    let esc_rej = Some(RejectionFindings {
+        kind: RejectionKind::defect(),
+        summary: "fatal".into(),
+        items: vec![FindingItem {
+            severity: FindingSeverity::High,
+            path: Some("src/a.rs".into()),
+            message: "defect".into(),
+            remediation: "fix it".into(),
+        }],
+        blackboard_message_id: None,
+    });
+    engine_esc
+        .execute(submit(
+            &esc_rid,
+            "polish",
+            SubmitAction::Reject,
+            &w1,
+            esc_rej,
+        ))
+        .unwrap();
+    let captured = esc_events.lock().unwrap();
+    assert!(
+        captured
+            .iter()
+            .any(|e| matches!(e.event, TransitionEvent::Rejected { .. })),
+        "expected Rejected on escalating reject: {:?}",
+        *captured
+    );
+    assert!(
+        captured
+            .iter()
+            .any(|e| matches!(e.event, TransitionEvent::Exhausted { .. })),
+        "expected Exhausted on escalating reject: {:?}",
+        *captured
+    );
+
+    // Root-container child gate claim (`plan.draft`): no false Settled(root:plan -> InProgress),
+    // and idempotent re-claim emits zero extra Claimed events.
+    let rc_tmp = make_temp_dir("impulse-root-container-claim");
+    let rc_root = rc_tmp.path();
+    init_git_repo(rc_root, "main");
+    std::fs::write(
+        rc_root.join("rc.yaml"),
+        "version: 2\ninherit: base\ngit:\n  isolation: in_place\nagents:\n  w: { mode: subagent }\ngates:\n  - id: plan\n    gates:\n      - id: draft\n        proof: none\n        save: none\n        agent: w\n      - id: check\n        proof: none\n        save: none\n        agent: w\n",
+    )
+    .unwrap();
+    let rc_events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let rc_cfg = base_config(rc_root);
+    let rc_engine = StateEngine::open(rc_cfg.clone(), build_provider_with_mock(&rc_cfg.modules).1)
+        .unwrap()
+        .with_outbox_tap(std::sync::Arc::new(CaptureOutbox(rc_events.clone())));
+    let rc_reader = SqliteStateReader::new(rc_root.join(".acdd/state.sqlite"));
+    let StateCommandOutput::Start(rc_started) = rc_engine
+        .execute(StateCommand::Start(StartReq {
+            goal: Some("rc".into()),
+            workflow: Some("rc.yaml".into()),
+            scope: vec!["src/".into()],
+            in_place: true,
+            ..StartReq::default()
+        }))
+        .unwrap()
+    else {
+        panic!("expected Start")
+    };
+    let rc_rid = rc_started.run.run_id;
+    let draft_claim = StateCommand::Claim(ClaimReq {
+        run: Some(rc_rid.to_string()),
+        node: Some("plan.draft".into()),
+        worker_id: w1.clone(),
+        session_fingerprint: Some("fp-rc".into()),
+        force: false,
+        steal_remote: false,
+        worktree: None,
+        detail: Default::default(),
+    });
+    rc_engine.execute(draft_claim).unwrap();
+    let draft_reclaim = StateCommand::Claim(ClaimReq {
+        run: Some(rc_rid.to_string()),
+        node: Some("plan.draft".into()),
+        worker_id: w1.clone(),
+        session_fingerprint: Some("fp-rc".into()),
+        force: false,
+        steal_remote: false,
+        worktree: None,
+        detail: Default::default(),
+    });
+    rc_engine.execute(draft_reclaim).unwrap();
+    let rc_graph = rc_reader.load_run_graph(&rc_rid).unwrap().unwrap();
+    let rc_captured = rc_events.lock().unwrap();
+    assert_eq!(
+        rc_captured
+            .iter()
+            .filter(|e| matches!(e.event, TransitionEvent::Claimed { .. }))
+            .count(),
+        1,
+        "idempotent re-claim must emit zero extra Claimed events: {:?}",
+        *rc_captured
+    );
+    for env in rc_captured.iter() {
+        if let TransitionEvent::Settled {
+            node_id,
+            final_status,
+        } = &env.event
+        {
+            let db_node = rc_graph
+                .nodes
+                .iter()
+                .find(|n| n.node_id == *node_id)
+                .unwrap();
+            assert_eq!(
+                *final_status, db_node.status,
+                "Settled event for {node_id} must match committed DB status"
+            );
+        }
+    }
+
+    // Atomic load_run_graph_with_seq returns consistent graph + write_seq from one read tx.
+    let (atomic_graph, atomic_seq) = reader.load_run_graph_with_seq(&rid).unwrap();
+    assert!(atomic_graph.is_some());
+    assert!(atomic_seq >= atomic_graph.unwrap().run.generation);
+
+    // Passive failing OutboxTap records a warning and never rolls back state transition.
+    let failing_tap = std::sync::Arc::new(RecordingOutbox {
+        seen: AtomicUsize::new(0),
+        fail: true,
+    });
+    let engine_fail =
+        StateEngine::open(cfg, build_provider_with_mock(&base_config(root).modules).1)
+            .unwrap()
+            .with_outbox_tap(failing_tap.clone());
+    let StateCommandOutput::Start(s2) = engine_fail
+        .execute(StateCommand::Start(StartReq {
+            goal: Some("passive outbox".into()),
+            workflow: Some("save-none.yaml".into()),
+            scope: vec!["src/".into()],
+            in_place: true,
+            ..StartReq::default()
+        }))
+        .unwrap()
+    else {
+        panic!("expected Start")
+    };
+    let rid2 = s2.run.run_id;
+    engine_fail.execute(claim(&rid2, "polish", &w1)).unwrap();
+    let StateCommandOutput::Submit(sub) = engine_fail
+        .execute(submit(&rid2, "polish", SubmitAction::Pass, &w1, None))
+        .unwrap()
+    else {
+        panic!("expected Submit")
+    };
+    assert_eq!(sub.new_node_status, NodeStatus::Completed);
+    assert!(
+        sub.warnings
+            .iter()
+            .any(|w| w.contains("post-commit outbox tap failed")),
+        "passive OutboxTap failure must surface as a warning without rollback: {:?}",
+        sub.warnings
+    );
+    assert!(failing_tap.seen.load(Ordering::SeqCst) >= 2);
+}
+
+#[test]
+fn telemetry_publish_repairs_partial_metrics_failure_at_same_write_seq() {
+    let tmp = ScopedTempDir::create("impulse-partial-publish").unwrap();
+    let run_id = RunId::new("r-part").unwrap();
+    let snap = |seq: u64| StateRunSnapshot {
+        schema_version: STATE_SNAPSHOT_SCHEMA_VERSION,
+        write_seq: seq,
+        run_id: run_id.clone(),
+        run_status: "active".into(),
+        generation: seq,
+    };
+    let metrics = |seq: u64, active_claims: usize| StateMetricsSnapshot {
+        schema_version: STATE_SNAPSHOT_SCHEMA_VERSION,
+        write_seq: seq,
+        run_id: run_id.clone(),
+        nodes_by_status: BTreeMap::new(),
+        active_claims,
+    };
+
+    // Simulate partial write: state-snapshot.json committed at seq 20, state-metrics.json missing.
+    std::fs::create_dir_all(tmp.path().join(".acdd")).unwrap();
+    std::fs::write(
+        tmp.path().join(".acdd/state-snapshot.json"),
+        serde_json::to_vec(&snap(20)).unwrap(),
+    )
+    .unwrap();
+    // Retrying at the SAME write_seq 20 MUST repair missing state-metrics.json and return Ok(true).
+    assert!(TelemetryTap
+        .publish_run_snapshot(tmp.path(), &snap(20), &metrics(20, 3))
+        .unwrap());
+    let repaired: StateMetricsSnapshot = serde_json::from_slice(
+        &std::fs::read(tmp.path().join(".acdd/state-metrics.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(repaired.write_seq, 20);
+    assert_eq!(repaired.active_claims, 3);
+    // Now both mirrors match seq 20 -> repeating returns Ok(false).
+    assert!(!TelemetryTap
+        .publish_run_snapshot(tmp.path(), &snap(20), &metrics(20, 99))
+        .unwrap());
+    // Older seq returns Ok(false).
+    assert!(!TelemetryTap
+        .publish_run_snapshot(tmp.path(), &snap(19), &metrics(19, 99))
+        .unwrap());
 }

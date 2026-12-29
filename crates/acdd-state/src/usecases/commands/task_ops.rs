@@ -442,6 +442,7 @@ pub(crate) fn handle_extend_scope_dyn(
     backend: &dyn StateBackend,
     req: ExtendScopeReq,
     clock: &dyn Clock,
+    outbox: Option<&dyn crate::observability::OutboxTap>,
 ) -> Result<ExtendScopeResp, AcddError> {
     with_repo_lock_and_maintenance(config, backend, |_primary, _layout| {
         let loaded = load_active_run_graph(config, backend, req.run.as_deref(), None)?;
@@ -504,8 +505,9 @@ pub(crate) fn handle_extend_scope_dyn(
             admitted_scope = merged;
         }
 
+        let impulse = crate::machine::impulse::reduce_scope_admission(&loaded.snapshot, *plan);
         exec_tx_with(backend, |tx| {
-            tx.apply_transition_plan(&loaded.snapshot.run.run_id, &plan)
+            tx.apply_transition_plan(&loaded.snapshot.run.run_id, &impulse.plan)
         })?;
         publish_extend_scope_telemetry(
             config,
@@ -515,6 +517,8 @@ pub(crate) fn handle_extend_scope_dyn(
             &cursor,
             &node_id,
             &admitted_scope,
+            impulse.events,
+            outbox,
         );
 
         Ok(ExtendScopeResp {
@@ -526,6 +530,7 @@ pub(crate) fn handle_extend_scope_dyn(
     })
 }
 
+#[expect(clippy::too_many_arguments, reason = "internal telemetry helper")]
 fn publish_extend_scope_telemetry(
     config: &StateEngineConfig,
     backend: &dyn StateBackend,
@@ -534,6 +539,8 @@ fn publish_extend_scope_telemetry(
     cursor: &NodeCursor,
     node_id: &str,
     admitted_scope: &[String],
+    impulse_events: Vec<crate::types::TransitionEvent>,
+    outbox: Option<&dyn crate::observability::OutboxTap>,
 ) {
     let active_orig = snapshot.nodes.iter().find(|n| {
         n.node_id.as_str() == node_id && n.status == crate::types::NodeStatus::InProgress
@@ -565,22 +572,13 @@ fn publish_extend_scope_telemetry(
             expected,
         }),
         snapshot,
-        true,
+        outbox,
         |store_seq, post_graph| {
-            let target_node_id = post_graph
-                .nodes
-                .iter()
-                .find(|n| n.node_id.as_str() == node_id)
-                .map(|n| n.node_id.clone())
-                .unwrap_or_else(|| post_graph.nodes[0].node_id.clone());
-            vec![crate::types::TransitionEventEnvelope::new(
+            crate::machine::impulse::stamp_envelopes(
+                &post_graph.run.run_id,
                 store_seq,
-                post_graph.run.run_id.clone(),
-                crate::types::TransitionEvent::ScopeAutoAdmitted {
-                    node_id: target_node_id,
-                    paths: admitted_scope.to_vec(),
-                },
-            )]
+                &impulse_events,
+            )
         },
         None,
     );

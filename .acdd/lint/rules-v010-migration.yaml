@@ -736,7 +736,7 @@ rules:
   # =========================================================================
 
   - id: ARCH-V010-STATE-NO-CONCRETE-SQLITE-IN-USECASES
-    severity: warn
+    severity: error
     kind: forbid_dependency
     from:
       paths:
@@ -940,7 +940,7 @@ rules:
             }
 
   - id: ARCH-V010-NO-UNCONFINED-ATOMIC-WRITE
-    severity: warn
+    severity: error
     kind: ast_pattern
     from:
       zones: [core, state, index, host_cli, host_mcp, host_state_bridge, host_engine, gw, ui]
@@ -976,7 +976,7 @@ rules:
             }
 
   - id: ARCH-V010-NO-AMBIENT-CLOCK-IN-STATE
-    severity: warn
+    severity: error
     kind: ast_pattern
     from:
       paths:
@@ -1318,7 +1318,7 @@ rules:
             pub fn outside() -> serde_json::Value { serde_json::json!({"ok": true}) }
 
   - id: ARCH-V010-STATE-NO-RAW-JSON-ARTIFACTS
-    severity: warn
+    severity: error
     kind: ast_pattern
     from:
       paths:
@@ -1327,11 +1327,15 @@ rules:
         - "crates/acdd-state/src/machine/submit/parallel/findings.rs"
         - "crates/acdd-state/src/machine/submit/proofs.rs"
         - "crates/acdd-state/src/usecases/archive_notes.rs"
+        - "crates/acdd-state/src/usecases/commands/run_ops.rs"
+        - "crates/acdd-state/src/machine/graph.rs"
         - "crates/acdd/src/state/observability/digest.rs"
         - "crates/acdd/src/state/usecases/submit/post_save.rs"
         - "crates/acdd/src/state/machine/submit/parallel/findings.rs"
         - "crates/acdd/src/state/machine/submit/proofs.rs"
         - "crates/acdd/src/state/usecases/archive_notes.rs"
+        - "crates/acdd/src/state/usecases/commands/run_ops.rs"
+        - "crates/acdd/src/state/machine/graph.rs"
       exclude_paths:
         - "**/tests.rs"
         - "**/tests/**"
@@ -1425,7 +1429,7 @@ rules:
             pub fn allowed(root: &std::path::Path) { let _ = load_adapter(root, None); }
 
   - id: ARCH-V010-NO-SYNTHETIC-GLOB-PROBE
-    severity: warn
+    severity: error
     kind: ast_pattern
     from:
       zones: [state, host_state_bridge]
@@ -1487,7 +1491,7 @@ rules:
             pub const ALLOWED: &str = ".acdd/state.sqlite";
 
   - id: ARCH-V010-NO-DOTTED-ID-SPLIT
-    severity: warn
+    severity: error
     kind: ast_pattern
     from:
       paths:
@@ -1519,7 +1523,7 @@ rules:
             pub fn parse_once(raw: &str) -> Option<(&str, &str)> { raw.split_once('.') }
 
   - id: ARCH-V010-NO-VALUE-IN-WHEN-CTX
-    severity: warn
+    severity: error
     kind: type_contract
     from:
       paths:
@@ -1548,7 +1552,7 @@ rules:
             pub struct Outside { pub raw: serde_json::Value }
 
   - id: ARCH-V010-NO-RAW-MENTION-STR
-    severity: warn
+    severity: error
     kind: ast_pattern
     from:
       paths:
@@ -1579,7 +1583,7 @@ rules:
             pub fn canonical() -> &'static str { "@all" }
 
   - id: ARCH-V010-RUNNER-NO-VALUE
-    severity: warn
+    severity: error
     kind: forbid_dependency
     from:
       paths:
@@ -1775,7 +1779,7 @@ rules:
             pub fn outside(code: i32) { std::process::exit(code); }
 
   - id: ARCH-V010-STORE-NO-WORKFLOW-SCHEMA-ERROR
-    severity: warn
+    severity: error
     kind: ast_pattern
     from:
       paths:
@@ -1905,7 +1909,7 @@ rules:
             pub fn host_registration(domain: &str) -> bool { domain == "audit" }
 
   - id: ARCH-V010-WORKFLOW-NO-HARDCODED-DOMAIN-BRANCH
-    severity: warn
+    severity: error
     kind: ast_pattern
     from:
       paths:

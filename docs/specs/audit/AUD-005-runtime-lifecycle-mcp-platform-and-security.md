@@ -47,17 +47,19 @@ category: concurrency
 severity: high
 status: active
 discovered_at: "2026-12-28"
-owner_spec: STATE-001-impulse-bus-and-gate-optics
-owner_task: feature-gated-store-sqlite-and-mvcc-cas-seam
+owner_spec: STATE-002-mcp-split-declarative-hooks-and-native-plugin
+owner_task: thin-stdio-mcp-split-from-serve
 affected_paths:
   - crates/acdd-core/src/platform/lock.rs
   - src/telemetry.rs
+  - src/cli/hooks/install.rs
   - crates/acdd-state/src/git_ops/ref_cleanup.rs
 locations:
   - crates/acdd-core/src/platform/lock.rs:132
-  - src/telemetry.rs:309
+  - src/telemetry.rs:258
+  - src/cli/hooks/install.rs:239
   - crates/acdd-state/src/git_ops/ref_cleanup.rs
-summary: "acquire_exclusive() blocks without timeout or ShutdownToken, SpanGuard::drop holds traces.lock while querying state.sqlite (lock-order inversion), and multi-repo locks lack canonical ordering."
+summary: "LockRank/acquire_ranked and multi-repo lock sorting closed in STATE-001 (0 hits in crates/acdd-state); remaining 2 unbounded acquire_exclusive() sites are in src/cli/hooks/install.rs:239 and src/telemetry.rs:258 (STATE-002)."
 remediation: "Introduce typed LockRank { Repo=1..Traces=6 } with bounded acquire_ranked(), drop traces.lock before enforce_trace_retention (STATE-002), and sort multi-repo locks by git_common_dir (STATE-001)."
 lint_guard:
   kind: rule

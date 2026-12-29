@@ -43,7 +43,7 @@ fn encode_claim_node_id(node_id: &str) -> String {
     }
 }
 
-fn claim_snapshot_paths(
+pub(super) fn claim_snapshot_paths(
     run_id: &RunId,
     node_id: &str,
     claim_revision: u32,
@@ -182,49 +182,4 @@ pub(super) fn assemble_claim_response(
         snapshot_md,
         snapshot_error,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::claim_snapshot_paths;
-    use acdd_core::contracts::ids::RunId;
-
-    #[test]
-    fn claim_snapshot_paths_separate_root_task_and_revisions() {
-        let run_id = RunId::new("run-snap").unwrap();
-        let (_, _, root_r1) = claim_snapshot_paths(&run_id, "root:phase.build", 1);
-        let (_, _, task_r1) = claim_snapshot_paths(&run_id, "task:phase:build", 1);
-        let (_, _, task_r2) = claim_snapshot_paths(&run_id, "task:phase:build", 2);
-        let (_, _, underscore_r1) = claim_snapshot_paths(&run_id, "root:a_b", 1);
-        let (_, _, hex_literal_r1) = claim_snapshot_paths(&run_id, "root:a_5fb", 1);
-        let (_, _, upper_r1) = claim_snapshot_paths(&run_id, "task:Foo:build", 1);
-        let (_, _, lower_r1) = claim_snapshot_paths(&run_id, "task:foo:build", 1);
-        let long_id = format!("task:{}:build", "A".repeat(290));
-        let (_, long_rel, _) = claim_snapshot_paths(&run_id, &long_id, 1);
-        let long_name = long_rel.file_name().unwrap().to_string_lossy();
-
-        assert_ne!(root_r1, task_r1, "root: and task: must not collide");
-        assert_ne!(task_r1, task_r2, "revisions must not share a snapshot path");
-        assert_ne!(
-            underscore_r1, hex_literal_r1,
-            "encoding must remain injective for underscores"
-        );
-        assert_ne!(
-            upper_r1, lower_r1,
-            "case-only node IDs must not collide on case-insensitive filesystems"
-        );
-        assert_eq!(
-            upper_r1,
-            upper_r1.to_ascii_lowercase(),
-            "snapshot path must be lowercase"
-        );
-        assert!(
-            long_name.len() <= 255,
-            "snapshot filename must stay <= 255 bytes, got {}: {long_name}",
-            long_name.len()
-        );
-        assert!(root_r1.ends_with("-r1.md"));
-        assert!(task_r2.ends_with("-r2.md"));
-        assert!(long_name.ends_with("-r1.md"));
-    }
 }

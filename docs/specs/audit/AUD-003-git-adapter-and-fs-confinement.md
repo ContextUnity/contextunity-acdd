@@ -19,7 +19,8 @@ audit_scope: "git-and-fs"
 finding_id: AUD-003-01
 category: security
 severity: high
-status: active
+status: completed
+verified_in: STATE-001-impulse-bus-and-gate-optics
 discovered_at: "2026-12-28"
 owner_spec: STATE-001-impulse-bus-and-gate-optics
 owner_task: core-git-hardening-and-state-git-ops-consolidation
@@ -45,7 +46,8 @@ lint_guard:
 finding_id: AUD-003-02
 category: reliability
 severity: high
-status: active
+status: completed
+verified_in: STATE-001-impulse-bus-and-gate-optics
 discovered_at: "2026-12-28"
 owner_spec: STATE-001-impulse-bus-and-gate-optics
 owner_task: core-git-hardening-and-state-git-ops-consolidation
@@ -100,7 +102,8 @@ lint_guard:
 finding_id: AUD-003-04
 category: correctness
 severity: medium
-status: active
+status: completed
+verified_in: STATE-001-impulse-bus-and-gate-optics
 discovered_at: "2026-12-28"
 owner_spec: STATE-001-impulse-bus-and-gate-optics
 owner_task: core-git-hardening-and-state-git-ops-consolidation
@@ -133,17 +136,19 @@ category: security
 severity: high
 status: active
 discovered_at: "2026-12-28"
-owner_spec: STATE-001-impulse-bus-and-gate-optics
-owner_task: core-git-hardening-and-state-git-ops-consolidation
+owner_spec: CODE-002-two-plane-facts-valence-delta-and-kernel-staging
+owner_task: cow-single-pass-overlay-compose-and-lru-cap
 affected_paths:
   - crates/acdd-state/src/git_ops/task_snapshot.rs
   - crates/acdd-index/src/pipeline/cold.rs
+  - crates/acdd-index/src/db/facade/overlay.rs
   - crates/acdd-state/src/usecases/lifecycle/io.rs
 locations:
   - crates/acdd-state/src/git_ops/task_snapshot.rs:257
   - crates/acdd-index/src/pipeline/cold.rs:159
+  - crates/acdd-index/src/db/facade/overlay.rs:674
   - crates/acdd-state/src/usecases/lifecycle/io.rs:245
-summary: "task_snapshot.rs calls raw fs::copy after symlink_metadata (TOCTOU symlink-follow window); pipeline/cold.rs and usecases/lifecycle/io.rs call unconfined fs::remove_dir_all."
+summary: "task_snapshot.rs and io.rs are closed in STATE-001 (0 hits in crates/acdd-state); remaining 2 hits are unconfined fs::copy/remove_dir_all in crates/acdd-index/src/pipeline/cold.rs and crates/acdd-index/src/db/facade/overlay.rs."
 remediation: "Route task_snapshot.rs copies through ConfinedDir O_NOFOLLOW copy/write (zero Wave 1 dependency on CAS-001 clone_or_copy_confined) and confine remove_dir_all in io.rs (STATE-001) and cold.rs (CODE-002)."
 lint_guard:
   kind: rule
@@ -158,7 +163,8 @@ lint_guard:
 finding_id: AUD-003-06
 category: security
 severity: high
-status: active
+status: completed
+verified_in: STATE-001-impulse-bus-and-gate-optics
 discovered_at: "2026-12-28"
 owner_spec: STATE-001-impulse-bus-and-gate-optics
 owner_task: core-git-hardening-and-state-git-ops-consolidation
@@ -182,8 +188,8 @@ category: reliability
 severity: medium
 status: active
 discovered_at: "2026-12-28"
-owner_spec: STATE-001-impulse-bus-and-gate-optics
-owner_task: core-git-hardening-and-state-git-ops-consolidation
+owner_spec: STATE-002-mcp-split-declarative-hooks-and-native-plugin
+owner_task: hooks-yaml-policy-and-git-shell-guards
 affected_paths:
   - crates/acdd-core/src/fs/confined_io.rs
   - crates/acdd-core/src/config/refs.rs
@@ -193,7 +199,7 @@ locations:
   - crates/acdd-core/src/config/refs.rs:164
   - src/cli/state_input.rs:71
   - crates/acdd-spec/src/discovery/confined.rs:24
-summary: "Confined read helpers and CLI @file payload ingestion call read_to_string/read_to_end without explicit byte caps, risking OOM on oversized or hostile files."
+summary: "confined_io.rs byte caps closed in STATE-001; remaining CLI @file payload ingestion in src/cli/state_input.rs belongs to STATE-002."
 remediation: "Enforce explicit take(MAX) byte caps on confined_io.rs (STATE-001) and src/cli/state_input.rs (STATE-002)."
 lint_guard:
   kind: not_lintable

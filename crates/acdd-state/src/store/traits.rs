@@ -126,6 +126,13 @@ pub trait StateReader: Send + Sync {
     /// `gate_claims`, `gate_traces`, `gate_artifacts`) for `run_id`.
     fn load_run_graph(&self, run_id: &RunId) -> Result<Option<RunGraphSnapshot>, AcddError>;
 
+    /// Load the run graph snapshot and the store-wide monotonic `write_seq` from one committed read
+    /// snapshot so telemetry publishers never stamp an older graph with a newer `write_seq`.
+    fn load_run_graph_with_seq(
+        &self,
+        run_id: &RunId,
+    ) -> Result<(Option<RunGraphSnapshot>, u64), AcddError>;
+
     /// List runs (and optionally tombstones) with bounded pagination and optional generation pinning.
     fn list_runs(&self, req: &ListRunsReq) -> Result<ListRunsPage, AcddError>;
 

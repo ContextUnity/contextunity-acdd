@@ -83,6 +83,7 @@ pub struct StateEngine {
     backend: Arc<dyn StateBackend>,
     provider: Arc<CompositeDomainProvider>,
     clock: Arc<dyn Clock>,
+    outbox_tap: Arc<dyn crate::observability::OutboxTap>,
 }
 
 impl StateEngine {
@@ -119,12 +120,21 @@ impl StateEngine {
                 clock.as_ref(),
             )
         })?;
+        let primary = lifecycle::primary_workspace_root(&config);
         Ok(Self {
             config,
             backend,
             provider,
             clock,
+            outbox_tap: Arc::new(crate::observability::EventLogOutboxTap::new(primary)),
         })
+    }
+
+    /// Override the passive post-commit [`crate::observability::OutboxTap`] for tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_outbox_tap(mut self, tap: Arc<dyn crate::observability::OutboxTap>) -> Self {
+        self.outbox_tap = tap;
+        self
     }
 
     /// Execute a mutating or plugin [`StateCommand`].
@@ -136,6 +146,7 @@ impl StateEngine {
             cmd,
             None,
             self.clock.as_ref(),
+            Some(self.outbox_tap.as_ref()),
         )
     }
 
@@ -152,6 +163,7 @@ impl StateEngine {
             cmd,
             Some(source_override),
             self.clock.as_ref(),
+            Some(self.outbox_tap.as_ref()),
         )
     }
 }
@@ -164,7 +176,7 @@ pub(crate) fn execute_on<B: StateBackend + Send + Sync>(
     provider: &CompositeDomainProvider,
     cmd: StateCommand,
 ) -> Result<StateCommandOutput, AcddError> {
-    execute_on_dyn(config, backend, provider, cmd, None, &SystemClock)
+    execute_on_dyn(config, backend, provider, cmd, None, &SystemClock, None)
 }
 
 /// Run `snapshot` without creating `.acdd/state.sqlite`.
@@ -191,7 +203,11 @@ fn execute_on_dyn(
     cmd: StateCommand,
     source_override: Option<&Adapter>,
     clock: &dyn Clock,
+    outbox: Option<&dyn crate::observability::OutboxTap>,
 ) -> Result<StateCommandOutput, AcddError> {
+    let default_outbox =
+        crate::observability::EventLogOutboxTap::new(lifecycle::primary_workspace_root(config));
+    let active_outbox: &dyn crate::observability::OutboxTap = outbox.unwrap_or(&default_outbox);
     match &cmd {
         StateCommand::CallPluginTool(req) if req.run.is_none() && req.node.is_none() => {}
         _ => lifecycle::ensure_state_enabled(config)?,
@@ -209,19 +225,37 @@ fn execute_on_dyn(
             config, backend, req,
         )?)),
         StateCommand::Claim(req) => Ok(StateCommandOutput::Claim(Box::new(
-            commands::handle_claim_dyn(config, backend, provider, req, clock)?,
+            commands::handle_claim_dyn(config, backend, provider, req, clock, Some(active_outbox))?,
         ))),
         StateCommand::SwarmClaim(req) => Ok(StateCommandOutput::Claim(Box::new(
-            commands::handle_swarm_claim_dyn(config, backend, provider, req, clock)?,
+            commands::handle_swarm_claim_dyn(
+                config,
+                backend,
+                provider,
+                req,
+                clock,
+                Some(active_outbox),
+            )?,
         ))),
         StateCommand::Verify(req) => Ok(StateCommandOutput::Verify(verify::handle_verify_dyn(
-            config, backend, provider, req,
+            config,
+            backend,
+            provider,
+            req,
+            Some(active_outbox),
         )?)),
         StateCommand::Submit(req) => Ok(StateCommandOutput::Submit(Box::new(
-            submit::handle_submit_dyn_with_clock(config, backend, provider, *req, clock)?,
+            submit::handle_submit_dyn_with_clock(
+                config,
+                backend,
+                provider,
+                *req,
+                clock,
+                Some(active_outbox),
+            )?,
         ))),
         StateCommand::ExtendScope(req) => Ok(StateCommandOutput::ExtendScope(
-            commands::handle_extend_scope_dyn(config, backend, req, clock)?,
+            commands::handle_extend_scope_dyn(config, backend, req, clock, Some(active_outbox))?,
         )),
         StateCommand::Reopen(req) => Ok(StateCommandOutput::Reopen(commands::handle_reopen_dyn(
             config, backend, req, clock,
