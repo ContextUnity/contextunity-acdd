@@ -167,7 +167,7 @@ gates_patch: []                # Patch inherited gates by id/cursor/after/before
   - `readonly`: Immutable tree check at submit (`TASK_CANDIDATE_MISMATCH` on drift) with no commit; supports optional `{ report? }`.
   - `snapshot`: Writes `refs/acdd/snapshots/<run_id>/<task_ref>/r<claim_revision>` without moving `HEAD` (allowed only on leaf task/shard gates; checkpoint refs auto-clear on deliver, run `clear`, or `handoff`).
   - `commit`: Creates an atomic Git plumbing commit with `Acdd-Claim` on submit (supports `{ immutable?, report? }`) and records a terminal receipt for its container.
-  - `handoff`: Terminal root-gate variant (`handoff: { archive, prune, commit_scope, immutable, scope_mode?: lazy|strict|off, repack?: none|linear|by_task|last|squash, report? }`) that integrates mutating worktrees, stamps `Acdd-Integrated` trailers, absorbs pre-handoff `polish` under `scope_mode: lazy`, supports fail-closed worktree-only Git repacking (`repack: by_task` folds untagged commits into the neighbouring task group and collapses untagged commits after the last task commit into one trailing polish commit), archives the completed spec, and prunes active SQLite rows into `run_tombstones`.
+  - `handoff`: Terminal or mid-workflow handoff variant (`handoff: { archive, prune, commit_scope, immutable, allowed_scope?, scope_mode?: lazy|strict|off, repack?: none|linear|by_task|last|squash, report? }`) that integrates mutating worktrees, stamps `Acdd-Integrated` trailers, absorbs pre-handoff `polish` under `scope_mode: lazy`, supports fail-closed worktree-only Git repacking (`repack: by_task` folds untagged commits into the neighbouring task group and collapses untagged commits after the last task commit into one trailing polish commit), archives the completed spec, and prunes active SQLite rows into `run_tombstones`. When `immutable: true` and `allowed_scope` is non-empty, `Membrane` admits drift confined to those validated globs; pre-commit failures roll back only `allowed_scope` paths to `claim_tree` without reverting an already-landed claim commit.
   - `report`: Optional normalized workspace-relative template path strictly confined under `.acdd/reports/*.{md,json}` and materialized
     atomically (`checked_child` + `atomic_write`) on `--action pass`, returning
     the expanded path in `SubmitResp.report_path`:
@@ -212,6 +212,7 @@ Each entry in `commands:` is one of:
 ### Gate Fields, Execution Modes, & Routing (`mode`, `swarm`, `when`, `pass`, `fail`, `need`, `independent_from`)
 - `agent`: Agent ID from `agents:` (`architect`, `builder`, `independent_reviewer`, `coordinator`, etc.).
 - `mode`: Container execution mode (`linear` default sequential, or `parallel` opening admitted `gates[]` simultaneously up to `max_concurrency` and joining at one consolidated rejection barrier).
+- `retry`: Parallel container retry policy (`all` default, or `failed_only`). Valid only on `mode: parallel` containers with child gates or `swarm`. Under `retry: failed_only`, `Prism` resets only failed child branches at the barrier (plus the resolved `fail:` target if it is a child of the same container) and preserves `Completed` siblings and precompleted `when: false` skipped nodes (`Completed` with `claim_revision == 0` and no `accepted_tree`); under `retry: all`, all non-skipped branches reset while precompleted skipped nodes remain untouched.
 - `swarm`: Dynamic sharding executor (`swarm: { over, gates, max_concurrency?, supervisor? }`). `swarm.over` evaluates left-to-right across `spec.<field>`, `input.<field>`, `<gate_id>.<field>`, pipe fallback chains (`spec.tasks | blueprint.tasks`), YAML lists, `{ count: N }`, or `{ items, args }` to the first non-empty collection and binds typed payloads into `ClaimResp.inputs`. Optional lazy `swarm.supervisor: { agent, wake_on, interval_seconds?, max_interventions? }` stays at `0` tokens while shards progress cleanly and closes automatically on `settled`. Whenever `swarm.supervisor` posts a `Wake` message on `blackboard` (`@agent:supervisor`, e.g., `escalated`/`stuck`/`stalled`/`reject`/`failed`), the coordinator MUST manually launch the configured `swarm.supervisor.agent` model/agent to inspect and unblock the stalled/escalated work (until `acdd up` automates it) rather than leaving the wake unread.
 - `coordinator`: Optional agent bound to the container (`thread_id = <container_cursor>`) and `@coordinator` mentions.
 - `with`: Parameters passed strictly to `call:`/`check:` domain providers.
@@ -239,6 +240,14 @@ When sequential gates in the same container (e.g., `recon -> analyze -> triage` 
 `GateContextAssembler` automatically injects completed predecessor sibling proofs into
 downstream `ClaimResp.pre_task_slice["predecessor_proofs"]` keyed by `gate_id`
 (ordered by `seq_order`, subject to Tier 3 response budgeting).
+
+### Pure Gate Optics (`Lens`, `Membrane`, `Resonator`, `Prism`)
+`acdd-state` enforces gate invariants through four pure modules under
+[`crates/acdd-state/src/machine/gate/`](../../crates/acdd-state/src/machine/gate/mod.rs):
+- **`Lens`** (`lens.rs`): Deterministic 6-tier `ClaimResp` budgeting, byte ceilings, and agent-reuse evaluation.
+- **`Membrane`** (`membrane.rs`): Worktree binding, scope contention, `extend_scope`, `protected_paths`, spec `owners`, `handoff.allowed_scope`, and `ScopeBarrierPolicy`.
+- **`Resonator`** (`resonator.rs`): Target-node freshness, verification trace matching, `need:` tree checks, and proof `max_net_loc` validation.
+- **`Prism`** (`prism.rs`): Unified `AttemptLedger`, exhaustion routing, cumulative review-cycle accounting, and `retry: failed_only` shard selection.
 
 ### Proofs (`proof:`)
 Built-in execution [`ProofKind`](../../crates/acdd-state/src/workflow/schema/commands_proofs.rs) values are strictly:

@@ -6,6 +6,7 @@ mod state_integration {
     pub mod harness_meta;
     pub mod impulse;
     pub mod machine;
+    pub mod parallel_retry;
     pub mod profile;
     pub mod roadmap_query_waves;
     pub mod runner;
