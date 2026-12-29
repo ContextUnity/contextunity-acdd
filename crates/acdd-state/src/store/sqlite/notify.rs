@@ -169,47 +169,30 @@ fn confined_waiters_dir_if_valid(db_key: &Path) -> Option<PathBuf> {
 
 #[cfg(unix)]
 fn ensure_confined_waiters_dir(db_key: &Path) -> Option<PathBuf> {
-    let waiters_root = db_key.parent()?.join("waiters");
-    if std::fs::symlink_metadata(&waiters_root).is_ok() && !is_real_dir(&waiters_root) {
+    let parent = db_key.parent()?;
+    let Ok(confined) = acdd_core::fs::confined_dir::ConfinedDir::open(parent) else {
         return None;
-    }
-    std::fs::create_dir_all(&waiters_root).ok()?;
-    let db_dir = waiters_root.join(short_db_hash(db_key));
-    if std::fs::symlink_metadata(&db_dir).is_ok() && !is_real_dir(&db_dir) {
+    };
+    let rel = Path::new("waiters").join(short_db_hash(db_key));
+    let Ok(dir) = confined.ensure_dir(rel) else {
         return None;
-    }
-    std::fs::create_dir_all(&db_dir).ok()?;
-    confined_waiters_dir_if_valid(db_key)
+    };
+    Some(dir)
 }
 
 #[cfg(unix)]
 pub(super) fn write_exclusive_registration(
     dir: &Path,
-    tmp_name: &str,
     final_name: &str,
     bytes: &[u8],
 ) -> Option<PathBuf> {
-    use std::io::Write;
-    let tmp_path = dir.join(tmp_name);
-    let final_path = dir.join(final_name);
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp_path)
-        .ok()?;
-    if file.write_all(bytes).is_err() || file.sync_all().is_err() {
-        drop(file);
-        #[expect(clippy::let_underscore_must_use, reason = "error-path cleanup")]
-        let _ = std::fs::remove_file(&tmp_path);
+    let Ok(confined) = acdd_core::fs::confined_dir::ConfinedDir::open(dir) else {
         return None;
-    }
-    drop(file);
-    if std::fs::rename(&tmp_path, &final_path).is_err() {
-        #[expect(clippy::let_underscore_must_use, reason = "error-path cleanup")]
-        let _ = std::fs::remove_file(&tmp_path);
+    };
+    let Ok(path) = confined.atomic_write(final_name, bytes, 0o600) else {
         return None;
-    }
-    Some(final_path)
+    };
+    Some(path)
 }
 
 #[cfg(unix)]
@@ -248,12 +231,7 @@ pub(crate) fn subscribe_disk_waiter(
                         target: target.clone(),
                     };
                     let bytes = serde_json::to_vec(&reg).ok()?;
-                    write_exclusive_registration(
-                        &dir,
-                        &format!(".tmp-{pid}-{seq}.json"),
-                        &format!("{pid}-{seq}.json"),
-                        &bytes,
-                    )
+                    write_exclusive_registration(&dir, &format!("{pid}-{seq}.json"), &bytes)
                 });
                 (Some(sock), Some(sp), rp)
             }

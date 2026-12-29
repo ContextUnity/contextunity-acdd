@@ -186,7 +186,7 @@ fn ddl_schema_constraints_and_partial_unique_indexes_matrix() {
     .unwrap();
     assert!(harness
         .list_runs(&ListRunsReq::default())
-        .is_err_and(|e| e.code == ErrorCode::WorkflowSchemaInvalid));
+        .is_err_and(|e| e.code == ErrorCode::StorageError));
 }
 
 fn pre(

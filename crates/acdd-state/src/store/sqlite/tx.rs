@@ -64,13 +64,18 @@ impl StateTx for SqliteTx<'_> {
 
         // If force-claiming over an existing active claim, expected_claim_revision must be provided
         // by the pure state machine so an ordinary race cannot silently supersede an active lease.
-        if preconditions.expected_claim_revision.is_some() {
+        if let Some(expected_claim_rev) = preconditions.expected_claim_revision {
             self.conn
                 .execute(
                     "UPDATE gate_claims
                      SET outcome = 'superseded', ended_at = ?3
-                     WHERE run_id = ?1 AND node_id = ?2 AND outcome = 'active'",
-                    params![run_id.as_str(), claim.node_id.as_str(), claim.claimed_at],
+                     WHERE run_id = ?1 AND node_id = ?2 AND claim_revision = ?4 AND outcome = 'active'",
+                    params![
+                        run_id.as_str(),
+                        claim.node_id.as_str(),
+                        claim.claimed_at,
+                        i64::from(expected_claim_rev),
+                    ],
                 )
                 .map_err(|err| map_write_err(err, "admit_claim supersede active claim"))?;
         }
@@ -103,7 +108,7 @@ impl StateTx for SqliteTx<'_> {
                     baseline_commit = COALESCE(?7, baseline_commit),
                     claim_tree = ?8,
                     active_span_id = ?9
-                 WHERE run_id = ?10 AND node_id = ?11 AND (?12 IS NULL OR node_version = ?12)",
+                 WHERE run_id = ?10 AND node_id = ?11 AND (?12 IS NULL OR node_version = ?12) AND (?13 IS NULL OR claim_revision = ?13)",
                 params![
                     NodeStatus::InProgress.as_str(),
                     i64::from(claim.claim_revision),
@@ -117,6 +122,7 @@ impl StateTx for SqliteTx<'_> {
                     run_id.as_str(),
                     claim.node_id.as_str(),
                     expected_node_version,
+                    preconditions.expected_claim_revision.map(i64::from),
                 ],
             )
             .map_err(|err| map_write_err(err, "admit_claim update gate_nodes"))?;
@@ -185,7 +191,30 @@ impl StateTx for SqliteTx<'_> {
             &empty_skip,
         )?;
 
-        self.conn
+        let expected_gen = i64::try_from(preconditions.expected_run_generation).map_err(|_| {
+            AcddError::new(
+                ErrorCode::BackendConflict,
+                format!(
+                    "expected_run_generation overflow: {}",
+                    preconditions.expected_run_generation
+                ),
+            )
+        })?;
+        let expected_node_version = preconditions
+            .expected_node_versions
+            .iter()
+            .find(|e| e.node_id == input.node_id)
+            .map(|e| {
+                i64::try_from(e.expected_version).map_err(|_| {
+                    AcddError::new(
+                        ErrorCode::BackendConflict,
+                        format!("expected_version overflow for '{}'", input.node_id),
+                    )
+                })
+            })
+            .transpose()?;
+        let changed = self
+            .conn
             .execute(
                 "INSERT INTO gate_traces (
                     run_id, node_id, claim_revision, contract_revision, execution_digest,
@@ -193,13 +222,19 @@ impl StateTx for SqliteTx<'_> {
                     status, exit_code, tests_passed, tests_failed, tests_ignored,
                     passed_tests_json, failed_tests_json, check_results_json,
                     candidate_tree_before, candidate_tree_after, log_relpath, started_at, finished_at
-                ) VALUES (
+                )
+                SELECT
                     ?1, ?2, ?3, ?4, ?5,
                     ?6, ?7, ?8, ?9, ?10,
                     'running', NULL, 0, 0, 0,
                     '[]', '[]', '[]',
                     ?11, NULL, ?12, ?13, NULL
-                )",
+                FROM runs r
+                JOIN gate_nodes n ON n.run_id = r.run_id AND n.node_id = ?2
+                WHERE r.run_id = ?1
+                  AND r.generation = ?14
+                  AND (?15 IS NULL OR n.node_version = ?15)
+                  AND (?16 IS NULL OR n.claim_revision = ?16)",
                 params![
                     input.run_id.as_str(),
                     input.node_id.as_str(),
@@ -214,9 +249,21 @@ impl StateTx for SqliteTx<'_> {
                     input.candidate_tree_before.as_str(),
                     input.log_relpath,
                     input.started_at,
+                    expected_gen,
+                    expected_node_version,
+                    preconditions.expected_claim_revision.map(i64::from),
                 ],
             )
             .map_err(|err| map_write_err(err, "start_trace insert gate_traces"))?;
+        if changed != 1 {
+            return Err(AcddError::new(
+                ErrorCode::BackendConflict,
+                format!(
+                    "start_trace CAS conflict for '{}/{}'",
+                    input.run_id, input.node_id
+                ),
+            ));
+        }
         let trace_row_id = self.conn.last_insert_rowid();
         self.bump_write_seq()?;
 
@@ -248,7 +295,7 @@ impl StateTx for SqliteTx<'_> {
     fn finish_trace(&mut self, input: &TraceFinishInput) -> Result<(), AcddError> {
         if input.status == TraceStatus::Running {
             return Err(AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
+                ErrorCode::StorageError,
                 "finish_trace requires a non-running terminal TraceStatus",
             ));
         }
@@ -656,7 +703,7 @@ impl StateTx for SqliteTx<'_> {
         )?;
         let tomb_gen = i64::try_from(tombstone.generation).map_err(|_| {
             AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
+                ErrorCode::StorageError,
                 format!("tombstone generation overflow: {}", tombstone.generation),
             )
         })?;
@@ -795,11 +842,11 @@ impl StateTx for SqliteTx<'_> {
         let inputs_json = inputs
             .map(serde_json::to_string)
             .transpose()
-            .map_err(|e| AcddError::new(ErrorCode::WorkflowSchemaInvalid, e.to_string()))?;
+            .map_err(|e| AcddError::new(ErrorCode::StorageError, e.to_string()))?;
         let event_json = event
             .map(serde_json::to_string)
             .transpose()
-            .map_err(|e| AcddError::new(ErrorCode::WorkflowSchemaInvalid, e.to_string()))?;
+            .map_err(|e| AcddError::new(ErrorCode::StorageError, e.to_string()))?;
         self.conn
             .execute(
                 "INSERT INTO swarm_inputs (run_id, node_id, inputs_json, event_json, supervisor_interventions)
@@ -821,7 +868,7 @@ impl StateTx for SqliteTx<'_> {
         let inputs_json = inputs
             .map(serde_json::to_string)
             .transpose()
-            .map_err(|e| AcddError::new(ErrorCode::WorkflowSchemaInvalid, e.to_string()))?;
+            .map_err(|e| AcddError::new(ErrorCode::StorageError, e.to_string()))?;
         self.conn
             .execute(
                 "INSERT INTO swarm_inputs (run_id, node_id, inputs_json, event_json, supervisor_interventions)

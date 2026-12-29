@@ -85,11 +85,13 @@ pub enum ErrorCode {
     MutatingActionUncertainOutcome,
     /// Optimistic concurrency precondition (`node_version` or `runs.generation`) conflicted in storage.
     BackendConflict,
+    /// Storage backend I/O, corruption, or non-conflict persistence failure.
+    StorageError,
 }
 
 impl ErrorCode {
     /// Complete ordered list of all canonical error codes.
-    pub const ALL: [ErrorCode; 36] = [
+    pub const ALL: [ErrorCode; 37] = [
         Self::ConfigMigrationRequired,
         Self::WorkflowSchemaInvalid,
         Self::SpecSchemaInvalid,
@@ -126,6 +128,7 @@ impl ErrorCode {
         Self::ExternalGitDrift,
         Self::MutatingActionUncertainOutcome,
         Self::BackendConflict,
+        Self::StorageError,
     ];
 
     /// Return the stable `SCREAMING_SNAKE_CASE` wire code.
@@ -169,6 +172,7 @@ impl ErrorCode {
             Self::ExternalGitDrift => "EXTERNAL_GIT_DRIFT",
             Self::MutatingActionUncertainOutcome => "MUTATING_ACTION_UNCERTAIN_OUTCOME",
             Self::BackendConflict => "BACKEND_CONFLICT",
+            Self::StorageError => "STORAGE_ERROR",
         }
     }
 
@@ -210,7 +214,8 @@ impl ErrorCode {
             | Self::GitIntegrationConflict
             | Self::ExternalGitDrift
             | Self::MutatingActionUncertainOutcome
-            | Self::BackendConflict => 4,
+            | Self::BackendConflict
+            | Self::StorageError => 4,
         }
     }
 }
@@ -429,6 +434,7 @@ mod tests {
                 4,
             ),
             (ErrorCode::BackendConflict, "BACKEND_CONFLICT", 4),
+            (ErrorCode::StorageError, "STORAGE_ERROR", 4),
         ];
 
         assert_eq!(cases.len(), ErrorCode::ALL.len());

@@ -28,7 +28,7 @@ pub fn write_new_confined(root: &Path, relative: &Path, bytes: &[u8]) -> std::io
         std::process::id(),
         NONCE.fetch_add(1, Ordering::Relaxed)
     ));
-    commit_atomic_temp(&target, &temporary, bytes, Some(false), false, &|| Ok(true)).map(drop)
+    commit_atomic_temp(&target, &temporary, bytes, Some(0o600), false, &|| Ok(true)).map(drop)
 }
 
 fn ensure_target_not_symlink(absolute: &Path) -> Result<()> {
@@ -56,18 +56,34 @@ fn ensure_target_not_symlink(absolute: &Path) -> Result<()> {
     }
 }
 
+/// Atomically writes `bytes` to `relative` inside `root` with an explicit Unix `mode`
+/// using the canonical [`commit_atomic_temp`] publisher.
+pub(super) fn atomic_write_mode_confined(
+    root: &Path,
+    relative: &Path,
+    bytes: &[u8],
+    mode: u32,
+) -> Result<std::path::PathBuf> {
+    let target = checked_child(root, relative)?;
+    let parent = target
+        .parent()
+        .ok_or_else(|| path_error("confined write target requires a parent directory"))?;
+    ensure_confined_dir_all_abs(parent)?;
+    ensure_target_not_symlink(&target)?;
+    let temporary = parent.join(format!(
+        ".acdd-write-{}-{}",
+        std::process::id(),
+        NONCE.fetch_add(1, Ordering::Relaxed)
+    ));
+    commit_atomic_temp(&target, &temporary, bytes, Some(mode), true, &|| Ok(true))?;
+    Ok(target)
+}
+
 /// Atomically writes `bytes` to `path` via a confined temporary sibling file and rename.
 pub fn atomic_write(path: &Path, bytes: &[u8], executable: bool) -> Result<()> {
     let (absolute, temporary) = staging_paths(path)?;
-    commit_atomic_temp(
-        &absolute,
-        &temporary,
-        bytes,
-        Some(executable),
-        true,
-        &|| Ok(true),
-    )
-    .map(drop)
+    let mode = if executable { 0o755 } else { 0o600 };
+    commit_atomic_temp(&absolute, &temporary, bytes, Some(mode), true, &|| Ok(true)).map(drop)
 }
 
 /// [`atomic_write`] keeping existing permissions that fully stages `bytes`, then publishes only while
@@ -123,18 +139,11 @@ fn commit_atomic_temp(
     path: &Path,
     temporary: &Path,
     bytes: &[u8],
-    executable: Option<bool>,
+    mode: Option<u32>,
     replace_existing: bool,
     current: &dyn Fn() -> Result<bool>,
 ) -> Result<bool> {
-    let result = commit_atomic_temp_inner(
-        path,
-        temporary,
-        bytes,
-        executable,
-        replace_existing,
-        current,
-    );
+    let result = commit_atomic_temp_inner(path, temporary, bytes, mode, replace_existing, current);
     if !matches!(result, Ok(true)) {
         #[expect(clippy::let_underscore_must_use, reason = "best-effort temp cleanup")]
         let _ = fs::remove_file(temporary);
@@ -146,25 +155,23 @@ fn commit_atomic_temp_inner(
     path: &Path,
     temporary: &Path,
     bytes: &[u8],
-    executable: Option<bool>,
+    mode: Option<u32>,
     replace_existing: bool,
     current: &dyn Fn() -> Result<bool>,
 ) -> Result<bool> {
     #[cfg(unix)]
-    let existing_permissions = read_existing_permissions(path, executable)?;
+    let existing_permissions = read_existing_permissions(path, mode)?;
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         options
-            .mode(if executable == Some(true) {
-                0o755
-            } else {
-                0o600
-            })
+            .mode(mode.unwrap_or(0o600))
             .custom_flags(libc::O_NOFOLLOW);
     }
+    #[cfg(not(unix))]
+    let _ = mode;
     let mut file = options.open(temporary)?;
     file.write_all(bytes)?;
     #[cfg(unix)]
@@ -182,11 +189,8 @@ fn commit_atomic_temp_inner(
 }
 
 #[cfg(unix)]
-fn read_existing_permissions(
-    path: &Path,
-    executable: Option<bool>,
-) -> Result<Option<fs::Permissions>> {
-    if executable.is_some() {
+fn read_existing_permissions(path: &Path, mode: Option<u32>) -> Result<Option<fs::Permissions>> {
+    if mode.is_some() {
         return Ok(None);
     }
     match fs::symlink_metadata(path) {

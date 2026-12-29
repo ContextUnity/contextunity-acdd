@@ -4,9 +4,10 @@
 use super::migrations::{ensure_schema, read_meta};
 use crate::types::RunTombstoneRecord;
 use acdd_core::errors::{AcddError, ErrorCode};
+use acdd_core::fs::confined_dir::ConfinedDir;
 use acdd_core::fs::confined_dirs::ensure_confined_dir_all;
 use acdd_core::fs::database_path::{confined_database_create_path, confined_database_open_path};
-use acdd_core::platform::lock::acquire_exclusive;
+use acdd_core::platform::lock::{acquire_ranked, LockRank};
 use rusqlite::{params, Connection, OpenFlags};
 use std::collections::BTreeMap;
 use std::fs;
@@ -17,25 +18,58 @@ use std::time::Duration;
 
 static BACKUP_NONCE: AtomicU64 = AtomicU64::new(0);
 
-fn ensure_confined_dir(dir: &Path) -> Result<(), AcddError> {
+fn ensure_confined_dir(dir: &Path) -> Result<ConfinedDir, AcddError> {
     let absolute = if dir.is_absolute() {
         dir.to_path_buf()
     } else {
         std::env::current_dir()
-            .map_err(|err| AcddError::new(ErrorCode::WorkflowSchemaInvalid, err.to_string()))?
+            .map_err(|err| AcddError::new(ErrorCode::StorageError, err.to_string()))?
             .join(dir)
     };
-    ensure_confined_dir_all(&absolute, &absolute)
-        .map(|_| ())
-        .map_err(|err| {
-            AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
-                format!(
-                    "failed to prepare confined database directory '{}': {err}",
-                    dir.display()
-                ),
-            )
-        })
+    ensure_confined_dir_all(&absolute, &absolute).map_err(|err| {
+        AcddError::new(
+            ErrorCode::StorageError,
+            format!(
+                "failed to prepare confined database directory '{}': {err}",
+                dir.display()
+            ),
+        )
+    })?;
+    ConfinedDir::open(&absolute).map_err(|err| {
+        AcddError::new(
+            ErrorCode::StorageError,
+            format!(
+                "failed to open confined database directory '{}': {err}",
+                dir.display()
+            ),
+        )
+    })
+}
+
+fn acquire_backup_lock(
+    dir: &ConfinedDir,
+) -> Result<acdd_core::platform::lock::FileLockGuard, AcddError> {
+    let lock_path = dir.lock_file("backup.lock").map_err(|err| {
+        AcddError::new(
+            ErrorCode::BackendConflict,
+            format!("invalid backup.lock path: {err}"),
+        )
+    })?;
+    acquire_ranked(
+        LockRank::Backup,
+        &lock_path,
+        Duration::from_millis(acdd_core::contracts::limits::sqlite::STATE_BUSY_TIMEOUT_MS),
+        Duration::from_millis(25),
+    )
+    .map_err(|err| {
+        AcddError::new(
+            ErrorCode::BackendConflict,
+            format!(
+                "failed to acquire backup.lock '{}': {err}",
+                lock_path.display()
+            ),
+        )
+    })
 }
 
 /// Perform an atomic `rusqlite::backup` to `<backup_dir>/state.bak.sqlite` under `backup.lock`
@@ -56,17 +90,8 @@ pub(crate) fn perform_backup_if_needed(
         return Ok(false);
     }
 
-    ensure_confined_dir(backup_dir)?;
-    let lock_path = backup_dir.join("backup.lock");
-    let _lock = acquire_exclusive(&lock_path).map_err(|err| {
-        AcddError::new(
-            ErrorCode::BackendConflict,
-            format!(
-                "failed to acquire backup.lock '{}': {err}",
-                lock_path.display()
-            ),
-        )
-    })?;
+    let backup_confined = ensure_confined_dir(backup_dir)?;
+    let _lock = acquire_backup_lock(&backup_confined)?;
 
     // Re-read metadata under backup.lock before writing backup.
     let meta = read_meta(conn)?;
@@ -77,7 +102,7 @@ pub(crate) fn perform_backup_if_needed(
     let backup_path = backup_dir.join("state.bak.sqlite");
     let confined_dst = confined_database_create_path(&backup_path).map_err(|err| {
         AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
+            ErrorCode::StorageError,
             format!("invalid backup path '{}': {err}", backup_path.display()),
         )
     })?;
@@ -90,7 +115,7 @@ pub(crate) fn perform_backup_if_needed(
     ));
     let confined_tmp = confined_database_create_path(&tmp_path).map_err(|err| {
         AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
+            ErrorCode::StorageError,
             format!(
                 "invalid temporary backup path '{}': {err}",
                 tmp_path.display()
@@ -115,6 +140,7 @@ pub(crate) fn perform_backup_if_needed(
                     ),
                 )
             })?;
+            super::enforce_private_permissions(&confined_tmp)?;
             {
                 let backup = rusqlite::backup::Backup::new(conn, &mut dst_conn).map_err(|err| {
                     AcddError::new(
@@ -132,7 +158,7 @@ pub(crate) fn perform_backup_if_needed(
                     })?;
             }
             dst_conn
-                .execute_batch("PRAGMA journal_mode = DELETE;")
+                .execute_batch("PRAGMA trusted_schema = OFF; PRAGMA journal_mode = DELETE;")
                 .map_err(|err| {
                     AcddError::new(
                         ErrorCode::BackendConflict,
@@ -162,7 +188,7 @@ pub(crate) fn perform_backup_if_needed(
 
     let write_seq_i64 = i64::try_from(meta.write_seq).map_err(|_| {
         AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
+            ErrorCode::StorageError,
             format!("write_seq exceeds i64::MAX: {}", meta.write_seq),
         )
     })?;
@@ -193,7 +219,7 @@ where
     match fs::symlink_metadata(db_path) {
         Ok(meta) if meta.file_type().is_symlink() => {
             return Err(AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
+                ErrorCode::StorageError,
                 format!("database must not be a symlink: {}", db_path.display()),
             ));
         }
@@ -201,7 +227,7 @@ where
         Err(err) if err.kind() == ErrorKind::NotFound => {}
         Err(err) => {
             return Err(AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
+                ErrorCode::StorageError,
                 format!("failed to inspect database '{}': {err}", db_path.display()),
             ));
         }
@@ -211,7 +237,7 @@ where
     match fs::symlink_metadata(&backup_path) {
         Ok(meta) if meta.file_type().is_symlink() => {
             return Err(AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
+                ErrorCode::StorageError,
                 format!(
                     "backup database must not be a symlink: {}",
                     backup_path.display()
@@ -222,7 +248,7 @@ where
         Err(err) if err.kind() == ErrorKind::NotFound => return Ok(false),
         Err(err) => {
             return Err(AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
+                ErrorCode::StorageError,
                 format!(
                     "failed to inspect backup database '{}': {err}",
                     backup_path.display()
@@ -231,17 +257,8 @@ where
         }
     }
 
-    ensure_confined_dir(backup_dir)?;
-    let lock_path = backup_dir.join("backup.lock");
-    let _lock = acquire_exclusive(&lock_path).map_err(|err| {
-        AcddError::new(
-            ErrorCode::BackendConflict,
-            format!(
-                "failed to acquire backup.lock '{}': {err}",
-                lock_path.display()
-            ),
-        )
-    })?;
+    let backup_confined = ensure_confined_dir(backup_dir)?;
+    let _lock = acquire_backup_lock(&backup_confined)?;
 
     // Re-check after acquiring backup.lock.
     if db_path.exists() {
@@ -250,7 +267,7 @@ where
 
     let confined_backup = confined_database_open_path(&backup_path).map_err(|err| {
         AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
+            ErrorCode::StorageError,
             format!("invalid backup path '{}': {err}", backup_path.display()),
         )
     })?;
@@ -261,7 +278,7 @@ where
     )
     .map_err(|err| {
         AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
+            ErrorCode::StorageError,
             format!(
                 "failed to open backup database '{}': {err}",
                 confined_backup.display()
@@ -272,10 +289,14 @@ where
         .busy_timeout(std::time::Duration::from_millis(
             acdd_core::contracts::limits::sqlite::STATE_BUSY_TIMEOUT_MS,
         ))
-        .and_then(|()| bak_conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA query_only = ON;"))
+        .and_then(|()| {
+            bak_conn.execute_batch(
+                "PRAGMA trusted_schema = OFF; PRAGMA foreign_keys = ON; PRAGMA query_only = ON;",
+            )
+        })
         .map_err(|err| {
             AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
+                ErrorCode::StorageError,
                 format!("failed to configure backup read connection: {err}"),
             )
         })?;
@@ -284,13 +305,13 @@ where
         .query_row("PRAGMA quick_check(1)", [], |row| row.get(0))
         .map_err(|err| {
             AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
+                ErrorCode::StorageError,
                 format!("backup quick_check failed: {err}"),
             )
         })?;
     if !integrity.eq_ignore_ascii_case("ok") {
         return Err(AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
+            ErrorCode::StorageError,
             format!("backup database failed integrity check: {integrity}"),
         ));
     }
@@ -298,7 +319,7 @@ where
 
     let parent = db_path.parent().ok_or_else(|| {
         AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
+            ErrorCode::StorageError,
             format!(
                 "database path '{}' has no parent directory",
                 db_path.display()
@@ -308,7 +329,7 @@ where
     ensure_confined_dir(parent)?;
     let confined_dst = confined_database_create_path(db_path).map_err(|err| {
         AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
+            ErrorCode::StorageError,
             format!("invalid database path '{}': {err}", db_path.display()),
         )
     })?;
@@ -321,7 +342,7 @@ where
     ));
     let confined_tmp = confined_database_create_path(&tmp_restore).map_err(|err| {
         AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
+            ErrorCode::StorageError,
             format!(
                 "invalid temporary restore path '{}': {err}",
                 tmp_restore.display()
@@ -346,6 +367,7 @@ where
                     ),
                 )
             })?;
+            super::enforce_private_permissions(&confined_tmp)?;
             {
                 let backup =
                     rusqlite::backup::Backup::new(&bak_conn, &mut dst_conn).map_err(|err| {
@@ -368,10 +390,12 @@ where
                 .busy_timeout(std::time::Duration::from_millis(
                     acdd_core::contracts::limits::sqlite::STATE_BUSY_TIMEOUT_MS,
                 ))
-                .and_then(|()| dst_conn.execute_batch("PRAGMA foreign_keys = ON;"))
+                .and_then(|()| {
+                    dst_conn.execute_batch("PRAGMA trusted_schema = OFF; PRAGMA foreign_keys = ON;")
+                })
                 .map_err(|err| {
                     AcddError::new(
-                        ErrorCode::WorkflowSchemaInvalid,
+                        ErrorCode::StorageError,
                         format!("failed to configure restored database: {err}"),
                     )
                 })?;
@@ -450,7 +474,7 @@ where
             )
             .map_err(|err| {
                 AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
+                    ErrorCode::StorageError,
                     format!("failed to query task worktrees during restore reconciliation: {err}"),
                 )
             })?;
@@ -458,7 +482,7 @@ where
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
             .map_err(|err| {
                 AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
+                    ErrorCode::StorageError,
                     format!("failed to read task worktrees during restore reconciliation: {err}"),
                 )
             })?;
@@ -466,7 +490,7 @@ where
             let (run_id, worktree, branch): (String, Option<String>, Option<String>) = item
                 .map_err(|err| {
                     AcddError::new(
-                        ErrorCode::WorkflowSchemaInvalid,
+                        ErrorCode::StorageError,
                         format!(
                             "failed to decode task worktree during restore reconciliation: {err}"
                         ),
@@ -488,7 +512,7 @@ where
             )
             .map_err(|err| {
                 AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
+                    ErrorCode::StorageError,
                     format!("failed to query runs during restore reconciliation: {err}"),
                 )
             })?;
@@ -541,7 +565,7 @@ where
             })
             .map_err(|err| {
                 AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
+                    ErrorCode::StorageError,
                     format!("failed to read runs during restore reconciliation: {err}"),
                 )
             })?;
@@ -549,7 +573,7 @@ where
         for row in rows {
             items.push(row.map_err(|err| {
                 AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
+                    ErrorCode::StorageError,
                     format!("failed to decode run row during restore reconciliation: {err}"),
                 )
             })?);
@@ -575,7 +599,7 @@ where
         let cleanup_manifest_json =
             serde_json::to_string(&tombstone.cleanup_manifest).map_err(|err| {
                 AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
+                    ErrorCode::StorageError,
                     format!("failed to serialize cleanup_manifest: {err}"),
                 )
             })?;

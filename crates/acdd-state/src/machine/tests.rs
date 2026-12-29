@@ -28,6 +28,7 @@ fn parse_findings_artifact_handles_reset_fields_and_malformed_json() {
     assert!(parse_findings_artifact("not json").is_none());
 }
 
+#[cfg(feature = "store-sqlite")]
 #[test]
 fn swarm_fallback_resolves_unique_definitions_and_fails_closed_on_ambiguity() {
     use crate::harness::RunHarness;

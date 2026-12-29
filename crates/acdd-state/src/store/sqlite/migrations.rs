@@ -51,7 +51,7 @@ const MIGRATIONS: &[MigrationStep] = &[
 fn apply_v1(conn: &Connection) -> Result<(), AcddError> {
     conn.execute_batch(SCHEMA_V1_SQL).map_err(|err| {
         AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
+            ErrorCode::StorageError,
             format!("failed to initialize v1 state schema: {err}"),
         )
     })?;
@@ -62,7 +62,7 @@ fn apply_v1(conn: &Connection) -> Result<(), AcddError> {
     )
     .map_err(|err| {
         AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
+            ErrorCode::StorageError,
             format!("failed to seed _sqlite_meta: {err}"),
         )
     })?;
@@ -81,14 +81,14 @@ fn table_has_column(
         "gate_nodes" => "PRAGMA table_info(gate_nodes)",
         other => {
             return Err(AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
+                ErrorCode::StorageError,
                 format!("unsupported table '{other}' in {step_label}"),
             ))
         }
     };
     let map_err = |e: rusqlite::Error| {
         AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
+            ErrorCode::StorageError,
             format!("inspect {table} ({step_label}): {e}"),
         )
     };
@@ -109,7 +109,7 @@ fn apply_v2(conn: &Connection) -> Result<(), AcddError> {
         conn.execute("ALTER TABLE runs ADD COLUMN spec_id TEXT", [])
             .map_err(|err| {
                 AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
+                    ErrorCode::StorageError,
                     format!("failed to apply v2 migration (runs.spec_id): {err}"),
                 )
             })?;
@@ -125,7 +125,7 @@ fn apply_v3(conn: &Connection) -> Result<(), AcddError> {
         )
         .map_err(|err| {
             AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
+                ErrorCode::StorageError,
                 format!("failed to apply v3 migration (runs.attached_specs_json): {err}"),
             )
         })?;
@@ -145,10 +145,7 @@ fn apply_v4(conn: &Connection) -> Result<(), AcddError> {
     for (table, col, ddl) in V4_COLUMNS {
         if !table_has_column(conn, table, col, "v4")? {
             conn.execute(ddl, []).map_err(|e| {
-                AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
-                    format!("v4 {table}.{col}: {e}"),
-                )
+                AcddError::new(ErrorCode::StorageError, format!("v4 {table}.{col}: {e}"))
             })?;
         }
     }
@@ -157,7 +154,7 @@ fn apply_v4(conn: &Connection) -> Result<(), AcddError> {
          CREATE INDEX IF NOT EXISTS idx_blackboard_run_seq ON blackboard(run_id, seq);
          CREATE INDEX IF NOT EXISTS idx_blackboard_run_thread_seq ON blackboard(run_id, thread_id, seq);",
     )
-    .map_err(|e| AcddError::new(ErrorCode::WorkflowSchemaInvalid, format!("v4 blackboard indexes: {e}")))?;
+    .map_err(|e| AcddError::new(ErrorCode::StorageError, format!("v4 blackboard indexes: {e}")))?;
     Ok(())
 }
 
@@ -172,7 +169,7 @@ fn apply_v5(conn: &Connection) -> Result<(), AcddError> {
             PRIMARY KEY (run_id, node_id)
         );",
     )
-    .map_err(|e| AcddError::new(ErrorCode::WorkflowSchemaInvalid, format!("v5 swarm_inputs: {e}")))?;
+    .map_err(|e| AcddError::new(ErrorCode::StorageError, format!("v5 swarm_inputs: {e}")))?;
     Ok(())
 }
 
@@ -251,7 +248,7 @@ fn apply_v6(conn: &Connection) -> Result<(), AcddError> {
         CREATE INDEX IF NOT EXISTS idx_gate_nodes_worktree_status
             ON gate_nodes(worktree, status) WHERE worktree IS NOT NULL;",
     )
-    .map_err(|e| AcddError::new(ErrorCode::WorkflowSchemaInvalid, format!("v6 gate_nodes: {e}")))?;
+    .map_err(|e| AcddError::new(ErrorCode::StorageError, format!("v6 gate_nodes: {e}")))?;
 
     let fk_violation: Option<(String, i64, String, i64)> = conn
         .query_row("PRAGMA foreign_key_check", [], |row| {
@@ -260,13 +257,13 @@ fn apply_v6(conn: &Connection) -> Result<(), AcddError> {
         .optional()
         .map_err(|e| {
             AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
+                ErrorCode::StorageError,
                 format!("v6 PRAGMA foreign_key_check: {e}"),
             )
         })?;
     if let Some((table, rowid, parent, fkid)) = fk_violation {
         return Err(AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
+            ErrorCode::StorageError,
             format!(
                 "v6 foreign_key_check failed on table '{table}' rowid={rowid} parent='{parent}' fkid={fkid}"
             ),
@@ -322,7 +319,7 @@ pub fn ensure_schema(conn: &mut Connection) -> Result<(), AcddError> {
             .query_row("PRAGMA foreign_keys", [], |row| row.get(0))
             .map_err(|err| {
                 AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
+                    ErrorCode::StorageError,
                     format!("failed to inspect PRAGMA foreign_keys before migration: {err}"),
                 )
             })?;
@@ -330,7 +327,7 @@ pub fn ensure_schema(conn: &mut Connection) -> Result<(), AcddError> {
             conn.execute_batch("PRAGMA foreign_keys = OFF;")
                 .map_err(|err| {
                     AcddError::new(
-                        ErrorCode::WorkflowSchemaInvalid,
+                        ErrorCode::StorageError,
                         format!("failed to disable PRAGMA foreign_keys before v6 migration: {err}"),
                     )
                 })?;
@@ -348,7 +345,7 @@ pub fn ensure_schema(conn: &mut Connection) -> Result<(), AcddError> {
         if res.is_ok() {
             restore_res.map_err(|err| {
                 AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
+                    ErrorCode::StorageError,
                     format!("failed to restore PRAGMA foreign_keys = ON after v6 migration: {err}"),
                 )
             })?;
@@ -379,7 +376,7 @@ fn ensure_schema_in_tx(conn: &mut Connection) -> Result<(), AcddError> {
             )
             .map_err(|err| {
                 AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
+                    ErrorCode::StorageError,
                     format!("failed to inspect sqlite_schema before initialization: {err}"),
                 )
             })?;
@@ -393,7 +390,7 @@ fn ensure_schema_in_tx(conn: &mut Connection) -> Result<(), AcddError> {
 
     if current_version > CURRENT_SCHEMA_VERSION {
         return Err(AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
+            ErrorCode::StorageError,
             format!(
                 "state database schema_version {current_version} is newer than supported version {CURRENT_SCHEMA_VERSION}"
             ),
@@ -409,7 +406,7 @@ fn ensure_schema_in_tx(conn: &mut Connection) -> Result<(), AcddError> {
             )
             .map_err(|err| {
                 AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
+                    ErrorCode::StorageError,
                     format!(
                         "failed to update _sqlite_meta to schema_version {}: {err}",
                         step.target_version
@@ -444,26 +441,26 @@ pub fn read_meta(conn: &Connection) -> Result<SqliteMeta, AcddError> {
     )
     .map_err(|err| {
         AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
+            ErrorCode::StorageError,
             format!("failed to read _sqlite_meta: {err}"),
         )
     })
     .and_then(|(schema_version, write_seq, last_backup_seq)| {
         let schema_version = u32::try_from(schema_version).map_err(|_| {
             AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
+                ErrorCode::StorageError,
                 format!("invalid negative schema_version in _sqlite_meta: {schema_version}"),
             )
         })?;
         let write_seq = u64::try_from(write_seq).map_err(|_| {
             AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
+                ErrorCode::StorageError,
                 format!("invalid negative write_seq in _sqlite_meta: {write_seq}"),
             )
         })?;
         let last_backup_seq = u64::try_from(last_backup_seq).map_err(|_| {
             AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
+                ErrorCode::StorageError,
                 format!("invalid negative last_backup_seq in _sqlite_meta: {last_backup_seq}"),
             )
         })?;
@@ -490,7 +487,7 @@ pub(crate) fn validate_read_schema_version(conn: &Connection) -> Result<u32, Acd
             )
             .map_err(|err| {
                 AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
+                    ErrorCode::StorageError,
                     format!("failed to inspect sqlite_schema during read-only open: {err}"),
                 )
             })?;
@@ -507,7 +504,7 @@ pub(crate) fn validate_read_schema_version(conn: &Connection) -> Result<u32, Acd
     }
     if version > CURRENT_SCHEMA_VERSION {
         return Err(AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
+            ErrorCode::StorageError,
             format!(
                 "state database schema_version {version} is newer than supported version {CURRENT_SCHEMA_VERSION}"
             ),
@@ -525,7 +522,7 @@ fn read_schema_version_in_conn(conn: &Connection) -> Result<u32, AcddError> {
         )
         .map_err(|err| {
             AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
+                ErrorCode::StorageError,
                 format!("failed to check _sqlite_meta existence: {err}"),
             )
         })?;
@@ -541,19 +538,19 @@ fn read_schema_version_in_conn(conn: &Connection) -> Result<u32, AcddError> {
         .optional()
         .map_err(|err| {
             AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
+                ErrorCode::StorageError,
                 format!("failed to read schema_version from _sqlite_meta: {err}"),
             )
         })?;
     let Some(raw) = version else {
         return Err(AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
+            ErrorCode::StorageError,
             "_sqlite_meta exists without id = 1 metadata row",
         ));
     };
     u32::try_from(raw).map_err(|_| {
         AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
+            ErrorCode::StorageError,
             format!("invalid negative schema_version in _sqlite_meta: {raw}"),
         )
     })
@@ -569,13 +566,13 @@ fn verify_required_tables(conn: &Connection) -> Result<(), AcddError> {
             )
             .map_err(|err| {
                 AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
+                    ErrorCode::StorageError,
                     format!("failed to verify table '{table}': {err}"),
                 )
             })?;
         if !exists {
             return Err(AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
+                ErrorCode::StorageError,
                 format!("state database is missing required domain table '{table}'"),
             ));
         }
@@ -599,12 +596,7 @@ pub fn migrate_up_to(conn: &mut Connection, max_version: u32) -> Result<(), Acdd
         "UPDATE _sqlite_meta SET schema_version = ?1 WHERE id = 1",
         params![i64::from(max_version)],
     )
-    .map_err(|err| {
-        AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
-            format!("meta update: {err}"),
-        )
-    })?;
+    .map_err(|err| AcddError::new(ErrorCode::StorageError, format!("meta update: {err}")))?;
     tx.commit()
         .map_err(|err| AcddError::new(ErrorCode::BackendConflict, format!("tx commit: {err}")))
 }

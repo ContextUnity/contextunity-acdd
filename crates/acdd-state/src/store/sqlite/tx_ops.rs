@@ -57,17 +57,14 @@ pub(super) fn map_write_err(err: rusqlite::Error, context: &str) -> AcddError {
                     );
                 }
                 return AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
+                    ErrorCode::StorageError,
                     format!("{context}: constraint violation: {err}"),
                 );
             }
             _ => {}
         }
     }
-    AcddError::new(
-        ErrorCode::WorkflowSchemaInvalid,
-        format!("{context}: {err}"),
-    )
+    AcddError::new(ErrorCode::StorageError, format!("{context}: {err}"))
 }
 
 pub(super) fn serialize_json<T: serde::Serialize + ?Sized>(
@@ -76,7 +73,7 @@ pub(super) fn serialize_json<T: serde::Serialize + ?Sized>(
 ) -> Result<String, AcddError> {
     serde_json::to_string(val).map_err(|err| {
         AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
+            ErrorCode::StorageError,
             format!("failed to serialize {field}: {err}"),
         )
     })
@@ -240,7 +237,7 @@ pub(super) fn order_nodes_parent_first_with_existing<'a>(
         }
         if !progressed {
             return Err(AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
+                ErrorCode::StorageError,
                 "gate_nodes parent_id graph contains a cycle or missing parent",
             ));
         }
@@ -291,7 +288,7 @@ impl SqliteTx<'_> {
             .map_err(|err| map_write_err(err, "bump write_seq"))?;
         if changed != 1 {
             return Err(AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
+                ErrorCode::StorageError,
                 "_sqlite_meta metadata row missing during write_seq bump",
             ));
         }
@@ -402,7 +399,7 @@ impl SqliteTx<'_> {
             serialize_json(&node.extended_scope, "gate_nodes.extended_scope_json")?;
         let node_version_i64 = i64::try_from(node.node_version).map_err(|_| {
             AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
+                ErrorCode::StorageError,
                 format!("node_version exceeds i64::MAX: {}", node.node_version),
             )
         })?;
@@ -411,7 +408,7 @@ impl SqliteTx<'_> {
             .map(|v| {
                 i64::try_from(v).map_err(|_| {
                     AcddError::new(
-                        ErrorCode::WorkflowSchemaInvalid,
+                        ErrorCode::StorageError,
                         format!("last_context_tokens exceeds i64::MAX: {v}"),
                     )
                 })
@@ -528,42 +525,55 @@ impl SqliteTx<'_> {
         &self,
         item: &BlackboardRecord,
     ) -> Result<BlackboardRecord, AcddError> {
-        let next_seq: i64 = self
+        let locked_runs = self
             .conn
-            .query_row(
-                "SELECT COALESCE(MAX(seq), 0) + 1 FROM blackboard WHERE run_id = ?1",
+            .execute(
+                "UPDATE runs SET generation = generation WHERE run_id = ?1",
                 params![item.run_id.as_str()],
-                |row| row.get(0),
             )
-            .map_err(|err| map_write_err(err, "next blackboard seq"))?;
+            .map_err(|err| map_write_err(err, "lock run for blackboard seq"))?;
+        if locked_runs != 1 {
+            return Err(AcddError::new(
+                ErrorCode::BackendConflict,
+                format!("blackboard insert run missing: '{}'", item.run_id),
+            ));
+        }
         let mentions_json = serde_json::to_string(&item.mentions).map_err(|err| {
             AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
+                ErrorCode::StorageError,
                 format!("failed to serialize blackboard mentions: {err}"),
             )
         })?;
-        self.conn.execute(
-        "INSERT INTO blackboard (
-            run_id, node_id, recipient_node_id, subtask_ref, gate, author, topic, status, payload, created_at, mentions_json, thread_id, seq
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
-        params![
-            item.run_id.as_str(),
-            item.node_id.as_ref().map(|n| n.as_str()),
-            item.recipient_node_id.as_ref().map(|n| n.as_str()),
-            item.subtask_ref.as_ref().map(|s| s.as_str()),
-            item.gate,
-            item.author,
-            item.topic.as_str(),
-            item.status.as_str(),
-            item.payload,
-            item.created_at,
-            mentions_json,
-            item.thread_id.as_ref().map(|t| t.as_str()),
-            next_seq,
-        ],
-    )
-    .map_err(|err| map_write_err(err, "insert blackboard"))?;
-        let id = self.conn.last_insert_rowid();
+        let (id, next_seq): (i64, i64) = self
+            .conn
+            .query_row(
+                "INSERT INTO blackboard (
+                    run_id, node_id, recipient_node_id, subtask_ref, gate, author, topic, status,
+                    payload, created_at, mentions_json, thread_id, seq
+                )
+                SELECT
+                    ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
+                    ?9, ?10, ?11, ?12,
+                    COALESCE((SELECT MAX(seq) FROM blackboard WHERE run_id = ?1), 0) + 1
+                FROM runs WHERE run_id = ?1
+                RETURNING id, seq",
+                params![
+                    item.run_id.as_str(),
+                    item.node_id.as_ref().map(|n| n.as_str()),
+                    item.recipient_node_id.as_ref().map(|n| n.as_str()),
+                    item.subtask_ref.as_ref().map(|s| s.as_str()),
+                    item.gate,
+                    item.author,
+                    item.topic.as_str(),
+                    item.status.as_str(),
+                    item.payload,
+                    item.created_at,
+                    mentions_json,
+                    item.thread_id.as_ref().map(|t| t.as_str()),
+                ],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(|err| map_write_err(err, "insert blackboard"))?;
         let mut stored = item.clone();
         stored.id = Some(id);
         stored.seq = next_seq;
@@ -637,7 +647,7 @@ impl SqliteTx<'_> {
                 .map(|v| {
                     i64::try_from(v).map_err(|_| {
                         AcddError::new(
-                            ErrorCode::WorkflowSchemaInvalid,
+                            ErrorCode::StorageError,
                             format!("last_context_tokens exceeds i64::MAX: {v}"),
                         )
                     })
@@ -703,10 +713,7 @@ mod tests {
                 "INSERT INTO t VALUES (1, 'y', 1)",
                 ErrorCode::BackendConflict,
             ),
-            (
-                "INSERT INTO t VALUES (3, 'z', 0)",
-                ErrorCode::WorkflowSchemaInvalid,
-            ),
+            ("INSERT INTO t VALUES (3, 'z', 0)", ErrorCode::StorageError),
         ] {
             let err = conn.execute(sql, []).unwrap_err();
             assert_eq!(map_write_err(err, "insert").code, expected, "{sql}");

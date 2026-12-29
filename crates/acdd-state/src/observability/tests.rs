@@ -1,4 +1,5 @@
 use super::*;
+#[cfg(feature = "store-sqlite")]
 use crate::harness::RunHarness;
 use crate::types::{
     ClaimOutcome, GateClaimRecord, GateTraceRecord, NodeStatus, ObservabilitySnapshot,
@@ -62,6 +63,7 @@ fn prometheus_004_golden_format_and_label_escaping() {
     assert_eq!(rendered, expected);
 }
 
+#[cfg(feature = "store-sqlite")]
 #[test]
 fn completed_run_digest_builds_canonical_summary_and_metrics_matrix() {
     let mut graph = RunHarness::build_sample_graph(

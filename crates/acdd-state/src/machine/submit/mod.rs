@@ -31,6 +31,7 @@ mod proofs;
 mod reject;
 mod swarm_transitions;
 use eval_ctx::{Attempt, EvalCtx, TransitionSink};
+#[cfg(feature = "store-sqlite")]
 pub(crate) use need::resolve_need_targets;
 use need::{check_need_predecessors, enforce_independent_from, NeedPredecessorCheck};
 use parallel::{

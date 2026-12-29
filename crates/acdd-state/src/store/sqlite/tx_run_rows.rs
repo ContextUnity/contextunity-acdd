@@ -12,7 +12,7 @@ impl SqliteTx<'_> {
         let run = &graph.run;
         let run_gen = i64::try_from(run.generation).map_err(|_| {
             AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
+                ErrorCode::StorageError,
                 format!("run.generation exceeds i64::MAX: {}", run.generation),
             )
         })?;

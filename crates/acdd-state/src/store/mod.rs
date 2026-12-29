@@ -1,14 +1,16 @@
 //! Portable storage backend traits, SQLite persistence, and in-memory test backend.
 
 /// In-memory SQLite-backed backend for fast unit and state-machine test matrices.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(all(feature = "store-sqlite", any(test, feature = "test-support")))]
 pub(crate) mod memory;
 /// Disk-backed SQLite state engine (`rusqlite` isolated strictly inside this module).
+#[cfg(feature = "store-sqlite")]
 pub mod sqlite;
 /// Backend-agnostic `StateBackend`, `StateReader`, and `StateTx` traits.
 pub mod traits;
 
 /// Delegate all [`StateReader`] methods on `$ty` to an inner reader or `with_reader` store.
+#[cfg(feature = "store-sqlite")]
 macro_rules! impl_state_reader_delegate {
     (@call $self_val:expr, $self_ident:ident, direct, $target:expr, reporting :: $method:ident($($arg:expr),*)) => {{
         let $self_ident = $self_val;
@@ -161,4 +163,5 @@ macro_rules! impl_state_reader_delegate {
     };
 }
 
+#[cfg(feature = "store-sqlite")]
 pub(crate) use impl_state_reader_delegate;

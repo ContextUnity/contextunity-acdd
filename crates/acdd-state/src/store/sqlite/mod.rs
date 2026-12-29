@@ -83,11 +83,79 @@ fn encode_sqlite_uri_path(path: &Path) -> String {
     encoded
 }
 
+pub(super) fn enforce_private_permissions(path: &Path) -> Result<(), AcddError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let perms = fs::Permissions::from_mode(0o600);
+        fs::set_permissions(path, perms).map_err(|err| {
+            AcddError::new(
+                ErrorCode::StorageError,
+                format!(
+                    "failed to set 0o600 permissions on '{}': {err}",
+                    path.display()
+                ),
+            )
+        })?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
+fn is_sqlite_busy(err: &rusqlite::Error) -> bool {
+    matches!(
+        err,
+        rusqlite::Error::SqliteFailure(se, _)
+            if matches!(
+                se.code,
+                rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+            )
+    )
+}
+
+fn with_immediate_tx<T>(
+    conn: &mut Connection,
+    context: &str,
+    mut f: impl FnMut(&rusqlite::Transaction<'_>) -> Result<T, AcddError>,
+) -> Result<T, AcddError> {
+    const MAX_RETRIES: u32 = 4;
+    let mut attempt: u32 = 0;
+    loop {
+        match conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate) {
+            Ok(sql_tx) => {
+                let out = f(&sql_tx)?;
+                sql_tx.commit().map_err(|err| {
+                    AcddError::new(
+                        ErrorCode::BackendConflict,
+                        format!("{context} commit: {err}"),
+                    )
+                })?;
+                return Ok(out);
+            }
+            Err(err) if is_sqlite_busy(&err) && attempt < MAX_RETRIES => {
+                attempt += 1;
+                let jitter = (u64::from(std::process::id()) + u64::from(attempt)) % 17;
+                let backoff_ms = (10_u64.saturating_mul(1_u64 << attempt.min(4)) + jitter).min(200);
+                std::thread::sleep(Duration::from_millis(backoff_ms));
+            }
+            Err(err) => {
+                return Err(AcddError::new(
+                    ErrorCode::BackendConflict,
+                    format!("{context}: {err}"),
+                ));
+            }
+        }
+    }
+}
+
 fn configure_read_only_conn(conn: &Connection) -> Result<(), rusqlite::Error> {
     conn.busy_timeout(std::time::Duration::from_millis(
         acdd_core::contracts::limits::sqlite::STATE_BUSY_TIMEOUT_MS,
     ))?;
-    conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA query_only = ON;")?;
+    conn.execute_batch(
+        "PRAGMA trusted_schema = OFF; PRAGMA foreign_keys = ON; PRAGMA query_only = ON;",
+    )?;
     // Probe page 1 / WAL state now so missing `-shm` on a WAL DB is surfaced immediately.
     let _: i64 = conn
         .query_row("SELECT 1 FROM sqlite_schema LIMIT 1", [], |row| row.get(0))
@@ -125,7 +193,7 @@ fn open_immutable_read_only(confined: &Path) -> Result<Connection, AcddError> {
     )
     .map_err(|uri_err| {
         AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
+            ErrorCode::StorageError,
             format!(
                 "failed to open read-only SQLite database '{}': {uri_err}",
                 confined.display()
@@ -134,7 +202,7 @@ fn open_immutable_read_only(confined: &Path) -> Result<Connection, AcddError> {
     })?;
     configure_read_only_conn(&uri_conn).map_err(|pragma_err| {
         AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
+            ErrorCode::StorageError,
             format!("failed to configure read-only SQLite pragmas: {pragma_err}"),
         )
     })?;
@@ -148,7 +216,7 @@ fn open_immutable_read_only(confined: &Path) -> Result<Connection, AcddError> {
 fn open_read_only_if_exists(db_path: &Path) -> Result<Option<(Connection, u32)>, AcddError> {
     let confined = confined_database_create_path(db_path).map_err(|err| {
         AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
+            ErrorCode::StorageError,
             format!(
                 "database confinement check failed for '{}': {err}",
                 db_path.display()
@@ -158,13 +226,13 @@ fn open_read_only_if_exists(db_path: &Path) -> Result<Option<(Connection, u32)>,
     match fs::symlink_metadata(&confined) {
         Ok(meta) if meta.file_type().is_symlink() => {
             return Err(AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
+                ErrorCode::StorageError,
                 format!("database must not be a symlink: {}", db_path.display()),
             ));
         }
         Ok(meta) if !meta.file_type().is_file() => {
             return Err(AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
+                ErrorCode::StorageError,
                 format!("database must be a regular file: {}", db_path.display()),
             ));
         }
@@ -172,7 +240,7 @@ fn open_read_only_if_exists(db_path: &Path) -> Result<Option<(Connection, u32)>,
         Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
         Err(err) => {
             return Err(AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
+                ErrorCode::StorageError,
                 format!("failed to inspect database '{}': {err}", db_path.display()),
             ));
         }
@@ -180,7 +248,7 @@ fn open_read_only_if_exists(db_path: &Path) -> Result<Option<(Connection, u32)>,
 
     let confined = confined_database_open_path(db_path).map_err(|err| {
         AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
+            ErrorCode::StorageError,
             format!("database path confinement check failed: {err}"),
         )
     })?;
@@ -249,13 +317,13 @@ fn open_read_only_if_exists(db_path: &Path) -> Result<Option<(Connection, u32)>,
                     )
                     .map_err(|cfg_err| {
                         AcddError::new(
-                            ErrorCode::WorkflowSchemaInvalid,
+                            ErrorCode::StorageError,
                             format!("failed to disable SQLite checkpoint-on-close: {cfg_err}"),
                         )
                     })?;
                 configure_read_only_conn(&rw_conn).map_err(|pragma_err| {
                     AcddError::new(
-                        ErrorCode::WorkflowSchemaInvalid,
+                        ErrorCode::StorageError,
                         format!("failed to configure read-only SQLite pragmas: {pragma_err}"),
                     )
                 })?;
@@ -264,7 +332,7 @@ fn open_read_only_if_exists(db_path: &Path) -> Result<Option<(Connection, u32)>,
         }
         Err(err) => {
             return Err(AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
+                ErrorCode::StorageError,
                 format!(
                     "failed to open read-only SQLite database '{}': {err}",
                     confined.display()
@@ -531,7 +599,7 @@ impl SqliteStateBackend {
     {
         let confined_path = confined_database_create_path(&options.db_path).map_err(|err| {
             AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
+                ErrorCode::StorageError,
                 format!(
                     "database confinement check failed for '{}': {err}",
                     options.db_path.display()
@@ -547,7 +615,7 @@ impl SqliteStateBackend {
 
         let parent = confined_path.parent().ok_or_else(|| {
             AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
+                ErrorCode::StorageError,
                 format!(
                     "database path '{}' has no parent directory",
                     options.db_path.display()
@@ -556,7 +624,7 @@ impl SqliteStateBackend {
         })?;
         ensure_confined_dir_all(parent, parent).map_err(|err| {
             AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
+                ErrorCode::StorageError,
                 format!(
                     "failed to prepare confined database directory '{}': {err}",
                     parent.display()
@@ -572,7 +640,7 @@ impl SqliteStateBackend {
         )
         .map_err(|err| {
             AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
+                ErrorCode::StorageError,
                 format!(
                     "failed to open SQLite state database '{}': {err}",
                     confined_path.display()
@@ -583,13 +651,14 @@ impl SqliteStateBackend {
         conn.busy_timeout(std::time::Duration::from_millis(
             acdd_core::contracts::limits::sqlite::STATE_BUSY_TIMEOUT_MS,
         ))
-        .and_then(|()| conn.execute_batch("PRAGMA foreign_keys = ON;"))
+        .and_then(|()| conn.execute_batch("PRAGMA trusted_schema = OFF; PRAGMA foreign_keys = ON;"))
         .map_err(|err| {
             AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
+                ErrorCode::StorageError,
                 format!("failed to configure writer SQLite connection pragmas: {err}"),
             )
         })?;
+        enforce_private_permissions(&confined_path)?;
 
         migrations::ensure_schema(&mut conn)?;
 
@@ -599,7 +668,7 @@ impl SqliteStateBackend {
         )
         .map_err(|err| {
             AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
+                ErrorCode::StorageError,
                 format!("failed to configure writer SQLite WAL pragmas: {err}"),
             )
         })?;
@@ -676,13 +745,8 @@ pub fn open_read_only_with_version(db_path: &Path) -> Result<Option<(Connection,
 
 /// Probes the exclusive waiter-registration writer for `test-support` integration tests.
 #[cfg(all(unix, any(test, feature = "test-support")))]
-pub fn write_exclusive_registration(
-    dir: &Path,
-    tmp_name: &str,
-    final_name: &str,
-    bytes: &[u8],
-) -> Option<PathBuf> {
-    notify::write_exclusive_registration(dir, tmp_name, final_name, bytes)
+pub fn write_exclusive_registration(dir: &Path, final_name: &str, bytes: &[u8]) -> Option<PathBuf> {
+    notify::write_exclusive_registration(dir, final_name, bytes)
 }
 
 /// Load a run graph snapshot from a read-only SQLite connection at an explicit `schema_version`.
@@ -708,26 +772,18 @@ impl StateBackend for SqliteStateBackend {
                 "SQLite write connection mutex poisoned",
             )
         })?;
-        let sql_tx = guard
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|err| {
-                AcddError::new(
-                    ErrorCode::BackendConflict,
-                    format!("failed to begin SQLite IMMEDIATE transaction: {err}"),
-                )
-            })?;
-
-        let mut wrapper = tx_ops::SqliteTx::new(&sql_tx);
-        f(&mut wrapper)?;
-        let significant = wrapper.is_significant_dirty();
-        let summary = wrapper.take_commit_summary();
-
-        sql_tx.commit().map_err(|err| {
-            AcddError::new(
-                ErrorCode::BackendConflict,
-                format!("failed to commit SQLite transaction: {err}"),
-            )
-        })?;
+        let (significant, summary) = with_immediate_tx(
+            &mut guard,
+            "failed to execute SQLite IMMEDIATE transaction",
+            |sql_tx| {
+                let mut wrapper = tx_ops::SqliteTx::new(sql_tx);
+                f(&mut wrapper)?;
+                Ok((
+                    wrapper.is_significant_dirty(),
+                    wrapper.take_commit_summary(),
+                ))
+            },
+        )?;
 
         if significant {
             self.significant_dirty.store(true, Ordering::Release);
@@ -783,17 +839,17 @@ impl InMemorySqliteStore {
     pub(crate) fn new() -> Result<Self, AcddError> {
         let mut conn = Connection::open_in_memory().map_err(|err| {
             AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
+                ErrorCode::StorageError,
                 format!("failed to open in-memory SQLite database: {err}"),
             )
         })?;
         conn.busy_timeout(std::time::Duration::from_millis(
             acdd_core::contracts::limits::sqlite::STATE_BUSY_TIMEOUT_MS,
         ))
-        .and_then(|()| conn.execute_batch("PRAGMA foreign_keys = ON;"))
+        .and_then(|()| conn.execute_batch("PRAGMA trusted_schema = OFF; PRAGMA foreign_keys = ON;"))
         .map_err(|err| {
             AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
+                ErrorCode::StorageError,
                 format!("failed to configure in-memory SQLite pragmas: {err}"),
             )
         })?;
@@ -827,7 +883,7 @@ impl InMemorySqliteStore {
             .execute_batch("PRAGMA query_only = ON;")
             .map_err(|err| {
                 AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
+                    ErrorCode::StorageError,
                     format!("failed to set PRAGMA query_only = ON: {err}"),
                 )
             })?;
@@ -845,23 +901,15 @@ impl InMemorySqliteStore {
                 "in-memory SQLite mutex poisoned",
             )
         })?;
-        let sql_tx = guard
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|err| {
-                AcddError::new(
-                    ErrorCode::BackendConflict,
-                    format!("failed to begin in-memory SQLite transaction: {err}"),
-                )
-            })?;
-        let mut wrapper = tx_ops::SqliteTx::new(&sql_tx);
-        f(&mut wrapper)?;
-        let summary = wrapper.take_commit_summary();
-        sql_tx.commit().map_err(|err| {
-            AcddError::new(
-                ErrorCode::BackendConflict,
-                format!("failed to commit in-memory SQLite transaction: {err}"),
-            )
-        })?;
+        let summary = with_immediate_tx(
+            &mut guard,
+            "failed to execute in-memory SQLite transaction",
+            |sql_tx| {
+                let mut wrapper = tx_ops::SqliteTx::new(sql_tx);
+                f(&mut wrapper)?;
+                Ok(wrapper.take_commit_summary())
+            },
+        )?;
         self.notifier.notify(&summary);
         Ok(())
     }
@@ -874,5 +922,32 @@ impl InMemorySqliteStore {
             )
         })?;
         migrations::read_meta(&guard)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sqlite_hardening_sets_trusted_schema_off_and_storage_error() {
+        let store = InMemorySqliteStore::new().expect("open InMemorySqliteStore");
+        let trusted: i64 = store
+            .with_reader(|c| {
+                c.query_row("PRAGMA trusted_schema", [], |r| r.get(0))
+                    .map_err(|e| AcddError::new(ErrorCode::StorageError, e.to_string()))
+            })
+            .expect("trusted_schema pragma");
+        assert_eq!(trusted, 0);
+
+        let err = store
+            .with_reader(|c| {
+                c.query_row("SELECT * FROM nonexistent_table", [], |r| {
+                    r.get::<_, i64>(0)
+                })
+                .map_err(|e| row_decode::map_sql_err(e, "corrupt probe"))
+            })
+            .expect_err("missing table must return StorageError");
+        assert_eq!(err.code, ErrorCode::StorageError);
     }
 }

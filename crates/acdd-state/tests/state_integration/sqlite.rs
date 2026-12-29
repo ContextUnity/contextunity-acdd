@@ -96,7 +96,7 @@ fn sqlite_v1_to_v2_migration_and_readonly_wal_without_shm() {
         let future_err = v1_reader
             .list_runs(&ListRunsReq::default())
             .expect_err("future schema_version must fail closed on read-only open");
-        assert_eq!(future_err.code, ErrorCode::WorkflowSchemaInvalid);
+        assert_eq!(future_err.code, ErrorCode::StorageError);
 
         let conn = Connection::open(&db_path).expect("restore v1 version");
         conn.execute(
@@ -595,7 +595,7 @@ INSERT INTO gate_artifacts (run_id,node_id,claim_revision,kind,payload_json,snap
     let err = ensure_schema(&mut bad).unwrap_err();
     assert_eq!(
         (err.code, ver(&bad), q(&bad, "PRAGMA foreign_keys")),
-        (ErrorCode::WorkflowSchemaInvalid, 5, 1)
+        (ErrorCode::StorageError, 5, 1)
     );
 }
 
@@ -706,10 +706,10 @@ fn exclusive_registration_refuses_preexisting_temp_symlink() {
     let tmp = TempDir::new().expect("tempdir");
     let dir = tmp.path();
     let trap_target = dir.join("trap.json");
-    std::os::unix::fs::symlink(&trap_target, dir.join(".tmp-excl.json")).unwrap();
+    std::os::unix::fs::symlink(&trap_target, dir.join("excl.json")).unwrap();
     assert!(
-        write_exclusive_registration(dir, ".tmp-excl.json", "excl.json", b"{}").is_none(),
-        "write_exclusive_registration must refuse preexisting temp symlink"
+        write_exclusive_registration(dir, "excl.json", b"{}").is_none(),
+        "write_exclusive_registration must refuse preexisting final symlink"
     );
     assert!(!trap_target.exists());
 }
@@ -881,8 +881,30 @@ fn disk_security_read_only_zero_create_and_backup_reconciliation_matrix() {
             })
             .unwrap();
         backend.after_commit_maintenance().unwrap();
-        assert!(backup_dir.join("state.bak.sqlite").exists());
+        let bak_path = backup_dir.join("state.bak.sqlite");
+        assert!(bak_path.exists());
         assert!(backup_dir.join("backup.lock").exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for p in [&db_path, &bak_path] {
+                assert_eq!(
+                    fs::metadata(p).unwrap().permissions().mode() & 0o777,
+                    0o600,
+                    "expected 0o600 on {}",
+                    p.display()
+                );
+            }
+        }
+        let writer_trusted: i64 = backend
+            .inspect_writer(|c| {
+                c.query_row("PRAGMA trusted_schema", [], |r| r.get(0))
+                    .map_err(|e| {
+                        acdd_core::errors::AcddError::new(ErrorCode::StorageError, e.to_string())
+                    })
+            })
+            .unwrap();
+        assert_eq!(writer_trusted, 0);
         let meta_after_backup = backend.read_meta().unwrap();
         assert_eq!(meta_after_backup.write_seq, 2);
         assert_eq!(meta_after_backup.last_backup_seq, 2);
@@ -917,6 +939,24 @@ fn disk_security_read_only_zero_create_and_backup_reconciliation_matrix() {
 
         // Simulate state.sqlite loss (including WAL/SHM sidecars), reopen -> restore + archive reconciliation
         let restored = reset_sqlite_and_reopen(&ws, &db_path, opts);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&db_path).unwrap().permissions().mode() & 0o777,
+                0o600,
+                "expected 0o600 on restored state.sqlite"
+            );
+        }
+        let restored_trusted: i64 = restored
+            .inspect_writer(|c| {
+                c.query_row("PRAGMA trusted_schema", [], |r| r.get(0))
+                    .map_err(|e| {
+                        acdd_core::errors::AcddError::new(ErrorCode::StorageError, e.to_string())
+                    })
+            })
+            .unwrap();
+        assert_eq!(restored_trusted, 0);
         let done_id = RunId::new("run-010").unwrap();
         let live_id = RunId::new("run-011").unwrap();
         assert!(restored.load_run_graph(&done_id).unwrap().is_none());

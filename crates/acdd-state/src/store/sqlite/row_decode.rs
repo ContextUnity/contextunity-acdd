@@ -62,10 +62,7 @@ pub(super) fn map_sql_err(err: rusqlite::Error, context: &str) -> AcddError {
             );
         }
     }
-    AcddError::new(
-        ErrorCode::WorkflowSchemaInvalid,
-        format!("{context}: {err}"),
-    )
+    AcddError::new(ErrorCode::StorageError, format!("{context}: {err}"))
 }
 
 pub(super) fn parse_enum<T: FromStr<Err = AcddError>>(
@@ -74,7 +71,7 @@ pub(super) fn parse_enum<T: FromStr<Err = AcddError>>(
 ) -> Result<T, AcddError> {
     raw.parse::<T>().map_err(|err| {
         AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
+            ErrorCode::StorageError,
             format!("invalid {field} '{raw}': {}", err.message),
         )
     })
@@ -87,7 +84,7 @@ fn parse_id<T>(
 ) -> Result<T, AcddError> {
     ctor(raw).map_err(|err| {
         AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
+            ErrorCode::StorageError,
             format!("invalid {field} in storage: {err}"),
         )
     })
@@ -104,7 +101,7 @@ fn parse_opt_id<T>(
 fn parse_json_col<T: DeserializeOwned>(raw: &str, field: &str) -> Result<T, AcddError> {
     serde_json::from_str(raw).map_err(|err| {
         AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
+            ErrorCode::StorageError,
             format!("invalid JSON in {field}: {err}"),
         )
     })
@@ -113,7 +110,7 @@ fn parse_json_col<T: DeserializeOwned>(raw: &str, field: &str) -> Result<T, Acdd
 fn to_u32(val: i64, field: &str) -> Result<u32, AcddError> {
     u32::try_from(val).map_err(|_| {
         AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
+            ErrorCode::StorageError,
             format!("integer overflow/negative value for {field}: {val}"),
         )
     })
@@ -122,7 +119,7 @@ fn to_u32(val: i64, field: &str) -> Result<u32, AcddError> {
 pub(super) fn to_u64(val: i64, field: &str) -> Result<u64, AcddError> {
     u64::try_from(val).map_err(|_| {
         AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
+            ErrorCode::StorageError,
             format!("integer overflow/negative value for {field}: {val}"),
         )
     })
@@ -131,7 +128,7 @@ pub(super) fn to_u64(val: i64, field: &str) -> Result<u64, AcddError> {
 pub(super) fn to_usize(val: i64, field: &str) -> Result<usize, AcddError> {
     usize::try_from(val).map_err(|_| {
         AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
+            ErrorCode::StorageError,
             format!("integer overflow/negative value for {field}: {val}"),
         )
     })
@@ -142,7 +139,7 @@ fn to_bool_flag(val: i64, field: &str) -> Result<bool, AcddError> {
         0 => Ok(false),
         1 => Ok(true),
         other => Err(AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
+            ErrorCode::StorageError,
             format!("invalid boolean integer for {field}: {other}"),
         )),
     }
@@ -262,7 +259,7 @@ impl FromRow for RunRecord {
                 .parse::<TraceId>()
                 .map_err(|e| {
                     AcddError::new(
-                        ErrorCode::WorkflowSchemaInvalid,
+                        ErrorCode::StorageError,
                         format!("invalid runs.trace_id: {e}"),
                     )
                 })?,
@@ -281,7 +278,7 @@ fn parse_node_kind_compat(raw: &str) -> Result<NodeKind, AcddError> {
         "container" | "task" => Ok(NodeKind::Container),
         "gate" | "root_gate" | "task_gate" => Ok(NodeKind::Gate),
         other => Err(AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
+            ErrorCode::StorageError,
             format!("invalid gate_nodes.kind '{other}'"),
         )),
     }
@@ -321,7 +318,7 @@ impl FromRow for GateNodeRecord {
                 .map(|s| {
                     s.parse::<SpanId>().map_err(|e| {
                         AcddError::new(
-                            ErrorCode::WorkflowSchemaInvalid,
+                            ErrorCode::StorageError,
                             format!("invalid gate_nodes.active_span_id: {e}"),
                         )
                     })
@@ -333,7 +330,7 @@ impl FromRow for GateNodeRecord {
                 .map(|v| {
                     u64::try_from(v).map_err(|_| {
                         AcddError::new(
-                            ErrorCode::WorkflowSchemaInvalid,
+                            ErrorCode::StorageError,
                             format!("negative gate_nodes.last_context_tokens: {v}"),
                         )
                     })
@@ -390,7 +387,7 @@ impl FromRow for GateClaimRecord {
                 .parse::<SpanId>()
                 .map_err(|e| {
                     AcddError::new(
-                        ErrorCode::WorkflowSchemaInvalid,
+                        ErrorCode::StorageError,
                         format!("invalid gate_claims.span_id: {e}"),
                     )
                 })?,
@@ -463,7 +460,7 @@ impl FromRow for BlackboardRecord {
         let mentions_raw: String = col(row, 11, "blackboard.mentions_json")?;
         let mentions: Vec<String> = serde_json::from_str(&mentions_raw).map_err(|err| {
             AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
+                ErrorCode::StorageError,
                 format!("invalid blackboard.mentions_json: {err}"),
             )
         })?;
