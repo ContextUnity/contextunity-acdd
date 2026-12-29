@@ -11,7 +11,8 @@ Read [root instructions](../../AGENTS.md), [source router](../../src/AGENTS.md),
     - `mod.rs`: curated re-exports only.
     - `verdict.rs`: `TaintClass`, `GuardVerdict`, `GuardRuleKind`, `GuardRule`, `GuardPolicy`, `GuardRequest`, `GuardDecision`, rule matching (`rule_matches`), built-in default floor policy (`default_floor_rules`), and deterministic `evaluate_guard` (floor-over-allow dominance).
     - `effect.rs`: `guard_enum!` macro, `GuardEffect`, and validated `GuardRuleId`.
-    - `unicode.rs` & `diff.rs` (planned, Wave 1A): hidden-Unicode (`U+E0000` tags, bidi, zero-width), control-plane diff, and `skills/**` scanner (`scan_guard_diff`).
+    - `unicode.rs`: `HiddenUnicodeKind` (`BidiControl`, `ZeroWidth`, `TagCharacter`, `InvalidUtf8InTextClaim`) and `scan_hidden_unicode` (mid-file `U+FEFF` rejected while permitting leading BOM).
+    - `diff.rs`: `GuardDiffChangeKind`, `GuardDiffFindingKind`, `GuardDiffEntry`, `GuardDiffInput`, `GuardDiffFinding`, `GuardDiffReport` (`schema_version: 1`), and `scan_guard_diff` (protected control-plane paths via `path_policy`, hidden HTML comments, hook-bypass directives, obfuscated blobs in `skills/**`, byte-budget fail-closed checks).
   - `spec/`: canonical frontmatter extraction (`frontmatter`), `SpecDocument` parsing/rendering (`spec/document`), drafting (`draft`), confined workspace/archive discovery (`discovery`), static dependency validation (`deps`, `validate`), static roadmap DAG (`roadmap/`), and narrowed runtime overlay role ports (`overlay`: `SpecNumberSource`, `DepRuntimeLookup`, `RoadmapRuntimeReader`, and composite `SpecRuntimeOverlay`). `acdd-index` enters `spec/` exclusively through `src/spec/frontmatter.rs` (`ARCH-INDEX-SPEC-ENTRY`).
   - `errors`: sole `AcddError` + `ErrorCode` (zero `anyhow` in `acdd-core`).
   - `file_roles`: sole file-role classifier (test, bench, archive, generated, documentation).
