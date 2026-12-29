@@ -44,6 +44,9 @@ pub struct WorkflowDef {
     /// Declarative project-protected path globs.
     #[serde(default)]
     pub protected_paths: PatchField<Vec<String>>,
+    /// Declared extension dependencies (`{ required, optional }`).
+    #[serde(default)]
+    pub extensions: WorkflowExtensionsDef,
     /// Default MCP tool allowlist inherited by gates omitting `tools:`.
     #[serde(default)]
     pub default_tools: PatchField<Vec<String>>,
@@ -105,6 +108,9 @@ pub struct ResolvedWorkflow {
     pub tags: BTreeSet<String>,
     /// Protected path globs forbidding agent writes.
     pub protected_paths: Vec<String>,
+    /// Declared extension dependencies (`{ required, optional }`).
+    #[serde(default, skip_serializing_if = "WorkflowExtensionsDef::is_empty")]
+    pub extensions: WorkflowExtensionsDef,
     /// Default tool allowlist inherited by gates that omit `tools:`.
     pub default_tools: Vec<String>,
     /// Resolved agent definitions.
@@ -143,6 +149,7 @@ impl Default for ResolvedWorkflow {
             goal_scope: GoalScopePolicy::Explicit,
             tags: BTreeSet::from(["default".to_owned()]),
             protected_paths: Vec::new(),
+            extensions: WorkflowExtensionsDef::default(),
             default_tools: Vec::new(),
             agents: BTreeMap::new(),
             commands: BTreeMap::new(),
@@ -155,6 +162,38 @@ impl Default for ResolvedWorkflow {
             modules: SubsystemRegistry::default(),
             limits: ResourceLimits::default(),
             gates: Vec::new(),
+        }
+    }
+}
+
+/// Declared workflow extension dependencies (`extensions: { required, optional }`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WorkflowExtensionsDef {
+    /// Extensions that must be loaded and enabled for this workflow.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub required: Vec<String>,
+    /// Extensions used when available without failing workflow resolution.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub optional: Vec<String>,
+}
+
+impl WorkflowExtensionsDef {
+    /// Returns `true` when neither `required` nor `optional` declares any extension.
+    pub fn is_empty(&self) -> bool {
+        self.required.is_empty() && self.optional.is_empty()
+    }
+
+    fn merge(&mut self, patch: Self) {
+        for ext in patch.required {
+            if !self.required.contains(&ext) {
+                self.required.push(ext);
+            }
+        }
+        for ext in patch.optional {
+            if !self.optional.contains(&ext) && !self.required.contains(&ext) {
+                self.optional.push(ext);
+            }
         }
     }
 }
@@ -209,6 +248,7 @@ impl ResolvedWorkflow {
         parsed
             .protected_paths
             .apply(&mut self.protected_paths, Vec::new);
+        self.extensions.merge(parsed.extensions);
         parsed
             .default_tools
             .apply(&mut self.default_tools, Vec::new);
@@ -648,5 +688,128 @@ mod tests {
                 "malformed legacy save {bad_save} must be rejected"
             );
         }
+    }
+
+    #[test]
+    fn workflow_schema_calls_executor_extensions_and_template_roundtrip_matrix() {
+        let yaml = r#"
+version: 2
+inherit: none
+extensions:
+  required: [ext]
+  optional: [opt]
+gate_templates:
+  tpl:
+    gates:
+      - id: child_a
+        agent: worker
+        command: check
+      - id: child_b
+        save: readonly
+agents:
+  worker:
+    mode: subagent
+commands:
+  check: "true"
+gates:
+  - id: scalar_call
+    call: ext.run
+    with: { k: 1 }
+    executor: builtin
+  - id: list_call
+    call:
+      - ext.first
+      - call: ext.second
+        with: { n: 2 }
+  - id: tpl_holder
+    use: tpl
+    gates:
+      - id: child_a
+        command: check
+      - id: extra
+        after: child_b
+        agent: worker
+"#;
+        let resolved =
+            crate::workflow::resolve_workflow_from_str_with_dirs(yaml, "m", None, None, None, None)
+                .expect("matrix workflow resolves");
+        assert_eq!(resolved.extensions.required, vec!["ext"]);
+        assert_eq!(resolved.extensions.optional, vec!["opt"]);
+        assert_eq!(
+            resolved.limits.max_metadata_bytes,
+            acdd_core::config::Adapter::default()
+                .limits
+                .max_metadata_bytes
+        );
+
+        let scalar = &resolved.gates[0];
+        assert_eq!(scalar.call.as_deref(), Some("ext.run"));
+        assert_eq!(scalar.calls.len(), 1);
+        assert_eq!(
+            scalar.executor.as_ref().map(ExecutorRef::as_str),
+            Some("builtin")
+        );
+
+        let list = &resolved.gates[1];
+        assert_eq!(list.call.as_deref(), Some("ext.first"));
+        assert_eq!(list.calls.len(), 2);
+        assert_eq!(list.calls[1].call, "ext.second");
+        assert_eq!(list.calls[1].with, Some(serde_json::json!({ "n": 2 })));
+
+        let holder = &resolved.gates[2];
+        let ids: Vec<&str> = holder.gates.iter().map(|g| g.id.as_str()).collect();
+        assert_eq!(ids, vec!["child_a", "child_b", "extra"]);
+
+        // Overlaying use: via gates_patch onto a gate with existing children merges without loss.
+        let p_wf = crate::workflow::inherit::resolve_overlay_in_memory(
+            "version: 2\ninherit: none\nagents: { w: { mode: subagent } }\ngate_templates: { tpl: { gates: [{ id: child_a, agent: w }, { id: child_b, save: readonly }] } }\ngates: [{ id: g, gates: [{ id: child_a, save: commit }, { id: own, agent: w }] }]\n",
+            "version: 2\ninherit: code\ngates_patch: [{ id: g, use: tpl }]\n",
+        )
+        .unwrap();
+        let p_ids: Vec<&str> = p_wf.gates[0].gates.iter().map(|g| g.id.as_str()).collect();
+        assert_eq!(p_ids, vec!["child_a", "child_b", "own"]);
+
+        // gate_templates round-trips through JSON without RawGateDef skip_serializing data loss.
+        let roundtripped =
+            ResolvedWorkflow::from_persisted_json(&resolved.to_canonical_json().unwrap())
+                .expect("roundtrip");
+        assert_eq!(
+            roundtripped.gate_templates["tpl"],
+            resolved.gate_templates["tpl"]
+        );
+
+        // Conflicting list call + with fails closed.
+        let bad_yaml = "version: 2\ninherit: none\ngates:\n  - id: bad\n    call: [ext.a]\n    with: { x: 1 }\n";
+        assert!(crate::workflow::resolve_workflow_from_str_with_dirs(
+            bad_yaml, "bad", None, None, None, None
+        )
+        .is_err());
+
+        // Unknown swarm supervisor wake_on trigger fails closed via SupervisorWakeTrigger.
+        let bad_wake = r#"
+version: 2
+inherit: none
+agents:
+  sup:
+    mode: subagent
+gates:
+  - id: tasks
+    swarm:
+      over: spec.tasks
+      supervisor:
+        agent: sup
+        wake_on: [unknown_trigger]
+      gates:
+        - id: build
+"#;
+        let parsed = crate::workflow::resolve_workflow_from_str_with_dirs(
+            bad_wake, "bw", None, None, None, None,
+        )
+        .expect("parses before validate");
+        assert!(crate::workflow::validate::validate_workflow(
+            &parsed,
+            &crate::workflow::validate::WorkflowValidationOptions::default()
+        )
+        .is_err());
     }
 }

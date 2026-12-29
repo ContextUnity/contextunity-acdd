@@ -237,6 +237,34 @@ pub(super) fn apply_gates_patch(
     Ok(())
 }
 
+fn parse_gate_path(raw: &str) -> Result<Vec<GateId>, AcddError> {
+    if raw.is_empty() {
+        return Err(AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            "gate path cannot be empty",
+        ));
+    }
+    raw.split('.')
+        .map(|seg| GateId::new(seg).map_err(AcddError::from))
+        .collect()
+}
+
+fn descend_parent_mut<'a>(
+    target: &'a mut Vec<WorkingGate>,
+    parents: &[GateId],
+    not_found: impl Fn(&GateId) -> AcddError,
+) -> Result<&'a mut Vec<WorkingGate>, AcddError> {
+    let mut cur = target;
+    for head in parents {
+        let matched = cur
+            .iter_mut()
+            .find(|g| g.gate.id == head.as_str())
+            .ok_or_else(|| not_found(head))?;
+        cur = matched.child_gates_mut();
+    }
+    Ok(cur)
+}
+
 fn apply_gate_patch_entry(target: &mut Vec<WorkingGate>, raw: RawGateDef) -> Result<(), AcddError> {
     if raw.after.is_some() && raw.before.is_some() {
         return Err(AcddError::new(
@@ -245,10 +273,12 @@ fn apply_gate_patch_entry(target: &mut Vec<WorkingGate>, raw: RawGateDef) -> Res
         ));
     }
     if let Some(anchor) = raw.after.clone() {
-        return insert_gate_relative(target, raw, &anchor, true);
+        let path = parse_gate_path(&anchor)?;
+        return insert_gate_relative(target, raw, &anchor, &path, true);
     }
     if let Some(anchor) = raw.before.clone() {
-        return insert_gate_relative(target, raw, &anchor, false);
+        let path = parse_gate_path(&anchor)?;
+        return insert_gate_relative(target, raw, &anchor, &path, false);
     }
     let Some(id_or_cursor) = raw.id.clone() else {
         return Err(AcddError::new(
@@ -256,28 +286,19 @@ fn apply_gate_patch_entry(target: &mut Vec<WorkingGate>, raw: RawGateDef) -> Res
             "gate patch entry must declare 'id'",
         ));
     };
-    if let Some((head, rest)) = id_or_cursor.split_once('.') {
-        let matched = target
-            .iter_mut()
-            .find(|g| g.gate.id == head)
-            .ok_or_else(|| {
-                AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
-                    format!(
-                        "patch target gate '{id_or_cursor}' not found (missing container '{head}')"
-                    ),
-                )
-            })?;
-        let mut nested = raw;
-        nested.id = Some(rest.to_owned());
-        return apply_gates_patch(
-            matched.child_gates_mut(),
-            vec![RawGateItem::Gate(Box::new(nested))],
-        );
-    }
-    let matched = target
+    let path = parse_gate_path(&id_or_cursor)?;
+    let (leaf, parents) = path.split_last().expect("non-empty gate path");
+    let container = descend_parent_mut(target, parents, |head| {
+        AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!("patch target gate '{id_or_cursor}' not found (missing container '{head}')"),
+        )
+    })?;
+    let mut nested = raw;
+    nested.id = Some(leaf.as_str().to_owned());
+    let matched = container
         .iter_mut()
-        .find(|g| g.gate.id == id_or_cursor)
+        .find(|g| g.gate.id == leaf.as_str())
         .ok_or_else(|| {
             AcddError::new(
                 ErrorCode::WorkflowSchemaInvalid,
@@ -286,26 +307,22 @@ fn apply_gate_patch_entry(target: &mut Vec<WorkingGate>, raw: RawGateDef) -> Res
                 ),
             )
         })?;
-    matched.patch_existing(raw)
+    matched.patch_existing(nested)
 }
 
 fn delete_gate_by_selector(target: &mut Vec<WorkingGate>, selector: &str) -> Result<(), AcddError> {
-    if let Some((head, rest)) = selector.split_once('.') {
-        let parent = target
-            .iter_mut()
-            .find(|g| g.gate.id == head)
-            .ok_or_else(|| {
-                AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
-                    format!("gate deletion target '{selector}' not found"),
-                )
-            })?;
-        return delete_gate_by_selector(parent.child_gates_mut(), rest);
-    }
+    let path = parse_gate_path(selector)?;
+    let (leaf, parents) = path.split_last().expect("non-empty gate path");
+    let container = descend_parent_mut(target, parents, |_| {
+        AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!("gate deletion target '{selector}' not found"),
+        )
+    })?;
 
-    let before_len = target.len();
-    target.retain(|g| g.gate.id != selector);
-    if target.len() == before_len {
+    let before_len = container.len();
+    container.retain(|g| g.gate.id != leaf.as_str());
+    if container.len() == before_len {
         return Err(AcddError::new(
             ErrorCode::WorkflowSchemaInvalid,
             format!("gate deletion target '{selector}' does not exist"),
@@ -318,6 +335,7 @@ fn insert_gate_relative(
     target: &mut Vec<WorkingGate>,
     raw: RawGateDef,
     anchor: &str,
+    path: &[GateId],
     insert_after: bool,
 ) -> Result<(), AcddError> {
     let raw = RawGateDef {
@@ -325,18 +343,13 @@ fn insert_gate_relative(
         before: None,
         ..raw
     };
-    if let Some((head, rest)) = anchor.split_once('.') {
-        let parent = target
-            .iter_mut()
-            .find(|g| g.gate.id == head)
-            .ok_or_else(|| {
-                AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
-                    format!("insertion anchor '{anchor}' not found"),
-                )
-            })?;
-        return insert_gate_relative(parent.child_gates_mut(), raw, rest, insert_after);
-    }
+    let (leaf, parents) = path.split_last().expect("non-empty gate path");
+    let container = descend_parent_mut(target, parents, |_| {
+        AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!("insertion anchor '{anchor}' not found"),
+        )
+    })?;
 
     if raw.id.as_deref().is_some_and(|id| id.contains('.')) {
         return Err(AcddError::new(
@@ -348,9 +361,9 @@ fn insert_gate_relative(
         ));
     }
 
-    let pos = target
+    let pos = container
         .iter()
-        .position(|g| g.gate.id == anchor)
+        .position(|g| g.gate.id == leaf.as_str())
         .ok_or_else(|| {
             AcddError::new(
                 ErrorCode::WorkflowSchemaInvalid,
@@ -359,7 +372,7 @@ fn insert_gate_relative(
         })?;
 
     let new_gate = raw_to_working_gate(raw)?;
-    if !new_gate.gate.id.is_empty() && target.iter().any(|g| g.gate.id == new_gate.gate.id) {
+    if !new_gate.gate.id.is_empty() && container.iter().any(|g| g.gate.id == new_gate.gate.id) {
         return Err(AcddError::new(
             ErrorCode::WorkflowSchemaInvalid,
             format!(
@@ -369,7 +382,7 @@ fn insert_gate_relative(
         ));
     }
     let idx = if insert_after { pos + 1 } else { pos };
-    target.insert(idx, new_gate);
+    container.insert(idx, new_gate);
     Ok(())
 }
 
@@ -468,15 +481,29 @@ impl WorkingGate {
         }
         expand_gate_list(&mut tpl_children, templates, stack)?;
         let inline_patch = std::mem::take(&mut self.pending_template_gates_patch);
-        if !inline_patch.is_empty() {
-            if tpl_children.is_empty() {
-                tpl_children = build_gates_replace(inline_patch)?;
-            } else {
-                apply_gates_patch(&mut tpl_children, inline_patch)?;
-            }
-        }
         if self.children.is_empty() {
+            if !inline_patch.is_empty() {
+                if tpl_children.is_empty() {
+                    tpl_children = build_gates_replace(inline_patch)?;
+                } else {
+                    apply_gates_patch(&mut tpl_children, inline_patch)?;
+                }
+            }
             self.children = tpl_children;
+        } else {
+            let mut merged = tpl_children;
+            let existing = std::mem::take(&mut self.children);
+            for child in existing {
+                if let Some(pos) = merged.iter().position(|g| g.gate.id == child.gate.id) {
+                    merged[pos] = child;
+                } else {
+                    merged.push(child);
+                }
+            }
+            if !inline_patch.is_empty() {
+                apply_gates_patch(&mut merged, inline_patch)?;
+            }
+            self.children = merged;
         }
         self.gate
             .apply_template_defaults(tpl, self.has_explicit_max_attempts);

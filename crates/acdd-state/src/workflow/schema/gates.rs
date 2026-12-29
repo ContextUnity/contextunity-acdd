@@ -237,6 +237,59 @@ pub struct GateTemplate {
     pub max_attempts: Option<u32>,
 }
 
+/// Single normalized domain action call (`<domain>.<action>` + optional `with:` params).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CallRef {
+    /// Qualified action identifier (`<domain>.<action>`).
+    pub call: String,
+    /// Optional parameters passed to `call`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub with: Option<Value>,
+}
+
+/// Entry inside a `call: [...]` list: either `"<domain>.<action>"` or `{ call, with? }`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum CallEntry {
+    /// Shorthand scalar action string.
+    Scalar(String),
+    /// Structured call entry with optional `with:` parameters.
+    Object(CallRef),
+}
+
+impl CallEntry {
+    /// Normalize this entry into a [`CallRef`].
+    pub fn into_call_ref(self) -> CallRef {
+        match self {
+            Self::Scalar(call) => CallRef { call, with: None },
+            Self::Object(c) => c,
+        }
+    }
+}
+
+/// Raw YAML representation of `call:` supporting both scalar `<ext>.<action>` and ordered list forms.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum RawCallSpec {
+    /// Scalar action identifier (`call: ext.action`).
+    Scalar(String),
+    /// Ordered sequence of action calls (`call: [ext.a, { call: ext.b, with: ... }]`).
+    List(Vec<CallEntry>),
+}
+
+/// Reference to a gate executor (`agent`, `command`, `call`, or custom executor identifier).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ExecutorRef(pub String);
+
+impl ExecutorRef {
+    /// Borrow the executor identifier as `&str`.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// Resolved gate node definition inside a `ResolvedWorkflow`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -263,6 +316,12 @@ pub struct GateDef {
     /// Optional parameters passed to `call`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub with: Option<Value>,
+    /// Normalized ordered domain action calls (mirrors scalar `call` + `with` when single).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub calls: Vec<CallRef>,
+    /// Optional explicit executor reference for this gate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executor: Option<ExecutorRef>,
     /// Domain check verifiers (`[<domain>.<check>]`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub checks: Vec<CheckRef>,
@@ -336,6 +395,8 @@ impl PartialEq for GateDef {
             && self.command == other.command
             && self.call == other.call
             && self.with == other.with
+            && self.calls == other.calls
+            && self.executor == other.executor
             && self.checks == other.checks
             && self.context == other.context
             && self.gates == other.gates
@@ -370,6 +431,8 @@ impl Default for GateDef {
             command: None,
             call: None,
             with: None,
+            calls: Vec::new(),
+            executor: None,
             checks: Vec::new(),
             context: Vec::new(),
             gates: Vec::new(),
@@ -401,9 +464,13 @@ fn has_domain_prefix(qualified: &str, domain: &str) -> bool {
         .is_some_and(|(prefix, _)| prefix == domain)
 }
 
-fn context_belongs_to_domain(qualified: &str, domain: &str) -> bool {
+fn context_belongs_to_domain(
+    qualified: &str,
+    domain: &str,
+    collection_context_domain: Option<&str>,
+) -> bool {
     has_domain_prefix(qualified, domain)
-        || (domain == "docs"
+        || (collection_context_domain == Some(domain)
             && (has_domain_prefix(qualified, "paths") || has_domain_prefix(qualified, "specs")))
 }
 
@@ -431,8 +498,48 @@ impl GateDef {
         raw.max_concurrency
             .apply_to_option(&mut self.max_concurrency, |v| *v);
         raw.command.apply_to_option(&mut self.command, Clone::clone);
-        raw.call.apply_to_option(&mut self.call, Clone::clone);
-        raw.with.apply_to_option(&mut self.with, Clone::clone);
+        match &raw.call {
+            PatchField::Unset => {
+                if !matches!(raw.with, PatchField::Unset) {
+                    raw.with.apply_to_option(&mut self.with, Clone::clone);
+                    if let Some(first) = self.calls.first_mut() {
+                        first.with = self.with.clone();
+                    }
+                }
+            }
+            PatchField::Clear => {
+                self.calls.clear();
+                self.call = None;
+                self.with = None;
+            }
+            PatchField::Set(RawCallSpec::Scalar(action)) => {
+                raw.with.apply_to_option(&mut self.with, Clone::clone);
+                self.calls = vec![CallRef {
+                    call: action.clone(),
+                    with: self.with.clone(),
+                }];
+                self.call = Some(action.clone());
+            }
+            PatchField::Set(RawCallSpec::List(entries)) => {
+                if !matches!(raw.with, PatchField::Unset | PatchField::Clear) {
+                    return Err(AcddError::new(
+                        ErrorCode::WorkflowSchemaInvalid,
+                        format!(
+                            "gate '{}': 'with:' cannot be combined with list form 'call: [...]'",
+                            self.id
+                        ),
+                    ));
+                }
+                self.calls = entries
+                    .iter()
+                    .cloned()
+                    .map(CallEntry::into_call_ref)
+                    .collect();
+                self.sync_call_from_calls();
+            }
+        }
+        raw.executor
+            .apply_to_option(&mut self.executor, Clone::clone);
         raw.checks.clone().apply(&mut self.checks, Default::default);
         raw.context
             .clone()
@@ -493,16 +600,30 @@ impl GateDef {
         }
     }
 
-    /// Removes tools, context, guidance, checks, and `call` that belong to disabled capability domains
+    fn sync_call_from_calls(&mut self) {
+        if let Some(first) = self.calls.first() {
+            self.call = Some(first.call.clone());
+            self.with = first.with.clone();
+        } else {
+            self.call = None;
+            self.with = None;
+        }
+    }
+
+    /// Removes tools, context, guidance, checks, and `call`/`calls` that belong to disabled capability domains
     /// from this gate (not its children).
-    pub(crate) fn strip_disabled_domains(&mut self, disabled: &BTreeSet<String>) {
+    pub(crate) fn strip_disabled_domains(
+        &mut self,
+        disabled: &BTreeSet<String>,
+        collection_context_domain: Option<&str>,
+    ) {
         if let Some(tools) = &mut self.tools {
             tools.retain(|tool| !disabled.iter().any(|d| tool_belongs_to_domain(tool, d)));
         }
         self.context.retain(|ctx| {
             !disabled
                 .iter()
-                .any(|d| context_belongs_to_domain(ctx.as_str(), d))
+                .any(|d| context_belongs_to_domain(ctx.as_str(), d, collection_context_domain))
         });
         self.guidance.retain(|g| match g {
             GateGuidanceRef::Slot(slot) => !disabled.iter().any(|d| has_domain_prefix(slot, d)),
@@ -510,12 +631,18 @@ impl GateDef {
         });
         self.checks
             .retain(|chk| !disabled.iter().any(|d| has_domain_prefix(&chk.check, d)));
-        if self
+        let before = self.calls.len();
+        self.calls
+            .retain(|c| !disabled.iter().any(|d| has_domain_prefix(&c.call, d)));
+        if self.calls.len() != before {
+            self.sync_call_from_calls();
+        } else if self
             .call
             .as_deref()
             .is_some_and(|c| disabled.iter().any(|d| has_domain_prefix(c, d)))
         {
             self.call = None;
+            self.with = None;
         }
     }
 
@@ -556,16 +683,20 @@ impl GateDef {
 }
 
 /// Raw `swarm:` executor block in YAML supporting patch overrides.
-#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RawSwarmDef {
     /// Collection source expression (`spec.tasks | blueprint.tasks`, `input.channels`, `{ count }`, `{ items, args }`).
+    #[serde(skip_serializing_if = "PatchField::is_unset")]
     pub over: PatchField<WithSource>,
     /// Child gates or patch items inside this swarm block.
+    #[serde(skip_serializing_if = "PatchField::is_unset")]
     pub gates: PatchField<Vec<RawGateItem>>,
     /// Maximum concurrent shards admitted simultaneously.
+    #[serde(skip_serializing_if = "PatchField::is_unset")]
     pub max_concurrency: PatchField<usize>,
     /// Lazy supervisor configuration.
+    #[serde(skip_serializing_if = "PatchField::is_unset")]
     pub supervisor: PatchField<SwarmSupervisorDef>,
 }
 
@@ -574,94 +705,100 @@ pub struct RawSwarmDef {
 #[serde(default, deny_unknown_fields)]
 pub struct RawGateDef {
     /// Gate ID or patch cursor (`"implement.build"`, `"blueprint_synthesis.review"`).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     /// Patch insertion anchor: insert new gate immediately after `<gate_id>`.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub after: Option<String>,
     /// Patch insertion anchor: insert new gate immediately before `<gate_id>`.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub before: Option<String>,
     /// Agent assignment.
-    #[serde(skip_serializing)]
+    #[serde(skip_serializing_if = "PatchField::is_unset")]
     pub agent: PatchField<String>,
     /// Coordinator agent assignment.
-    #[serde(skip_serializing)]
+    #[serde(skip_serializing_if = "PatchField::is_unset")]
     pub coordinator: PatchField<String>,
     /// Container execution mode (`linear` or `parallel`).
-    #[serde(skip_serializing)]
+    #[serde(skip_serializing_if = "PatchField::is_unset")]
     pub mode: PatchField<GateMode>,
     /// Maximum concurrency for `mode: parallel`.
-    #[serde(skip_serializing)]
+    #[serde(skip_serializing_if = "PatchField::is_unset")]
     pub max_concurrency: PatchField<usize>,
     /// Command slot assignment.
-    #[serde(skip_serializing)]
+    #[serde(skip_serializing_if = "PatchField::is_unset")]
     pub command: PatchField<String>,
-    /// Domain action `<domain>.<action>`.
-    #[serde(skip_serializing)]
-    pub call: PatchField<String>,
-    /// Action input parameters.
-    #[serde(skip_serializing)]
+    /// Domain action `<domain>.<action>` or ordered list of calls.
+    #[serde(skip_serializing_if = "PatchField::is_unset")]
+    pub call: PatchField<RawCallSpec>,
+    /// Action input parameters (for scalar `call:` form).
+    #[serde(skip_serializing_if = "PatchField::is_unset")]
     pub with: PatchField<Value>,
+    /// Optional explicit executor reference.
+    #[serde(skip_serializing_if = "PatchField::is_unset")]
+    pub executor: PatchField<ExecutorRef>,
     /// Domain checks list.
-    #[serde(skip_serializing)]
+    #[serde(skip_serializing_if = "PatchField::is_unset")]
     pub checks: PatchField<Vec<CheckRef>>,
     /// Domain context lenses list.
-    #[serde(skip_serializing)]
+    #[serde(skip_serializing_if = "PatchField::is_unset")]
     pub context: PatchField<Vec<ContextEntry>>,
     /// Nested child gates / patches.
-    #[serde(skip_serializing)]
+    #[serde(skip_serializing_if = "PatchField::is_unset")]
     pub gates: PatchField<Vec<RawGateItem>>,
     /// Dynamic `swarm:` executor block.
-    #[serde(skip_serializing)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub swarm: Option<RawSwarmDef>,
     /// Template reference (`use:`).
-    #[serde(rename = "use", skip_serializing)]
+    #[serde(rename = "use", skip_serializing_if = "PatchField::is_unset")]
     pub use_template: PatchField<String>,
     /// Conditional `when:` expression.
-    #[serde(skip_serializing)]
+    #[serde(skip_serializing_if = "PatchField::is_unset")]
     pub when: PatchField<String>,
     /// Proof definition.
-    #[serde(skip_serializing)]
+    #[serde(skip_serializing_if = "PatchField::is_unset")]
     pub proof: PatchField<ProofDef>,
     /// Full replacement for `tools`.
-    #[serde(skip_serializing)]
+    #[serde(skip_serializing_if = "PatchField::is_unset")]
     pub tools: PatchField<Vec<String>>,
     /// Incremental additions to inherited `tools` (or `default_tools`).
-    #[serde(skip_serializing)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tools_add: Vec<String>,
     /// Incremental removals from inherited `tools` (or `default_tools`).
-    #[serde(skip_serializing)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tools_remove: Vec<String>,
     /// Guidance slots/inline entries.
-    #[serde(skip_serializing)]
+    #[serde(skip_serializing_if = "PatchField::is_unset")]
     pub guidance: PatchField<Vec<GateGuidanceRef>>,
     /// Review contour names.
-    #[serde(skip_serializing)]
+    #[serde(skip_serializing_if = "PatchField::is_unset")]
     pub contours: PatchField<Vec<String>>,
     /// Explicit admitted scope globs.
-    #[serde(skip_serializing)]
+    #[serde(skip_serializing_if = "PatchField::is_unset")]
     pub scope: PatchField<Vec<String>>,
     /// Protected path globs explicitly exempted for this gate.
-    #[serde(skip_serializing)]
+    #[serde(skip_serializing_if = "PatchField::is_unset")]
     pub allow_protected_paths: PatchField<Vec<String>>,
     /// Persistence variant override.
-    #[serde(skip_serializing)]
+    #[serde(skip_serializing_if = "PatchField::is_unset")]
     pub save: PatchField<SavePolicy>,
     /// Retry limit override.
-    #[serde(skip_serializing)]
+    #[serde(skip_serializing_if = "PatchField::is_unset")]
     pub max_attempts: PatchField<u32>,
     /// Independence selector list.
-    #[serde(skip_serializing)]
+    #[serde(skip_serializing_if = "PatchField::is_unset")]
     pub independent_from: PatchField<Vec<GateSelector>>,
     /// Predecessor snapshot dependency list.
-    #[serde(skip_serializing)]
+    #[serde(skip_serializing_if = "PatchField::is_unset")]
     pub need: PatchField<Vec<NeedRequirement>>,
     /// Pass transition target.
-    #[serde(skip_serializing)]
+    #[serde(skip_serializing_if = "PatchField::is_unset")]
     pub pass: PatchField<GateId>,
     /// Declarative fail transition routing.
-    #[serde(skip_serializing)]
+    #[serde(skip_serializing_if = "PatchField::is_unset")]
     pub fail: PatchField<FailRouting>,
     /// Recovery sibling target on attempt exhaustion.
-    #[serde(skip_serializing)]
+    #[serde(skip_serializing_if = "PatchField::is_unset")]
     pub on_exhausted: PatchField<GateId>,
 }
 
@@ -672,6 +809,23 @@ pub enum RawGateItem {
     Gate(Box<RawGateDef>),
     /// Explicit gate deletion (`- <id_or_cursor>: null`) permitted inside `gates_patch`.
     Delete(String),
+}
+
+impl Serialize for RawGateItem {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match self {
+            Self::Gate(gate) => gate.serialize(serializer),
+            Self::Delete(key) => {
+                use serde::ser::SerializeMap;
+                let mut map = serializer.serialize_map(Some(1))?;
+                map.serialize_entry(key, &Option::<()>::None)?;
+                map.end()
+            }
+        }
+    }
 }
 
 impl<'de> Deserialize<'de> for RawGateItem {

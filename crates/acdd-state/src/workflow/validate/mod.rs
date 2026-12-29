@@ -5,7 +5,7 @@ mod gates;
 mod glob_warnings;
 mod options;
 
-pub use super::shell_template::{check_guidance_budget, resolve_and_budget_guidance};
+pub use super::limits::{check_guidance_budget, resolve_and_budget_guidance};
 pub use commands::resolve_command_for_scope;
 pub use glob_warnings::collect_workflow_glob_warnings;
 pub use options::{ResolvedCommandInvocation, WorkflowValidationOptions};
@@ -66,6 +66,7 @@ pub fn validate_workflow(
         ));
     }
     profile.limits.validate()?;
+    validate_extensions(profile)?;
     validate_protected_paths(profile)?;
     validate_paths_map(profile)?;
     validate_proof_catalog(profile)?;
@@ -112,6 +113,18 @@ pub fn validate_workflow(
         }
     }
 
+    Ok(())
+}
+
+fn validate_extensions(profile: &ResolvedWorkflow) -> Result<(), AcddError> {
+    for ext in profile
+        .extensions
+        .required
+        .iter()
+        .chain(&profile.extensions.optional)
+    {
+        ensure_not_blank(ext, "workflow extensions entry cannot be empty")?;
+    }
     Ok(())
 }
 

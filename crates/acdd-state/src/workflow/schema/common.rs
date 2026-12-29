@@ -22,6 +22,11 @@ pub enum PatchField<T> {
 }
 
 impl<T> PatchField<T> {
+    /// Returns `true` when this field was omitted in YAML.
+    pub fn is_unset(&self) -> bool {
+        matches!(self, Self::Unset)
+    }
+
     /// Apply this patch to an `Option<U>` target using `map_fn`.
     pub fn apply_to_option<U>(&self, target: &mut Option<U>, map_fn: impl FnOnce(&T) -> U) {
         match self {
@@ -37,6 +42,18 @@ impl<T> PatchField<T> {
             Self::Unset => {}
             Self::Clear => *target = cleared(),
             Self::Set(val) => *target = val,
+        }
+    }
+}
+
+impl<T: Serialize> Serialize for PatchField<T> {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        match self {
+            Self::Unset | Self::Clear => serializer.serialize_none(),
+            Self::Set(val) => val.serialize(serializer),
         }
     }
 }

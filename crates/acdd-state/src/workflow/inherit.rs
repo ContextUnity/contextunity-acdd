@@ -6,9 +6,10 @@ use super::schema::{
 use super::when::WhenExpr;
 use acdd_core::config::{
     parse_confined_ref, read_confined_ref_bytes, resolve_confined_ref_path,
-    verify_confined_sha256_prefix,
+    verify_confined_sha256_prefix, ACDD_DIR,
 };
 use acdd_core::errors::{AcddError, ErrorCode};
+use acdd_core::fs::confined_dir::ConfinedDir;
 use acdd_core::fs::confined_io::checked_child;
 use acdd_core::subsystems::{SubsystemId, SubsystemRegistry};
 use std::collections::BTreeSet;
@@ -166,6 +167,12 @@ pub fn resolve_workflow_ref_with_dirs(
     )
 }
 
+const DEFAULT_WORKFLOW_REL_SUBPATH: &str = "workflows/default.yaml";
+
+fn default_workflow_path() -> String {
+    format!("{ACDD_DIR}/{DEFAULT_WORKFLOW_REL_SUBPATH}")
+}
+
 /// Resolve an optional explicit workflow reference, defaulting to `.acdd/workflows/default.yaml` when present
 /// in `workspace_root`, or embedded `"code"` (stripping disabled domain hooks) otherwise.
 pub fn resolve_optional_workflow_ref_with_dirs(
@@ -183,9 +190,11 @@ pub fn resolve_optional_workflow_ref_with_dirs(
         );
     }
     if let Some(root) = workspace_root {
-        if std::fs::symlink_metadata(root.join(".acdd/workflows/default.yaml")).is_ok() {
+        let default_rel = default_workflow_path();
+        if !matches!(ConfinedDir::open(root).and_then(|dir| dir.open_ro(&default_rel)), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        {
             return resolve_workflow_ref_with_dirs(
-                ".acdd/workflows/default.yaml",
+                &default_rel,
                 Some(root),
                 acdd_modules,
                 workflows_dirs,
@@ -540,8 +549,10 @@ fn strip_disabled_domains_from_gates(
     gates: &mut [WorkingGate],
     disabled_domains: &BTreeSet<String>,
 ) {
+    let collection_context_domain = Some(SubsystemId::Docs.as_str());
     for gate in gates {
-        gate.gate.strip_disabled_domains(disabled_domains);
+        gate.gate
+            .strip_disabled_domains(disabled_domains, collection_context_domain);
         gate.pending_tools_add.retain(|tool| {
             !disabled_domains
                 .iter()
@@ -587,4 +598,12 @@ fn apply_parsed_layer(working: &mut WorkingWorkflow, parsed: WorkflowDef) -> Res
         apply_gates_patch(&mut working.gates, patch_items)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn resolve_overlay_in_memory(base_yaml: &str, patch_yaml: &str) -> Result<ResolvedWorkflow, AcddError> {
+    let mut w = WorkingWorkflow { resolved: ResolvedWorkflow::default(), gates: Vec::new() };
+    apply_parsed_layer(&mut w, parse_workflow(base_yaml)?)?;
+    apply_parsed_layer(&mut w, parse_workflow(patch_yaml)?)?;
+    finalize_working_workflow(w, &BTreeSet::new())
 }

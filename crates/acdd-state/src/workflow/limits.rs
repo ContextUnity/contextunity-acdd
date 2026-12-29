@@ -36,7 +36,9 @@ impl Default for ResourceLimits {
             max_capture_bytes: 262_144,
             max_line_bytes: 65_536,
             diagnostic_inline_bytes: 4_096,
-            max_metadata_bytes: 2_048,
+            max_metadata_bytes: acdd_core::config::Adapter::default()
+                .limits
+                .max_metadata_bytes,
             max_trace_summary_bytes: 2_048,
             max_command_timeout_seconds: 1_800,
             max_review_cycles: 3,
@@ -115,4 +117,61 @@ impl ResourceLimits {
         }
         Ok(())
     }
+}
+
+/// Resolve all `guidance` items on a `GateDef` against `profile.guidance`, enforcing the mandatory budget cap.
+pub fn resolve_and_budget_guidance(
+    profile: &super::schema::ResolvedWorkflow,
+    gate: &super::schema::GateDef,
+    contract_bytes: usize,
+    response_max_bytes: usize,
+) -> Result<Vec<String>, AcddError> {
+    use super::schema::GateGuidanceRef;
+    let mut rendered = Vec::with_capacity(gate.guidance.len());
+    let mut guidance_bytes = 0usize;
+    for item in &gate.guidance {
+        let text = match item {
+            GateGuidanceRef::Slot(slot) => profile
+                .guidance
+                .get(slot)
+                .ok_or_else(|| {
+                    AcddError::new(
+                        ErrorCode::UnknownGuidanceSlot,
+                        format!("gate '{}': unknown guidance slot '{slot}'", gate.id),
+                    )
+                })?
+                .render(),
+            GateGuidanceRef::Inline(inline) => inline.inline.clone(),
+        };
+        guidance_bytes += text.len();
+        rendered.push(text);
+    }
+    check_guidance_budget(
+        contract_bytes,
+        guidance_bytes,
+        &profile.limits,
+        response_max_bytes,
+    )?;
+    Ok(rendered)
+}
+
+/// Enforce the fail-closed mandatory `contract + guidance` byte reservation cap.
+pub fn check_guidance_budget(
+    contract_bytes: usize,
+    guidance_bytes: usize,
+    limits: &ResourceLimits,
+    response_max_bytes: usize,
+) -> Result<usize, AcddError> {
+    let total = contract_bytes.saturating_add(guidance_bytes);
+    let cap = limits.max_guidance_bytes.min(response_max_bytes);
+    if total > cap {
+        return Err(AcddError::new(
+            ErrorCode::GuidanceBudgetExceeded,
+            format!(
+                "mandatory contract + guidance ({total} bytes) exceeds reserved budget ({cap} bytes)"
+            ),
+        )
+        .with_hint("Reduce inline guidance or task spec/invariants size so mandatory instructions fit without truncation"));
+    }
+    Ok(cap - total)
 }
