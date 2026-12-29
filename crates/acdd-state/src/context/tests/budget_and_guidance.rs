@@ -1080,32 +1080,38 @@ fn context_subtask_projection_and_evidence_ceiling_boundaries() {
 
 #[test]
 fn context_code_workflow_orders_review_signals_before_heavy_lenses() {
-    // Embedded `code` workflow places `code.review_signals` ahead of heavy code lenses on `tasks.review`.
+    // Embedded `code` workflow places `code.review_signals` ahead of heavy code lenses on
+    // both `tasks.arch_review` and `tasks.impl_review`.
     let code_wf = resolve_workflow_ref_with_dirs("code", None, None, None).unwrap();
-    let review_ctx: Vec<&str> = code_wf
-        .gates
-        .iter()
-        .filter_map(|g| g.swarm.as_ref())
-        .flat_map(|sw| sw.gates.iter())
-        .find(|g| g.id == "review")
-        .expect("code workflow must define tasks.review gate")
-        .context
-        .iter()
-        .map(|entry| entry.as_str())
-        .collect();
-    let review_signals_idx = review_ctx
-        .iter()
-        .position(|l| *l == "code.review_signals")
-        .expect("tasks.review must declare code.review_signals");
-    for heavy in ["code.symbols", "code.tests", "code.external_callers"] {
-        let heavy_idx = review_ctx
+    for (gate_id, heavy_lenses) in [
+        ("arch_review", &["code.external_callers"][..]),
+        ("impl_review", &["code.symbols", "code.tests"][..]),
+    ] {
+        let review_ctx: Vec<&str> = code_wf
+            .gates
             .iter()
-            .position(|l| *l == heavy)
-            .unwrap_or_else(|| panic!("tasks.review must declare {heavy}"));
-        assert!(
-            review_signals_idx < heavy_idx,
-            "code.review_signals ({review_signals_idx}) must precede {heavy} ({heavy_idx}): {review_ctx:?}"
-        );
+            .filter_map(|g| g.swarm.as_ref())
+            .flat_map(|sw| sw.gates.iter())
+            .find(|g| g.id == gate_id)
+            .unwrap_or_else(|| panic!("code workflow must define tasks.{gate_id} gate"))
+            .context
+            .iter()
+            .map(|entry| entry.as_str())
+            .collect();
+        let review_signals_idx = review_ctx
+            .iter()
+            .position(|l| *l == "code.review_signals")
+            .unwrap_or_else(|| panic!("tasks.{gate_id} must declare code.review_signals"));
+        for heavy in heavy_lenses {
+            let heavy_idx = review_ctx
+                .iter()
+                .position(|l| l == heavy)
+                .unwrap_or_else(|| panic!("tasks.{gate_id} must declare {heavy}"));
+            assert!(
+                review_signals_idx < heavy_idx,
+                "code.review_signals ({review_signals_idx}) must precede {heavy} ({heavy_idx}) on tasks.{gate_id}: {review_ctx:?}"
+            );
+        }
     }
 }
 

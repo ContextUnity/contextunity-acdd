@@ -841,7 +841,7 @@ gate_templates:
         contours: [paths]
         independent_from: [s1]
 gates_patch:
-  - id: tasks.review
+  - id: tasks.impl_review
     tools: null
   - id: tasks.build
     tools: [acdd_read]
@@ -857,7 +857,7 @@ gates_patch:
     let patched =
         resolve_workflow_from_str_with_dirs(patch_yaml, "patched", None, None, None, None).unwrap();
     let tb = patched.gates.iter().find_map(|g| g.swarm.as_ref()).unwrap();
-    let review_g = tb.gates.iter().find(|g| g.id == "review").unwrap();
+    let review_g = tb.gates.iter().find(|g| g.id == "impl_review").unwrap();
     assert_eq!(
         review_g.tools.as_deref(),
         Some(&[][..]),

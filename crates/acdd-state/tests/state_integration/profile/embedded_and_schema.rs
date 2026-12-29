@@ -297,9 +297,25 @@ fn embedded_code_profile_shape_and_dispatch_plan() {
         .iter()
         .any(|g| g.id == "contract" || g.id == "contract_review"));
     let code_build = code_tasks.gates.iter().find(|g| g.id == "build").unwrap();
-    let code_review = code_tasks.gates.iter().find(|g| g.id == "review").unwrap();
+    let code_arch_review = code_tasks
+        .gates
+        .iter()
+        .find(|g| g.id == "arch_review")
+        .unwrap();
+    let code_review = code_tasks
+        .gates
+        .iter()
+        .find(|g| g.id == "impl_review")
+        .unwrap();
     assert_eq!(code_build.save.post_action(), SaveAction::Snapshot);
-    assert_eq!(code_build.pass.as_ref().map(|g| g.as_str()), Some("review"));
+    assert_eq!(
+        code_build.pass.as_ref().map(|g| g.as_str()),
+        Some("arch_review")
+    );
+    assert_eq!(
+        code_arch_review.pass.as_ref().map(|g| g.as_str()),
+        Some("impl_review")
+    );
     assert_eq!(
         code_review.pass.as_ref().map(|g| g.as_str()),
         Some("deliver")
@@ -350,7 +366,7 @@ fn embedded_code_profile_shape_and_dispatch_plan() {
     assert_eq!(code_quick_fix.checks[0].check, "code.diff_bounds");
     assert_eq!(
         code_quick_fix.checks[0].with,
-        json!({ "against_gate": "review", "max_changed_lines": 25, "allow_new_files": false })
+        json!({ "against_gate": "build", "max_changed_lines": 200, "allow_new_files": false })
     );
     let code_reconcile = code_p.gates.iter().find(|g| g.id == "reconcile").unwrap();
     assert_eq!(
@@ -365,14 +381,14 @@ fn embedded_code_profile_shape_and_dispatch_plan() {
     assert_eq!(code_build.checks[1].check, "lint.lint");
     assert_eq!(
         code_build.checks[1].with,
-        json!({ "categories": ["arch", "syntax", "docs", "duplicates"] })
+        json!({ "categories": ["arch", "syntax", "docs", "duplicates", "dead_tails", "cycles"] })
     );
     let code_run_tests = code_p.gates.iter().find(|g| g.id == "run_tests").unwrap();
     assert_eq!(code_run_tests.checks.len(), 1);
     assert_eq!(code_run_tests.checks[0].check, "lint.lint");
     assert_eq!(
         code_run_tests.checks[0].with,
-        json!({ "categories": ["arch", "syntax", "docs"] })
+        json!({ "categories": ["arch", "syntax", "docs", "duplicates", "dead_tails", "cycles"] })
     );
     assert!(
         code_build.tools.is_none(),
@@ -407,13 +423,15 @@ fn embedded_code_profile_shape_and_dispatch_plan() {
             "blueprint_synthesis.synthesize",
             "blueprint_synthesis.review",
             "tasks.build",
-            "tasks.review",
+            "tasks.arch_review",
+            "tasks.impl_review",
             "tasks.quick_fix",
             "tasks.deliver",
             "tasks.rearchitect",
             "reconcile",
             "run_tests",
             "polish",
+            "quick_polish",
             "integration_review",
             "handoff",
         ]
@@ -424,8 +442,8 @@ fn embedded_code_profile_shape_and_dispatch_plan() {
         plan[2].reuse.as_ref().map(|r| r.policy),
         Some(acdd_core::AgentReuseMode::OnReject)
     );
-    assert_eq!(plan[8].agent, None);
-    assert_eq!(plan[8].command.as_deref(), Some("verify_all"));
+    assert_eq!(plan[9].agent, None);
+    assert_eq!(plan[9].command.as_deref(), Some("verify_all"));
     assert!(
         plan.iter().all(|g| g.guidance.is_none()),
         "dispatch_plan at start must omit per-role guidance: {plan:?}"

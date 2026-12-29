@@ -252,7 +252,10 @@ proofs:
 agents:
   architect:
     mode: subagent
-    reuse: on_reject
+    reuse:
+      policy: on_reject
+      max_reuses: 1
+      max_context_tokens: 200000
     guidance: |-
       Spawn an architect subagent in the run worktree with thin (run, cursor, worker, worktree) prompt.
         - Blueprint rejection: reuse the same worker.
@@ -261,7 +264,10 @@ agents:
         - New AC, CLI/MCP surface, or tool-count change: re-plan it as its own task with its own budget. Never add it as a scope extension of an in-progress task.
   builder:
     mode: subagent
-    reuse: on_reject
+    reuse:
+      policy: on_reject
+      max_reuses: 1
+      max_context_tokens: 200000
     guidance: |-
       Spawn a builder subagent in the assigned worktree with a thin prompt.
         - Review rejection: reuse the same worker.
@@ -269,10 +275,36 @@ agents:
         - Budget overrun: approve once at most via numeric `{"approved_max_net_loc": N, "reason": "..."}` (non-self). Verify on `acdd_blackboard` that growth is not a parallel walker/pass duplicating an owner.
         - Above 2x blueprint `max_net_loc`: stop, assess growth (duplicates/drift/split/descope), and escalate to the operator.
         - Review cycles: escalate at `limits.max_review_cycles`. Do not reopen.
+  blueprint_reviewer:
+    mode: subagent
+    reuse:
+      policy: on_reject
+      max_reuses: 1
+      max_context_tokens: 200000
+    guidance: "Independently review blueprint slices, canonical owners, AC coverage, disjoint scopes, and empirical max_net_loc estimates."
+  arch_reviewer:
+    mode: subagent
+    reuse: never
+    guidance: "Run FIRST after build. Audit architecture quality, layer boundaries, single-owner seams (INV-SINGLE-OWNER), ADR compliance, and lint hygiene. On rev > 1 after impl_review reject with no structural changes, fast-pass. Pass minor non-architectural nits via blackboard notes for impl_review."
+  impl_reviewer:
+    mode: subagent
+    reuse:
+      policy: on_reject
+      max_reuses: 1
+      max_context_tokens: 200000
+    guidance: "Run AFTER arch_review. Inspect diffs via `acdd_read(mode=\"delta\")` and `code_map_impact`. Audit correctness, edge cases, tests, and mutation proofs; fold verified minor polish items from arch_review blackboard notes into a single `minor_defect -> quick_fix` pass when within diff bounds."
+  deliverer:
+    mode: subagent
+    reuse: never
+    guidance: "Verify candidate TreeOid matches accepted review receipts, run `acdd submit <node> --action pass` with a concise conventional commit message, and return a 3-line receipt."
   independent_reviewer:
     mode: subagent
     reuse: never
     guidance: "Spawn a fresh independent_reviewer (distinct worker_id from build/polish) with thin prompt to audit all contours independently."
+  supervisor:
+    mode: subagent
+    reuse: on_reject
+    guidance: "Inspect stalled or stuck swarm shards via `acdd status`, `acdd show`, and `acdd blackboard --action read --thread-id tasks`. Diagnose root causes and post remediation or numeric budget decisions on `blackboard`."
 
 guidance:
   code.principles:
@@ -362,6 +394,17 @@ guidance:
     criteria:
       - "Fix only the cited `minor_defect` findings within `code.diff_bounds` (no new files, strictly within `max_changed_lines`)."
       - "If the fix requires broader edits or new files, fail back to `build` instead of weakening checks."
+  core.terse_reply:
+    description: "SILENT EXECUTION & TERSE SUBAGENT REPLY"
+    criteria:
+      - "Emit no narration or intermediate reports between tool calls; invoke batched tool calls silently."
+      - "After `acdd submit` or `acdd blackboard --action post`, do not repeat submitted evidence, diffs, or logs."
+      - "Return only a 3-5 line receipt (`status`, `gate`, `tree_oid`/`commit`, `blackboard_id`)."
+  task.reject_closure:
+    description: "1-TO-1 REJECT FINDING CLOSURE BEFORE SUBMIT"
+    criteria:
+      - "After any review reject (`rev > 1` or `quick_fix`), read the latest blackboard `findings` and confirm 1-to-1 disposition for every finding (`F1..Fn`) before `acdd submit`."
+      - "Include a 1-line `findings_addressed: F1..Fn` line in the final receipt."
   milestone.reconcile:
     description: "POST-TASK DOCS & LINT RECONCILIATION"
     criteria:
@@ -437,7 +480,7 @@ gates:
           - code.symbols
         pass: review
       - id: review
-        agent: independent_reviewer
+        agent: blueprint_reviewer
         proof: blueprint_review
         contours:
           - claims
@@ -451,6 +494,7 @@ gates:
           - core.review
           - code.principles
           - code.tools
+          - core.terse_reply
           - hitl.pro
         context:
           - paths.instructions
@@ -465,6 +509,12 @@ gates:
   - id: tasks
     swarm:
       over: spec.tasks | blueprint.tasks
+      supervisor:
+        agent: supervisor
+        wake_on:
+          - stalled
+          - stuck
+        max_interventions: 3
       gates:
         - id: build
           agent: builder
@@ -480,11 +530,15 @@ gates:
                   - syntax
                   - docs
                   - duplicates
+                  - dead_tails
+                  - cycles
           guidance:
             - task.code
             - core.execution
             - code.principles
             - code.tools
+            - task.reject_closure
+            - core.terse_reply
             - hitl.pro
           context:
             - paths.instructions
@@ -494,36 +548,78 @@ gates:
             - code.symbols
             - code.tests
             - code.external_callers
-          pass: review
+          pass: arch_review
 
-        - id: review
-          agent: independent_reviewer
+        - id: arch_review
+          agent: arch_reviewer
           proof: review
+          max_attempts: 3
           contours:
-            - paths
-            - claims
             - architecture
-            - concurrency
             - project_isolation
             - administration
           independent_from:
             - build
           need:
             - build
+          checks:
+            - check: lint.lint
+              with:
+                categories:
+                  - arch
+                  - duplicates
+                  - dead_tails
+                  - cycles
           guidance:
             - task.review
             - core.review
             - code.principles
             - code.tools
+            - core.terse_reply
             - hitl.pro
           context:
             - paths.instructions
             - paths.adrs
             - docs.invariants
             - code.review_signals
+            - code.external_callers
+          save:
+            readonly:
+              immutable: true
+          pass: impl_review
+          on_exhausted: rearchitect
+          fail:
+            architectural_drift:
+              to: rearchitect
+              reset_context: true
+            defect: build
+            minor_defect: build
+
+        - id: impl_review
+          agent: impl_reviewer
+          proof: review
+          max_attempts: 3
+          contours:
+            - paths
+            - claims
+            - concurrency
+          independent_from:
+            - build
+          need:
+            - arch_review
+          guidance:
+            - task.review
+            - core.review
+            - code.principles
+            - code.tools
+            - core.terse_reply
+            - hitl.pro
+          context:
+            - paths.instructions
+            - docs.invariants
+            - code.review_signals
             - code.symbols
             - code.tests
-            - code.external_callers
           save:
             readonly:
               immutable: true
@@ -544,8 +640,8 @@ gates:
           checks:
             - check: code.diff_bounds
               with:
-                against_gate: review
-                max_changed_lines: 25
+                against_gate: build
+                max_changed_lines: 200
                 allow_new_files: false
             - check: lint.lint
               with:
@@ -554,11 +650,15 @@ gates:
                   - syntax
                   - docs
                   - duplicates
+                  - dead_tails
+                  - cycles
           guidance:
             - task.quick_fix
             - core.execution
             - code.principles
             - code.tools
+            - task.reject_closure
+            - core.terse_reply
             - hitl.pro
           context:
             - paths.instructions
@@ -568,17 +668,18 @@ gates:
           fail: build
 
         - id: deliver
-          agent: independent_reviewer
+          agent: deliverer
           independent_from:
             - build
             - quick_fix
           need:
             - any_of:
-                - review
+                - impl_review
                 - quick_fix
           context:
             - code.review_signals
           guidance:
+            - core.terse_reply
             - hitl.pro
           save:
             commit:
@@ -592,6 +693,7 @@ gates:
             - core.execution
             - code.principles
             - code.tools
+            - core.terse_reply
             - hitl.pro
           context:
             - paths.instructions
@@ -638,6 +740,12 @@ gates:
             - arch
             - syntax
             - docs
+            - duplicates
+            - dead_tails
+            - cycles
+    save:
+      readonly:
+        immutable: true
     max_attempts: 3
     pass: integration_review
     fail: polish
@@ -658,6 +766,7 @@ gates:
       - ".acdd/lint/**"
     command: verify_all
     proof: command
+    save: commit
     max_attempts: 3
     guidance:
       - milestone.polish
@@ -670,6 +779,53 @@ gates:
       - paths.adrs
       - docs.invariants
     pass: run_tests
+
+  - id: quick_polish
+    agent: builder
+    scope:
+      - ".acdd/workflows/**"
+      - ".acdd/specs/**"
+      - ".acdd/lint/**"
+      - "paths.docs"
+      - "paths.adrs"
+      - "paths.instructions"
+      - "CHANGELOG.md"
+      - ".gitignore"
+    allow_protected_paths:
+      - ".acdd/workflows/**"
+      - ".acdd/lint/**"
+    command: verify_all
+    proof: command
+    max_attempts: 2
+    checks:
+      - check: code.diff_bounds
+        with:
+          against_gate: integration_review
+          max_changed_lines: 40
+          allow_new_files: false
+      - check: lint.lint
+        with:
+          categories:
+            - arch
+            - syntax
+            - docs
+            - duplicates
+            - dead_tails
+            - cycles
+      - check: docs.specs
+    save: commit
+    pass: handoff
+    fail: polish
+    guidance:
+      - milestone.polish
+      - core.execution
+      - code.principles
+      - code.tools
+      - hitl.pro
+    context:
+      - paths.instructions
+      - paths.adrs
+      - docs.invariants
 
   - id: integration_review
     agent: independent_reviewer
@@ -691,6 +847,7 @@ gates:
       - core.review
       - code.principles
       - code.tools
+      - core.terse_reply
       - hitl.pro
     context:
       - paths.instructions
@@ -703,13 +860,17 @@ gates:
       readonly:
         immutable: true
     pass: handoff
-    fail: polish
+    fail:
+      minor_defect: quick_polish
+      defect: polish
+      architectural_drift: polish
 
   - id: handoff
     agent: independent_reviewer
     need:
-      - run_tests
-      - integration_review
+      - any_of:
+          - integration_review
+          - quick_polish
     guidance:
       - milestone.handoff
       - hitl.pro
@@ -719,4 +880,5 @@ gates:
         commit_scope: true
         archive: true
         prune: true
+        repack: by_task
     fail: polish
