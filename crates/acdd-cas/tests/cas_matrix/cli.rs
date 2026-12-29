@@ -11,8 +11,15 @@ fn bin() -> &'static str {
 }
 
 fn run_cli(args: &[&str], stdin_bytes: Option<&[u8]>) -> Output {
+    run_cli_inner(args, stdin_bytes, None)
+}
+
+fn run_cli_inner(args: &[&str], stdin_bytes: Option<&[u8]>, tmpdir: Option<&Path>) -> Output {
     let mut cmd = Command::new(bin());
     cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
+    if let Some(dir) = tmpdir {
+        cmd.env("TMPDIR", dir);
+    }
     if stdin_bytes.is_some() {
         cmd.stdin(Stdio::piped());
     }
@@ -597,4 +604,335 @@ fn cli_rejects_symlinks_for_root_input_and_materialize_dst() {
         None,
     );
     assert_json_error(&bad_live, 3);
+}
+
+fn read_dir_names(dir: &Path) -> std::collections::BTreeSet<String> {
+    fs::read_dir(dir)
+        .unwrap_or_else(|e| panic!("read_dir {} failed: {e}", dir.display()))
+        .map(|entry| {
+            entry
+                .unwrap_or_else(|e| panic!("dir entry {} failed: {e}", dir.display()))
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect()
+}
+
+fn run_cli_in_tmpdir(args: &[&str], stdin_bytes: Option<&[u8]>, tmpdir: &Path) -> Output {
+    run_cli_inner(args, stdin_bytes, Some(tmpdir))
+}
+
+#[test]
+fn concurrent_put_pin_gc_and_lease_heartbeat_stress_zero_tmp_leak() {
+    use crate::TestClock;
+    use acdd_cas::blob::{BlobStore, PutOutcome};
+    use acdd_cas::digest::CasContentClass;
+    use acdd_cas::gc::{GcEngine, GcPolicy};
+    use acdd_cas::layout::CasLayout;
+    use acdd_cas::lease::{LeaseDir, LeaseMetadata, LeaseReaper};
+    use acdd_cas::pin::{PinKind, PinRegistry};
+    use acdd_cas::receipt::ReceiptStore;
+    use std::sync::{Arc, Barrier};
+    use std::thread;
+
+    let scratch = tempdir().unwrap();
+    let scratch_before = read_dir_names(scratch.path());
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("cas");
+    let layout = CasLayout::open(&root).unwrap();
+    let clock = Arc::new(TestClock::new(1_000_000));
+    let blobs = BlobStore::open(layout.clone(), clock.clone());
+    let pins = PinRegistry::new(layout.clone(), clock.clone());
+    let receipts = ReceiptStore::new(blobs.clone());
+    let reaper = LeaseReaper::new(layout.clone(), clock.clone());
+    let gc = GcEngine::new(blobs.clone(), receipts, reaper, pins.clone(), clock.clone());
+
+    // Grace-TTL window: overlap a real dedup `put` with a nonzero-grace GC sweep after snapshot.
+    let set_mtime = |d: &acdd_cas::CasDigest, ms: u64| {
+        let f = fs::File::open(layout.blob_path(d)).unwrap();
+        let d_ms = std::time::Duration::from_millis(ms);
+        f.set_modified(std::time::UNIX_EPOCH + d_ms).unwrap();
+    };
+    let mut hit_mid_sweep = false;
+    for attempt in 0..16u64 {
+        let base_ms = 1_000_000 + attempt * 10_000;
+        let _ = (attempt > 0).then(|| clock.advance_ms(9_000));
+        let mut pads: Vec<_> = (0..48u8)
+            .map(|i| {
+                let p = format!("cli-grace-pad-{i:02}");
+                let (d, _) = blobs.put(CasContentClass::Opaque, p.as_bytes()).unwrap();
+                set_mtime(&d, base_ms);
+                d
+            })
+            .collect();
+        pads.sort();
+        let first_pad = layout.blob_path(&pads[0]);
+        let (stale_d, _) = blobs.put(CasContentClass::Opaque, b"stale-blob").unwrap();
+        let (grace_d, _) = blobs.put(CasContentClass::Opaque, b"grace-blob").unwrap();
+        set_mtime(&stale_d, base_ms + 100);
+        set_mtime(&grace_d, base_ms + 200);
+        clock.advance_ms(1_000);
+        let gc_c = gc.clone();
+        let pol = GcPolicy {
+            max_size_bytes: 0,
+            grace_ttl_ms: 500,
+            extra_protected: Default::default(),
+        };
+        let gh = thread::spawn(move || gc_c.collect_garbage(&pol).unwrap());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while first_pad.exists() {
+            assert!(std::time::Instant::now() < deadline, "pad eviction timeout");
+            thread::yield_now();
+        }
+        let (_, dedup_out) = blobs.put(CasContentClass::Opaque, b"grace-blob").unwrap();
+        let grace_gc = gh.join().expect("grace gc thread clean");
+        if dedup_out == PutOutcome::Deduplicated {
+            let g_len = blobs.blob_metadata(&grace_d).unwrap().unwrap();
+            assert!(grace_gc.evicted.contains(&stale_d) && !grace_gc.evicted.contains(&grace_d));
+            assert_eq!(
+                (grace_gc.protected_grace, grace_gc.bytes_after),
+                (1, g_len.compressed_len)
+            );
+            assert_eq!(blobs.cat(&grace_d).unwrap(), b"grace-blob");
+            assert!(blobs.cat(&stale_d).is_err());
+            hit_mid_sweep = true;
+            break;
+        }
+    }
+    assert!(hit_mid_sweep, "dedup put missed active grace-TTL sweep");
+
+    // Protected anchors + observable lease heartbeat renewal.
+    let (pinned_d, _) = blobs
+        .put(CasContentClass::Opaque, b"pinned-anchor")
+        .unwrap();
+    pins.pin(&pinned_d, PinKind::Blob, Some("anchor".into()))
+        .unwrap();
+    let (leased_d, _) = blobs
+        .put(CasContentClass::Opaque, b"leased-anchor")
+        .unwrap();
+    let mut live_lease = LeaseDir::acquire(layout.clone(), clock.clone(), 500, vec![]).unwrap();
+    live_lease
+        .set_referenced_digests(vec![leased_d.clone()])
+        .unwrap();
+    let live_path = live_lease.path().to_path_buf();
+    let hb0 = live_lease.metadata().heartbeat_at_ms;
+    let expired_id = LeaseDir::acquire(layout.clone(), clock.clone(), 100, vec![])
+        .unwrap()
+        .lease_id()
+        .clone();
+
+    let barrier = Arc::new(Barrier::new(5));
+    let mut handles = Vec::new();
+    for worker in 0..3 {
+        let b = blobs.clone();
+        let bar = barrier.clone();
+        handles.push(thread::spawn(move || {
+            bar.wait();
+            for i in 0..16 {
+                let data = format!("worker-{worker}-blob-{i}");
+                let (d, _) = b.put(CasContentClass::Opaque, data.as_bytes()).unwrap();
+                match b.cat(&d) {
+                    Ok(bytes) => assert_eq!(bytes, data.as_bytes()),
+                    Err(acdd_cas::CasError::NotFound(_)) => {}
+                    Err(e) => panic!("unexpected concurrent cat error: {e}"),
+                }
+            }
+        }));
+    }
+    {
+        let bar = barrier.clone();
+        let gc_c = gc.clone();
+        handles.push(thread::spawn(move || {
+            bar.wait();
+            for _ in 0..4 {
+                let _ = gc_c
+                    .collect_garbage(&GcPolicy {
+                        max_size_bytes: 0,
+                        grace_ttl_ms: 0,
+                        extra_protected: Default::default(),
+                    })
+                    .unwrap();
+            }
+        }));
+    }
+    barrier.wait();
+    clock.advance_ms(300);
+    live_lease.renew_heartbeat().unwrap();
+    let raw_meta = fs::read(live_path.join(".lease.json")).unwrap();
+    let persisted: LeaseMetadata = serde_json::from_slice(&raw_meta).unwrap();
+    assert!(persisted.heartbeat_at_ms > hb0);
+    let _ = LeaseReaper::new(layout.clone(), clock.clone())
+        .reap_expired()
+        .unwrap();
+    for h in handles {
+        h.join().expect("worker thread clean");
+    }
+
+    // Final quota GC preserves exact protected anchors.
+    let expected_bytes = blobs
+        .blob_metadata(&pinned_d)
+        .unwrap()
+        .unwrap()
+        .compressed_len
+        + blobs
+            .blob_metadata(&leased_d)
+            .unwrap()
+            .unwrap()
+            .compressed_len;
+    let final_gc = gc
+        .collect_garbage(&GcPolicy {
+            max_size_bytes: 0,
+            grace_ttl_ms: 0,
+            extra_protected: Default::default(),
+        })
+        .unwrap();
+    assert_eq!(final_gc.bytes_after, expected_bytes);
+    assert!(final_gc.protected_pinned >= 1 && final_gc.protected_leased >= 1);
+    assert_eq!(blobs.cat(&pinned_d).unwrap(), b"pinned-anchor");
+    assert_eq!(blobs.cat(&leased_d).unwrap(), b"leased-anchor");
+
+    // Expired dropped lease reclaims; renewed dropped lease survives until past renewed TTL.
+    let reap_locked = LeaseReaper::new(layout.clone(), clock.clone())
+        .reap_expired()
+        .unwrap();
+    assert!(reap_locked.active_lock_skipped >= 1);
+    assert!(!layout
+        .root()
+        .join("leases")
+        .join(expired_id.as_str())
+        .exists());
+    drop(live_lease);
+    clock.advance_ms(250);
+    let reap_inside = LeaseReaper::new(layout.clone(), clock.clone())
+        .reap_expired()
+        .unwrap();
+    assert!(reap_inside.unexpired_skipped >= 1);
+    assert!(live_path.exists());
+    clock.advance_ms(300);
+    let reap_after = LeaseReaper::new(layout.clone(), clock)
+        .reap_expired()
+        .unwrap();
+    assert!(reap_after.reclaimed >= 1);
+    assert!(!live_path.exists());
+
+    // Multi-process CLI concurrency: pre-pin anchor + TTL-only CLI lease protect before parallel GC.
+    let r = root.to_str().unwrap().to_owned();
+    let scratch_p = scratch.path().to_path_buf();
+    let anchor_put = json_stdout(&run_cli_in_tmpdir(
+        &["--root", &r, "--format", "json", "put"],
+        Some(b"cli-anchor-payload"),
+        &scratch_p,
+    ));
+    let anchor_d = anchor_put["digest"].as_str().unwrap().to_owned();
+    json_stdout(&run_cli_in_tmpdir(
+        &["--root", &r, "--format", "json", "pin", "add", &anchor_d],
+        None,
+        &scratch_p,
+    ));
+    let cli_leased_put = json_stdout(&run_cli_in_tmpdir(
+        &["--root", &r, "--format", "json", "put"],
+        Some(b"cli-leased-payload"),
+        &scratch_p,
+    ));
+    let cli_leased_d = cli_leased_put["digest"].as_str().unwrap().to_owned();
+    let overlap_put = json_stdout(&run_cli_in_tmpdir(
+        &["--root", &r, "--format", "json", "put"],
+        Some(b"cli-overlap-pin-payload"),
+        &scratch_p,
+    ));
+    let overlap_d = overlap_put["digest"].as_str().unwrap().to_owned();
+    let cli_lease = json_stdout(&run_cli_in_tmpdir(
+        &[
+            "--root",
+            &r,
+            "--format",
+            "json",
+            "lease-dir",
+            "acquire",
+            "--ttl-ms",
+            "60000",
+            "--ref",
+            &cli_leased_d,
+            "--ref",
+            &overlap_d,
+        ],
+        None,
+        &scratch_p,
+    ));
+    let cli_lease_path = cli_lease["path"].as_str().unwrap().to_owned();
+
+    let cli_bar = Arc::new(Barrier::new(5));
+    let mut procs: Vec<_> = (0..4)
+        .map(|i| {
+            let (r_c, sp, bar) = (r.clone(), scratch_p.clone(), cli_bar.clone());
+            thread::spawn(move || {
+                bar.wait();
+                let data = format!("cli-proc-{i}-payload");
+                json_stdout(&run_cli_in_tmpdir(
+                    &["--root", &r_c, "--format", "json", "put"],
+                    Some(data.as_bytes()),
+                    &sp,
+                ));
+                let gc_out = json_stdout(&run_cli_in_tmpdir(
+                    &[
+                        "--root",
+                        &r_c,
+                        "--format",
+                        "json",
+                        "gc",
+                        "--max-size",
+                        "0",
+                        "--grace-ttl-ms",
+                        "0",
+                    ],
+                    None,
+                    &sp,
+                ));
+                assert!(gc_out["protected_leased"].as_u64().unwrap() >= 1);
+                let reap_out = json_stdout(&run_cli_in_tmpdir(
+                    &["--root", &r_c, "--format", "json", "lease-dir", "reap"],
+                    None,
+                    &sp,
+                ));
+                assert!(reap_out["unexpired_skipped"].as_u64().unwrap() >= 1);
+            })
+        })
+        .collect();
+    let (r_p, sp_p, ov_p) = (r.clone(), scratch_p.clone(), overlap_d.clone());
+    procs.push(thread::spawn(move || {
+        cli_bar.wait();
+        let args = ["--root", &r_p, "--format", "json", "pin", "add", &ov_p];
+        json_stdout(&run_cli_in_tmpdir(&args, None, &sp_p));
+    }));
+    for p in procs {
+        p.join().expect("cli thread clean");
+    }
+    assert!(Path::new(&cli_lease_path).exists());
+    let pin_list = json_stdout(&run_cli_in_tmpdir(
+        &["--root", &r, "--format", "json", "pin", "list"],
+        None,
+        &scratch_p,
+    ));
+    let pins_json = pin_list["pins"].to_string();
+    assert!(pins_json.contains(&anchor_d) && pins_json.contains(&overlap_d));
+    assert_eq!(
+        run_cli_in_tmpdir(&["--root", &r, "cat", &anchor_d], None, &scratch_p).stdout,
+        b"cli-anchor-payload"
+    );
+    assert_eq!(
+        run_cli_in_tmpdir(&["--root", &r, "cat", &cli_leased_d], None, &scratch_p).stdout,
+        b"cli-leased-payload"
+    );
+    assert_eq!(
+        run_cli_in_tmpdir(&["--root", &r, "cat", &overlap_d], None, &scratch_p).stdout,
+        b"cli-overlap-pin-payload"
+    );
+
+    // Zero residual vault staging and zero scratch leakage in controlled TMPDIR.
+    assert!(read_dir_names(&root.join("tmp")).is_empty());
+    let vault_path = dir.path().to_path_buf();
+    drop(dir);
+    assert!(!vault_path.exists());
+    assert_eq!(read_dir_names(scratch.path()), scratch_before);
 }
