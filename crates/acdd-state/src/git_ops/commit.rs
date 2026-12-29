@@ -10,9 +10,10 @@ use super::temp_index::{remove_confined_file, TemporaryGitIndex};
 use acdd_core::contracts::ids::{CommitOid, RunId, TreeOid};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::format::hash::sha256_hex;
-use acdd_core::fs::atomic::atomic_write;
+use acdd_core::fs::confined_dir::ConfinedDir;
 use acdd_core::fs::confined_io::{checked_child, open_confined};
 use acdd_core::fs::temp::ScopedTempDir;
+use acdd_core::git::GitWorktree;
 use acdd_core::path_policy::{normalize_rel_path, WorkspacePathPolicy};
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
@@ -480,12 +481,14 @@ pub fn archive_spec_with_git(req: &ArchiveCommitReq) -> Result<ArchiveCommitResp
     let archive_tracked_before =
         req.should_commit && blob_oid_at(&req.worktree, "HEAD", &norm_archive)?.is_some();
 
-    atomic_write(&archive_abs, final_archive_md.as_bytes(), false)
+    let wt_dir = ConfinedDir::open(&req.worktree)
+        .map_err(|e| drift_err(format!("worktree confinement check failed: {e}")))?;
+    wt_dir
+        .atomic_write(&norm_archive, final_archive_md.as_bytes(), 0o644)
         .map_err(|e| drift_err(format!("failed writing archive '{norm_archive}': {e}")))?;
     for doc in &rewritten.updated_docs {
-        let abs = checked_child(&req.worktree, Path::new(&doc.relpath))
-            .map_err(|e| drift_err(format!("doc '{}' confinement: {e}", doc.relpath)))?;
-        atomic_write(&abs, doc.updated.as_bytes(), false)
+        wt_dir
+            .atomic_write(&doc.relpath, doc.updated.as_bytes(), 0o644)
             .map_err(|e| drift_err(format!("failed writing doc '{}': {e}", doc.relpath)))?;
     }
     acdd_core::platform::failpoint::hit("archive_after_write");
@@ -555,11 +558,13 @@ fn try_recover_archive_commit(
         return Ok(None);
     }
     if !archive_on_disk {
-        atomic_write(archive_abs, final_archive_md.as_bytes(), false).map_err(|e| {
-            drift_err(format!(
-                "failed re-materializing '{norm_archive}' on retry: {e}"
-            ))
-        })?;
+        ConfinedDir::open(&req.worktree)
+            .and_then(|dir| dir.atomic_write(norm_archive, final_archive_md.as_bytes(), 0o644))
+            .map_err(|e| {
+                drift_err(format!(
+                    "failed re-materializing '{norm_archive}' on retry: {e}"
+                ))
+            })?;
     }
     remove_confined_file(&req.worktree, norm_spec)?;
     if existing_oid == current_head_commit(&req.worktree)? {
@@ -595,13 +600,11 @@ fn commit_archive_writes(
             }
         }
         for doc in updated_docs {
-            match checked_child(&req.worktree, Path::new(&doc.relpath)) {
-                Ok(abs) => {
-                    if let Err(err) = atomic_write(&abs, doc.original.as_bytes(), false) {
-                        failures.push(format!("rollback restore '{}': {err}", doc.relpath));
-                    }
-                }
-                Err(err) => failures.push(format!("rollback target '{}': {err}", doc.relpath)),
+            match ConfinedDir::open(&req.worktree)
+                .and_then(|dir| dir.atomic_write(&doc.relpath, doc.original.as_bytes(), 0o644))
+            {
+                Ok(_) => {}
+                Err(err) => failures.push(format!("rollback restore '{}': {err}", doc.relpath)),
             }
         }
         failures
@@ -610,15 +613,15 @@ fn commit_archive_writes(
     stage_list.extend(updated_docs.iter().map(|d| d.relpath.clone()));
     let base_head = current_head_commit(&req.worktree)?;
     let (temp_index, idx_dir) = TemporaryGitIndex::create_temp(&req.worktree)?;
-    if let Err(err) = (|| -> Result<TreeOid, AcddError> {
+    let expected_tree = match (|| -> Result<TreeOid, AcddError> {
         temp_index.read_tree(base_head.as_str())?;
         temp_index.update_paths(&["add", "-f", "--"], &stage_list)?;
         temp_index.remove_paths(&[norm_spec.to_owned()])?;
         temp_index.write_tree()
     })() {
-        return Err(append_rollback_errors(err, rollback_writes()));
-    }
-    let expected_tree = temp_index.write_tree()?;
+        Ok(tree) => tree,
+        Err(err) => return Err(append_rollback_errors(err, rollback_writes())),
+    };
     let full_msg = format_message_with_trailer(&req.commit_message, claim_trailer);
     let committed_oid = match commit_temp_index(
         &req.worktree,
@@ -679,6 +682,7 @@ fn commit_temp_index(
         &[
             "commit-tree",
             expected_tree.as_str(),
+            "--no-gpg-sign",
             "-p",
             base_head.as_str(),
             "-F",
@@ -778,18 +782,61 @@ fn commit_has_exact_trailer(
     Ok(msg.lines().any(|line| line.trim() == trailer_line))
 }
 
+/// Returns the most recent commit touching `rel_path` reachable from `git_ref`, if any.
+pub(crate) fn last_commit_for_path(
+    worktree: &Path,
+    git_ref: &str,
+    rel_path: &str,
+) -> Result<Option<CommitOid>, AcddError> {
+    let out = run_git_output(
+        worktree,
+        &[
+            "log",
+            "-n",
+            "1",
+            "--format=%H",
+            "--end-of-options",
+            git_ref,
+            "--",
+            rel_path,
+        ],
+        None,
+        &[],
+        None,
+    )?;
+    if !out.status.success() {
+        return Ok(None);
+    }
+    let trimmed = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    Ok(CommitOid::new(trimmed).ok())
+}
+
 fn first_commit_with_exact_trailer(
     worktree: &Path,
     rev_list_stdout: &[u8],
     trailer_line: &str,
 ) -> Result<Option<CommitOid>, AcddError> {
     let stdout = String::from_utf8_lossy(rev_list_stdout);
-    for oid in stdout.lines().map(str::trim).filter(|l| !l.is_empty()) {
-        if commit_has_exact_trailer(worktree, oid, trailer_line)? {
-            return Ok(Some(CommitOid::new(oid)?));
-        }
+    let oids: Vec<CommitOid> = stdout
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(CommitOid::new)
+        .collect::<Result<_, _>>()?;
+    if oids.is_empty() {
+        return Ok(None);
     }
-    Ok(None)
+    let oid_refs: Vec<&CommitOid> = oids.iter().collect();
+    let infos = GitWorktree::new(worktree)
+        .commits_batch(&oid_refs)
+        .map_err(|e| drift_err(e.to_string()))?;
+    Ok(infos
+        .into_iter()
+        .find(|info| info.body.lines().any(|line| line.trim() == trailer_line))
+        .map(|info| info.oid))
 }
 
 fn sync_default_index_paths(

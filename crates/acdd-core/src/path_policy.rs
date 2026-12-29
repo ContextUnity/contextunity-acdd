@@ -532,7 +532,8 @@ impl CompiledGlob {
             .iter()
             .filter_map(|variant| normalize_rel_path(variant))
             .map(|norm| {
-                let segs: Vec<String> = norm.split('/').map(str::to_owned).collect();
+                let mut segs: Vec<String> = norm.split('/').map(str::to_owned).collect();
+                segs.dedup_by(|a, b| a == "**" && b == "**");
                 let wildcard = segs
                     .iter()
                     .any(|seg| seg == "**" || seg.contains('*') || seg.contains('?'));
@@ -754,19 +755,23 @@ fn pattern_matches_segments(raw_pattern: &str, path_segs: &[&str]) -> bool {
 }
 
 fn match_segments<S: AsRef<str>>(pat: &[S], path: &[&str]) -> bool {
-    match (pat.first(), path.first()) {
-        (None, None) => true,
-        (Some(p), _) if p.as_ref() == "**" => {
-            if match_segments(&pat[1..], path) {
-                return true;
-            }
-            !path.is_empty() && match_segments(pat, &path[1..])
+    let m = pat.len();
+    let n = path.len();
+    let cols = n + 1;
+    let mut dp = vec![false; (m + 1) * cols];
+    dp[m * cols + n] = true;
+    for i in (0..m).rev() {
+        let p = pat[i].as_ref();
+        let is_globstar = p == "**";
+        for j in (0..=n).rev() {
+            dp[i * cols + j] = if is_globstar {
+                dp[(i + 1) * cols + j] || (j < n && dp[i * cols + (j + 1)])
+            } else {
+                j < n && segment_glob_match(p, path[j]) && dp[(i + 1) * cols + (j + 1)]
+            };
         }
-        (Some(p), Some(s)) => {
-            segment_glob_match(p.as_ref(), s) && match_segments(&pat[1..], &path[1..])
-        }
-        _ => false,
     }
+    dp[0]
 }
 
 fn segment_glob_match(pattern: &str, text: &str) -> bool {
@@ -867,6 +872,10 @@ mod tests {
                 "is_candidate_included({path:?})"
             );
         }
+
+        let deep_path = ["a"; 40].join("/");
+        assert!(!glob_matches("**/**/**/**/**/x", &deep_path));
+        assert!(glob_matches("**/**/**/**/**/a", &deep_path));
     }
 
     #[test]

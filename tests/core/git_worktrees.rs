@@ -2,12 +2,12 @@
 
 use crate::common::Workspace;
 use acdd_core::git::{
-    diff_worktree_file_against_rev, git_command, git_common_dir, git_stdout,
-    list_owned_worktrees_info, primary_worktree_root, read_git_blob_utf8,
-    read_git_blobs_at_paths_batch, read_git_blobs_utf8_batch, run_git_raw, scrub_git_env,
+    diff_worktree_file_against_rev, git_command, git_common_dir, list_owned_worktrees_info,
+    primary_worktree_root, read_git_blob_utf8, read_git_blobs_at_paths_batch,
+    read_git_blobs_utf8_batch, run_git_raw, scrub_git_env,
 };
 use anyhow::Result;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 fn git(repo: &Path, args: &[&str]) -> bool {
@@ -15,7 +15,9 @@ fn git(repo: &Path, args: &[&str]) -> bool {
 }
 
 fn rev_parse(repo: &Path, spec: &str) -> String {
-    git_stdout(repo, &["rev-parse", spec], "TEST_GIT_REV_PARSE").unwrap()
+    let out = git_command(repo, &["rev-parse", spec]).unwrap();
+    assert!(out.status.success());
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
 #[test]
@@ -378,14 +380,7 @@ fn list_owned_worktrees_info_rejects_swapped_worktrees() {
     assert_eq!(by_path.get(&wt_detached_canon), Some(&None));
 
     // Git-accepted tab whitespace in HEAD (`ref:\trefs/heads/<branch>`) remains owned.
-    let wt_a_git_dir = PathBuf::from(
-        git_stdout(
-            &wt_a_canon,
-            &["rev-parse", "--path-format=absolute", "--git-dir"],
-            "TEST_GIT_DIR",
-        )
-        .unwrap(),
-    );
+    let wt_a_git_dir = wt_a_canon.join(rev_parse(&wt_a_canon, "--git-dir"));
     std::fs::write(wt_a_git_dir.join("HEAD"), b"ref:\trefs/heads/branch-a\n").unwrap();
     let tab_listed = list_owned_worktrees_info(&repo_canon).unwrap();
     let tab_branch = tab_listed

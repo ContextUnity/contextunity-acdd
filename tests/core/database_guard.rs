@@ -451,20 +451,33 @@ fn database_target_guard_matrix() {
                         ),
                         (
                             "atomic_replace_leaf_symlink",
-                            acdd_core::fs::atomic::atomic_replace(&leaf_link, b"hijack").is_err(),
+                            acdd_core::fs::atomic::atomic_write_if(
+                                &leaf_link,
+                                b"hijack",
+                                false,
+                                &|| Ok(true),
+                            )
+                            .is_err(),
                         ),
                         (
                             "atomic_replace_ancestor_symlink",
-                            acdd_core::fs::atomic::atomic_replace(
+                            acdd_core::fs::atomic::atomic_write_if(
                                 &ancestor_link.join("hijack.txt"),
                                 b"hijack",
+                                false,
+                                &|| Ok(true),
                             )
                             .is_err(),
                         ),
                         (
                             "atomic_replace_parent_traversal",
-                            acdd_core::fs::atomic::atomic_replace(&missing_traversal, b"hijack")
-                                .is_err(),
+                            acdd_core::fs::atomic::atomic_write_if(
+                                &missing_traversal,
+                                b"hijack",
+                                false,
+                                &|| Ok(true),
+                            )
+                            .is_err(),
                         ),
                         (
                             "reader_ancestor_link",
@@ -503,7 +516,10 @@ fn database_target_guard_matrix() {
                     {
                         use std::os::unix::fs::PermissionsExt;
                         let fresh = directory.join("private-atomic-replace.txt");
-                        acdd_core::fs::atomic::atomic_replace(&fresh, b"secret").unwrap();
+                        acdd_core::fs::atomic::atomic_write_if(&fresh, b"secret", false, &|| {
+                            Ok(true)
+                        })
+                        .unwrap();
                         assert_eq!(
                             std::fs::metadata(&fresh).unwrap().permissions().mode() & 0o777,
                             0o600

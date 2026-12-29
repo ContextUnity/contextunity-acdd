@@ -6,7 +6,7 @@ use super::snapshot::current_scope_tree;
 use super::temp_index::{remove_confined_file, snapshot_path_error, TemporaryGitIndex};
 use acdd_core::contracts::ids::{RunId, TaskRef, TreeOid};
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::fs::atomic::atomic_replace;
+use acdd_core::fs::confined_dir::ConfinedDir;
 use acdd_core::fs::confined_io::checked_child;
 use acdd_core::path_policy::{
     is_under_dir_case_insensitive, normalize_rel_path, WorkspacePathPolicy,
@@ -245,8 +245,24 @@ fn stage_snapshot_restore_entry<'a>(
         }
     }
     let backup = if dest_meta.is_some() {
-        let backup = backup_dir.join(plan.originals.len().to_string());
-        fs::copy(&path, &backup).map_err(|err| snapshot_path_error(raw, err))?;
+        let name = plan.originals.len().to_string();
+        let wt_dir = ConfinedDir::open(worktree).map_err(|err| snapshot_path_error(raw, err))?;
+        let bytes = wt_dir
+            .read_bytes(raw)
+            .map_err(|err| snapshot_path_error(raw, err))?;
+        #[cfg(unix)]
+        let mode = {
+            use std::os::unix::fs::PermissionsExt;
+            dest_meta
+                .as_ref()
+                .map_or(0o644, |m| m.permissions().mode() & 0o777)
+        };
+        #[cfg(not(unix))]
+        let mode = 0o644;
+        let bk_dir = ConfinedDir::open(backup_dir).map_err(|err| snapshot_path_error(raw, err))?;
+        let backup = bk_dir
+            .atomic_write(&name, &bytes, mode)
+            .map_err(|err| snapshot_path_error(raw, err))?;
         Some(backup)
     } else {
         plan.absent_dirs.extend(
@@ -293,7 +309,14 @@ fn rollback_snapshot_path(
         let bytes = fs::read(backup)?;
         let permissions = fs::metadata(backup)?.permissions();
         if !fs::read(&path).is_ok_and(|actual| actual == bytes) {
-            atomic_replace(&path, &bytes)?;
+            #[cfg(unix)]
+            let mode = {
+                use std::os::unix::fs::PermissionsExt;
+                permissions.mode() & 0o777
+            };
+            #[cfg(not(unix))]
+            let mode = 0o644;
+            ConfinedDir::open(worktree)?.atomic_write(raw, &bytes, mode)?;
         }
         if fs::metadata(&path)?.permissions() != permissions {
             fs::set_permissions(&path, permissions)?;

@@ -10,6 +10,7 @@ use crate::types::IsolationMode;
 use acdd_core::contracts::ids::{CommitOid, TreeOid};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::temp::ScopedTempDir;
+use acdd_core::git::{GitWorktree, RenamePolicy};
 use acdd_core::path_policy::{normalize_rel_path, WorkspacePathPolicy};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self};
@@ -59,35 +60,80 @@ fn sniff_pending_base_binaries(
     if blobs.is_empty() {
         return Ok(());
     }
-    let stdin: Vec<u8> = blobs
+    let oids: Vec<&str> = blobs.iter().map(|(oid, _)| oid.as_str()).collect();
+    let env_owned = idx.object_dir_env();
+    let env_refs: Vec<(&str, &str)> = env_owned
         .iter()
-        .flat_map(|(oid, _)| oid.bytes().chain(std::iter::once(b'\n')))
+        .map(|(k, v)| (k.as_str(), v.as_str()))
         .collect();
-    let out = idx.git_checked(&["cat-file", "--batch"], Some(&stdin))?;
-    let mut pos = 0usize;
-    for (_, path) in blobs {
-        let data = out.stdout[pos..]
-            .iter()
-            .position(|&b| b == b'\n')
-            .and_then(|nl| {
-                let sz = std::str::from_utf8(&out.stdout[pos..pos + nl])
-                    .ok()?
-                    .rsplit(' ')
-                    .next()?
-                    .parse::<usize>()
-                    .ok()?;
-                pos += nl + 1;
-                let end = pos.checked_add(sz).filter(|&e| e <= out.stdout.len())?;
-                let slice = &out.stdout[pos..pos + sz.min(BINARY_SNIFF_BYTES)];
-                pos = (end + 1).min(out.stdout.len());
-                Some(slice)
-            })
-            .ok_or_else(|| candidate_drift(path, "invalid git cat-file stream"))?;
-        if data.contains(&0) {
+    let contents = GitWorktree::new(&idx.worktree)
+        .read_blobs_bytes_batch(&oids, Some(&idx.index_path), &env_refs)
+        .map_err(|e| AcddError::new(ErrorCode::ExternalGitDrift, e.to_string()))?;
+    for ((_, path), bytes) in blobs.iter().zip(contents) {
+        let Some(data) = bytes else {
+            return Err(candidate_drift(path, "invalid git cat-file stream"));
+        };
+        let end = data.len().min(BINARY_SNIFF_BYTES);
+        if data[..end].contains(&0) {
             return Err(candidate_drift(path, "binary file contains NUL bytes"));
         }
     }
     Ok(())
+}
+
+/// Runs `git diff -z <sub> <from> <to>` with explicit [`RenamePolicy`], supporting
+/// `--numstat`, `--name-only`, `--name-status`, and `-U<n>`.
+pub(crate) fn diff_sub_z(
+    worktree: &Path,
+    sub: &str,
+    from: &str,
+    to: &str,
+    rename: RenamePolicy,
+    alt_object_dir: Option<&str>,
+) -> Result<Vec<u8>, AcddError> {
+    if sub == "--numstat" {
+        return GitWorktree::new(worktree)
+            .diff_numstat(from, to, rename, alt_object_dir)
+            .map_err(|e| AcddError::new(ErrorCode::ExternalGitDrift, e.to_string()));
+    }
+    if matches!(sub, "--name-only" | "--name-status") {
+        let args = [
+            "-c",
+            "core.quotePath=false",
+            "-c",
+            "diff.noprefix=false",
+            "diff",
+            "--no-ext-diff",
+            "--no-renames",
+            "-z",
+            sub,
+            "--end-of-options",
+            from,
+            to,
+        ];
+        let env: Vec<(&str, &str)> = alt_object_dir
+            .map(|dir| ("GIT_ALTERNATE_OBJECT_DIRECTORIES", dir))
+            .into_iter()
+            .collect();
+        return super::exec::run_git_checked_with_env(
+            worktree,
+            &args,
+            None,
+            &env,
+            None,
+            ErrorCode::ExternalGitDrift,
+        )
+        .map(|out| out.stdout);
+    }
+    if let Some(Ok(ctx)) = sub.strip_prefix("-U").map(str::parse::<usize>) {
+        return GitWorktree::new(worktree)
+            .diff_hunks(from, to, rename, ctx, alt_object_dir)
+            .map_err(|e| AcddError::new(ErrorCode::ExternalGitDrift, e.to_string()));
+    }
+    Err(AcddError::new(
+        ErrorCode::WorkflowSchemaInvalid,
+        format!("unsupported git diff subcommand '{sub}'"),
+    ))
 }
 
 /// Compute a read-only candidate snapshot preview in `git_cwd` using an isolated temporary

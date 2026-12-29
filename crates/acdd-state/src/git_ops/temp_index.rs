@@ -49,6 +49,18 @@ impl TemporaryGitIndex {
         self
     }
 
+    pub(super) fn object_dir_env(&self) -> Vec<(String, String)> {
+        self.object_dir
+            .as_ref()
+            .map(|(o, a)| {
+                vec![
+                    ("GIT_OBJECT_DIRECTORY".to_owned(), o.clone()),
+                    ("GIT_ALTERNATE_OBJECT_DIRECTORIES".to_owned(), a.clone()),
+                ]
+            })
+            .unwrap_or_default()
+    }
+
     pub(super) fn git_checked(
         &self,
         args: &[&str],

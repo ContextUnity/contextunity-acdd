@@ -8,19 +8,18 @@ mod repo;
 mod worktree;
 
 pub use blobs::{
-    diff_worktree_file_against_rev, git_object_ids_at_paths_batch, git_paths_clean_against_head,
-    materialize_git_tree, read_git_blob_utf8, read_git_blobs_at_paths_batch,
-    read_git_blobs_utf8_batch,
+    diff_worktree_file_against_rev, git_object_ids_at_paths_batch, materialize_git_tree,
+    read_git_blob_utf8, read_git_blobs_at_paths_batch, read_git_blobs_utf8_batch,
 };
 pub use error::GitError;
-pub use exec::{format_git_failure, git_command, git_stdout, run_git_raw, scrub_git_env};
+pub use exec::{format_git_failure, git_command, run_git_raw, scrub_git_env};
 pub use history::{
     collect_bounded_log_name_status, git_diff_name_status, list_git_tree_entries_multi,
     parse_ls_tree_z_record, resolve_git_commit, resolve_git_tree_oid, resolve_git_tree_or_commit,
     GitLogCommit, GitLogSnapshot, GitTreeEntry,
 };
 pub use repo::{ensure_git_repo, git_commits_in_head_ancestry, git_head_oid};
-pub use worktree::GitWorktree;
+pub use worktree::{git_paths_clean_against_head, GitWorktree, RenamePolicy};
 
 use crate::contracts::ids::GitOid;
 use error::Result;

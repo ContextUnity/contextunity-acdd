@@ -1,13 +1,13 @@
 //! Bounded Git history (`git log --name-status`), rename-aware status diffs, and tree listing.
 
 use super::error::{GitError, Result};
-use super::exec::{base_git_command, format_git_failure, git_stdout, run_git_raw, run_git_stdout};
+use super::exec::{
+    format_git_failure, git_stdout, run_git_bounded_with_token, run_git_raw, GitExecOpts,
+};
 use super::repo::{git_head_oid, validate_git_rev};
 use crate::contracts::ids::CommitOid;
 use crate::contracts::ids::GitOid;
-use std::io::Read;
 use std::path::Path;
-use std::process::{Output, Stdio};
 
 /// Single file entry from bounded `git log --name-status -z --find-renames`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,66 +39,19 @@ pub struct GitLogSnapshot {
 }
 
 fn run_git_stdout_bounded(worktree: &Path, args: &[&str], max_bytes: usize) -> Result<Vec<u8>> {
-    const MAX_STDERR_BYTES: u64 = 64 * 1024;
-    let mut cmd = base_git_command(worktree)?;
-    cmd.args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = cmd.spawn().map_err(|e| {
-        GitError::msg(format!(
-            "failed to spawn git {:?} in '{}': {e}",
-            args,
-            worktree.display()
-        ))
-    })?;
-    let mut stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| GitError::msg("missing git stdout pipe"))?;
-    let stderr = child
-        .stderr
-        .take()
-        .ok_or_else(|| GitError::msg("missing git stderr pipe"))?;
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 8192];
-    let mut overflowed = false;
-    let stderr_bytes = std::thread::scope(|scope| -> Result<Vec<u8>> {
-        let stderr_reader = scope.spawn(move || {
-            let mut err = Vec::new();
-            let read = stderr.take(MAX_STDERR_BYTES).read_to_end(&mut err);
-            read.map_or_else(|_| Vec::new(), |_| err)
-        });
-        loop {
-            let n = stdout.read(&mut chunk)?;
-            if n == 0 {
-                break;
-            }
-            if buf.len().saturating_add(n) > max_bytes {
-                overflowed = true;
-                child.kill()?;
-                break;
-            }
-            buf.extend_from_slice(&chunk[..n]);
-        }
-        drop(stdout);
-        Ok(stderr_reader.join().unwrap_or_default())
-    })?;
-    let status = child.wait()?;
-    if overflowed {
-        return Err(GitError::msg(format!(
-            "Git output exceeds the {max_bytes}-byte work budget"
-        )));
-    }
-    if !status.success() {
-        let output = Output {
-            status,
-            stdout: buf,
-            stderr: stderr_bytes,
-        };
+    let output = run_git_bounded_with_token(
+        worktree,
+        args,
+        GitExecOpts {
+            read_only: true,
+            max_stdout_bytes: max_bytes,
+            ..GitExecOpts::default()
+        },
+    )?;
+    if !output.status.success() {
         return Err(GitError::msg(format_git_failure(args, worktree, &output)));
     }
-    Ok(buf)
+    Ok(output.stdout)
 }
 
 /// Collects bounded non-merge commit file changes via `git log --name-status -z --find-renames`.
@@ -316,7 +269,7 @@ pub fn resolve_git_tree_oid(
         ));
     }
     let tree_spec = format!("{trimmed}^{{tree}}");
-    let oid = run_git_stdout(
+    let out = run_git_raw(
         worktree,
         &["rev-parse", "--verify", &tree_spec],
         None,
@@ -324,7 +277,13 @@ pub fn resolve_git_tree_oid(
         None,
     )
     .map_err(|err| AcddError::new(ErrorCode::ExternalGitDrift, err.to_string()))?;
-    Ok(oid.trim().to_owned())
+    if !out.status.success() {
+        return Err(AcddError::new(
+            ErrorCode::ExternalGitDrift,
+            format_git_failure(&["rev-parse", "--verify", &tree_spec], worktree, &out),
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
 /// List blob entries (`mode`, `oid`, `raw_path`) under multiple `dir_rels` in `tree_or_commit` in one Git call.

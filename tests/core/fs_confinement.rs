@@ -117,7 +117,7 @@ fn test_atomic_replace_preserves_existing_permissions_and_applies_default_for_ne
     let private_file = base.join("secret.md");
     fs::write(&private_file, b"v1").unwrap();
     fs::set_permissions(&private_file, fs::Permissions::from_mode(0o600)).unwrap();
-    atomic_replace(&private_file, b"v2").unwrap();
+    atomic_write_if(&private_file, b"v2", false, &|| Ok(true)).unwrap();
     assert_eq!(
         fs::metadata(&private_file).unwrap().permissions().mode() & 0o777,
         0o600
@@ -126,14 +126,14 @@ fn test_atomic_replace_preserves_existing_permissions_and_applies_default_for_ne
     let script_file = base.join("run.sh");
     fs::write(&script_file, b"#!/bin/sh\n").unwrap();
     fs::set_permissions(&script_file, fs::Permissions::from_mode(0o755)).unwrap();
-    atomic_replace(&script_file, b"#!/bin/sh\necho ok\n").unwrap();
+    atomic_write_if(&script_file, b"#!/bin/sh\necho ok\n", false, &|| Ok(true)).unwrap();
     assert_eq!(
         fs::metadata(&script_file).unwrap().permissions().mode() & 0o777,
         0o755
     );
 
     let new_file = base.join("brand-new.md");
-    atomic_replace(&new_file, b"hello").unwrap();
+    atomic_write_if(&new_file, b"hello", false, &|| Ok(true)).unwrap();
     assert_eq!(fs::read(&new_file).unwrap(), b"hello");
 }
 

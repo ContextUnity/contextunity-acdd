@@ -124,16 +124,69 @@ pub fn open_confined_regular_readonly(root: &Path, relative: &Path) -> std::io::
     open_regular_nofollow(&target, &mut options, extra)
 }
 
+const MAX_CONFINED_READ_BYTES: u64 = 64 * 1024 * 1024;
+
+fn read_file_bounded_utf8(file: fs::File, relative: &Path) -> std::io::Result<String> {
+    read_file_bounded_utf8_with_limit(file, relative, MAX_CONFINED_READ_BYTES)
+}
+
+fn read_file_bounded_utf8_with_limit(
+    file: fs::File,
+    relative: &Path,
+    max_bytes: u64,
+) -> std::io::Result<String> {
+    use std::io::Read;
+    let mut buf = Vec::new();
+    file.take(max_bytes + 1).read_to_end(&mut buf)?;
+    if (buf.len() as u64) > max_bytes {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "confined file '{}' exceeds {max_bytes}-byte read limit",
+                relative.display()
+            ),
+        ));
+    }
+    String::from_utf8(buf).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))
+}
+
 /// Reads an existing regular UTF-8 file confined within `root` without following symlinks or blocking on FIFOs.
 pub fn read_confined_regular_utf8(root: &Path, relative: &Path) -> std::io::Result<String> {
     let file = open_confined_regular_readonly(root, relative)?;
-    std::io::read_to_string(file)
+    read_file_bounded_utf8(file, relative)
 }
 
 /// Read a UTF-8 file confined within `root` without following symlinks (`O_NOFOLLOW`).
 pub fn read_confined_utf8(root: &Path, relative: &Path) -> std::io::Result<String> {
     let mut opts = OpenOptions::new();
     opts.read(true);
-    let file = open_confined(root, relative, &mut opts)?;
-    std::io::read_to_string(file)
+    open_confined(root, relative, &mut opts).and_then(|file| read_file_bounded_utf8(file, relative))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn confined_read_enforces_byte_limit() {
+        let dir = crate::fs::temp::ScopedTempDir::create("confined-cap").expect("temp dir");
+        dir.write_private_file("exact.txt", b"12345")
+            .expect("write exact");
+        dir.write_private_file("over.txt", b"123456")
+            .expect("write over");
+        let ok = read_file_bounded_utf8_with_limit(
+            open_confined_regular_readonly(dir.path(), Path::new("exact.txt")).expect("open ok"),
+            Path::new("exact.txt"),
+            5,
+        )
+        .expect("exact limit succeeds");
+        assert_eq!(ok, "12345");
+        let err = read_file_bounded_utf8_with_limit(
+            open_confined_regular_readonly(dir.path(), Path::new("over.txt")).expect("open over"),
+            Path::new("over.txt"),
+            5,
+        )
+        .expect_err("over limit must fail");
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    }
 }

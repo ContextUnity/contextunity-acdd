@@ -11,7 +11,7 @@ use crate::usecases::config::StateEngineConfig;
 use acdd_core::contracts::ids::{CommitOid, TreeOid};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::file_roles::{classify_path, is_test_line};
-use acdd_core::git::{read_git_blobs_at_paths_batch, run_git_raw};
+use acdd_core::git::read_git_blobs_at_paths_batch;
 use acdd_core::path_policy::{normalize_rel_path, WorkspacePathPolicy};
 use acdd_core::ports::{BudgetFactsReq, BudgetTestFacts, CompositeDomainProvider};
 use std::collections::BTreeMap;
@@ -39,29 +39,7 @@ pub fn git_blobs_at_paths(
     read_git_blobs_at_paths_batch(wt, specs, &env)
 }
 
-/// Run `git -c core.quotePath=false -c diff.noprefix=false <args>` (stable `a/` `b/` diff headers whatever the
-/// user config) with optional alternate objects and return stdout.
-fn git_stdout(
-    wt: &Path,
-    args: &[&str],
-    alt_object_dir: Option<&Path>,
-) -> Result<Vec<u8>, AcddError> {
-    let mut full = vec!["-c", "core.quotePath=false", "-c", "diff.noprefix=false"];
-    full.extend_from_slice(args);
-    let alt_dir = alt_object_dir.map(crate::git_ops::temp_index::format_git_alternate_object_dir);
-    let env = alternate_objects_env(alt_dir.as_deref());
-    let out = run_git_raw(wt, &full, None, &env, None)
-        .map_err(|e| AcddError::new(ErrorCode::ExternalGitDrift, e.to_string()))?;
-    if !out.status.success() {
-        return Err(AcddError::new(
-            ErrorCode::ExternalGitDrift,
-            String::from_utf8_lossy(&out.stderr).trim().to_owned(),
-        ));
-    }
-    Ok(out.stdout)
-}
-
-/// Run `git diff --no-ext-diff --no-renames -z <sub> <from> <to>` with optional alternate objects.
+/// Run `--no-renames` `git diff -z <sub> <from> <to>` with optional alternate objects via `git_ops`.
 pub fn git_diff_z(
     wt: &Path,
     sub: &str,
@@ -69,15 +47,21 @@ pub fn git_diff_z(
     to: &str,
     alt_object_dir: Option<&Path>,
 ) -> Result<Vec<u8>, AcddError> {
-    let args = ["diff", "--no-ext-diff", "--no-renames", "-z", sub, from, to];
-    git_stdout(wt, &args, alt_object_dir)
+    let alt_dir = alt_object_dir.map(crate::git_ops::temp_index::format_git_alternate_object_dir);
+    crate::git_ops::snapshot::diff_sub_z(
+        wt,
+        sub,
+        from,
+        to,
+        acdd_core::git::RenamePolicy::NoRenames,
+        alt_dir.as_deref(),
+    )
 }
 
-/// Parse NUL-delimited `git diff --numstat -z` records into `(added, removed, raw_path)` tuples.
+/// Parse NUL-delimited `git diff --numstat -z` records (including `-M` rename records) into `(added, removed, raw_path)` tuples.
 pub fn parse_numstat(numstat: &[u8]) -> impl Iterator<Item = (i64, i64, &[u8])> {
-    numstat.split(|&b| b == 0).filter_map(|rec| {
-        let mut p = rec.splitn(3, |&b| b == b'\t');
-        let (a, d, path) = (p.next()?, p.next()?, p.next()?);
+    let mut fields = numstat.split(|&b| b == 0);
+    std::iter::from_fn(move || {
         let col = |b: &[u8]| {
             if b == b"-" {
                 Some(0)
@@ -85,7 +69,22 @@ pub fn parse_numstat(numstat: &[u8]) -> impl Iterator<Item = (i64, i64, &[u8])> 
                 std::str::from_utf8(b).ok()?.parse().ok()
             }
         };
-        Some((col(a)?, col(d)?, path))
+        loop {
+            let rec = fields.next()?;
+            let mut p = rec.splitn(3, |&b| b == b'\t');
+            let (Some(a), Some(d), Some(path)) = (p.next(), p.next(), p.next()) else {
+                continue;
+            };
+            let target = if path.is_empty() {
+                let _old = fields.next()?;
+                fields.next()?
+            } else {
+                path
+            };
+            if let (Some(add), Some(del)) = (col(a), col(d)) {
+                return Some((add, del, target));
+            }
+        }
     })
 }
 
@@ -112,7 +111,15 @@ pub fn compute_scoped_prod_net_loc(
         );
         (policy.is_candidate_included(&rel) && in_scope && !is_test).then_some(())
     };
-    let raw = git_diff_z(wt, "--numstat", baseline, current.as_str(), alt_object_dir)?;
+    let alt_dir = alt_object_dir.map(crate::git_ops::temp_index::format_git_alternate_object_dir);
+    let raw = crate::git_ops::snapshot::diff_sub_z(
+        wt,
+        "--numstat",
+        baseline,
+        current.as_str(),
+        acdd_core::git::RenamePolicy::Detect,
+        alt_dir.as_deref(),
+    )?;
     let mut net: i64 = parse_numstat(&raw)
         .filter(|&(_, _, pb)| counted(pb).is_some())
         .map(|(add, del, _)| add - del)

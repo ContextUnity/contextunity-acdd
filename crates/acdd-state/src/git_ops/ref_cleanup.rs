@@ -86,7 +86,7 @@ pub(crate) fn lock_cleanup_repos<'a>(
     active_target: Option<&RepoWorktreeLayout>,
 ) -> Result<Vec<(RepoWorktreeLayout, Option<FileLockGuard>)>, AcddError> {
     let mut seen_common_dirs = BTreeSet::new();
-    let mut repos = Vec::new();
+    let mut candidates = Vec::new();
     for ws in locked
         .map(|layout| &layout.primary_worktree)
         .into_iter()
@@ -112,10 +112,20 @@ pub(crate) fn lock_cleanup_repos<'a>(
         if !skip_precheck && !has_matching_ref_prefix(&layout, prefixes)? {
             continue;
         }
+        candidates.push(layout);
+    }
+    // Canonical lock order by git_common_dir prevents multi-repo LockRank::Repo deadlocks.
+    sort_cleanup_candidates(&mut candidates);
+    let mut repos = Vec::with_capacity(candidates.len());
+    for layout in candidates {
         let guard = try_lock_secondary_repo(locked, &layout)?;
         repos.push((layout, guard));
     }
     Ok(repos)
+}
+
+fn sort_cleanup_candidates(candidates: &mut [RepoWorktreeLayout]) {
+    candidates.sort_by(|a, b| a.git_common_dir.cmp(&b.git_common_dir));
 }
 
 pub(crate) fn cleanup_locked_refs(
@@ -167,4 +177,30 @@ pub(crate) fn cleanup_locked_refs(
         deleted.extend(names.into_iter().map(|(name, _)| name));
     }
     Ok(deleted)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cleanup_candidates_sort_by_git_common_dir() {
+        let mk = |name: &str| RepoWorktreeLayout {
+            primary_worktree: PathBuf::from(name),
+            git_common_dir: PathBuf::from(format!("/{name}/.git")),
+            target_worktree: PathBuf::from(name),
+            acdd_common_dir: PathBuf::from(format!("/{name}/.git/acdd")),
+            repo_lock_path: PathBuf::from(format!("/{name}/.git/acdd/repo.lock")),
+            backup_lock_path: PathBuf::from(format!("/{name}/.git/acdd/backup.lock")),
+            traces_lock_path: PathBuf::from(format!("/{name}/.git/acdd/traces.lock")),
+            state_bak_path: PathBuf::from(format!("/{name}/.git/acdd/state.bak.sqlite")),
+        };
+        let mut items = vec![mk("z-repo"), mk("a-repo"), mk("m-repo")];
+        sort_cleanup_candidates(&mut items);
+        let order: Vec<_> = items
+            .iter()
+            .map(|l| l.git_common_dir.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(order, vec!["/a-repo/.git", "/m-repo/.git", "/z-repo/.git"]);
+    }
 }

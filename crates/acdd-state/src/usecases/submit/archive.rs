@@ -457,14 +457,6 @@ fn load_spec_for_tombstone(
     None
 }
 
-fn is_git_tracked(worktree: &Path, rel_path: &str) -> bool {
-    acdd_core::git::git_command(
-        worktree,
-        &["ls-files", "--cached", "--error-unmatch", "--", rel_path],
-    )
-    .is_ok_and(|out| out.status.success())
-}
-
 fn build_prune_cleanup_manifest(
     snapshot: &RunGraphSnapshot,
     primary: &Path,
@@ -482,7 +474,9 @@ fn build_prune_cleanup_manifest(
     };
     let canon_primary = acdd_core::fs::path_identity::canonicalize_macos_var(primary);
     let canon_target = acdd_core::fs::path_identity::canonicalize_macos_var(target_worktree);
-    if closed_commit.is_some() && canon_target != canon_primary && is_git_tracked(primary, spec_rel)
+    if closed_commit.is_some()
+        && canon_target != canon_primary
+        && crate::git_ops::worktree::is_path_tracked(primary, spec_rel)
     {
         cleanup_manifest.retain(|e| !(e.kind == "spec_file" && e.workspace.is_none()));
     }
@@ -497,7 +491,8 @@ fn build_prune_cleanup_manifest(
     }
     for wt_path in candidate_wts {
         let should_remove = checked_child(&wt_path, Path::new(spec_rel)).is_ok_and(|p| p.exists())
-            && (closed_commit.is_none() || !is_git_tracked(&wt_path, spec_rel));
+            && (closed_commit.is_none()
+                || !crate::git_ops::worktree::is_path_tracked(&wt_path, spec_rel));
         if !should_remove {
             continue;
         }

@@ -1,7 +1,7 @@
 //! Batched Git blob readers (`cat-file --batch`) and worktree-against-rev file diffs.
 
 use super::error::{GitError, Result};
-use super::exec::{run_git_raw, run_git_stdout};
+use super::exec::run_git_raw;
 use super::history::parse_ls_tree_z_record;
 use super::repo::validate_git_rev;
 use crate::contracts::ids::GitOid;
@@ -78,30 +78,6 @@ pub fn read_git_blobs_at_paths_batch(
         .collect())
 }
 
-/// Returns true when every repository-relative path has no staged, unstaged, or untracked changes.
-pub fn git_paths_clean_against_head(worktree: &Path, paths: &[&str]) -> Result<bool> {
-    if paths.is_empty() {
-        return Ok(true);
-    }
-    let norm: Vec<String> = paths
-        .iter()
-        .map(|p| {
-            crate::path_policy::normalize_rel_path(p)
-                .ok_or_else(|| GitError::msg("invalid relative Git path"))
-        })
-        .collect::<Result<_>>()?;
-    let mut args = vec![
-        "status",
-        "--porcelain",
-        "-z",
-        "--untracked-files=normal",
-        "--",
-    ];
-    args.extend(norm.iter().map(String::as_str));
-    let out = run_git_raw(worktree, &args, None, &[], None)?;
-    Ok(out.status.success() && out.stdout.is_empty())
-}
-
 /// Return immutable object IDs for revision/path pairs in a single Git process.
 pub fn git_object_ids_at_paths_batch(
     worktree: &Path,
@@ -155,10 +131,23 @@ pub fn git_object_ids_at_paths_batch(
         .collect()
 }
 
+impl super::GitWorktree {
+    /// Reads raw blob bytes for `oids` in one `git cat-file --batch` call with optional index and env overrides.
+    pub fn read_blobs_bytes_batch(
+        &self,
+        oids: &[&str],
+        index_file: Option<&Path>,
+        env: &[(&str, &str)],
+    ) -> Result<Vec<Option<Vec<u8>>>> {
+        read_git_blob_bytes_batch(&self.root, oids, false, index_file, env)
+    }
+}
+
 fn read_git_blob_bytes_batch(
     worktree: &Path,
     oids: &[&str],
     nul: bool,
+    index_file: Option<&Path>,
     env: &[(&str, &str)],
 ) -> Result<Vec<Option<Vec<u8>>>> {
     if oids.is_empty() {
@@ -174,7 +163,17 @@ fn read_git_blob_bytes_batch(
         stdin_bytes.extend_from_slice(oid.as_bytes());
         stdin_bytes.push(delim);
     }
-    let output = run_git_raw(worktree, args, None, env, Some(&stdin_bytes))?;
+    let output = super::exec::run_git_bounded_with_token(
+        worktree,
+        args,
+        super::exec::GitExecOpts {
+            index_file,
+            extra_env: env,
+            stdin_bytes: Some(&stdin_bytes),
+            read_only: true,
+            ..super::exec::GitExecOpts::default()
+        },
+    )?;
     if !output.status.success() {
         return Err(GitError::msg(format!(
             "git cat-file --batch failed: stderr: {}; stdout: {}",
@@ -226,7 +225,7 @@ fn read_git_blob_specs_batch(
     nul: bool,
     env: &[(&str, &str)],
 ) -> Result<Vec<std::result::Result<Option<String>, std::string::FromUtf8Error>>> {
-    Ok(read_git_blob_bytes_batch(worktree, oids, nul, env)?
+    Ok(read_git_blob_bytes_batch(worktree, oids, nul, None, env)?
         .into_iter()
         .map(|opt| match opt {
             Some(bytes) => String::from_utf8(bytes).map(Some),
@@ -251,18 +250,24 @@ pub fn diff_worktree_file_against_rev(
     let live_path = crate::fs::confined_io::checked_child(worktree, Path::new(&norm_rel))?;
 
     let tree_spec = format!("{rev}^{{tree}}");
-    let tree_oid = run_git_stdout(
+    let tree_out = run_git_raw(
         worktree,
         &["rev-parse", "--verify", &tree_spec],
         None,
         &[],
         None,
-    )
-    .map_err(|e| {
-        GitError::msg(format!(
-            "delta baseline must resolve to a valid git commit or tree: {e}"
-        ))
-    })?;
+    )?;
+    if !tree_out.status.success() {
+        return Err(GitError::msg(format!(
+            "delta baseline must resolve to a valid git commit or tree: {}",
+            super::exec::format_git_failure(
+                &["rev-parse", "--verify", &tree_spec],
+                worktree,
+                &tree_out
+            )
+        )));
+    }
+    let tree_oid = String::from_utf8_lossy(&tree_out.stdout).trim().to_owned();
     let unified_arg = format!("--unified={context_lines}");
 
     let live_meta = match std::fs::symlink_metadata(&live_path) {
@@ -586,7 +591,7 @@ pub fn materialize_git_tree(
     }
     let tmp = crate::fs::temp::ScopedTempDir::create(prefix)?;
     let oid_refs: Vec<&str> = entries.iter().map(|(_, o)| o.as_str()).collect();
-    let blobs = read_git_blob_bytes_batch(worktree, &oid_refs, false, &[])?;
+    let blobs = read_git_blob_bytes_batch(worktree, &oid_refs, false, None, &[])?;
     for ((rel, obj_oid), blob) in entries.iter().zip(blobs) {
         let Some(bytes) = blob else {
             return Err(GitError::msg(format!(

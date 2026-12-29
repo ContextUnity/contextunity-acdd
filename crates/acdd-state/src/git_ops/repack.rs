@@ -10,6 +10,7 @@ use crate::workflow::schema::HandoffRepackMode;
 use acdd_core::contracts::ids::CommitOid;
 use acdd_core::contracts::ids::TreeOid;
 use acdd_core::errors::{AcddError, ErrorCode};
+use acdd_core::git::GitWorktree;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -89,6 +90,8 @@ pub fn repack_run_worktree(req: &RepackWorktreeReq) -> Result<RepackWorktreeResp
             let out = run_git_output(
                 &req.worktree,
                 &[
+                    "-c",
+                    "commit.gpgsign=false",
                     "rebase",
                     "--onto",
                     req.base_commit.as_str(),
@@ -161,15 +164,6 @@ fn git_tree_oid(worktree: &Path, spec: &str) -> Result<TreeOid, AcddError> {
     TreeOid::new(out.trim()).map_err(AcddError::from)
 }
 
-fn git_commit_body(worktree: &Path, oid: &CommitOid) -> Result<String, AcddError> {
-    run_git_stdout(
-        worktree,
-        &["show", "-s", "--format=%B", oid.as_str()],
-        None,
-        ErrorCode::ExternalGitDrift,
-    )
-}
-
 fn validate_repack_preconditions(req: &RepackWorktreeReq) -> Result<(), AcddError> {
     abort_in_progress_git_ops(&req.worktree)?;
     let branch = current_branch_name(&req.worktree)?;
@@ -205,14 +199,9 @@ fn validate_repack_preconditions(req: &RepackWorktreeReq) -> Result<(), AcddErro
             ));
         }
     }
-    if !run_git_stdout(
-        &req.worktree,
-        &["status", "--porcelain"],
-        None,
-        ErrorCode::ExternalGitDrift,
-    )?
-    .trim()
-    .is_empty()
+    if !GitWorktree::new(&req.worktree)
+        .is_clean()
+        .map_err(|e| AcddError::new(ErrorCode::ExternalGitDrift, e.to_string()))?
     {
         return Err(AcddError::new(
             ErrorCode::ExternalGitDrift,
@@ -251,10 +240,13 @@ fn repack_squash_or_last(
     tree_before: &TreeOid,
     identity_env: &[(&str, &str)],
 ) -> Result<(CommitOid, usize), AcddError> {
-    let msgs: Vec<String> = commits
-        .iter()
-        .map(|o| git_commit_body(&req.worktree, o))
-        .collect::<Result<_, _>>()?;
+    let oid_refs: Vec<&CommitOid> = commits.iter().collect();
+    let msgs: Vec<String> = GitWorktree::new(&req.worktree)
+        .commits_batch(&oid_refs)
+        .map_err(|e| AcddError::new(ErrorCode::ExternalGitDrift, e.to_string()))?
+        .into_iter()
+        .map(|info| info.body)
+        .collect();
     let base_msg = match (&req.squash_message, req.mode) {
         (Some(custom), _) => custom.clone(),
         (None, HandoffRepackMode::Last) => msgs.last().cloned().unwrap_or_default(),
@@ -295,12 +287,13 @@ fn repack_by_task(
     tree_before: &TreeOid,
     identity_env: &[(&str, &str)],
 ) -> Result<(CommitOid, usize), AcddError> {
-    let mut entries: Vec<(TreeOid, String)> = Vec::new();
-    for oid in commits {
-        let msg = git_commit_body(&req.worktree, oid)?;
-        let tree = git_tree_oid(&req.worktree, &format!("{oid}^{{tree}}"))?;
-        entries.push((tree, msg));
-    }
+    let oid_refs: Vec<&CommitOid> = commits.iter().collect();
+    let entries: Vec<(TreeOid, String)> = GitWorktree::new(&req.worktree)
+        .commits_batch(&oid_refs)
+        .map_err(|e| AcddError::new(ErrorCode::ExternalGitDrift, e.to_string()))?
+        .into_iter()
+        .map(|info| (info.tree, info.body))
+        .collect();
     let keys: Vec<_> = entries
         .iter()
         .map(|(_, m)| extract_task_key_from_message(m))
@@ -435,6 +428,7 @@ fn commit_tree_with_parent(
         &[
             "commit-tree",
             tree.as_str(),
+            "--no-gpg-sign",
             "-p",
             parent.as_str(),
             "-F",

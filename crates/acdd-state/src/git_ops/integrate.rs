@@ -12,6 +12,7 @@ use acdd_core::contracts::ids::{CommitOid, RunId, TaskRef, TreeOid};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::path_identity::canonicalize_macos_var;
 use acdd_core::fs::temp::ScopedTempDir;
+use acdd_core::git::GitWorktree;
 use acdd_core::path_policy::{normalize_rel_path, WorkspacePathPolicy};
 use std::collections::BTreeMap;
 use std::fs;
@@ -175,7 +176,12 @@ pub fn integrate_task_branch(req: &IntegrateTaskReq) -> Result<IntegrateTaskResp
 
     let rebase_out = run_git_output(
         rebase_wt,
-        &["rebase", target_head_before.as_str()],
+        &[
+            "-c",
+            "commit.gpgsign=false",
+            "rebase",
+            target_head_before.as_str(),
+        ],
         None,
         &identity_env,
         None,
@@ -213,7 +219,14 @@ pub fn integrate_task_branch(req: &IntegrateTaskReq) -> Result<IntegrateTaskResp
         let amended_msg = format_message_with_trailer(&existing_msg, &trailer);
         let amend_out = run_git_output(
             rebase_wt,
-            &["commit", "--amend", "--no-verify", "-F", "-"],
+            &[
+                "commit",
+                "--amend",
+                "--no-verify",
+                "--no-gpg-sign",
+                "-F",
+                "-",
+            ],
             None,
             &identity_env,
             Some(amended_msg.as_bytes()),
@@ -439,18 +452,23 @@ fn find_commit_with_trailer(
         ErrorCode::ExternalGitDrift,
     )?;
     let stdout = String::from_utf8_lossy(&out.stdout);
-    for oid in stdout.lines().map(str::trim).filter(|l| !l.is_empty()) {
-        let msg = run_git_stdout(
-            worktree,
-            &["show", "-s", "--format=%B", oid],
-            None,
-            ErrorCode::ExternalGitDrift,
-        )?;
-        if msg.lines().any(|line| matches_line(line.trim())) {
-            return Ok(Some(CommitOid::new(oid)?));
-        }
+    let oids: Vec<CommitOid> = stdout
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(CommitOid::new)
+        .collect::<Result<_, _>>()?;
+    if oids.is_empty() {
+        return Ok(None);
     }
-    Ok(None)
+    let oid_refs: Vec<&CommitOid> = oids.iter().collect();
+    let infos = GitWorktree::new(worktree)
+        .commits_batch(&oid_refs)
+        .map_err(|e| AcddError::new(ErrorCode::ExternalGitDrift, e.to_string()))?;
+    Ok(infos
+        .into_iter()
+        .find(|info| info.body.lines().any(|line| matches_line(line.trim())))
+        .map(|info| info.oid))
 }
 
 fn collect_conflicting_paths(worktree: &Path) -> Vec<String> {
@@ -496,28 +514,13 @@ fn integration_conflict_error(
 
 fn find_branch_worktree(repo_worktree: &Path, branch: &str) -> Option<PathBuf> {
     let short = branch.strip_prefix("refs/heads/").unwrap_or(branch);
-    let expected_ref = format!("refs/heads/{short}");
     // allow-discard: unavailable worktree list returns None
-    let out = run_git_stdout(
-        repo_worktree,
-        &["worktree", "list", "--porcelain"],
-        None,
-        ErrorCode::ExternalGitDrift,
-    )
-    .ok()?;
-    let mut current_wt: Option<PathBuf> = None;
-    for line in out.lines() {
-        if let Some(path) = line.strip_prefix("worktree ") {
-            current_wt = Some(PathBuf::from(path.trim()));
-        } else if let Some(br) = line.strip_prefix("branch ") {
-            if br.trim() == expected_ref {
-                return current_wt;
-            }
-        } else if line.trim().is_empty() {
-            current_wt = None;
-        }
-    }
-    None
+    GitWorktree::new(repo_worktree)
+        .list_owned_worktrees_info()
+        .ok()?
+        .into_iter()
+        .find(|info| info.branch.as_deref() == Some(short))
+        .map(|info| info.path)
 }
 
 struct TempRebaseWorktree {
@@ -611,4 +614,111 @@ pub(super) fn git_dir_path(worktree: &Path) -> Result<std::path::PathBuf, AcddEr
         ErrorCode::ExternalGitDrift,
     )?;
     Ok(canonicalize_macos_var(Path::new(&raw)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = run_git_checked(dir, args, None, None, ErrorCode::ExternalGitDrift)
+            .expect("git fixture cmd");
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    }
+
+    #[test]
+    fn integrate_gpgsign_disabled_and_commits_batch_framing() {
+        let tmp = create_scoped_temp_dir("git-ops-gpg").expect("temp dir");
+        let repo = tmp.path();
+        git(repo, &["init", "-b", "main"]);
+        git(repo, &["config", "user.name", "Test"]);
+        git(repo, &["config", "user.email", "t@example.com"]);
+        git(repo, &["config", "commit.gpgsign", "true"]);
+        git(repo, &["config", "gpg.program", "/bin/false"]);
+        git(repo, &["config", "log.showSignature", "true"]);
+        let body = (0..10).map(|i| format!("line {i}\n")).collect::<String>();
+        fs::write(repo.join("old.rs"), &body).expect("write old");
+        git(repo, &["add", "old.rs"]);
+        git(repo, &["commit", "--no-gpg-sign", "-m", "base\x1emsg"]);
+        let base_oid = current_head_commit(repo).expect("base oid");
+
+        git(repo, &["checkout", "-b", "feat/task"]);
+        git(repo, &["mv", "old.rs", "new.rs"]);
+        fs::write(repo.join("new.rs"), format!("{body}extra1\nextra2\n")).expect("write new");
+        git(repo, &["add", "new.rs"]);
+        git(repo, &["commit", "--no-gpg-sign", "-m", "rename\x1ecommit"]);
+        let task_oid = current_head_commit(repo).expect("task oid");
+
+        // commits_batch handles log.showSignature=true and 0x1e bytes in messages.
+        let infos = GitWorktree::new(repo)
+            .commits_batch(&[&base_oid, &task_oid])
+            .expect("commits_batch");
+        assert_eq!(infos.len(), 2);
+        assert!(infos.iter().any(|c| c.body.contains("base\x1emsg")));
+        assert!(infos.iter().any(|c| c.body.contains("rename\x1ecommit")));
+
+        // Rename-aware net LOC counts only +2 instead of +12/-10 or missing rename.
+        let policy = WorkspacePathPolicy::default();
+        let tree = acdd_core::git::GitWorktree::new(repo)
+            .resolve_tree(task_oid.as_str())
+            .expect("task tree");
+        let net = crate::usecases::submit::compute_scoped_prod_net_loc(
+            repo,
+            base_oid.as_str(),
+            &tree,
+            &["new.rs".to_owned()],
+            &policy,
+            None,
+            None,
+        )
+        .expect("net loc");
+        assert_eq!(net, 2);
+
+        // git_diff_z preserves --name-only, --name-status, --no-renames --numstat, and rejects unknown subcommands.
+        let names = crate::usecases::submit::git_diff_z(
+            repo,
+            "--name-only",
+            base_oid.as_str(),
+            tree.as_str(),
+            None,
+        )
+        .expect("name-only");
+        assert!(String::from_utf8_lossy(&names).contains("new.rs"));
+        assert!(!String::from_utf8_lossy(&names).contains("@@"));
+        let numstat_raw = crate::usecases::submit::git_diff_z(
+            repo,
+            "--numstat",
+            base_oid.as_str(),
+            tree.as_str(),
+            None,
+        )
+        .expect("numstat");
+        assert!(String::from_utf8_lossy(&numstat_raw).contains("\tnew.rs"));
+        assert!(String::from_utf8_lossy(&numstat_raw).contains("\told.rs"));
+        assert!(crate::usecases::submit::git_diff_z(
+            repo,
+            "--bogus",
+            base_oid.as_str(),
+            tree.as_str(),
+            None,
+        )
+        .is_err());
+
+        // Advance main so rebase must actually replay feat/task under commit.gpgsign=true.
+        git(repo, &["checkout", "main"]);
+        fs::write(repo.join("main_only.txt"), "diverged\n").expect("write main_only");
+        git(repo, &["add", "main_only.txt"]);
+        git(repo, &["commit", "--no-gpg-sign", "-m", "main diverge"]);
+        let resp = integrate_task_branch(&IntegrateTaskReq {
+            target_worktree: repo.to_path_buf(),
+            source_worktree: None,
+            source_branch: "feat/task".to_owned(),
+            run_id: RunId::new("r1").expect("run id"),
+            task_ref: TaskRef::new("t1").expect("task ref"),
+            accepted_tree: tree,
+            allow_main: true,
+        })
+        .expect("integrate under gpgsign=true");
+        assert!(resp.integrated_commit.is_some());
+    }
 }

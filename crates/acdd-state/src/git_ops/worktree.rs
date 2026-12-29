@@ -3,9 +3,10 @@
 use super::exec::{run_git_checked, run_git_output, run_git_stdout};
 use acdd_core::contracts::ids::CommitOid;
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::fs::atomic::atomic_write;
+use acdd_core::fs::confined_dir::ConfinedDir;
 use acdd_core::fs::confined_dirs::ensure_confined_dir_all;
 use acdd_core::fs::confined_io::{checked_child, open_confined};
+use acdd_core::git::GitWorktree;
 use acdd_core::path_policy::normalize_rel_path;
 use std::fs::{self, OpenOptions};
 use std::io::Read;
@@ -85,16 +86,11 @@ pub fn resolve_repo_layout(worktree: &Path) -> Result<RepoWorktreeLayout, AcddEr
     )?;
     let git_common_dir = canonicalize_macos_var(Path::new(&common_raw));
 
-    let porcelain = run_git_stdout(
-        worktree,
-        &["worktree", "list", "--porcelain"],
-        None,
-        ErrorCode::ExternalGitDrift,
-    )?;
-    let primary_worktree = porcelain
-        .lines()
-        .find_map(|line| line.strip_prefix("worktree "))
-        .map(|raw| canonicalize_macos_var(Path::new(raw.trim())))
+    // allow-discard: fall back to git_common_dir parent when worktree list is unavailable
+    let primary_worktree = GitWorktree::new(&target_worktree)
+        .list_owned_worktrees_info()
+        .ok()
+        .and_then(|infos| infos.into_iter().next().map(|info| info.path))
         .unwrap_or_else(|| {
             if git_common_dir.file_name() == Some(std::ffi::OsStr::new(".git")) {
                 git_common_dir
@@ -294,20 +290,24 @@ fn copy_uncommitted_files(
                         format!("failed reading bytes from '{norm}': {err}"),
                     )
                 })?;
-                let dst = checked_child(target_wt, rel).map_err(|err| {
+                let target_dir = ConfinedDir::open(target_wt).map_err(|err| {
                     AcddError::new(
                         ErrorCode::ExternalGitDrift,
-                        format!("destination path '{norm}' failed confinement check: {err}"),
+                        format!("destination root failed confinement check: {err}"),
                     )
                 })?;
                 #[cfg(unix)]
-                let executable = {
+                let mode = {
                     use std::os::unix::fs::PermissionsExt;
-                    meta.permissions().mode() & 0o111 != 0
+                    if meta.permissions().mode() & 0o111 != 0 {
+                        0o755
+                    } else {
+                        0o644
+                    }
                 };
                 #[cfg(not(unix))]
-                let executable = false;
-                atomic_write(&dst, &bytes, executable).map_err(|err| {
+                let mode = 0o644;
+                target_dir.atomic_write(rel, &bytes, mode).map_err(|err| {
                     AcddError::new(
                         ErrorCode::ExternalGitDrift,
                         format!("failed writing '{norm}' into managed worktree: {err}"),
@@ -325,6 +325,18 @@ fn copy_uncommitted_files(
         }
     }
     Ok(())
+}
+
+/// Return `true` when `rel_path` is tracked in the Git index of `worktree`.
+pub(crate) fn is_path_tracked(worktree: &Path, rel_path: &str) -> bool {
+    run_git_output(
+        worktree,
+        &["ls-files", "--cached", "--error-unmatch", "--", rel_path],
+        None,
+        &[],
+        None,
+    )
+    .is_ok_and(|out| out.status.success())
 }
 
 /// Return `true` when `branch` exists and is an ancestor of `target_ref` (e.g. `HEAD` or a `closed_commit`).

@@ -1,7 +1,5 @@
 use super::{
-    confined_dirs::{
-        ensure_confined_dir_all_abs, reject_parent_dir_components, resolve_confined_abs,
-    },
+    confined_dirs::{ensure_confined_dir_all_abs, reject_parent_dir_components},
     confined_io::checked_child,
     path_identity::is_system_root_symlink,
     path_primitives::{normalize_path, path_error, same_file_identity},
@@ -117,22 +115,6 @@ fn staging_paths(path: &Path) -> Result<(std::path::PathBuf, std::path::PathBuf)
         NONCE.fetch_add(1, Ordering::Relaxed)
     ));
     Ok((absolute, temporary))
-}
-
-/// Atomically replace a file with the supplied contents.
-pub fn atomic_replace(path: &Path, contents: &[u8]) -> Result<()> {
-    let absolute = resolve_confined_abs(path)?;
-    ensure_target_not_symlink(&absolute)?;
-    let name = absolute
-        .file_name()
-        .ok_or_else(|| path_error("milestone filename missing"))?
-        .to_string_lossy();
-    let temporary = absolute.with_file_name(format!(
-        ".{name}.{}.{}.tmp",
-        std::process::id(),
-        NONCE.fetch_add(1, Ordering::Relaxed)
-    ));
-    commit_atomic_temp(&absolute, &temporary, contents, None, true, &|| Ok(true)).map(drop)
 }
 
 fn commit_atomic_temp(

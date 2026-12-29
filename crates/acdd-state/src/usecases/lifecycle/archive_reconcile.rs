@@ -8,7 +8,7 @@ use acdd_core::config::SpecConfig;
 use acdd_core::contracts::ids::{CommitOid, RunName};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::confined_io::checked_child;
-use acdd_core::git::{git_common_dir, git_stdout, read_git_blob_utf8};
+use acdd_core::git::{git_common_dir, read_git_blob_utf8};
 use acdd_core::spec::{parse_spec_with_collections, SpecDocument, SpecStatus};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -216,13 +216,9 @@ pub(crate) fn reconcile_restored_runs_with_archives(
 
         let closed_commit = if let Some(ref git_ref) = matched_ref {
             // allow-discard: optional closed_commit lookup
-            git_stdout(
-                ws_root,
-                &["log", "-n", "1", "--format=%H", git_ref, "--", &archive_rel],
-                "GIT_LOG_FAILED",
-            )
-            .ok()
-            .and_then(|oid| CommitOid::new(oid).ok())
+            crate::git_ops::commit::last_commit_for_path(ws_root, git_ref, &archive_rel)
+                .ok()
+                .flatten()
         } else {
             None
         };
