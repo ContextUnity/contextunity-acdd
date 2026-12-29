@@ -45,12 +45,47 @@ fn chunk_sealer_size_bounds_determinism_and_prehash_scrub_matrix() {
     let small = seal_with(
         &blobs,
         StreamMode::Compact,
-        b"line=1\nAPI_KEY=smallsecret\n",
+        b"line=1\nAPI_KEY=smallsecret\nDB_TOKEN= synthetic-spaced-token\nAPP_PASSWORD=\"first\nsecond\"\nAPI_KEY=Bearer\n",
         5,
     );
     assert_eq!((small.mode, small.chunks.len()), (StreamMode::Compact, 1));
-    let small_txt = String::from_utf8_lossy(&blobs.cat(&small.chunks[0]).unwrap()).into_owned();
-    assert!(!small_txt.contains("smallsecret") && small_txt.contains("[REDACTED]"));
+    let small_bytes = blobs.cat(&small.chunks[0]).unwrap();
+    let expected_small = b"line=1\nAPI_KEY=[REDACTED]\nDB_TOKEN= [REDACTED]\nAPP_PASSWORD=\"[REDACTED]\"\nAPI_KEY=[REDACTED]\n";
+    assert_eq!(small_bytes, expected_small);
+    assert_eq!(
+        small.chunks[0],
+        acdd_cas::digest::CasDigest::from_bytes(expected_small)
+    );
+    let small_raw = seal_with(
+        &blobs,
+        StreamMode::Raw,
+        b"line=1\nAPI_KEY=smallsecret\nDB_TOKEN= synthetic-spaced-token\nAPP_PASSWORD=\"first\nsecond\"\nAPI_KEY=Bearer\n",
+        3,
+    );
+    assert_eq!(small_raw.chunks, small.chunks);
+    let receipts = acdd_cas::receipt::ReceiptStore::new(blobs.clone());
+    let receipt = acdd_cas::receipt::GateReceiptV1 {
+        schema_version: acdd_cas::receipt::GATE_RECEIPT_V1_SCHEMA.into(),
+        scrubber_version: small.scrubber_version.clone(),
+        task_diff: None,
+        verify_output: small.chunks.clone(),
+        session_transcript_chunks: acdd_cas::receipt::TranscriptStreams {
+            raw: small_raw.chunks.clone(),
+            compact: small.chunks.clone(),
+        },
+        sandbox_egress_audit: Vec::new(),
+        config_epoch: None,
+        created_at_utc: None,
+    };
+    let receipt_digest = receipts.store_receipt(&receipt).unwrap();
+    let loaded_receipt = receipts.load_receipt(&receipt_digest).unwrap();
+    for track in [
+        acdd_cas::receipt::TranscriptTrack::Raw,
+        acdd_cas::receipt::TranscriptTrack::Compact,
+    ] {
+        let tail = receipts.tail_transcript(&loaded_receipt, track, 1).unwrap();
+        assert_eq!(tail, expected_small);
+    }
 
     let mut multi = Vec::new();
     let line = b"event log payload line 0123456789abcdef\n";

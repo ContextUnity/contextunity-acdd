@@ -6,7 +6,7 @@ use crate::cli::output::{
 };
 use acdd_cas::{
     materialize_tail_chunks, BlobEntry, CasContentClass, LiveLogTailer, MaterializeMode,
-    StreamMode, StreamScrubber, StreamSealer, CURRENT_SCRUBBER_VERSION,
+    StreamMode, StreamSealer, CURRENT_SCRUBBER_VERSION,
 };
 use clap::{Args, ValueEnum};
 use std::io::{self, Write};
@@ -108,15 +108,10 @@ pub(crate) fn run_put(ctx: &CliContext, format: CliFormat, args: PutArgs) -> Res
     let store = ctx.blob_store();
     let data = read_input_bounded(args.input.as_deref(), args.max_bytes)?;
     let class: CasContentClass = args.class.into();
-    let ((digest, outcome), scrubber_version) = match class {
-        CasContentClass::Opaque => (store.put(class, &data)?, None),
-        CasContentClass::Stream => {
-            let mut scrubber = StreamScrubber::new();
-            let mut scrubbed = Vec::with_capacity(data.len());
-            scrubber.scrub_chunk(&data, &mut scrubbed);
-            scrubber.finish(&mut scrubbed);
-            (store.put(class, &scrubbed)?, Some(CURRENT_SCRUBBER_VERSION))
-        }
+    let (digest, outcome) = store.put(class, &data)?;
+    let scrubber_version = match class {
+        CasContentClass::Opaque => None,
+        CasContentClass::Stream => Some(CURRENT_SCRUBBER_VERSION),
     };
     let entry: Option<BlobEntry> = store.blob_metadata(&digest)?;
     let dto = PutOutput::new(

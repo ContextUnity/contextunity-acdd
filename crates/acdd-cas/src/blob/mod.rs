@@ -3,11 +3,13 @@
 use crate::digest::{CasContentClass, CasDigest};
 use crate::error::CasError;
 use crate::layout::CasLayout;
+use crate::scrub::StreamScrubber;
 use acdd_core::fs::confined_dirs::check_ancestors_no_symlinks;
 use acdd_core::fs::confined_io::{checked_child, is_symlink_error, open_confined_regular_readonly};
 use acdd_core::fs::{clone_or_copy_confined, CopyMethod};
 use acdd_core::platform::clock::Clock;
 use acdd_core::platform::lock::{acquire_exclusive_bounded, FileLockGuard};
+use std::borrow::Cow;
 use std::fs::{self, File};
 use std::io::{self, Cursor, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -59,10 +61,35 @@ impl BlobStore {
     }
 
     /// Compresses and stores `plaintext` under its uncompressed BLAKE3 digest.
-    /// `Stream` callers pass pre-scrubbed plaintext; `Opaque` bytes are stored bit-identically.
+    /// `Stream` payloads are scrubbed pre-hash at ingress; `Opaque` bytes are stored bit-identically.
     pub fn put(
         &self,
-        _class: CasContentClass,
+        class: CasContentClass,
+        plaintext: &[u8],
+    ) -> Result<(CasDigest, PutOutcome), CasError> {
+        let len = plaintext.len() as u64;
+        if len > MAX_BLOB_BYTES {
+            return Err(CasError::SizeLimitExceeded {
+                actual: len,
+                max: MAX_BLOB_BYTES,
+            });
+        }
+        let prepared: Cow<'_, [u8]> = match class {
+            CasContentClass::Opaque => Cow::Borrowed(plaintext),
+            CasContentClass::Stream => {
+                let mut scrubber = StreamScrubber::new();
+                let mut scrubbed = Vec::with_capacity(plaintext.len());
+                scrubber.scrub_chunk(plaintext, &mut scrubbed);
+                scrubber.finish(&mut scrubbed);
+                Cow::Owned(scrubbed)
+            }
+        };
+        self.put_prescrubbed(prepared.as_ref())
+    }
+
+    /// Stores bytes already scrubbed (or classified `Opaque`) under their uncompressed BLAKE3 digest.
+    pub(crate) fn put_prescrubbed(
+        &self,
         plaintext: &[u8],
     ) -> Result<(CasDigest, PutOutcome), CasError> {
         let len = plaintext.len() as u64;

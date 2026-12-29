@@ -141,6 +141,52 @@ fn cli_version_and_usage_errors_emit_expected_envelopes() {
             .expect("non-utf8 path arg should emit JSON error envelope");
         assert_eq!(env["exit_code"], bad_utf8.status.code().unwrap());
     }
+
+    // Default --root resolves to ~/.acdd/cas across different CWDs, never cwd-relative .acdd/cas.
+    let home_dir = dir.path().join("home");
+    let cwd_a = dir.path().join("cwd-a");
+    let cwd_b = dir.path().join("cwd-b");
+    fs::create_dir_all(&home_dir).unwrap();
+    fs::create_dir_all(&cwd_a).unwrap();
+    fs::create_dir_all(&cwd_b).unwrap();
+    let mut put_a = Command::new(bin());
+    put_a
+        .current_dir(&cwd_a)
+        .env("HOME", &home_dir)
+        .args(["--format", "json", "put", "--class", "opaque"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child_a = put_a.spawn().unwrap();
+    child_a
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(b"home-vault-payload")
+        .unwrap();
+    let out_a = child_a.wait_with_output().unwrap();
+    let digest_a = json_stdout(&out_a)["digest"].as_str().unwrap().to_owned();
+    assert!(!cwd_a.join(".acdd").exists());
+    assert!(home_dir.join(".acdd").join("cas").is_dir());
+
+    let cat_b = Command::new(bin())
+        .current_dir(&cwd_b)
+        .env("HOME", &home_dir)
+        .args(["cat", &digest_a])
+        .output()
+        .unwrap();
+    assert!(cat_b.status.success());
+    assert_eq!(cat_b.stdout, b"home-vault-payload");
+    assert!(!cwd_b.join(".acdd").exists());
+
+    let unset_home = Command::new(bin())
+        .current_dir(&cwd_a)
+        .env_remove("HOME")
+        .env_remove("USERPROFILE")
+        .args(["--format", "json", "gc"])
+        .output()
+        .unwrap();
+    assert_json_error(&unset_home, 2);
 }
 
 #[test]
@@ -655,12 +701,12 @@ fn concurrent_put_pin_gc_and_lease_heartbeat_stress_zero_tmp_leak() {
         f.set_modified(std::time::UNIX_EPOCH + d_ms).unwrap();
     };
     let mut hit_mid_sweep = false;
-    for attempt in 0..16u64 {
+    for attempt in 0..32u64 {
         let base_ms = 1_000_000 + attempt * 10_000;
         let _ = (attempt > 0).then(|| clock.advance_ms(9_000));
-        let mut pads: Vec<_> = (0..48u8)
+        let mut pads: Vec<_> = (0..128u8)
             .map(|i| {
-                let p = format!("cli-grace-pad-{i:02}");
+                let p = format!("cli-grace-pad-{i:03}");
                 let (d, _) = blobs.put(CasContentClass::Opaque, p.as_bytes()).unwrap();
                 set_mtime(&d, base_ms);
                 d

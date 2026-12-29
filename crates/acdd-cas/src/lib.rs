@@ -23,5 +23,5 @@ pub use pin::{PinEntry, PinKind, PinRegistry};
 pub use receipt::{
     GateReceiptV1, ReceiptStore, TranscriptStreams, TranscriptTrack, GATE_RECEIPT_V1_SCHEMA,
 };
-pub use scrub::{StreamScrubber, CURRENT_SCRUBBER_VERSION};
+pub use scrub::CURRENT_SCRUBBER_VERSION;
 pub use stream::{materialize_tail_chunks, LiveLogTailer, SealedStream, StreamMode, StreamSealer};

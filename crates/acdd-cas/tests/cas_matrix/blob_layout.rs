@@ -112,6 +112,20 @@ fn blob_store_put_cat_dedup_materialize_and_gc_ops() {
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].digest, digest);
 
+    let raw_secret =
+        b"DB_TOKEN= synthetic-spaced-token\nAPP_PASSWORD=\"first\nsecond\"\nAPI_KEY=Bearer\n";
+    let expected_scrubbed =
+        b"DB_TOKEN= [REDACTED]\nAPP_PASSWORD=\"[REDACTED]\"\nAPI_KEY=[REDACTED]\n";
+    let (stream_digest, stream_outcome) = store.put(CasContentClass::Stream, raw_secret).unwrap();
+    assert_eq!(stream_outcome, PutOutcome::Stored);
+    assert_eq!(stream_digest, CasDigest::from_bytes(expected_scrubbed));
+    assert_eq!(store.cat(&stream_digest).unwrap(), expected_scrubbed);
+    let (opaque_digest, _) = store.put(CasContentClass::Opaque, raw_secret).unwrap();
+    assert_eq!(opaque_digest, CasDigest::from_bytes(raw_secret));
+    assert_eq!(store.cat(&opaque_digest).unwrap(), raw_secret);
+    assert!(store.remove_blob(&stream_digest).unwrap());
+    assert!(store.remove_blob(&opaque_digest).unwrap());
+
     assert!(store.remove_blob(&digest).unwrap());
     assert!(!store.remove_blob(&digest).unwrap());
     assert!(store.blob_metadata(&digest).unwrap().is_none());

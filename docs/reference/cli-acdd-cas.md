@@ -14,7 +14,7 @@ See [CLI reference](cli.md) for the main `acdd` binary.
 
 | Flag | Default | Description |
 | --- | --- | --- |
-| `--root <PATH>` | `.acdd/cas` | Confined CAS vault root directory. Symlinks are rejected. |
+| `--root <PATH>` | `~/.acdd/cas` | Confined CAS vault root directory. Symlinks are rejected. |
 | `--format <text\|json>` | `text` | Output format for structured responses and error envelopes. |
 | `--version` | — | Print the `acdd-cas` crate version and exit `0`. |
 | `--help` | — | Print command help and exit `0`. |

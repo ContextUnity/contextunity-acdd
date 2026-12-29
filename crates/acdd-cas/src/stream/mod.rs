@@ -1,7 +1,7 @@
 //! Deterministic 64-256 KiB chunked stream sealer and `live.log` hot tailer.
 
 use crate::blob::BlobStore;
-use crate::digest::{CasContentClass, CasDigest, ScrubberVersion};
+use crate::digest::{CasDigest, ScrubberVersion};
 use crate::error::CasError;
 use crate::scrub::StreamScrubber;
 use acdd_core::fs::confined_io::{
@@ -130,7 +130,7 @@ fn seal_chunks(
     eof: bool,
 ) -> Result<(), CasError> {
     while let Some(len) = next_chunk_len(scrubbed, eof) {
-        let (digest, _) = blobs.put(CasContentClass::Stream, &scrubbed[..len])?;
+        let (digest, _) = blobs.put_prescrubbed(&scrubbed[..len])?;
         *total_bytes = total_bytes.saturating_add(len as u64);
         chunks.push(digest);
         scrubbed.drain(..len);

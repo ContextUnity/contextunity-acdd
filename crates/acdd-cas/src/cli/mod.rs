@@ -4,6 +4,7 @@ mod blob_stream;
 mod output;
 mod receipt_lease_gc;
 
+use acdd_core::config::constants::ACDD_DIR;
 use blob_stream::{CatArgs, MaterializeArgs, PutArgs, SealStreamArgs, TailLiveArgs};
 use clap::{error::ErrorKind, Parser, Subcommand};
 use output::{emit_error, CliContext, CliError, CliFormat};
@@ -15,8 +16,12 @@ use std::process::ExitCode;
 #[derive(Debug, Parser)]
 #[command(name = "acdd-cas", version, about = "ACDD Content-Addressed Vault CLI")]
 struct Cli {
-    #[arg(long, global = true, default_value = ".acdd/cas")]
-    root: PathBuf,
+    #[arg(
+        long,
+        global = true,
+        help = "Confined CAS vault root directory (default: ~/.acdd/cas)"
+    )]
+    root: Option<PathBuf>,
     #[arg(long, global = true, value_enum, default_value_t = CliFormat::Text)]
     format: CliFormat,
     #[command(subcommand)]
@@ -82,8 +87,24 @@ fn wants_json(args: &[OsString]) -> CliFormat {
     CliFormat::Text
 }
 
+fn default_cas_root() -> Result<PathBuf, CliError> {
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| {
+            CliError::usage(
+                "cannot resolve default CAS root ~/.acdd/cas: HOME/USERPROFILE is unset; pass --root <PATH>".to_string(),
+            )
+        })?;
+    Ok(PathBuf::from(home).join(ACDD_DIR).join("cas"))
+}
+
 fn dispatch(cli: Cli) -> Result<(), CliError> {
-    let root = &cli.root;
+    let root = match cli.root {
+        Some(path) => path,
+        None => default_cas_root()?,
+    };
+    let root = root.as_path();
     let ctx = CliContext::open(root)?;
     match cli.command {
         Command::Put(args) => blob_stream::run_put(&ctx, cli.format, args),

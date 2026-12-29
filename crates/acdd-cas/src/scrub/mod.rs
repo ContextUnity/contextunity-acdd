@@ -82,12 +82,8 @@ impl IdentTracker {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum KvPhase {
     KeyQuote,
-    BeforeDelim(bool),
-    AfterDelim {
-        delim: u8,
-        ws_before: bool,
-        ws_after: bool,
-    },
+    BeforeDelim,
+    AfterDelim,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -258,12 +254,8 @@ impl Scan<'_> {
             } => self.step_after_bearer(rem, seen_ws, fallback_redact),
             ScrubberState::AfterSecretKey(phase) => match phase {
                 KvPhase::KeyQuote => self.step_key_quote(rem),
-                KvPhase::BeforeDelim(ws) => self.step_before_delim(rem, ws),
-                KvPhase::AfterDelim {
-                    delim,
-                    ws_before,
-                    ws_after,
-                } => self.step_after_delim(rem, delim, ws_before, ws_after),
+                KvPhase::BeforeDelim => self.step_before_delim(rem),
+                KvPhase::AfterDelim => self.step_after_delim(rem),
             },
             ScrubberState::AtKvValue => self.step_at_kv_value(rem),
             ScrubberState::AtUnquoted(allow_bearer) => self.step_at_unquoted(rem, allow_bearer),
@@ -419,7 +411,7 @@ impl Scan<'_> {
     }
 
     fn step_key_quote(&mut self, rem: &[u8]) -> Step {
-        *self.state = ScrubberState::AfterSecretKey(KvPhase::BeforeDelim(false));
+        *self.state = ScrubberState::AfterSecretKey(KvPhase::BeforeDelim);
         if rem[0] == b'\\' {
             if rem.len() < 2 && !self.eof {
                 *self.state = ScrubberState::AfterSecretKey(KvPhase::KeyQuote);
@@ -436,44 +428,30 @@ impl Scan<'_> {
         Step::Advance(0)
     }
 
-    fn step_before_delim(&mut self, rem: &[u8], ws_before: bool) -> Step {
+    fn step_before_delim(&mut self, rem: &[u8]) -> Step {
         let ws = rem.iter().take_while(|&&c| is_hws(c)).count();
         if ws > 0 {
             self.emit_slice(&rem[..ws]);
-            *self.state = ScrubberState::AfterSecretKey(KvPhase::BeforeDelim(true));
+            *self.state = ScrubberState::AfterSecretKey(KvPhase::BeforeDelim);
             return Step::Advance(ws);
         }
         if matches!(rem[0], b'=' | b':') {
             self.emit_slice(&rem[..1]);
-            *self.state = ScrubberState::AfterSecretKey(KvPhase::AfterDelim {
-                delim: rem[0],
-                ws_before,
-                ws_after: false,
-            });
+            *self.state = ScrubberState::AfterSecretKey(KvPhase::AfterDelim);
             return Step::Advance(1);
         }
         *self.state = ScrubberState::Normal;
         Step::Advance(0)
     }
 
-    fn step_after_delim(&mut self, rem: &[u8], delim: u8, ws_before: bool, ws_after: bool) -> Step {
+    fn step_after_delim(&mut self, rem: &[u8]) -> Step {
         let ws = rem.iter().take_while(|&&c| is_hws(c)).count();
         if ws > 0 {
             self.emit_slice(&rem[..ws]);
-            *self.state = ScrubberState::AfterSecretKey(KvPhase::AfterDelim {
-                delim,
-                ws_before,
-                ws_after: true,
-            });
+            *self.state = ScrubberState::AfterSecretKey(KvPhase::AfterDelim);
             return Step::Advance(ws);
         }
-        // POSIX/dotenv: unspaced `=` + whitespace + unquoted token is empty.
-        let next_is_quote = matches!(rem[0], b'"' | b'\'' | b'\\');
-        *self.state = if delim == b'=' && !ws_before && ws_after && !next_is_quote {
-            ScrubberState::Normal
-        } else {
-            ScrubberState::AtKvValue
-        };
+        *self.state = ScrubberState::AtKvValue;
         Step::Advance(0)
     }
 
@@ -509,16 +487,8 @@ impl Scan<'_> {
             return step;
         }
         if allow_bearer {
-            if rem.len() >= 6 && rem[..6].eq_ignore_ascii_case(b"Bearer") {
-                self.emit_slice(&rem[..6]);
-                *self.state = ScrubberState::AfterBearer {
-                    seen_ws: false,
-                    fallback_redact: true,
-                };
-                return Step::Advance(6);
-            }
-            if !self.eof && rem.len() < 6 && b"bearer".starts_with(&rem.to_ascii_lowercase()) {
-                return Step::Wait;
+            if let Some(step) = self.try_bearer_prefix(rem) {
+                return step;
             }
         }
         if is_value_terminator(rem[0]) {
@@ -528,6 +498,33 @@ impl Scan<'_> {
             *self.state = ScrubberState::InSecretValue(ValueKind::Unquoted);
         }
         Step::Advance(0)
+    }
+
+    fn try_bearer_prefix(&mut self, rem: &[u8]) -> Option<Step> {
+        if rem.len() < 6 {
+            return (!self.eof && b"bearer".starts_with(&rem.to_ascii_lowercase()))
+                .then_some(Step::Wait);
+        }
+        if !rem[..6].eq_ignore_ascii_case(b"Bearer") {
+            return None;
+        }
+        if rem.len() == 6 && !self.eof {
+            return Some(Step::Wait);
+        }
+        if rem.get(6).is_some_and(|&c| is_hws(c)) {
+            let ws_end = 6 + rem[6..].iter().take_while(|&&c| is_hws(c)).count();
+            if ws_end == rem.len() && !self.eof && rem.len() < MAX_OVERLAP_BYTES {
+                return Some(Step::Wait);
+            }
+            if rem.get(ws_end).is_some_and(|&c| !is_value_terminator(c)) {
+                self.emit_slice(&rem[..ws_end]);
+                *self.state = ScrubberState::AtUnquoted(false);
+                return Some(Step::Advance(ws_end));
+            }
+        }
+        self.out.extend_from_slice(REDACTED);
+        *self.state = ScrubberState::InSecretValue(ValueKind::Unquoted);
+        Some(Step::Advance(6))
     }
 
     fn step_at_quoted(&mut self, rem: &[u8], quote: u8, escaped: bool, saw_ws: bool) -> Step {
@@ -549,7 +546,7 @@ impl Scan<'_> {
         } else {
             b == quote
         };
-        if is_close || matches!(b, b'\n' | b'\r') {
+        if is_close {
             if saw_ws {
                 self.out.extend_from_slice(REDACTED);
             }
@@ -635,7 +632,7 @@ impl Scan<'_> {
 
     fn step_quoted_secret(&mut self, rem: &[u8], quote: u8, mut escaped: bool) -> Step {
         for (i, &b) in rem.iter().enumerate() {
-            if matches!(b, b'\n' | b'\r') || (!escaped && b == quote) {
+            if !escaped && b == quote {
                 *self.state = ScrubberState::Normal;
                 return Step::Advance(i);
             }
@@ -658,10 +655,6 @@ impl Scan<'_> {
 
     fn step_escaped_secret(&mut self, rem: &[u8], quote: u8, mut bs: u8) -> Step {
         for (i, &b) in rem.iter().enumerate() {
-            if matches!(b, b'\n' | b'\r') {
-                *self.state = ScrubberState::Normal;
-                return Step::Advance(i);
-            }
             let resume = ValueKind::EscapedQuoted { quote, bs: 0 };
             if let Some(step) = self.step_pem_in_secret(rem, i, resume) {
                 if matches!(step, Step::Advance(n) if n == i) {
@@ -949,10 +942,36 @@ mod tests {
                 forbidden: vec![b"MIIescraw".to_vec()],
             },
             Case {
-                name: "bearer_no_ws_in_kv_kills_fallback_redact_mutation",
+                name: "bearer_no_ws_in_kv_redacts_full_value",
                 input: b"PASSWORD=Bearerhunter2\n".to_vec(),
-                expected: b"PASSWORD=Bearer[REDACTED]\n".to_vec(),
-                forbidden: vec![b"hunter2".to_vec()],
+                expected: b"PASSWORD=[REDACTED]\n".to_vec(),
+                forbidden: vec![b"Bearer".to_vec(), b"hunter2".to_vec()],
+            },
+            Case {
+                name: "spaced_unquoted_kv_and_exact_bearer_and_multiline_quoted",
+                input: b"DB_TOKEN= synthetic-spaced-token\nAPP_PASSWORD=\"first\nsecond\"\nAPI_KEY=Bearer\nAPI_KEY=Bearer,next=1\nAPI_KEY=Bearer \nAPI_KEY=Bearer valid-auth-tok\n".to_vec(),
+                expected: b"DB_TOKEN= [REDACTED]\nAPP_PASSWORD=\"[REDACTED]\"\nAPI_KEY=[REDACTED]\nAPI_KEY=[REDACTED],next=1\nAPI_KEY=[REDACTED] \nAPI_KEY=Bearer [REDACTED]\n".to_vec(),
+                forbidden: vec![
+                    b"synthetic-spaced-token".to_vec(),
+                    b"first".to_vec(),
+                    b"second".to_vec(),
+                    b"API_KEY=Bearer\n".to_vec(),
+                    b"API_KEY=Bearer,".to_vec(),
+                    b"API_KEY=Bearer \n".to_vec(),
+                    b"valid-auth-tok".to_vec(),
+                ],
+            },
+            Case {
+                name: "exact_bearer_at_eof_and_unclosed_multiline_quoted",
+                input: b"APP_PASSWORD=\"line1\nline2\nAPI_KEY=Bearer".to_vec(),
+                expected: b"APP_PASSWORD=\"[REDACTED]".to_vec(),
+                forbidden: vec![b"line1".to_vec(), b"line2".to_vec(), b"Bearer".to_vec()],
+            },
+            Case {
+                name: "exact_bearer_at_eof",
+                input: b"API_KEY=Bearer".to_vec(),
+                expected: b"API_KEY=[REDACTED]".to_vec(),
+                forbidden: vec![b"Bearer".to_vec()],
             },
             Case {
                 name: "hyphen_prefixed_flags_diff_and_jwt",
@@ -1040,8 +1059,8 @@ mod tests {
             },
             Case {
                 name: "benign_and_empty_values_preserved",
-                input: b"API_KEY=\"\" TOKEN= PASSWORD: '' username=alice host=localhost monkey=1\n".to_vec(),
-                expected: b"API_KEY=\"\" TOKEN= PASSWORD: '' username=alice host=localhost monkey=1\n".to_vec(),
+                input: b"API_KEY=\"\" PASSWORD: '' username=alice host=localhost monkey=1 TOKEN=\n".to_vec(),
+                expected: b"API_KEY=\"\" PASSWORD: '' username=alice host=localhost monkey=1 TOKEN=\n".to_vec(),
                 forbidden: vec![],
             },
             Case {
