@@ -174,6 +174,7 @@ impl LeaseDir {
 
     fn persist_metadata(&mut self, next: LeaseMetadata) -> Result<(), CasError> {
         let bytes = serialize_metadata_bounded(&next)?;
+        let _fence = lock_lifecycle(self.layout.root())?;
         write_metadata_bytes_atomic(&self.layout, &lease_rel_dir(&self.lease_id), &bytes)?;
         self.metadata = next;
         Ok(())
@@ -237,6 +238,17 @@ impl LeaseReaper {
             Ok(())
         })?;
         Ok(r)
+    }
+
+    /// Holds `leases/.lifecycle.lock` (creating `leases/` with `0700` if absent) for `f`
+    /// so GC cannot race with `LeaseDir::acquire`, `persist_metadata`, or `reap_expired`.
+    pub(crate) fn with_lifecycle_lock<T>(
+        &self,
+        f: impl FnOnce() -> Result<T, CasError>,
+    ) -> Result<T, CasError> {
+        create_lease_dir_0700(self.layout.root(), Path::new("leases"))?;
+        let _fence = lock_lifecycle(self.layout.root())?;
+        f()
     }
 
     /// Collects all digests referenced by actively locked or unexpired published leases.
