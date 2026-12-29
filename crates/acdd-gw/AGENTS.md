@@ -12,7 +12,7 @@ Read [root instructions](../../AGENTS.md), [ADR 0001](../../docs/adr/0001-crate-
 
 ## Submodule Ownership Map (`SEC-001`)
 
-- `src/lib.rs` & `src/main.rs`: narrow `pub mod cli` and `pub(crate) mod sandbox` / `exec` exports; `main()` dispatches live CLI returning `std::process::ExitCode` (zero `std::process::exit()`).
+- `src/lib.rs` & `src/main.rs`: narrow `pub mod cli` and `pub(crate) mod sandbox` / `exec` exports; `main()` dispatches live CLI returning `std::process::ExitCode` (zero `std::process::exit()` in `src/cli/`; cancellation exit `128 + sig` lives in `src/exec/oneshot.rs`).
 - `src/cli/`: sole `clap` surface (`mod.rs`, `sandbox.rs`, `exec.rs`, `guard.rs`).
 - `src/sandbox/`: `SandboxProvider` SPI, `SandboxPolicy` (`enforcement: required | advisory`, `<worktree>/.git` dir/gitfile and secret exclusions), and kernel capability probe (`mod.rs`, `policy.rs`, `probe.rs`).
   - `src/sandbox/linux/`: Linux Landlock ABI v1–v4, probed `CLONE_NEWUSER|CLONE_NEWNET|CLONE_NEWNS|CLONE_NEWPID` over-mounts, seccomp-BPF, and rlimits (`#[cfg(any(target_os = "linux", test))]` for cross-OS pure plans).

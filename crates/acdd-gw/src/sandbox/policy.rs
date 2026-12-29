@@ -526,21 +526,51 @@ fn resolve_toolchain_prefixes(
     Ok(out)
 }
 
-fn is_secret_env_key(key: &str) -> bool {
-    let upper = key.to_ascii_uppercase();
-    upper.starts_with("ACDD_")
-        || upper.starts_with("ANTHROPIC_")
-        || upper.starts_with("OPENAI_")
-        || upper.starts_with("GEMINI_")
-        || upper.starts_with("AWS_")
-        || upper.starts_with("SSH_")
-        || upper.ends_with("_KEY")
-        || upper.ends_with("_TOKEN")
-        || upper.ends_with("_SECRET")
-        || upper.ends_with("_PASSWORD")
+const DEFAULT_ENV_ALLOWLIST: &[&str] = &[
+    "PATH",
+    "HOME",
+    "TMPDIR",
+    "TMP",
+    "TEMP",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "LANG",
+    "LANGUAGE",
+    "TERM",
+    "COLORTERM",
+    "NO_COLOR",
+    "FORCE_COLOR",
+    "CLICOLOR",
+    "CLICOLOR_FORCE",
+    "TZ",
+    "RUSTUP_HOME",
+    "RUSTUP_TOOLCHAIN",
+    "CARGO_HOME",
+    "CARGO_TARGET_DIR",
+    "CARGO_TERM_COLOR",
+    "CARGO_NET_OFFLINE",
+    "CARGO_BUILD_JOBS",
+    "RUSTC",
+    "RUSTC_WRAPPER",
+    "RUSTFLAGS",
+    "RUSTDOCFLAGS",
+    "RUST_BACKTRACE",
+    "RUST_LOG",
+    "CC",
+    "CXX",
+    "AR",
+    "LD",
+    "CFLAGS",
+    "CXXFLAGS",
+    "LDFLAGS",
+];
+
+fn is_default_allowed_env_key(key: &str) -> bool {
+    DEFAULT_ENV_ALLOWLIST.contains(&key) || key.starts_with("LC_")
 }
 
-/// Filter sensitive and non-UTF-8 environment variables unless explicitly allowlisted.
+/// Keep only UTF-8 environment variables on the default safe allowlist or explicit `allowlist`.
 pub(crate) fn scrub_env(
     host_env: &[(OsString, OsString)],
     allowlist: &[String],
@@ -550,7 +580,7 @@ pub(crate) fn scrub_env(
         .filter_map(|(k, v)| {
             let key = k.to_str()?;
             let val = v.to_str()?;
-            if !is_secret_env_key(key) || allowlist.iter().any(|a| a == key) {
+            if is_default_allowed_env_key(key) || allowlist.iter().any(|a| a == key) {
                 Some((key.to_owned(), val.to_owned()))
             } else {
                 None
@@ -647,14 +677,36 @@ mod tests {
             (OsString::from("SSH_AUTH_SOCK"), OsString::from("s6")),
             (OsString::from("ACDD_RUN"), OsString::from("r1")),
             (OsString::from("ACDD_HOOKS"), OsString::from("off")),
+            (
+                OsString::from("FAKE_DATABASE_URL"),
+                OsString::from("postgres://u:p@h/db"),
+            ),
+            (
+                OsString::from("XDG_RUNTIME_DIR"),
+                OsString::from("/run/user/1000"),
+            ),
+            (
+                OsString::from("DBUS_SESSION_BUS_ADDRESS"),
+                OsString::from("unix:path=/run/user/1000/bus"),
+            ),
+            (OsString::from("CARGO_REGISTRY_TOKEN"), OsString::from("t1")),
+            (OsString::from("LC_ALL"), OsString::from("C.UTF-8")),
+            (OsString::from("CARGO_NET_OFFLINE"), OsString::from("true")),
         ];
         #[cfg(unix)]
         env.push(non_utf8);
         let kept = scrub_env(&env, &[]);
-        assert_eq!(kept, vec![("PATH".to_owned(), "/usr/bin".to_owned())]);
+        assert_eq!(
+            kept,
+            vec![
+                ("PATH".to_owned(), "/usr/bin".to_owned()),
+                ("LC_ALL".to_owned(), "C.UTF-8".to_owned()),
+                ("CARGO_NET_OFFLINE".to_owned(), "true".to_owned()),
+            ]
+        );
         assert_eq!(
             scrub_env(&env, &["PATH".to_owned(), "GITHUB_TOKEN".to_owned()]).len(),
-            2
+            4
         );
         let mut overmounts = Vec::new();
         for i in 0..MAX_OVERMOUNT_TARGETS {

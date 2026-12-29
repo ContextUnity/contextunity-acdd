@@ -578,17 +578,7 @@ fn oneshot_caps_tree_kill_cleanup_and_tree_oid() {
             "AC-2 linked gitfile .git leaked: status={} stdout={linked_stdout:?}",
             linked_probe.status
         );
-        #[cfg(target_os = "linux")]
-        {
-            let route = run_oneshot(repo.path(), "required", &[], &["cat", "/proc/net/route"]);
-            assert!(route.status.success(), "reading /proc/net/route failed");
-            let rj: Value = serde_json::from_slice(&route.stdout).expect("route json");
-            let text = rj["stdout"].as_str().unwrap_or("");
-            assert!(
-                text.is_empty() || (text.starts_with("Iface") && text.lines().count() == 1),
-                "expected isolated netns with empty or header-only /proc/net/route, got: {text:?}"
-            );
-        }
+        assert_unix_socket_and_env_isolated(repo.path());
         // AC-2 local target/ build with RUSTUP_HOME/CARGO_HOME unset (default rustup host).
         let build_repo = TempDir::new().expect("build repo");
         init_repo(build_repo.path());
@@ -646,4 +636,94 @@ fn oneshot_caps_tree_kill_cleanup_and_tree_oid() {
     assert_eq!(json["diff_verdict"], "deny");
     assert!(json["diff_findings"].as_u64().unwrap_or(0) >= 1);
     assert!(no_scratch_left(repo.path()));
+}
+
+fn assert_unix_socket_and_env_isolated(repo_path: &Path) {
+    #[cfg(target_os = "linux")]
+    {
+        let route = run_oneshot(repo_path, "required", &[], &["cat", "/proc/net/route"]);
+        assert!(route.status.success(), "reading /proc/net/route failed");
+        let rj: Value = serde_json::from_slice(&route.stdout).expect("route json");
+        let text = rj["stdout"].as_str().unwrap_or("");
+        assert!(
+            text.is_empty() || (text.starts_with("Iface") && text.lines().count() == 1),
+            "expected isolated netns with empty or header-only /proc/net/route, got: {text:?}"
+        );
+        // I1 (#4013, #4017): all socket() families (incl. AF_UNIX, AF_VSOCK) and non-stream
+        // socketpair(AF_UNIX, SOCK_DGRAM) must be denied by seccomp (EPERM/EACCES), while
+        // socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK) stays allowed.
+        let sock_dir = TempDir::new().expect("sock dir");
+        let sock_path = sock_dir.path().join("host.sock");
+        let _listener = std::os::unix::net::UnixListener::bind(&sock_path).expect("bind unix");
+        let unix_probe = run_oneshot(
+            repo_path,
+            "required",
+            &[],
+            &[
+                "/usr/bin/python3",
+                "-c",
+                &format!(
+                    concat!(
+                        "import errno, socket, sys\n",
+                        "def expect_eperm(fn, label):\n",
+                        "    try:\n",
+                        "        fn()\n",
+                        "    except OSError as e:\n",
+                        "        assert e.errno in (errno.EPERM, errno.EACCES), (label, e.errno)\n",
+                        "        return e.errno\n",
+                        "    sys.exit(label + ' unexpectedly succeeded')\n",
+                        "e1 = expect_eperm(lambda: socket.socket(socket.AF_UNIX, socket.SOCK_STREAM).connect({:?}), 'af_unix')\n",
+                        "expect_eperm(lambda: socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM | socket.SOCK_CLOEXEC), 'dgram_socketpair')\n",
+                        "if hasattr(socket, 'AF_VSOCK'):\n",
+                        "    expect_eperm(lambda: socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM), 'af_vsock')\n",
+                        "a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM | socket.SOCK_CLOEXEC | socket.SOCK_NONBLOCK)\n",
+                        "a.close(); b.close()\n",
+                        "print(e1)\n",
+                    ),
+                    sock_path.display().to_string()
+                ),
+            ],
+        );
+        assert!(
+            unix_probe.status.success(),
+            "I1 AF_UNIX connect must fail with EPERM/EACCES: status={} stderr={} stdout={}",
+            unix_probe.status,
+            String::from_utf8_lossy(&unix_probe.stderr),
+            String::from_utf8_lossy(&unix_probe.stdout)
+        );
+        let ujson: Value = serde_json::from_slice(&unix_probe.stdout).expect("unix probe json");
+        let errno_out = ujson["stdout"].as_str().unwrap_or("").trim();
+        assert!(
+            errno_out == "1" || errno_out == "13",
+            "expected EPERM(1) or EACCES(13) on AF_UNIX socket, got: {errno_out:?}"
+        );
+    }
+    // I2: scrub_env is a true allowlist; arbitrary secrets and bus vars must not leak.
+    let env_probe = gw()
+        .env("FAKE_DATABASE_URL", "postgres://u:p@h/db")
+        .env("XDG_RUNTIME_DIR", "/run/user/99999")
+        .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/99999/bus")
+        .args(["exec", "--oneshot", "--json", "--worktree"])
+        .arg(repo_path)
+        .args(["--enforcement", "required", "--", "env"])
+        .output()
+        .expect("env probe");
+    assert!(
+        env_probe.status.success(),
+        "env probe failed: {}",
+        String::from_utf8_lossy(&env_probe.stderr)
+    );
+    let env_json: Value = serde_json::from_slice(&env_probe.stdout).expect("env json");
+    let env_text = env_json["stdout"].as_str().unwrap_or("");
+    for leaked in [
+        "FAKE_DATABASE_URL",
+        "postgres://u:p@h/db",
+        "XDG_RUNTIME_DIR",
+        "DBUS_SESSION_BUS_ADDRESS",
+    ] {
+        assert!(
+            !env_text.contains(leaked),
+            "I2 leaked {leaked:?} into sandbox env: {env_text}"
+        );
+    }
 }

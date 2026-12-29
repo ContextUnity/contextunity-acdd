@@ -119,28 +119,48 @@ fn overmount_kind_matrix() {
 fn seccomp_filter_and_rlimits_matrix() {
     let x86 = build_seccomp_filter(AUDIT_ARCH_X86_64).unwrap();
     let arm = build_seccomp_filter(AUDIT_ARCH_AARCH64).unwrap();
-    assert_eq!(x86.len(), arm.len());
-    assert!(x86.len() > 25);
+    // x86_64 has 2 extra instructions rejecting x32 ABI syscalls (bit 30 set).
+    assert_eq!(x86.len(), arm.len() + 2);
+    assert!(x86.len() > 28);
     assert_eq!(x86[1].k, AUDIT_ARCH_X86_64);
     assert_eq!(arm[1].k, AUDIT_ARCH_AARCH64);
-    // Verify every denied-syscall jump lands on the final RET ERRNO | EPERM instruction.
-    let last_idx = x86.len() - 1;
-    assert_eq!(x86[last_idx].k, 0x0005_0001);
-    for (pc, insn) in x86.iter().enumerate().skip(4).take(21) {
-        assert_eq!(pc + 1 + usize::from(insn.jt), last_idx, "bad jt at pc={pc}");
+    assert_eq!(x86[4].k, 0x4000_0000);
+    assert_eq!(x86[5].k, 0x8000_0000);
+    // Verify every denied-syscall (incl. SYS_socket) and socketpair() deny jump lands on EPERM.
+    for (label, prog, nr_start, sp_start) in [("x86", &x86, 6, 28), ("arm", &arm, 4, 26)] {
+        let last_idx = prog.len() - 1;
+        assert_eq!(prog[last_idx].k, 0x0005_0001, "{label} missing EPERM ret");
+        for (pc, insn) in prog.iter().enumerate().skip(nr_start).take(22) {
+            assert_eq!(
+                pc + 1 + usize::from(insn.jt),
+                last_idx,
+                "{label} bad nr jt at pc={pc}"
+            );
+        }
+        // socketpair(AF_UNIX, SOCK_STREAM | SOCK_SEQPACKET) check jumps on mismatch to EPERM.
+        assert_eq!(
+            sp_start + 3 + 1 + usize::from(prog[sp_start + 3].jf),
+            last_idx
+        );
+        assert_eq!(
+            sp_start + 7 + 1 + usize::from(prog[sp_start + 7].jf),
+            last_idx
+        );
+        assert_eq!(prog[sp_start + 3].k, 1, "{label} socketpair AF_UNIX");
+        assert_eq!(prog[sp_start + 5].k, 0xfff7_f7ff, "{label} type mask");
+        assert_eq!(prog[sp_start + 6].k, 1, "{label} socketpair SOCK_STREAM");
+        assert_eq!(prog[sp_start + 7].k, 5, "{label} socketpair SOCK_SEQPACKET");
     }
-    let x86_denied: Vec<u32> = x86.iter().skip(4).take(21).map(|i| i.k).collect();
-    let arm_denied: Vec<u32> = arm.iter().skip(4).take(21).map(|i| i.k).collect();
-    for nr in [101, 165, 166, 155, 161, 308, 272, 321, 425] {
+    let x86_denied: Vec<u32> = x86.iter().skip(6).take(22).map(|i| i.k).collect();
+    let arm_denied: Vec<u32> = arm.iter().skip(4).take(22).map(|i| i.k).collect();
+    for nr in [101, 165, 166, 155, 161, 308, 272, 321, 425, 41] {
         assert!(x86_denied.contains(&nr), "x86 missing deny nr={nr}");
     }
-    for nr in [117, 40, 39, 41, 51, 268, 97, 280, 425] {
+    for nr in [117, 40, 39, 41, 51, 268, 97, 280, 425, 198] {
         assert!(arm_denied.contains(&nr), "arm missing deny nr={nr}");
     }
-    let x86_socket_doms: Vec<u32> = x86.iter().skip(28).take(4).map(|i| i.k).collect();
-    let arm_socket_doms: Vec<u32> = arm.iter().skip(28).take(4).map(|i| i.k).collect();
-    assert_eq!(x86_socket_doms, vec![2, 10, 16, 17]);
-    assert_eq!(arm_socket_doms, vec![2, 10, 16, 17]);
+    assert_eq!(x86[28].k, 53, "x86 socketpair nr");
+    assert_eq!(arm[26].k, 199, "arm socketpair nr");
     assert!(build_seccomp_filter(0xdead_beef).is_err());
 
     let low = build_rlimit_plan(&SandboxResourceLimits {

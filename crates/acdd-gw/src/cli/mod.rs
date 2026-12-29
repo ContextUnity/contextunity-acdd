@@ -32,12 +32,12 @@ enum Command {
 pub fn run_from_env() -> ExitCode {
     let cli = Cli::parse();
     let result = match cli.command {
-        Command::Sandbox(args) => sandbox::run_sandbox(args),
-        Command::Guard(args) => guard::run_guard(args),
+        Command::Sandbox(args) => sandbox::run_sandbox(args).map(|()| ExitCode::SUCCESS),
+        Command::Guard(args) => guard::run_guard(args).map(|()| ExitCode::SUCCESS),
         Command::Exec(args) => exec::run_exec(args),
     };
     match result {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(err) => {
             eprintln!("{err}");
             ExitCode::from(2)

@@ -13,6 +13,7 @@ use acdd_core::errors::{AcddError, ErrorCode};
 use clap::Args;
 use std::io::Write;
 use std::path::PathBuf;
+use std::process::ExitCode;
 use std::str::FromStr;
 
 #[derive(Debug, Args)]
@@ -85,10 +86,11 @@ fn summarize_hidden_unicode(findings: &[acdd_core::contracts::guard::GuardDiffFi
     }
 }
 
-fn flush_and_exit(code: i32) -> ! {
+fn exit_code_from_i32(code: i32) -> ExitCode {
     drop(std::io::stdout().flush());
     drop(std::io::stderr().flush());
-    std::process::exit(code.clamp(1, 255));
+    let byte = u8::try_from(code.clamp(1, 255)).unwrap_or(1);
+    ExitCode::from(byte)
 }
 
 fn run_sandbox_child(args: &ExecArgs) -> Result<(), AcddError> {
@@ -161,7 +163,7 @@ fn run_sandbox_child_inner(args: &ExecArgs) -> Result<i32, AcddError> {
     Ok(out.exit_code)
 }
 
-pub(super) fn run_exec(args: ExecArgs) -> Result<(), AcddError> {
+pub(super) fn run_exec(args: ExecArgs) -> Result<ExitCode, AcddError> {
     if !args.oneshot {
         return Err(AcddError::new(
             ErrorCode::WorkflowSchemaInvalid,
@@ -169,7 +171,7 @@ pub(super) fn run_exec(args: ExecArgs) -> Result<(), AcddError> {
         ));
     }
     if args.sandbox_child {
-        return run_sandbox_child(&args);
+        return run_sandbox_child(&args).map(|()| ExitCode::SUCCESS);
     }
     let defaults = SandboxResourceLimits::default();
     let (program, rest) = split_command(&args.command)?;
@@ -218,7 +220,7 @@ pub(super) fn run_exec(args: ExecArgs) -> Result<(), AcddError> {
         ));
     }
     if result.exit_code != 0 {
-        flush_and_exit(result.exit_code);
+        return Ok(exit_code_from_i32(result.exit_code));
     }
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
