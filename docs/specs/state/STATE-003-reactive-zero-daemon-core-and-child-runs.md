@@ -67,6 +67,7 @@ linked_to: []
 |---|---|
 | [ADR 0020](../../adr/0020-local-swarm-authority-and-three-tier-memory-bus.md) | State persistence is mutated exclusively by the `acdd` owner via `state_store` URI / `ACDD_STATE_STORE_URL` with MVCC-safe atomic CAS/upsert predicates and `StateNotifier` wakeup signals; external UI/gateway peers never link `rusqlite`, submit CAS-checked `claim_revision` approvals, and wake timers via `acdd up` / `sleep_until(next_timer)` calling `acdd tick`. |
 | [ADR 0018](../../adr/0018-five-binary-six-crate-workspace-and-native-harness-plugin.md) | `OutboxTap` on `STATE-001`'s `Impulse` bus populates `outbox` rows atomically inside the same `StateTx` transaction. |
+| [ADR 0024](../../adr/0024-domain-agnostic-territory-graph-slicing-and-active-supervisor-engine.md) | `inbox` / `acdd event` carries domain-agnostic typed `source` and `signal_kind` metadata, and `acdd tick` exposes a post-drain dispatch seam for Lvl2 `supervisor` wakeup without coupling to any specific domain. |
 
 ## Tasks in this milestone
 
@@ -264,7 +265,7 @@ acceptance_criteria:
 status: planned
 subtasks:
   - subtask_ref: acdd-event-cli-and-inbox-coalescing
-    title: "Implement acdd event CLI, payload cap enforcement, atomic upsert dedup_key/coalesce_window folding, and StateNotifier signaling"
+    title: "Implement acdd event CLI with domain-agnostic typed source/signal_kind metadata (per ADR 0024), payload cap enforcement, atomic upsert dedup_key/coalesce_window folding, and StateNotifier signaling"
   - subtask_ref: lockfree-dispatch-session-wake-and-dead-letter
     title: "Wire input.<field> binding, session_id @mention wake, dead-letter transition, and lock-free save: none dispatch"
 ```
@@ -368,7 +369,7 @@ acceptance_criteria:
 status: planned
 subtasks:
   - subtask_ref: crash-safe-tick-drain-pipeline
-    title: "Implement locked timers -> leases -> inbox -> outbox tick pipeline with mid-tick crash-safe idempotency and retention pruning"
+    title: "Implement locked timers -> leases -> inbox -> outbox tick pipeline with post-drain Lvl2 supervisor dispatch seam (per ADR 0024), mid-tick crash-safe idempotency, and retention pruning"
   - subtask_ref: reactive-e2e-suite-and-tick-runbook
     title: "Add crates/acdd-state/tests/state_integration/reactive/ matrix and document reactive tasks plus systemd/launchd/cron/acdd-up runbook"
 ```

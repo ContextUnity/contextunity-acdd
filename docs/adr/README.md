@@ -24,6 +24,7 @@ Accepted decisions live here as owner-approved ADR files with stable IDs, govern
 20. [ADR 0020: Single-Writer Local Swarm Authority and Pluggable Three-Tier Memory Bus](0020-local-swarm-authority-and-three-tier-memory-bus.md)
 21. [ADR 0021: Operator UI Separation, Dual-Plane Telemetry, and Organ-Scoped docs/specs/ Layout](0021-operator-ui-separation-dual-plane-metrics-and-organ-specs.md)
 23. [ADR 0023: Two-Plane Domain Extensions, First-Class Audit Subsystem, and Reconcile Governance Loop](0023-two-plane-domain-extensions-first-class-audit-and-reconcile-loop.md)
+24. [ADR 0024: Domain-Agnostic Territory Graph Slicing and Active Lvl2 Supervisor Engine](0024-domain-agnostic-territory-graph-slicing-and-active-supervisor-engine.md)
 
 ## Group II: Indexing, CAS Storage, Overlays & Concurrency
 

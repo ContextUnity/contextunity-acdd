@@ -124,6 +124,7 @@ linked_to: []
 |---|---|
 | [ADR 0018](../../adr/0018-five-binary-six-crate-workspace-and-native-harness-plugin.md) | Root `acdd` owns `< 10 ms` declarative hooks, 6-harness `acdd-plugin` packaging, and thin `stdio acdd mcp` without spawning `acdd-code`. |
 | [ADR 0021](../../adr/0021-operator-ui-separation-dual-plane-metrics-and-organ-specs.md) | Pure 15-metric Prometheus `0.0.4` (`acdd_*`) and W3C OTLP JSON serializers live in `crates/acdd-core/src/platform/telemetry/` for reuse by both `acdd serve --telemetry --once` and `acdd-gw`. |
+| [ADR 0024](../../adr/0024-domain-agnostic-territory-graph-slicing-and-active-supervisor-engine.md) | `active-claim.json` + `< 2 ms` hooks separate `PreToolUse` capability/policy enforcement from a generic `PostToolUse` 1-RTT directive/mention piggyback channel so future Lvl2 `supervisor` `steer` directives and dynamic capability bounds reuse the hook path without protocol churn. |
 
 ## Tasks in this milestone
 
@@ -293,7 +294,7 @@ subtasks:
 
 ```yaml
 task_ref: post-tool-mention-piggyback
-target: "Piggyback unread blackboard @mention messages in 1-RTT on PostToolUse hook responses without polling or MCP server overhead"
+target: "Piggyback unread blackboard @mention messages and extensible typed control directives (per ADR 0024) in 1-RTT on PostToolUse hook responses via active-claim.json without polling or MCP server overhead"
 max_net_loc: 220
 contract_revision: 1
 depends_on:
@@ -312,7 +313,7 @@ acceptance_criteria:
 status: planned
 subtasks:
   - subtask_ref: post-tool-mention-envelope
-    title: "Read unread node/worker @mentions in src/cli/hooks/post_tool.rs and attach compact piggyback context"
+    title: "Read unread node/worker @mentions and optional typed control directives in src/cli/hooks/post_tool.rs and attach compact piggyback context"
   - subtask_ref: post-tool-mention-tests
     title: "Add 1-RTT PostToolUse @mention delivery and deduplication tests in tests/acdd/hooks/mentions/"
 ```

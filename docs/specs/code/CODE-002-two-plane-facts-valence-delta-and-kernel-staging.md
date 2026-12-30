@@ -80,6 +80,7 @@ linked_to: []
 | [ADR 0008](../../adr/0008-merkle-commitments-and-compressed-fact-storage.md) | Preserves deterministic 17-domain `acdd-owner-sha256-v2` `output_root` parity and verified `journal_mode=DELETE` published databases. |
 | [ADR 0019](../../adr/0019-chunked-stream-cas-cow-overlays-and-gc-leases.md) | Uses `acdd_core::fs::clone_or_copy_confined` as CoW fast-path while enforcing FS-agnostic LRU-2 bounds on `ext4` and `tmpfs`. |
 | [ADR 0022](../../adr/0022-two-plane-fact-storage-scoped-delta-and-closed-world-linking.md) | Separates position-independent `ValenceShell` (`ProgramUnitLinkage`, logical `SymbolKey`) from Zstd-packed `CoreBody` (including body `PathExpr` occurrences), with one schema-bump owner per milestone. |
+| [ADR 0024](../../adr/0024-domain-agnostic-territory-graph-slicing-and-active-supervisor-engine.md) | `DeltaSymbolDiff` emits typed per-symbol surface impact (`CoreBodyOnly`, `ValenceShellChanged`, `Removed`) as the forward-compatible seam for `code` `TerritoryGraphCapability`. |
 
 ## Tasks in this milestone
 
@@ -355,7 +356,7 @@ acceptance_criteria:
 status: planned
 subtasks:
   - subtask_ref: implement-delta-symbol-diff-and-clean-shared-owners
-    title: "Implement DeltaSymbolDiff(old_shell, new_shell), retire token-bag shared_owners pollution while keeping Protocol/interface contract keys, and scope Rust macro re-projection"
+    title: "Implement DeltaSymbolDiff(old_shell, new_shell) with typed surface classification (CoreBodyOnly | ValenceShellChanged | Removed per ADR 0024), retire token-bag shared_owners pollution while keeping Protocol/interface contract keys, and scope Rust macro re-projection"
   - subtask_ref: verify-delta-fanout-and-merkle-parity
     title: "Prove 0-neighbor body/line-shift deltas, hidden-valence + Protocol structural-polymorphism parity, < 10% fan-out, and cold == delta == composed Merkle output_root parity in tests/incremental/delta/"
 ```
