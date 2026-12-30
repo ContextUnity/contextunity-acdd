@@ -157,29 +157,25 @@ subtasks:
 
 ```yaml
 task_ref: ci-pr-gate-sarif-and-actions-template
-target: "Implement one shared OASIS SARIF 2.1.0 formatter in src/format/ (used by acdd ci pr-gate --format sarif, acdd lint --format sarif, and acdd incidents export --format sarif [--kind <kind>]), expose stateless acdd ci pr-gate --base <ref> --format json|markdown|sarif with deterministic exit-code policy, ship reference GitHub Actions PR gate template, and update docs, skill, and website"
-contract_revision: 1
+target: "Extend the shared OASIS SARIF 2.1.0 formatter and acdd ci pr-gate shipped in STATE-006 with acdd incidents export --format sarif [--kind <kind>] and critical/high security reachability exit-code gating"
+contract_revision: 2
 depends_on:
   - incident-graph-anchors-reachability-and-shield
   - incident-hotfix-bridge-and-findings-triage
 tags:
   - default
-max_net_loc: 340
+max_net_loc: 220
 scope:
   - crates/acdd/src/cli/
   - crates/acdd/src/format/
   - docs/reference/
-  - skills/acdd/
-  - website/
   - crates/acdd/tests/acdd/
 invariants:
-  - 'INV-CI-GATE-ZERO-DAEMON-AND-SARIF-SSOT: `acdd ci pr-gate`, `acdd lint`, and `acdd incidents export` emit SARIF 2.1.0 through one shared `src/format/` owner with zero new crates.'
+  - 'INV-CI-GATE-ZERO-DAEMON-AND-SARIF-SSOT: `acdd incidents export` reuses the shared `crates/acdd/src/format/` SARIF 2.1.0 owner from `STATE-006` with zero duplicate formatters.'
 acceptance_criteria:
-  - 'AC-4: `acdd ci pr-gate --base <ref> --format json|markdown|sarif` passes schema, Markdown PR comment, and deterministic exit-code matrix tests (failing strictly on error-severity diff lints or new critical/high security paths), and `./website/build.sh --check` passes.'
+  - 'AC-4: `acdd incidents export --format sarif [--kind <kind>]` and `acdd ci pr-gate` security reachability gating pass schema and exit-code matrix tests.'
 status: planned
 subtasks:
-  - subtask_ref: shared-sarif-formatter-and-pr-gate-cli
-    title: "Implement shared SARIF 2.1.0 formatter in src/format/, acdd ci pr-gate, and acdd incidents export CLI/exit-code policy"
-  - subtask_ref: actions-template-docs-and-website
-    title: "Add reference GitHub Actions PR gate template and update docs/reference/, skills/acdd/, and website/"
+  - subtask_ref: incidents-sarif-export-and-security-gate
+    title: "Wire acdd incidents export --format sarif and security reachability failure policy into STATE-006's shared SARIF formatter and pr-gate CLI"
 ```

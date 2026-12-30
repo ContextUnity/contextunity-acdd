@@ -152,7 +152,7 @@ acceptance_criteria:
 status: planned
 subtasks:
   - subtask_ref: wire-score-axes-and-smart-rule-synthesis
-    title: "Map all 8 rules onto 7-axis Scorecard buckets and synthesize validated forbid_external_symbols/forbid_calls drafts in score_suggest.rs"
+    title: "Map all 8 rules onto 7-axis Scorecard buckets and synthesize validated forbid_external_symbols/forbid_calls drafts in score_suggest.rs, including >=97.5% near-pure asymmetric layer/module laws and deviant call-site proposals"
   - subtask_ref: add-eval-fixtures-and-contract-purity-tests
     title: "Add multi-language fail/pass/skip eval fixtures in catalog/contract_purity_examples.rs and query_context integration matrices"
 ```

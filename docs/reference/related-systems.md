@@ -57,6 +57,42 @@ This page tracks related agentic development systems, specifications, and archit
 - **Focus:** Turns plain-language engineering and product rules into narrow, testable checks proven against local evaluation fixtures and enforced at pre-commit time.
 - **Adopted in ACDD:** Directly inspired `acdd lint eval`, ensuring every lint rule proves itself on fail/pass/skip fixtures before gating repository workflows.
 
+## Code Graph & Architecture Intelligence
+
+### CodeExplorer
+
+- **Repository:** [vmikhailov/code-explorer](https://github.com/vmikhailov/code-explorer)
+- **Focus:** Zero-daemon Rust binary and VS Code extension indexing polyglot repositories into a local SQLite 5-layer architectural ontology (files, projects, AST/DI call graphs, HTTP/gRPC/GraphQL endpoints, message brokers, SQL/ORM table lineage, and cloud/CI-CD topology), queried via an embedded OpenCypher-to-SQL compiler, hybrid trigram+vector search, one-shot `ce context` packs, and SHA-256-ratcheted Semantic Invariant Gates.
+- **Overlap & ideas to watch:**
+  - Compact one-shot task context packs (`< 10 KiB`) combining focal anchors, canonical data owners, side effects, import-cycle safety, and active guardrails (tracked in [CODE-013](../specs/backlog/CODE-013-one-shot-context-pack-and-semantic-graph-discovery.md)).
+  - L4–L5 cross-service and data-lineage semantics (canonical SQL/ORM table ownership, queue flows, and demand-driven backward provenance for assembled URLs/topics).
+  - Read-only declarative graph-pattern queries (OpenCypher subset) and optional local hybrid semantic retrieval for zero-spoiler discovery.
+- **How ACDD differs:** ACDD combines its Tree-sitter code map with first-class Markdown/ADR/`INV-*` documentation linking, `ast-grep` body pattern search, 110+ built-in design-depth/anti-slop lint rules, and a full delivery state machine (YAML workflows, budgeted contracts, isolated Git worktrees, independent review, and atomic verified commits).
+
+## Operator UI & Runtime Perimeter UX
+
+### Ovis
+
+- **Repository:** [ovis-sh/ovis](https://github.com/ovis-sh/ovis)
+- **Focus:** Lightweight mobile-friendly remote control UI for coding-agent sessions (Bun/React/xterm) emphasizing low-noise operator ergonomics over raw terminal streaming.
+- **Ideas to watch (clean-room MIT patterns for `acdd-ui`):**
+  - Folded single-line turn streams and bounded live tail previews (`16–32 KiB`) instead of raw log dumps on mobile screens.
+  - Tap-to-answer decision cards backed by atomic revision checks (`claim_revision`) to reject stale approvals.
+  - Dual-mode steering separating queued follow-ups (with pre-delivery `Discard`/edit) from immediate cancel/park signals.
+  - Cloudless QR pairing, one-click device revocation, and post-restart interrupted-run resume cards.
+- **How ACDD differs:** ACDD implements these operator ergonomics from scratch in its zero-framework Rust + HTML5 Canvas/SVG `acdd-ui` client (`UI-001`, `UI-002`) over L4 `Noise_IK` / `gw.sock` and read-only snapshots, with zero code reuse.
+
+### Wiretap
+
+- **Repository:** [aixisstudio/Wiretap](https://github.com/aixisstudio/Wiretap)
+- **Focus:** AGPL-3.0 desktop runtime security and perimeter observability tool (Electron/React/D3/Python) visualizing process/network trust boundaries and causal incident trails.
+- **Ideas to watch (clean-room UX patterns only — `INV-UI-CLEANROOM-MIT`):**
+  - Concentric perimeter trust radar (`Local Workspace -> Trusted Mesh Ring -> Untrusted External World`) highlighting `TaintClass::UntrustedExternal` flows.
+  - Presence-aware guardrails correlating OS input idle time with sensitive unattended agent actions (`UNATTENDED_ACTION` freeze/deny or mobile push approval).
+  - Causal kill-chain lineage linking external triggers, worker identity, scope/egress events, symbol diffs, and sealed `GateReceipt` records, backed by a BLAKE3 hash-chained audit log.
+  - Strictly unprivileged UI with Polkit peer attestation and a synthetic `--demo` event generator for deterministic UI testing.
+- **How ACDD differs:** `Wiretap` is AGPL-3.0 on an Electron/Python stack; ACDD enforces strict clean-room MIT boundaries (`INV-UI-CLEANROOM-MIT`, zero copied code, styles, or assets) and integrates these UX concepts natively with `acdd-gw` (`SEC-001`, `GW-001..003`, `ADAPT-002`) and `acdd-cas`.
+
 ## Agent Harness Protocols & Tool Enforcement
 
 ### Agent Client Protocol (ACP)

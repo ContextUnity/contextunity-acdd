@@ -145,7 +145,7 @@ acceptance_criteria:
 status: planned
 subtasks:
   - subtask_ref: disk-safe-journal-off-staging-and-fault-cleanup
-    title: "Switch candidate SQLite staging to journal_mode=OFF + disk temp_store, verify DELETE header, and test injected-fault cleanup_stage_dir"
+    title: "Switch candidate SQLite staging to journal_mode=OFF + disk temp_store, explicitly drop ephemeral linker scratch state before SQLite persist to bound peak RSS, verify DELETE header, and test injected-fault cleanup_stage_dir"
   - subtask_ref: chunked-graph-part-dedup-and-lazy-wildcard-include
     title: "Stream chunked GraphPart::Packed merge with occurrence_count/first-witness dedup and replace eager C/C++ wildcard #include cloning with lazy lookup"
 ```

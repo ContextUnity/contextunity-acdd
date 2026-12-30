@@ -79,9 +79,9 @@ linked_to: []
 
 ```yaml
 task_ref: lint-pass-registry-and-domain-split
-target: "Introduce a single-point `LintPass` trait (`descriptor`, `required_inputs: LintInputs`, `run(&self, cx: &mut LintCx)`) and `LintRegistry::register(...)` extension entry point in `crates/acdd-code/src/spectrum/lint/runner/` (compatible with ADR 0023 Plane-1/Plane-2 extensions without modifying `BuiltinRuleId` for external passes), and reorganize `spectrum/lint/hygiene/` into data-domain submodules (`ast/`, `graph/`, `diff/`, alongside `arch/` and `docs/`)"
+target: "Introduce a single-point `LintPass` trait (`descriptor`, `required_inputs: LintInputs`, `run(&self, cx: &mut LintCx)`) and `LintRegistry::register(...)` extension entry point in `crates/acdd-code/src/spectrum/lint/runner/` (compatible with ADR 0023 Plane-1/Plane-2 extensions without modifying `BuiltinRuleId` for external passes), add `STALE_LINT_RULE_PATH` validation in `lint_contract/` / `acdd-code lint eval` flagging non-wildcard literal file paths (`path/to/foo.rs`) in `.acdd/lint/*.yaml` `from.paths` that no longer exist on disk when a sibling directory module (`path/to/foo/`) exists (ignoring reserved future-crate prefixes whose crate root does not exist yet), and reorganize `spectrum/lint/hygiene/` into data-domain submodules (`ast/`, `graph/`, `diff/`, alongside `arch/` and `docs/`)"
 max_net_loc: 380
-contract_revision: 1
+contract_revision: 2
 depends_on: []
 tags:
   - default
@@ -91,13 +91,13 @@ scope:
   - crates/acdd-code/src/spectrum/lint/
   - crates/acdd-code/tests/core/
 invariants:
-  - 'INV-LINT-PASS-SINGLE-REGISTRATION: Built-in and extension lint passes register through one `LintPass` + `LintRegistry::register(...)` seam declaring `LintInputs` preconditions, with `spectrum/lint/` organized by data domain (`ast/`, `graph/`, `diff/`, `arch/`, `docs/`) and zero `hygiene/` dumping-ground spillover.'
+  - 'INV-LINT-PASS-SINGLE-REGISTRATION: Built-in and extension lint passes register through one `LintPass` + `LintRegistry::register(...)` seam declaring `LintInputs` preconditions, `lint_contract/` / `acdd-code lint eval` fails closed with `STALE_LINT_RULE_PATH` on literal `foo.rs` rule paths superseded by a `foo/` directory module, and `spectrum/lint/` is organized by data domain (`ast/`, `graph/`, `diff/`, `arch/`, `docs/`) with zero `hygiene/` dumping-ground spillover.'
 acceptance_criteria:
-  - 'AC-0: Adding or registering a custom `LintPass` via `LintRegistry::register(...)` runs through the same live lint and `acdd-code lint eval` pipeline as built-in passes, declares its `LintInputs`, and passes all existing built-in lint tests with zero behavioral regressions.'
+  - 'AC-0: Adding or registering a custom `LintPass` via `LintRegistry::register(...)` runs through the same live lint and `acdd-code lint eval` pipeline as built-in passes, declares its `LintInputs`, detects stale literal `foo.rs -> foo/` paths in `.acdd/lint/*.yaml` via `STALE_LINT_RULE_PATH` without false positives on uncreated future crates, and passes all existing built-in lint tests with zero behavioral regressions.'
 status: planned
 subtasks:
   - subtask_ref: define-lint-pass-trait-and-registry-register
-    title: "Define LintPass trait, LintInputs preconditions, and LintRegistry::register(...) in spectrum/lint/runner/"
+    title: "Define LintPass trait, LintInputs preconditions, LintRegistry::register(...), and STALE_LINT_RULE_PATH directory-split guard in lint_contract/ and spectrum/lint/runner/"
   - subtask_ref: reorganize-hygiene-into-ast-graph-diff-domains
     title: "Reorganize spectrum/lint/hygiene/ into ast/, graph/, and diff/ data-domain modules and update crates/acdd-code/AGENTS.md"
 ```
@@ -136,11 +136,11 @@ scope:
 invariants:
   - 'INV-CLOSED-WORLD-PRECONDITIONS: All closed-world hygiene evaluators and `store/{symbols,reader}/inspect.rs` read one Stage-0 `ClosedWorldPrecondition` contract in `crates/acdd-code/src/lint_contract/precondition.rs` (zero upward `store -> spectrum` imports; keeping `spectrum/lint/` and `spectrum/lint/hygiene/` `<= 15`) and emit identical typed skip reasons in `code_map_explain` JSON and Markdown.'
 acceptance_criteria:
-  - 'AC-1: `FileRole::Bench` never triggers test rules while inline `#[cfg(test)]` in `Production` remains checked; CSS/HTML/YAML/TOML/JSON homonyms, standalone scripts, and isolated HTML `<script>` pages emit `0` FPs; `over_wide_visibility` matches `code_map_explain`; and all skip reasons agree in JSON and Markdown.'
+  - 'AC-1: `FileRole::Bench` never triggers test rules while inline `#[cfg(test)]` in `Production` remains checked; `production_paths.rs` recognizes `CARGO_BIN_EXE_*` / `Command::new` subprocess invocations in binary-only Cargo crates without false `test_without_production_path` hits; CSS/HTML/YAML/TOML/JSON homonyms, standalone scripts, and isolated HTML `<script>` pages emit `0` FPs; `over_wide_visibility` matches `code_map_explain`; and all skip reasons agree in JSON and Markdown.'
 status: planned
 subtasks:
   - subtask_ref: implement-bench-role-no-type-namespace-and-precondition
-    title: "Add FileRole::is_test_only()/is_bench(), ProfileFlags::NO_TYPE_NAMESPACE, and Stage-0 ClosedWorldPrecondition in lint_contract/precondition.rs"
+    title: "Add FileRole::is_test_only()/is_bench(), ProfileFlags::NO_TYPE_NAMESPACE, binary-crate CARGO_BIN_EXE_*/Command::new recognition in production_paths.rs, and Stage-0 ClosedWorldPrecondition in lint_contract/precondition.rs"
   - subtask_ref: wire-explain-parity-and-over-wide-visibility-messages
     title: "Surface typed ClosedWorldPrecondition skip reasons in store/symbols/inspect.rs and store/reader/inspect.rs and align over_wide_visibility diagnostics"
 ```
@@ -164,13 +164,13 @@ scope:
 invariants:
   - 'INV-CLONE-AND-TEMPLATE-SECURITY-DECLARATIVE: One Type-2 alpha-normalized structural fingerprint engine covers literal containers and sibling callables without mutating isolated HTML `duplicates.*` behavior.'
 acceptance_criteria:
-  - 'AC-2: Duplicated `Constant`/`Variable` literal tables and alpha-renamed sibling callables trigger cleanly while `CONFIG_DATA`, `Generated`, and isolated HTML pages emit `0` new findings.'
+  - 'AC-2: Duplicated `Constant`/`Variable` literal tables and alpha-renamed sibling callables trigger cleanly while `CONFIG_DATA`, `Generated`, `FileRole::Bench`, isolated HTML pages, `duplicates.similar` pairs over incompatible external parameter types (e.g. `serde_json::Value` vs `serde_yaml::Value`), and `< 15`-line local helpers across separate Cargo `tests/*.rs` binaries emit `0` false positives.'
 status: planned
 subtasks:
   - subtask_ref: extend-type2-fingerprints-to-containers-and-siblings
-    title: "Extend alpha-normalized Type-2 fingerprinting in spectrum/traversal/duplicates/ and duplicates.rs to literal containers and sibling callables"
+    title: "Extend alpha-normalized Type-2 fingerprinting in spectrum/traversal/duplicates/ and duplicates.rs to literal containers and sibling callables, guarding incompatible external parameter types, FileRole::Bench, and <15-line cross-binary test helpers"
   - subtask_ref: verify-clone-exemptions-and-html-stability
-    title: "Add CONFIG_DATA, Generated, and isolated HTML preservation tests in tests/query_context/duplicates/"
+    title: "Add CONFIG_DATA, Generated, FileRole::Bench, incompatible-external-type, cross-binary test-helper, and isolated HTML preservation tests in tests/query_context/duplicates/"
 ```
 
 ### task: declarative-template-security-sinks
@@ -280,6 +280,31 @@ subtasks:
     title: "Add unread_field and unused_param evaluators with destructuring, serde/ORM, and contract-override exemptions plus eval fixtures"
 ```
 
+### task: multihop-loop-lock-io-hazards-and-sink-manifests
+
+```yaml
+task_ref: multihop-loop-lock-io-hazards-and-sink-manifests
+target: "Extend perf.no_io_in_loop to 2..=6 hop transitive call chains from loops and lock guards into I/O/DB/HTTP sinks over CsrGraph and expand declarative ORM/HTTP/queue I/O sink tables in framework manifests"
+max_net_loc: 260
+contract_revision: 1
+depends_on:
+  - lint-pass-registry-and-domain-split
+tags:
+  - default
+scope:
+  - crates/acdd-code/src/spectrum/lint/
+  - crates/acdd-code/src/languages/manifests/
+  - crates/acdd-code/tests/query_context.rs
+invariants:
+  - 'INV-CLOSED-WORLD-SINGLE-PRECONDITION: Transitive loop/lock I/O detection bounds traversal to 2..=6 hops over CsrGraph and fails open cleanly on Poisoned/AnalysisGap call sites.'
+acceptance_criteria:
+  - 'AC-2: Multi-hop loop/lock I/O hazards pass acdd-code lint eval (fail/pass/skip) across Rust, Python, TypeScript, and Go.'
+status: planned
+subtasks:
+  - subtask_ref: extend-multihop-loop-lock-io-and-sink-manifests
+    title: "Add 2..=6 hop transitive loop/lock-guard I/O traversal over CsrGraph and expand declarative ORM/HTTP/queue sink tables in manifests/"
+```
+
 ### task: control-repo-comprehensive-verification-and-ratchet
 
 ```yaml
@@ -291,6 +316,7 @@ depends_on:
   - type2-container-and-sibling-clone-fingerprints
   - python-dunders-pass-through-and-per-param-fail-open
   - structural-field-read-liveness-and-unread-rules
+  - multihop-loop-lock-io-hazards-and-sink-manifests
 tags:
   - default
 scope:
