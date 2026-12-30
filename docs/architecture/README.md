@@ -17,7 +17,7 @@ Inside each crate, one cohesive domain metaphor anchors internal module ownershi
 
 | Crate | Level | Internal Metaphor | Core Role & Boundary |
 |---|---|---|---|
-| `acdd-core` | 1 | **Lawbook & Customs Border** | Pure contracts/policies (`contracts/`) vs confined OS/FS/Git boundary (`fs/`, `git/`, `platform/`). |
+| `acdd-core` | 1 | **Constitution & Border** | Supreme immutable contracts/policies (`core_pure`: `contracts/`, `config/`, `spec/`) vs confined OS/FS/Git boundary (`core_host`: `fs/`, `git/`, `platform/`). |
 | `acdd-state` | 1 | **Gate Optics & Impulse** | Pure transition machine (`Impulse`, `Lens`, `Membrane`, `Resonator`, `Prism`) over `StateStore`. |
 | `acdd` | 1 | **Control Tower** | Thin CLI/MCP host, workflow router, and `ExtensionRegistry` (zero `tree-sitter` or raw index coupling). |
 | `acdd-code` | 2 | **Optical Crystallography** | Acyclic code pipeline (`models -> ast -> linker -> pipeline -> store/Lattice -> spectrum -> reader`). |

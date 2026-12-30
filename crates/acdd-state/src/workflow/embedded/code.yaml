@@ -149,6 +149,9 @@ proofs:
               max_net_loc:
                 type: integer
                 minimum: 1
+              builder_tier:
+                type: string
+                enum: [fast, strong]
               verification_seam:
                 type: string
               incoming_seams:
@@ -270,8 +273,9 @@ agents:
       max_context_tokens: 200000
     guidance: |-
       Spawn a builder subagent in the assigned worktree with a thin prompt.
+        - Model routing: select builder model from `pre_task_slice.builder_tier` (`fast` -> primary fast model; `strong` -> stronger fallback model).
         - Review rejection: reuse the same worker.
-        - Multi-crate or >15-20-file tasks with `subtasks`: run one worker per `subtask_ref` (parallel only on disjoint paths; sequential on shared files/config). Record `acdd subtask <task_ref> <subtask_ref> --status in_progress` then `--status completed --evidence "..."`. When all subtasks finish, run `acdd verify` + `acdd submit`.
+        - Parallel fan-out (`subtasks` with `>= 2` disjoint module clusters, multi-crate, or `> 400` projected LOC): spawn parallel sub-builders on strictly disjoint module files with NO concurrent `cargo`/build commands inside parallel helpers; run one integration pass to wire shared `mod.rs`/`wire.rs` and run `cargo` checks; for large tasks (`> 400` LOC), optionally run a fresh-context test-writer sub-builder for parity/contract tests. Record `acdd subtask <task_ref> <subtask_ref> --status in_progress` then `--status completed --evidence "..."`. When all subtasks finish, run `acdd verify` + `acdd submit`.
         - Budget overrun: approve once at most via numeric `{"approved_max_net_loc": N, "reason": "..."}` (non-self). Verify on `acdd_blackboard` that growth is not a parallel walker/pass duplicating an owner.
         - Above 2x blueprint `max_net_loc`: stop, assess growth (duplicates/drift/split/descope), and escalate to the operator.
         - Review cycles: escalate at `limits.max_review_cycles`. Do not reopen.
@@ -345,21 +349,22 @@ guidance:
   milestone.synthesis:
     description: "ARCHITECTURAL BLUEPRINT SYNTHESIS"
     criteria:
-      - "Start with one `code_map_impact`/`acdd search` sweep. Audit canonical owners (`INV-SINGLE-OWNER`), layers, and ADRs. Map `AC-*` at seam level (no pseudocode/flags/SQL)."
-      - "Decompose vertically by hidden knowledge with disjoint `scope:`, no `protected_paths`, live `max_net_loc` (inline tests/examples count). Split >15-20 files or multi-crate work."
-      - "Name the existing pass/owner each slice extends, state cardinality/fan-out bounds, and sequence upstream producer seams before consumers (per `contract-planning`)."
-      - "Satisfy `proofs.blueprint` (`consumers`, `edge_cases`, `reference_patterns`, `rejected_alternatives`). Put quantified baselines/targets on refactors."
+      - "Follow `contract-planning` strictly at seam level (no pseudocode/flags/SQL). Start with one `code_map_impact`/`acdd search` sweep; audit canonical owners (`INV-SINGLE-OWNER`), layers, and ADRs."
+      - "Decompose vertically with disjoint `scope:`, no `protected_paths`, honest `max_net_loc` (incl. DTO/RPC declarations), `builder_tier` (`fast`|`strong`), and parallel disjoint `subtasks` when `>= 2` module clusters or `> 400` LOC."
+      - "Type upstream producers before RPC adapters (or schedule explicit post-cutover `Raw*` cleanup); audit `.acdd/lint/*.yaml` exact file selectors on file-to-dir splits; sequence producers before consumers."
+      - "Satisfy `proofs.blueprint` (`consumers`, `edge_cases`, `reference_patterns`, `rejected_alternatives`) with quantified refactor baselines/targets."
   milestone.blueprint_review:
     description: "INDEPENDENT BLUEPRINT REVIEW"
     criteria:
-      - "Audit owners (`INV-SINGLE-OWNER`), layers, 1:1 `AC-*`, DAG/seams, disjoint `scope:`, `protected_paths`, vertical slices, and live `max_net_loc`. On re-review, check only finding deltas."
-      - "Reject slices with: (1) generic edge cases/missing seam; (2) unestimated `max_net_loc`; (3) overlapping `scope:`; (4) parallel walkers/passes or narrow `scope:` forcing re-derivation."
-      - "Record `spec_audit` and `steelman_audit` per `contract-planning`. Reject strawmen, missing `revisit_when`, mechanisms/wall-clock ACs, or unquantified plans."
+      - "Follow `contract-planning` to audit owners (`INV-SINGLE-OWNER`), layers, 1:1 `AC-*`, DAG/seams, disjoint `scope:`, `protected_paths`, vertical slices, and honest `max_net_loc`. On re-review, check only finding deltas."
+      - "Reject generic edge cases, oversized DTO/RPC bundles, overlapping `scope:`, parallel passes/re-derivation, untyped-producer wrappers without cleanup, or splits dropping `.acdd/lint/*.yaml` selectors."
+      - "Record `spec_audit` and `steelman_audit`. Reject strawmen, missing `revisit_when`, mechanism/wall-clock ACs, or unquantified plans."
   task.code:
     description: "TASK BUILD & SEAM PROOF"
     criteria:
-      - "Follow `pre_task_slice` (`canonical_owners`, `mechanism_rules`, `max_net_loc`). Fix defects across all sibling call sites at the canonical owner. Extend upstream fact producers (`incoming_seams`). Do not add downstream workarounds."
+      - "Follow `pre_task_slice` (`canonical_owners`, `mechanism_rules`, `max_net_loc`). Fix defects across all sibling call sites at the canonical owner. Extend upstream fact producers (`incoming_seams`). Do not add downstream workarounds or duplicate `Raw*` mirror structs when fields already match the target DTO (deserialize directly into the target DTO or share one canonical decoder)."
       - "Route every configuration and domain-model consumer through one canonical resolver/owner. Do not add parallel parsers or ad-hoc fallback heuristics. Cover precedence/override boundaries in seam tests."
+      - "Before writing any wire DTO, decoder, or adapter over an existing producer, read the actual producer serialization site via `acdd_read` — never guess field names from memory. Forbid `#[serde(default)]` on required producer fields. In parity tests, assert exact field/value equality against the canonical producer on non-empty fixtures (never variant-only `matches!` or `>= 0` smoke checks)."
       - "Author compiling, passing seam tests directly in `build` (`code.seam`, `exit_code == 0`). Fold review-fix cases as rows in existing matrices. Never append standalone tests, copied fixtures, or sleeps."
       - "If `context_reset_required` is set, read the latest `rearchitect` decision from `acdd_blackboard`. Then rebuild cleanly from scratch."
       - "For multi-crate or >15-file tasks with `subtasks`, execute bounded per-subtask slices (parallel only on disjoint paths). Close each via `acdd subtask`. Then run final `acdd verify` and `acdd submit`."
@@ -432,6 +437,7 @@ contours:
     criteria:
       - "Confirm the change reuses canonical owners and existing upstream producers. It must not accumulate defensive wrappers, redundant validations, parallel parsers/resolvers, or downstream string heuristics."
       - "Verify strict layer boundaries and cohesive functions without artificial single-use micro-helper fragmentation. Verify zero unnecessary code where structural data already exists. Verify zero incident-driven permanent abstractions."
+      - "Verify wire/domain model fidelity: reject lossy catch-all bag DTOs (one flat all-`Option` struct multiplexing heterogeneous operations), string-erased typed cells (e.g. `Vec<Vec<String>>`), public enum variants silently collapsed to another variant, and ungrounded `#[serde(default)]` hiding required producer keys."
   concurrency:
     description: "Verify concurrent operations preserve revision fencing, claim ownership, and rollback integrity."
     criteria:

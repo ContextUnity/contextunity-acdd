@@ -56,6 +56,7 @@ guidance:
         BURDEN OF PROOF:
           - Rejection: reject only on concrete contract/invariant violations or reproducible defects. Weigh blackboard rebuttals objectively.
           - Optional ideas: log them in `acdd_blackboard` (`topic: deferred`) and pass.
+      - 'PASS EVIDENCE (`proofs.review`): `{"decision":"pass","summary":"...","contours":{"<name>":{"applicable":true,"evidence":"..."}}}` (optional `"notes"`; no extra keys like `status`/`verdict`/`outcome`).'
   hitl.pro: |-
     HITL PRO:
       - Internal changes within `admitted_scope`: proceed autonomously.

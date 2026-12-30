@@ -1,9 +1,10 @@
 # `acdd-core` — Crate Router
 
-Read [root instructions](../../AGENTS.md), [source router](../../src/AGENTS.md), [ADR 0001](../../docs/adr/0001-crate-dag-and-layer-boundaries.md), and [modularity](../../docs/architecture/modularity.md) before editing this crate.
+Read [root instructions](../../AGENTS.md), [source router](../../src/AGENTS.md), [ADR 0001](../../docs/adr/0001-crate-dag-and-layer-boundaries.md), [ADR 0023](../../docs/adr/0023-two-plane-domain-extensions-first-class-audit-and-reconcile-loop.md), and [modularity](../../docs/architecture/modularity.md) before editing this crate.
 
 ## Local Rules & Ownership
 
+- Reinforce the crate's **Constitution (`core_pure`) & Border (`core_host`)** metaphor ([ADR 0023](../../docs/adr/0023-two-plane-domain-extensions-first-class-audit-and-reconcile-loop.md)): keep immutable workspace laws, contracts, policies, IDs, errors, and spec schemas strictly IO-free in `core_pure`, and confine OS/FS/Git/process boundary primitives to `core_host`.
 - Enforce `INV-CORE-LEAF`: keep `crates/acdd-core` a strict leaf crate. Add zero workspace or heavy runtime dependencies (`acdd-index`, `acdd-state`, `rusqlite`, `tree-sitter`, `chrono`, `rayon`, `zstd`, `hashbrown`, `clap`, `rmcp`, `tokio`).
 - Route shared workspace primitives through their single owners here:
   - `config/` (including `limits.rs`, `specs.rs`, `env.rs` `AcddEnv`), `path_policy` (`CompiledGlobSet`), `ports/{domain,composite}`, `contracts/{ids,model,schema,swarm}`, `response`, `fs/` (`walk`, `ConfinedDir`), `markdown`, `platform/{lock,sys,telemetry,failpoint}` (`Clock`), and `format`.
