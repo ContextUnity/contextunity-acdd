@@ -3,4 +3,5 @@
 
 pub(crate) mod oneshot;
 pub(crate) mod process_tree;
+pub(crate) mod spawn;
 pub(crate) mod tree_snapshot;

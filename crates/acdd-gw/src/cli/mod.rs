@@ -3,6 +3,7 @@
 mod exec;
 mod guard;
 mod sandbox;
+mod secret;
 
 use clap::{Parser, Subcommand};
 use std::process::ExitCode;
@@ -26,6 +27,10 @@ enum Command {
     Guard(guard::GuardArgs),
     /// Execute a command inside the configured process sandbox.
     Exec(exec::ExecArgs),
+    /// Manage OS keyring secrets and validate gw.yaml SecretRef handles.
+    Secret(secret::SecretArgs),
+    /// Execute a configured gw.yaml runner with per-child SecretRef injection.
+    Run(secret::RunArgs),
 }
 
 /// Parse process arguments, execute the selected command, and return a drop-safe exit code.
@@ -35,6 +40,8 @@ pub fn run_from_env() -> ExitCode {
         Command::Sandbox(args) => sandbox::run_sandbox(args).map(|()| ExitCode::SUCCESS),
         Command::Guard(args) => guard::run_guard(args).map(|()| ExitCode::SUCCESS),
         Command::Exec(args) => exec::run_exec(args),
+        Command::Secret(args) => secret::run_secret(args).map(|()| ExitCode::SUCCESS),
+        Command::Run(args) => secret::run_runner(args),
     };
     match result {
         Ok(code) => code,
