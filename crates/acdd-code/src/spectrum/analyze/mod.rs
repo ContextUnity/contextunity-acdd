@@ -15,82 +15,11 @@ mod worktree_diff;
 use crate::{
     spectrum::traversal::change_impact::diff_impact_with_options, store::lattice::AnalyzeLattice,
 };
+pub use acdd_core::contracts::facts::AnalyzeMode;
 use acdd_core::{path_policy::WorkspacePathPolicy, response::QueryOptions};
 use anyhow::{Context, Result};
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{fmt, path::Path, str::FromStr};
-
-/// Closed analysis mode enum dispatched by [`analyze_with_mode`].
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AnalyzeMode {
-    #[default]
-    Summary,
-    Hotspots,
-    Boundary,
-    Path,
-    Entrypoints,
-    DiffImpact,
-    Cochange,
-    FileDomains,
-    Score,
-    WorktreeDiff,
-}
-
-impl AnalyzeMode {
-    pub const ALL: &'static [Self] = &[
-        Self::Summary,
-        Self::Hotspots,
-        Self::Boundary,
-        Self::Path,
-        Self::Entrypoints,
-        Self::DiffImpact,
-        Self::Cochange,
-        Self::FileDomains,
-        Self::Score,
-        Self::WorktreeDiff,
-    ];
-
-    pub const fn as_str(&self) -> &'static str {
-        match self {
-            Self::Summary => "summary",
-            Self::Hotspots => "hotspots",
-            Self::Boundary => "boundary",
-            Self::Path => "path",
-            Self::Entrypoints => "entrypoints",
-            Self::DiffImpact => "diff_impact",
-            Self::Cochange => "cochange",
-            Self::FileDomains => "file_domains",
-            Self::Score => "score",
-            Self::WorktreeDiff => "worktree_diff",
-        }
-    }
-}
-
-impl FromStr for AnalyzeMode {
-    type Err = anyhow::Error;
-    fn from_str(value: &str) -> Result<Self> {
-        let lower = value.trim().to_ascii_lowercase();
-        Self::ALL
-            .iter()
-            .copied()
-            .find(|mode| mode.as_str() == lower)
-            .ok_or_else(|| {
-                let all: Vec<&str> = Self::ALL.iter().map(Self::as_str).collect();
-                anyhow::anyhow!(
-                    "unsupported analyze mode '{lower}'; expected one of: {}",
-                    all.join(", ")
-                )
-            })
-    }
-}
-
-impl fmt::Display for AnalyzeMode {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
+use std::path::Path;
 
 /// Request parameters for [`analyze_with_mode`].
 #[derive(Debug, Clone, Copy)]

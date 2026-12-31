@@ -1,5 +1,6 @@
 mod budget;
-mod capabilities;
+pub mod capabilities;
+pub mod code_client;
 mod composite;
 mod domain;
 mod validation;

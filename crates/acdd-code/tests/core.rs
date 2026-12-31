@@ -103,6 +103,8 @@ mod ast_contracts;
 mod build_query_roundtrip;
 #[path = "core/storage_batches/catalog_semantics.rs"]
 mod catalog_semantics;
+#[path = "core/codemap_metrics.rs"]
+mod codemap_metrics;
 #[path = "core/compact_schema.rs"]
 mod compact_schema;
 #[path = "core/config_adapters.rs"]

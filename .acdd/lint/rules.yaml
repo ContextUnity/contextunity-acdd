@@ -232,6 +232,7 @@ rules:
       zones: [index]
       exclude_paths:
         - "crates/acdd-code/src/cli/**"
+        - "crates/acdd-code/src/main.rs"
     to:
       zones: [core, lint]
     forbid_external_symbols: ["acdd_state", "tokio", "rmcp", "clap"]

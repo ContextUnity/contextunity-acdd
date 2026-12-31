@@ -173,9 +173,7 @@ pub(super) fn persist_and_report_delta(
     if let Err(err) = crate::store::facade::overlay::prune_stale_overlays_locked(&root) {
         eprintln!("stale overlay pruning skipped after primary delta: {err:#}");
     }
-    drop(_idle_readers_guard);
-    drop(generation_lock);
-
+    let elapsed_ms = started.elapsed().as_secs_f64() * 1000.;
     let mut report = json!({
         "files": scan.files,
         "changed_files": modified.len(),
@@ -198,8 +196,20 @@ pub(super) fn persist_and_report_delta(
         "seal_ms": persist_result.seal_ms,
         "verify_ms": persist_result.verify_ms,
         "commit_ms": persist_result.commit_ms,
-        "elapsed_ms": started.elapsed().as_secs_f64() * 1000.,
+        "elapsed_ms": elapsed_ms,
     });
+    if let Err(err) = crate::store::metrics::emit_metrics_from_report(
+        &root,
+        BuildMode::IncrementalDelta.as_str(),
+        &report,
+    ) {
+        eprintln!(
+            "codemap metrics publication failed for {}: {err:#}",
+            root.display()
+        );
+    }
+    drop(_idle_readers_guard);
+    drop(generation_lock);
     report["framework_rule_diagnostics"] = json!(dependencies.framework_rule_diagnostics(
         scan.entries
             .iter()

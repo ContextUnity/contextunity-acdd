@@ -52,6 +52,7 @@ dependencies = [
  "acdd-core",
  "anyhow",
  "cc",
+ "clap",
  "hashbrown 0.14.5",
  "hex",
  "ignore",

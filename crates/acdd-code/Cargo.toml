@@ -9,8 +9,13 @@ license.workspace = true
 [lints]
 workspace = true
 
+[[bin]]
+name = "acdd-code"
+path = "src/main.rs"
+
 [dependencies]
 acdd-core = { workspace = true }
+clap = { workspace = true }
 rusqlite = { workspace = true }
 tree-sitter = { workspace = true }
 serde = { workspace = true }

@@ -498,3 +498,79 @@ impl UnresolvedReason {
         )
     }
 }
+
+/// Closed analysis mode dispatched by `code_map_analyze` / `acdd-code analyze`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AnalyzeMode {
+    #[default]
+    Summary,
+    Hotspots,
+    Boundary,
+    Path,
+    Entrypoints,
+    DiffImpact,
+    Cochange,
+    FileDomains,
+    Score,
+    WorktreeDiff,
+}
+
+impl AnalyzeMode {
+    /// All closed variants of `AnalyzeMode` in canonical declaration order.
+    pub const ALL: &'static [Self] = &[
+        Self::Summary,
+        Self::Hotspots,
+        Self::Boundary,
+        Self::Path,
+        Self::Entrypoints,
+        Self::DiffImpact,
+        Self::Cochange,
+        Self::FileDomains,
+        Self::Score,
+        Self::WorktreeDiff,
+    ];
+
+    /// Canonical `snake_case` wire identifier.
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Summary => "summary",
+            Self::Hotspots => "hotspots",
+            Self::Boundary => "boundary",
+            Self::Path => "path",
+            Self::Entrypoints => "entrypoints",
+            Self::DiffImpact => "diff_impact",
+            Self::Cochange => "cochange",
+            Self::FileDomains => "file_domains",
+            Self::Score => "score",
+            Self::WorktreeDiff => "worktree_diff",
+        }
+    }
+}
+
+impl fmt::Display for AnalyzeMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for AnalyzeMode {
+    type Err = AcddError;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let lower = value.trim().to_ascii_lowercase();
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|mode| mode.as_str() == lower)
+            .ok_or_else(|| {
+                let all: Vec<&str> = Self::ALL.iter().map(Self::as_str).collect();
+                AcddError::new(
+                    crate::errors::ErrorCode::WorkflowSchemaInvalid,
+                    format!(
+                        "unsupported analyze mode '{lower}'; expected one of: {}",
+                        all.join(", ")
+                    ),
+                )
+            })
+    }
+}

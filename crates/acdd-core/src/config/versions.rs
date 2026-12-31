@@ -49,6 +49,19 @@ pub struct SchemaVersionRegistry;
 impl SchemaVersionRegistry {
     /// Current allow-file schema version (`.acdd/lint/allow.yaml`).
     pub const LINT_ALLOW_SCHEMA_VERSION: u32 = 1;
+    /// Current inter-binary `CodeProviderClient` wire protocol version.
+    pub(crate) const CODE_PROVIDER_PROTOCOL_VERSION: u32 = 1;
+    /// Current `.acdd/codemap-metrics.json` schema version.
+    pub const CODEMAP_METRICS_SCHEMA_VERSION: u32 = 1;
+
+    /// Parses an integer `ENGINE_SCHEMA_VERSION` string, failing closed with [`SchemaVersionSkew`].
+    pub fn parse_engine_schema_version(raw: &str) -> Result<u32, SchemaVersionSkew> {
+        raw.trim().parse::<u32>().map_err(|_| SchemaVersionSkew {
+            artifact: "engine_schema_version",
+            found: raw.to_owned(),
+            expected: "positive integer",
+        })
+    }
 
     /// Validates an optional `adapter_version` pin declared in `acdd.yaml` or persisted metadata.
     ///

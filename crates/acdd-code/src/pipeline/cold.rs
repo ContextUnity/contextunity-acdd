@@ -90,6 +90,7 @@ fn publish_staged_generation(
     temporary: &Path,
     adapter_path: Option<&Path>,
     before_publish: Option<&(dyn Fn() -> Result<()> + Sync)>,
+    started: Instant,
     report: &mut Value,
 ) -> Result<()> {
     let _generation_lock = cache::exclusive_lock(output)?;
@@ -107,6 +108,15 @@ fn publish_staged_generation(
     }
     manage_publication_sidecars(output, SidecarDisposition::Reject)?;
     fs::rename(temporary, output)?;
+    report["elapsed_ms"] = json!(started.elapsed().as_secs_f64() * 1000.0);
+    if let Err(err) =
+        crate::store::metrics::emit_metrics_from_report(root, BuildMode::Cold.as_str(), report)
+    {
+        eprintln!(
+            "codemap metrics publication failed for {}: {err:#}",
+            root.display()
+        );
+    }
     if let Err(err) = crate::store::facade::overlay::prune_stale_overlays_locked(root) {
         eprintln!("stale overlay pruning skipped after primary build: {err:#}");
     }
@@ -173,6 +183,7 @@ fn atomic_build(
     adapter: &Adapter,
     test_hooks: Option<Arc<PipelineTestHooks>>,
     before_publish: Option<&(dyn Fn() -> Result<()> + Sync)>,
+    started: Instant,
 ) -> Result<Value> {
     let scanning = Instant::now();
     let scanner::ColdScanResult {
@@ -369,6 +380,7 @@ fn atomic_build(
             &temporary,
             adapter.adapter_path.as_deref(),
             before_publish,
+            started,
             &mut report,
         )?;
         report["publish_ms"] = json!(publishing.elapsed().as_secs_f64() * 1000.);
@@ -436,7 +448,7 @@ fn build_inner_with_options(
         .into());
     }
     config::check_root_scope(&root, adapter.limits.allow_broad_root)?;
-    let mut report = atomic_build(&root, output, &adapter, test_hooks, before_publish)?;
+    let mut report = atomic_build(&root, output, &adapter, test_hooks, before_publish, started)?;
     report["elapsed_ms"] = json!(started.elapsed().as_secs_f64() * 1000.0);
     report["output"] = json!(output);
     Ok(report)

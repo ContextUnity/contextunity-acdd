@@ -5,6 +5,7 @@ pub mod cache;
 pub mod commitments;
 pub mod facade;
 pub mod lattice;
+pub mod metrics;
 pub mod paging;
 pub mod reader;
 pub mod schema;
