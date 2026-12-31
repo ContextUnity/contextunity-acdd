@@ -1,7 +1,6 @@
 //! Spec-collection entry discovery and frontmatter/scope summaries for docs and lint providers.
 
 use super::specs_digest::{gitignored_root_rels, is_active_collection_spec_rel};
-use acdd_code::store::reader::SymbolSelector;
 use acdd_core::config::{Adapter, SpecConfig};
 use acdd_core::contracts::ids::DocId;
 use acdd_core::errors::{AcddError, ErrorCode};
@@ -136,8 +135,11 @@ pub(super) fn candidate_matches_diff_symbols(
         if trimmed.is_empty() {
             return false;
         }
-        let selector = SymbolSelector::new(trimmed);
-        diff_symbols.iter().any(|sym| selector.matches(sym, sym))
+        let selector = acdd_core::ports::SymbolSelector::new(trimmed);
+        diff_symbols.iter().any(|sym| {
+            let candidate = sym.trim();
+            selector.matches(candidate, candidate)
+        })
     })
 }
 

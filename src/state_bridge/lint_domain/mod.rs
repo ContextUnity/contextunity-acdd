@@ -41,7 +41,7 @@ impl DomainProvider for LintDomainProvider {
                 .iter()
                 .map(|check| CheckCapability {
                     name: check.name.to_owned(),
-                    input_schema: acdd_code::lint_contract::lint_check_input_schema(),
+                    input_schema: acdd_core::ports::lint_check_input_schema(),
                     observes_changed_paths: check.observes_changed_paths,
                 })
                 .collect(),

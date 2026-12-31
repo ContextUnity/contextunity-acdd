@@ -1,73 +1,71 @@
-//! `lint` provider ownership of lint-file validation and unmatched-selector workspace warnings.
+//! Thin host adapter for lint configuration validation over [`SubprocessCodeProvider`].
 
+use super::super::common::code_provider_for;
 use super::common::LintDomainProvider;
-use crate::state_bridge::worktree_db::open_strict_readonly_code_snapshot;
-use acdd_code::lint_contract::validate_lint_file_yaml;
-use acdd_code::spectrum::lint::collect_unmatched_rule_selector_warnings;
+use acdd_core::ports::code_client::{
+    CodeProviderClient, CodeRequest, CodeResponse, EffectiveAdapterWire, ValidateLintScopeWire,
+};
 use acdd_core::ports::{is_rel_under_dirs, ConfigDiagnostic, ConfigScope, ConfigValidation};
 use anyhow::Result;
+use serde_json::json;
 
 impl LintDomainProvider {
     pub(super) fn validate_config_scope(
         &self,
         scope: &ConfigScope<'_>,
     ) -> Result<Option<ConfigValidation>> {
-        let mut found = ConfigValidation::default();
-        match *scope {
+        let wire_scope = match *scope {
             ConfigScope::File { rel_path, content } => {
                 if !is_rel_under_dirs(rel_path, &self.config.lint_dirs) {
                     return Ok(None);
                 }
-                let outcome = validate_lint_file_yaml(rel_path, content);
-                found.diagnostics.push(ConfigDiagnostic {
-                    path: rel_path.to_owned(),
-                    passed: outcome.is_ok(),
-                    code: outcome
-                        .as_ref()
-                        .map_or_else(|e| e.effective_diag_code(), |()| "LINT_VALID")
-                        .to_owned(),
-                    message: outcome.as_ref().map_or_else(ToString::to_string, |()| {
-                        format!("validated lint rules in {rel_path}")
-                    }),
-                });
-            }
-            ConfigScope::Workspace => {
-                let arch = match acdd_code::lint_contract::load_architecture(
-                    &self.root,
-                    &self.config.lint_dirs,
-                ) {
-                    Ok(arch) => arch,
-                    Err(err) => {
-                        found.diagnostics.push(ConfigDiagnostic {
-                            path: acdd_core::config::ACDD_CONFIG_FILE.to_owned(),
-                            passed: false,
-                            code: err.effective_diag_code().to_owned(),
-                            message: err.to_string(),
-                        });
-                        return Ok(Some(found));
-                    }
-                };
-                let arch = &arch;
-                found.diagnostics.push(ConfigDiagnostic {
-                    path: acdd_core::config::ACDD_CONFIG_FILE.to_owned(),
-                    passed: true,
-                    code: "LINT_CONFIG_VALID".to_owned(),
-                    message: format!(
-                        "validated lint configuration ({} lint zones, {} lint rules)",
-                        arch.zones.len(),
-                        arch.rules.len()
-                    ),
-                });
-                if let Some(session) = open_strict_readonly_code_snapshot(
-                    &self.root,
-                    &self.root,
-                    self.code_db.as_deref(),
-                ) {
-                    found.warnings =
-                        collect_unmatched_rule_selector_warnings(session.reader(), arch)?;
+                ValidateLintScopeWire::File {
+                    rel_path: rel_path.to_owned(),
+                    content: content.to_owned(),
                 }
             }
+            ConfigScope::Workspace => ValidateLintScopeWire::Workspace {},
+        };
+        let client = code_provider_for(&self.root, &self.root, self.code_db.as_deref());
+        let resp = client.call(&CodeRequest::ValidateLintConfig {
+            adapter: EffectiveAdapterWire::from_adapter(&self.config),
+            scope: wire_scope,
+        })?;
+        match resp {
+            CodeResponse::ValidateLintConfig { validation } => {
+                Ok(validation.map(|v| ConfigValidation {
+                    diagnostics: v
+                        .diagnostics
+                        .into_iter()
+                        .map(|d| ConfigDiagnostic {
+                            path: d.path,
+                            code: d.code,
+                            message: d.message,
+                            passed: d.passed,
+                        })
+                        .collect(),
+                    warnings: v
+                        .warnings
+                        .into_iter()
+                        .map(|w| {
+                            let mut obj = json!({
+                                "code": w.code,
+                                "rule_id": w.rule_id,
+                                "selectors": w.selectors,
+                                "message": w.message,
+                            });
+                            if let Some(p) = w.path {
+                                obj["path"] = json!(p);
+                            }
+                            if let Some(l) = w.line {
+                                obj["line"] = json!(l);
+                            }
+                            obj
+                        })
+                        .collect(),
+                }))
+            }
+            other => anyhow::bail!("unexpected validate_lint_config response: {other:?}"),
         }
-        Ok(Some(found))
     }
 }

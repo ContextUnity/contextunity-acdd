@@ -1,7 +1,12 @@
 //! Closed typed `CodeRequest`/`CodeResponse` wire enums and DTOs for `acdd-code`.
 
+use super::super::domain::{DomainCheckOutcome, DomainCheckReq, FreshnessObservation};
 use super::analyze::AnalyzeResultView;
 use super::common::CodeImpactDirection;
+use super::domain::{
+    BudgetFactsWireReq, BudgetFactsWireResp, ConfigValidationWire, ContextLensReqWire,
+    ContextLensRespWire, DomainCheckSpecWire, EffectiveAdapterWire, ValidateLintScopeWire,
+};
 use super::graph::{CodeGraphOp, GraphQueryPayload};
 use super::nav::{
     CodeExplainDirection, CodeExportFormat, ExplainResultView, ExportMapResultView,
@@ -343,12 +348,13 @@ pub enum CodeRequest {
     EditPulse {
         paths: Vec<String>,
         git_baseline: Option<String>,
+        adapter: Option<EffectiveAdapterWire>,
     },
     PreEditShields {
         paths: Vec<String>,
         protected: Vec<String>,
     },
-    OverlayMeta,
+    OverlayMeta {},
     Delta {
         modified: Vec<String>,
         adapter: Option<String>,
@@ -420,6 +426,30 @@ pub enum CodeRequest {
         include_suggestions: bool,
         limit: Option<usize>,
     },
+    RunDomainCheck {
+        spec: DomainCheckSpecWire,
+        adapter: EffectiveAdapterWire,
+        req: DomainCheckReq,
+    },
+    ObserveFreshness {
+        spec: DomainCheckSpecWire,
+        adapter: EffectiveAdapterWire,
+        req: DomainCheckReq,
+    },
+    ValidateLintConfig {
+        adapter: EffectiveAdapterWire,
+        scope: ValidateLintScopeWire,
+    },
+    RefreshWorktreeIndex {
+        adapter: EffectiveAdapterWire,
+        explicit_db: bool,
+    },
+    BudgetFacts {
+        req: BudgetFactsWireReq,
+    },
+    ContextLens {
+        req: ContextLensReqWire,
+    },
 }
 
 /// Closed response enum returned by `acdd-code`.
@@ -476,6 +506,18 @@ pub enum CodeResponse {
     FullOverview(FullOverviewView),
     AnalyzeDetail(AnalyzeResultView),
     Score(ScoreResultView),
+    DomainCheckOutcome(DomainCheckOutcome),
+    FreshnessObservation(FreshnessObservation),
+    ValidateLintConfig {
+        validation: Option<ConfigValidationWire>,
+    },
+    BudgetFacts {
+        facts: Vec<Option<BudgetFactsWireResp>>,
+    },
+    RefreshWorktreeIndex {
+        refreshed: bool,
+    },
+    ContextLens(ContextLensRespWire),
     SelectorError(SelectorFailureView),
     Error {
         code: String,

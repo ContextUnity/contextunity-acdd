@@ -1,92 +1,73 @@
 //! Invariant collection helpers for `docs.invariants` context lens.
 
-use super::super::common::{
-    truncate_single_line, DOCS_INVARIANT_FALLBACK_ITEM_LIMIT, DOCS_INVARIANT_MAX_RULE_CHARS,
-};
+use super::super::common::{DOCS_INVARIANT_FALLBACK_ITEM_LIMIT, DOCS_INVARIANT_MAX_RULE_CHARS};
 use super::ranking::is_archived_doc_rel;
 use super::walk::collect_matching_worktree_files_where;
-use acdd_code::reader::codemap::CodeMapReader;
 use acdd_core::config::SpecConfig;
 use acdd_core::file_roles::FileRoleClassifier;
 use acdd_core::fs::{workspace_paths::is_doc_path, ConfinedDir};
 use acdd_core::path_policy::CompiledGlobSet;
-use anyhow::Result;
+use acdd_core::ports::code_client::{FallbackInvariantSectionWire, IndexedInvariantWire};
+use acdd_core::ports::truncate_single_line;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 pub(super) fn collect_scoped_db_invariants(
-    reader: &CodeMapReader,
-    admitted_scope: &[String],
+    direct: Vec<IndexedInvariantWire>,
     filter: &InvariantFilter<'_>,
     enforced_ids: &BTreeSet<String>,
     seen: &mut BTreeSet<(String, String)>,
     items: &mut Vec<Value>,
 ) {
-    let Ok(scoped) = reader.governing_invariants_for_scope(admitted_scope) else {
-        return;
-    };
-    for bucket in ["direct", "omitted_sources"] {
-        let Some(arr) = scoped.get(bucket).and_then(Value::as_array) else {
+    for entry in direct {
+        if entry.id.is_empty() || entry.path.is_empty() || !filter.is_eligible(&entry.path) {
             continue;
-        };
-        for entry in arr {
-            let id = entry["id"].as_str().unwrap_or_default().to_owned();
-            let path = entry["source"]["path"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned();
-            if id.is_empty() || path.is_empty() || !filter.is_eligible(&path) {
-                continue;
-            }
-            let raw_rule = strip_invariant_prefix(entry["rule"].as_str().unwrap_or_default(), &id);
-            let rule = truncate_single_line(raw_rule, DOCS_INVARIANT_MAX_RULE_CHARS);
-            if seen.insert((path.clone(), id.clone())) {
-                let enforced = enforced_ids.contains(&id);
-                items.push(build_invariant_item(
-                    id,
-                    path,
-                    Some(entry["source"]["line"].clone()),
-                    rule,
-                    Some(true),
-                    enforced,
-                ));
-            }
+        }
+        let raw_rule = strip_invariant_prefix(&entry.rule, &entry.id);
+        let rule = truncate_single_line(raw_rule, DOCS_INVARIANT_MAX_RULE_CHARS);
+        if seen.insert((entry.path.clone(), entry.id.clone())) {
+            let enforced = enforced_ids.contains(&entry.id);
+            items.push(build_invariant_item(
+                entry.id,
+                entry.path,
+                entry.line.map(|l| json!(l)),
+                rule,
+                Some(entry.scope_match),
+                enforced,
+            ));
         }
     }
 }
 
 pub(super) fn collect_fallback_db_invariants(
-    reader: &CodeMapReader,
+    sections: Vec<FallbackInvariantSectionWire>,
     filter: &InvariantFilter<'_>,
     enforced_ids: &BTreeSet<String>,
     seen: &mut BTreeSet<(String, String)>,
     items: &mut Vec<Value>,
-) -> Result<()> {
-    for section in reader.fallback_invariant_sections(64)? {
+) {
+    for section in sections {
         if items.len() >= DOCS_INVARIANT_FALLBACK_ITEM_LIMIT {
             break;
         }
-        let path = section.path;
-        let section_title = section.section_title;
-        let inv_raw = section.invariants;
-        if !filter.is_eligible(&path) {
+        if !filter.is_eligible(&section.path) {
             continue;
         }
         let parsed_entries = parse_doc_section_invariants(
-            inv_raw.as_deref(),
-            &section_title,
+            section.invariants.as_deref(),
+            &section.section_title,
             DOCS_INVARIANT_MAX_RULE_CHARS,
         );
         for (id, rule) in parsed_entries {
             if items.len() >= DOCS_INVARIANT_FALLBACK_ITEM_LIMIT {
                 break;
             }
-            if seen.insert((path.clone(), id.clone())) {
+            if seen.insert((section.path.clone(), id.clone())) {
                 let enforced = enforced_ids.contains(&id);
                 items.push(build_invariant_item(
                     id,
-                    path.clone(),
+                    section.path.clone(),
                     None,
                     rule,
                     Some(false),
@@ -95,34 +76,6 @@ pub(super) fn collect_fallback_db_invariants(
             }
         }
     }
-    Ok(())
-}
-
-/// Invariant ids enforced by the caller's lint configuration: indexed doc rules when a code map is open,
-/// otherwise the configured rules and setting overrides. None without the `lint` feature.
-#[cfg(feature = "lint")]
-pub(super) fn enforced_invariant_ids(
-    reader: Option<&CodeMapReader>,
-    arch: &acdd_code::lint_contract::ArchitectureConfig,
-) -> anyhow::Result<BTreeSet<String>> {
-    if let Some(reader) = reader {
-        return Ok(reader.enforced_invariant_ids(arch)?);
-    }
-    let rules = arch
-        .rules
-        .iter()
-        .filter_map(|spec| spec.enforced_invariant());
-    Ok((rules.chain(arch.settings.override_invariants()))
-        .map(str::to_owned)
-        .collect())
-}
-
-#[cfg(not(feature = "lint"))]
-pub(super) fn enforced_invariant_ids(
-    _: Option<&CodeMapReader>,
-    _: &acdd_code::lint_contract::ArchitectureConfig,
-) -> anyhow::Result<BTreeSet<String>> {
-    Ok(BTreeSet::new())
 }
 
 pub(super) fn collect_filesystem_invariants(

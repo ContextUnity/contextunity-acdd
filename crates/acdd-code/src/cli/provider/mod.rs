@@ -2,6 +2,7 @@
 
 mod analyze_handlers;
 mod codec;
+mod domain;
 mod graph_handlers;
 mod handlers;
 mod lint_handlers;
@@ -104,7 +105,7 @@ fn read_next_request<R: BufRead, W: Write>(
 
 /// Processes one bounded NDJSON frame (or loops until EOF for [`ServeMode::Loop`]).
 fn serve_frames<R: BufRead, W: Write>(
-    provider: &dyn CodeProviderClient,
+    provider: &LocalCodeProvider<'_>,
     reader: &mut R,
     writer: &mut W,
     mode: ServeMode,
@@ -249,7 +250,7 @@ mod tests {
         let multi = format!(
             "   \n{{bad json\n{}\n{{\"op\":\"overview\",\"extra\":1}}\n{}\n",
             serde_json::to_string(&CodeRequest::Handshake { client: cur }).unwrap(),
-            serde_json::to_string(&CodeRequest::OverlayMeta).unwrap(),
+            serde_json::to_string(&CodeRequest::OverlayMeta {}).unwrap(),
         );
         let mut out = Vec::new();
         let provider = LocalCodeProvider { root, db };

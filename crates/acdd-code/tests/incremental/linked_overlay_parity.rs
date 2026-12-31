@@ -193,7 +193,7 @@ fn linked_worktree_overlay_parity_and_policy_drift_matrix() {
                 adapter: None,
             })
             .unwrap(),
-            serde_json::to_string(&acdd_core::ports::code_client::CodeRequest::OverlayMeta)
+            serde_json::to_string(&acdd_core::ports::code_client::CodeRequest::OverlayMeta {})
                 .unwrap(),
             serde_json::to_string(&acdd_core::ports::code_client::CodeRequest::Search {
                 query: "overlay_rpc_only".to_owned(),
@@ -460,7 +460,7 @@ fn fresh_process_delta_and_stdio_serve_core_rpcs() {
             adapter: None,
         })
         .unwrap(),
-        serde_json::to_string(&CodeRequest::OverlayMeta).unwrap(),
+        serde_json::to_string(&CodeRequest::OverlayMeta {}).unwrap(),
         serde_json::to_string(&CodeRequest::LintDetail {
             lint_op: CodeLintOp::Rules,
             categories: vec![],
@@ -563,6 +563,7 @@ fn fresh_process_delta_and_stdio_serve_core_rpcs() {
         serde_json::to_string(&CodeRequest::EditPulse {
             paths: vec!["src/app.py".to_owned()],
             git_baseline: Some("HEAD".to_owned()),
+            adapter: None,
         })
         .unwrap(),
     ];

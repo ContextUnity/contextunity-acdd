@@ -3,6 +3,7 @@ use super::validation::{ConfigScope, ConfigValidation};
 use crate::contracts::ids::{GateId, NodeCursor, RunId, TaskRef, TreeOid, WorkerId};
 use crate::errors::{AcddError, ErrorCode};
 use crate::path_policy::WorkspacePathPolicy;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -41,8 +42,77 @@ pub struct DomainActionResult {
     pub output: Value,
 }
 
+/// Pure segment-boundary symbol selector normalizing `::` to `.`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SymbolSelector {
+    raw: String,
+    normalized: String,
+}
+
+impl SymbolSelector {
+    /// Creates a selector from a raw symbol name or qualified path (`pkg::fn` or `pkg.fn`).
+    #[must_use]
+    pub fn new(raw: &str) -> Self {
+        let trimmed = raw.trim().to_owned();
+        let normalized = trimmed.replace("::", ".");
+        Self {
+            raw: trimmed,
+            normalized,
+        }
+    }
+
+    /// Returns `true` when `name` or `qualname` matches exactly or by `.` segment suffix.
+    #[must_use]
+    pub fn matches(&self, name: &str, qualname: &str) -> bool {
+        if self.raw.is_empty() {
+            return false;
+        }
+        let matches_suffix = |candidate: &str| {
+            let norm = candidate.trim().replace("::", ".");
+            norm == self.normalized
+                || norm
+                    .strip_suffix(self.normalized.as_str())
+                    .is_some_and(|prefix| prefix.ends_with('.'))
+        };
+        matches_suffix(qualname) || matches_suffix(name)
+    }
+}
+
+/// Canonical `SchemaDef` for the `lint.lint` gate check input parameters.
+#[must_use]
+pub fn lint_check_input_schema() -> crate::contracts::schema::SchemaDef {
+    use crate::contracts::schema::{AdditionalPropertiesDef, SchemaDef};
+    use crate::ports::code_client::{LintCategoryWire, LintSeverityWire};
+    let mut category_item = SchemaDef::string();
+    category_item.enum_values = Some(
+        LintCategoryWire::ALL
+            .iter()
+            .map(|c| Value::String(c.as_str().to_owned()))
+            .collect(),
+    );
+    let mut severity_schema = SchemaDef::string();
+    severity_schema.enum_values = Some(
+        LintSeverityWire::ALL
+            .iter()
+            .map(|s| Value::String(s.as_str().to_owned()))
+            .collect(),
+    );
+    let mut non_empty_str = SchemaDef::string();
+    non_empty_str.min_length = Some(1);
+    let mut root = SchemaDef::object();
+    root.properties
+        .insert("categories".to_owned(), SchemaDef::array(category_item));
+    root.properties
+        .insert("severity".to_owned(), severity_schema);
+    root.properties
+        .insert("rules".to_owned(), SchemaDef::array(non_empty_str.clone()));
+    root.properties.insert("target".to_owned(), non_empty_str);
+    root.additional_properties = Some(AdditionalPropertiesDef::Boolean(false));
+    root
+}
+
 /// Request context passed to `DomainProvider::run_check`.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DomainCheckReq {
     /// Active run identifier.
@@ -82,7 +152,7 @@ pub struct DomainCheckReq {
 }
 
 /// Fail-closed check verdict (`Passed | Failed`, never `NotApplicable`).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 pub enum DomainCheckOutcome {
     /// The check passed; optional salt is folded into `execution_digest`, and optional
     /// non-blocking diagnostics (e.g. Diff X-Ray hints) are forwarded to `VerifyResp`.
@@ -107,7 +177,7 @@ pub enum DomainCheckOutcome {
 }
 
 /// Typed live freshness observation returned by [`DomainProvider::observe_freshness`].
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 pub enum FreshnessObservation {
     /// Live observation/check passed; optional index generation and digest salt are folded into `execution_digest`.
     Passed {
@@ -356,5 +426,47 @@ impl DomainProvider for NoopDomainProvider {
                 self.domain_id, lens
             ),
         ))
+    }
+}
+
+/// Collapse whitespace into a single line and truncate cleanly at a UTF-8 word boundary within `max_chars`.
+#[must_use]
+pub fn truncate_single_line(text: &str, max_chars: usize) -> String {
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = collapsed.chars();
+    let prefix: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        let trimmed = prefix
+            .rfind(char::is_whitespace)
+            .filter(|&idx| idx * 2 >= prefix.len())
+            .map_or(prefix.as_str(), |idx| prefix[..idx].trim_end());
+        format!("{trimmed}...")
+    } else {
+        prefix
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SymbolSelector;
+
+    #[test]
+    fn symbol_selector_normalizes_and_enforces_segment_boundary() {
+        let cases = [
+            ("billing::charge", "charge", "src.billing.charge", true),
+            ("billing::charge", "charge", "billing.charge", true),
+            ("lling::charge", "charge", "src.billing.charge", false),
+            ("charge", "charge", "src.billing.charge", true),
+            ("charge", "recharge", "src.billing.recharge", false),
+            ("a::b::c", "c", "x.a.b.c", true),
+            ("a::b::c", "c", "x.ab.c", false),
+        ];
+        for (raw, name, qualname, expected) in cases {
+            assert_eq!(
+                SymbolSelector::new(raw).matches(name, qualname),
+                expected,
+                "selector={raw} name={name} qualname={qualname}"
+            );
+        }
     }
 }

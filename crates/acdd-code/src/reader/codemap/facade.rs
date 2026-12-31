@@ -4,6 +4,13 @@
 //! without exposing `Connection` or `Deref<Target = Connection>` to callers.
 
 use crate::models::FileEntry;
+
+/// Generation-fenced overlay salt committed inside `<overlay>.composed.sqlite`'s `composed_meta` table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComposedOverlaySalt {
+    pub base_tree_oid: crate::store::facade::overlay::OverlayAnchor,
+    pub overlay_generation: String,
+}
 use crate::reader::edit_pulse::{self, types::EditPulseReport, EditPulseRequest};
 use crate::spectrum::analyze::{collect_untouched_cochange_siblings, AnalyzeRequest};
 use crate::spectrum::lint::{
@@ -222,6 +229,111 @@ impl CodeMapReader {
             )
             .optional()
             .map_err(|err| IndexError::from_anyhow(err.into()))
+    }
+
+    /// Reads and anchor-validates overlay metadata without creating a lock file when absent.
+    pub fn read_validated_overlay_salt_readonly(
+        primary_db: &Path,
+        overlay_path: &Path,
+    ) -> Result<Option<ComposedOverlaySalt>, IndexError> {
+        if !overlay_path.is_file() {
+            return Ok(None);
+        }
+        let lock_path = std::path::PathBuf::from(format!("{}.lock", primary_db.display()));
+        let _lock = match acdd_core::platform::lock::try_acquire_existing_shared(&lock_path) {
+            Ok(Some(guard)) => Some(guard),
+            Ok(None) => {
+                return Err(IndexError::from_anyhow(anyhow::anyhow!(
+                    "database writer holds exclusive generation lock"
+                )));
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+            Err(err) => return Err(IndexError::from_anyhow(err.into())),
+        };
+        let ov_conn = crate::store::reader::open_raw_confined_readonly(overlay_path)
+            .map_err(|err| IndexError::from_anyhow(err.context("OVERLAY_CORRUPT")))?;
+        let mut stmt = ov_conn
+            .prepare(
+                "SELECT key, value FROM overlay_meta WHERE key IN ('schema_version','base_tree_oid','overlay_generation','worktree_path','manifest_digest')",
+            )
+            .map_err(|err| IndexError::from_anyhow(err.into()))?;
+        let rows: BTreeMap<String, String> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(|err| IndexError::from_anyhow(err.into()))?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(|err| IndexError::from_anyhow(err.into()))?;
+        let required = |key: &str| -> Result<String, IndexError> {
+            rows.get(key)
+                .filter(|v| !v.is_empty())
+                .cloned()
+                .ok_or_else(|| {
+                    IndexError::from_anyhow(anyhow::anyhow!(
+                        "OVERLAY_CORRUPT: overlay_meta missing required key '{key}'"
+                    ))
+                })
+        };
+        let schema_version = required("schema_version")?;
+        if schema_version != acdd_core::config::ENGINE_SCHEMA_VERSION {
+            return Ok(None);
+        }
+        let base_tree_oid = required("base_tree_oid")?;
+        let overlay_generation = required("overlay_generation")?;
+        let _ = (required("worktree_path")?, required("manifest_digest")?);
+        let base_conn = crate::store::reader::open_raw_confined_readonly(primary_db)
+            .map_err(IndexError::from_anyhow)?;
+        let base_output_root: String = base_conn
+            .query_row(
+                "SELECT value FROM metadata WHERE key='output_root'",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|err| IndexError::from_anyhow(err.into()))?;
+        if base_tree_oid != base_output_root {
+            return Err(IndexError::from_anyhow(anyhow::anyhow!(
+                "OVERLAY_STALE_ANCHOR: overlay base_tree_oid '{base_tree_oid}' does not match primary output_root '{base_output_root}'; re-run 'acdd delta' in the linked worktree"
+            )));
+        }
+        Ok(Some(ComposedOverlaySalt {
+            base_tree_oid: crate::store::facade::overlay::OverlayAnchor(base_tree_oid),
+            overlay_generation,
+        }))
+    }
+
+    /// Reads `base_tree_oid` and `overlay_generation` atomically from the opened reader's
+    /// `composed_meta` table (`Ok(None)` when absent on primary/standalone DBs; fails closed if
+    /// `composed_meta` exists without both required keys).
+    pub fn composed_overlay_salt(&self) -> Result<Option<ComposedOverlaySalt>, IndexError> {
+        let has_table: bool = self
+            .conn()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='composed_meta')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|err| IndexError::from_anyhow(err.into()))?;
+        if !has_table {
+            return Ok(None);
+        }
+        let read_key = |key: &str| -> Result<String, IndexError> {
+            self.conn()
+                .query_row(
+                    "SELECT value FROM composed_meta WHERE key = ?1",
+                    [key],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|err| IndexError::from_anyhow(err.into()))?
+                .filter(|v: &String| !v.is_empty())
+                .ok_or_else(|| {
+                    IndexError::from_anyhow(anyhow::anyhow!(
+                        "OVERLAY_CORRUPT: composed_meta missing required key '{key}'"
+                    ))
+                })
+        };
+        Ok(Some(ComposedOverlaySalt {
+            base_tree_oid: crate::store::facade::overlay::OverlayAnchor(read_key("base_tree_oid")?),
+            overlay_generation: read_key("overlay_generation")?,
+        }))
     }
 
     /// Evaluate lint once per (generation, request, diff, live architecture); repeated pages and

@@ -625,12 +625,22 @@ subtasks:
 task_ref: cli-mcp-hooks-delegation-and-zero-treesitter-fence
 target: "Route all remaining root CLI files (src/cli/{commands/code.rs,commands/code/,hooks/,dispatch_code.rs,lint.rs,score.rs,paths.rs,docs_check.rs,mod.rs}, typing DocsCheckReport with schema_version: 1 + #[serde(deny_unknown_fields)] in docs_check.rs and retiring raw json! while ensuring --format json emits a single JSON ErrorEnvelope without duplicate stdout+stderr error noise), all 17 MCP tools (lazy idle-expiring acdd-code stdio-serve child, ErrorCode::AmbiguousSelector from CORE-001, consuming acdd_core::contracts::facts::AnalyzeMode in src/mcp/tools/inputs/mod.rs so ARCH-V010-HOST-NO-INDEX-COUPLING reaches 0, and deduplicating the 90-LOC federated search between dispatch_code.rs and mcp/tools/code_tools/search.rs), and typed src/format/ rendering + provenance spotlighting through CodeProviderClient; lift #[cfg(any(test, feature = \"test-support\"))] on WorkspaceServices::code_provider (#4102) and retire the 31 static-help json! literals in src/engine/guide.rs (#4102); atomically delete all 6 transitional acdd_code adapter wrappers in src/state_bridge/{mod.rs,services.rs,worktree_db.rs,overview.rs,code_domain/command.rs,code_domain/score_baseline.rs} and src/engine/guide.rs plus the 6 residual W4d compiler-pinned stubs (code_domain/common.rs, worktree_scope.rs, lint_domain/categories.rs, lint_domain/check.rs, lint_domain/common.rs, docs_domain/mod.rs admitted at W5 rebind after W4d delivers); relocate remaining code-plane tests (tests/query_context/ + code-only tests/core/) into crates/acdd-code/tests/, resolve #4104 items 1-2 (analyze_score_matrix.rs:123 BuiltinRuleId, LintSeverity 'warning' test) + verify #4104 item 3 (memory.rs:707 fixed in W4d) + resolve inherited #4049 query_context failures (linked_workspaces overlay drift & symbol_context budget message); drop acdd-code plus dev-dependencies rusqlite and tree-sitter from root Cargo.toml; narrow ARCH-V010-NO-VALUE-IN-CODE-PROVIDER from.paths in .acdd/lint/rules-v010-migration.yaml strictly to the CodeProviderClient RPC boundary (fixing stale literal paths: crates/acdd-core/src/ports/code_client.rs -> crates/acdd-core/src/ports/code_client/** at line 359 and crates/acdd-code/src/spectrum/lint/docs_catalog.rs -> crates/acdd-code/src/spectrum/lint/docs/** at line 1687, alongside crates/acdd-code/src/cli/provider/** and src/state_bridge/code_domain/provider.rs) and promote both it and ARCH-V010-HOST-NO-INDEX-COUPLING to error at 0 violations; and benchmark cold-CLI --live-edit latency"
 max_net_loc: 460
-contract_revision: 9
+contract_revision: 10
 depends_on:
   - migrate-remaining-state-bridges-off-acdd-code
 tags:
   - default
 scope:
+  - crates/acdd-core/src/ports/code_client/
+  - crates/acdd-code/src/cli/
+  - crates/acdd-code/tests/incremental/linked_overlay_parity.rs
+  - crates/acdd-code/tests/core/provider_graph_analyze_parity.rs
+  - crates/acdd-code/tests/core/adapter_source_boundary.rs
+  - crates/acdd-code/tests/core/database_guard.rs
+  - crates/acdd-code/tests/core/storage_batches/storage_persistence.rs
+  - crates/acdd-code/src/reader/edit_pulse/mod.rs
+  - crates/acdd-code/src/spectrum/lint/hygiene/baseline_source.rs
+  - src/state_bridge/code_domain/read_surface.rs
   - src/cli/commands/code.rs
   - src/cli/commands/code/
   - src/cli/hooks/
@@ -643,10 +653,13 @@ scope:
   - src/mcp/
   - src/format/
   - src/state_bridge/mod.rs
+  - src/state_bridge/diff_paths.rs
   - src/state_bridge/services.rs
   - src/state_bridge/worktree_db.rs
   - src/state_bridge/overview.rs
   - src/state_bridge/code_domain/command.rs
+  - src/state_bridge/code_domain/common.rs
+  - src/state_bridge/code_domain/mod.rs
   - src/state_bridge/code_domain/score_baseline.rs
   - src/engine/guide.rs
   - Cargo.toml

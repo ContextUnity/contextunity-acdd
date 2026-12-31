@@ -1,12 +1,14 @@
 //! Declarative `code.review_signals` context lens (`round_deltas`, `modified_existing_tests`, `foreign_scope_writes`).
 
+use super::super::common::resolve_worktree_adapter;
 use super::common::CodeDomainProvider;
 use acdd_core::contracts::ids::TreeOid;
-use acdd_core::file_roles::classify_path;
+use acdd_core::file_roles::{FileRoleClassifier, FileRoleConfig};
 use acdd_core::format::json::estimate_json_bytes;
 use acdd_core::git::ensure_git_repo;
 use acdd_core::path_policy::normalize_rel_path;
-use acdd_core::ports::{BudgetFactsReq, DomainContextReq};
+use acdd_core::ports::code_client::BudgetFactsRoundWire;
+use acdd_core::ports::DomainContextReq;
 use acdd_state::usecases::submit::{compute_scoped_prod_net_loc, git_diff_z, parse_numstat};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -47,6 +49,12 @@ impl CodeDomainProvider {
         if ensure_git_repo(wt).is_err() {
             return empty_env();
         }
+        let Ok(effective_adapter) = resolve_worktree_adapter(&self.root, wt, &self.config) else {
+            return empty_env();
+        };
+        let role_classifier =
+            FileRoleClassifier::new(FileRoleConfig::from_adapter(&effective_adapter));
+
         let mut trees: Vec<_> = req
             .rejected_claim_trees
             .iter()
@@ -54,34 +62,57 @@ impl CodeDomainProvider {
             .collect();
         trees.push(cand);
         trees.dedup();
-        let classifier = acdd_code::pipeline::workspace_file_role_classifier(wt, &self.config).ok(); // allow-discard: optional review signal enrichment
-        let facts_for = |from: &str, to: &TreeOid| {
-            let facts_req = BudgetFactsReq {
-                worktree: wt.to_path_buf(),
-                baseline: from.to_owned(),
-                candidate_tree: to.clone(),
-                scope: req.admitted_scope.clone(),
-                path_policy: policy.clone(),
-                alt_object_dir: alt.map(std::path::Path::to_path_buf),
-            };
-            classifier
-                .as_ref()
-                .and_then(|classifier| Self::budget_facts_with(classifier, &facts_req))
+
+        // Batch `(base, cand)` plus every distinct `(prev, to)` round in ONE `BudgetFacts` RPC.
+        let mut round_pairs: Vec<(String, TreeOid)> = Vec::with_capacity(trees.len() + 1);
+        let mut pair_index: BTreeMap<(String, String), usize> = BTreeMap::new();
+        let mut enqueue = |from: &str, to: &TreeOid| -> usize {
+            let key = (from.to_owned(), to.as_str().to_owned());
+            if let Some(&idx) = pair_index.get(&key) {
+                return idx;
+            }
+            let idx = round_pairs.len();
+            round_pairs.push((from.to_owned(), to.clone()));
+            pair_index.insert(key, idx);
+            idx
         };
-        let candidate_facts = facts_for(base, cand);
-        let (mut deltas, mut prev) = (Vec::with_capacity(trees.len()), base);
-        for (idx, to) in trees.into_iter().enumerate() {
-            let round_facts = (prev != base || to != cand).then(|| facts_for(prev, to));
-            let facts = round_facts
-                .as_ref()
-                .map_or(candidate_facts.as_ref(), Option::as_ref);
+        let cand_idx = enqueue(base, cand);
+        let mut prev = base;
+        let round_indices: Vec<(String, &TreeOid, usize)> = trees
+            .into_iter()
+            .map(|to| {
+                let idx = enqueue(prev, to);
+                let from = prev.to_owned();
+                prev = to.as_str();
+                (from, to, idx)
+            })
+            .collect();
+        let rounds = round_pairs
+            .into_iter()
+            .map(|(baseline, candidate_tree)| BudgetFactsRoundWire {
+                baseline,
+                candidate_tree,
+            })
+            .collect();
+        let batch = self.budget_test_facts_batch(
+            wt,
+            rounds,
+            &req.admitted_scope,
+            policy,
+            alt,
+            &effective_adapter,
+        );
+        let candidate_facts = batch.get(cand_idx).and_then(Option::as_ref);
+
+        let mut deltas = Vec::with_capacity(round_indices.len());
+        for (idx, (from, to, batch_idx)) in round_indices.into_iter().enumerate() {
+            let facts = batch.get(batch_idx).and_then(Option::as_ref);
             let Ok(loc) =
-                compute_scoped_prod_net_loc(wt, prev, to, &req.admitted_scope, policy, facts, alt)
+                compute_scoped_prod_net_loc(wt, &from, to, &req.admitted_scope, policy, facts, alt)
             else {
                 return empty_env();
             };
             deltas.push(json!({ "round": idx + 1, "net_loc": loc }));
-            prev = to.as_str();
         }
         let deltas_om = deltas.len().saturating_sub(MAX_SIGNAL_ITEMS);
         deltas.drain(..deltas_om);
@@ -98,11 +129,8 @@ impl CodeDomainProvider {
                 continue;
             };
             let disp = display_git_path(pb);
-            let is_test = classifier.as_ref().map_or_else(
-                || classify_path(&rel),
-                |classifier| classifier.classify(&rel),
-            );
-            let is_test = is_test.is_test();
+            let is_test = candidate_facts.is_some_and(|f| f.test_files.contains(&rel))
+                || role_classifier.classify(&rel).is_test();
             if !st.starts_with(b"A") && is_test {
                 test_entries.push((pb, disp.clone()));
             }

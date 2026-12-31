@@ -1,14 +1,14 @@
-//! Worktree file enumeration and index-generation helpers shared by the `code` and `lint` providers.
+//! Worktree file enumeration via `acdd_core::fs::walk` (with compiler-pinned `index_generation` stub for W5 `score_baseline.rs`).
 
 use acdd_code::reader::codemap::CodeMapReader;
-use acdd_code::scanner::{workspace_files, WalkOptions};
 use acdd_core::fs::confined_io::checked_child;
+use acdd_core::fs::walk::{nested_files_ignoring, WalkOptions};
 use acdd_core::path_policy::{expand_glob_braces, normalize_rel_path, WorkspacePathPolicy};
 use acdd_core::response::{Detail, QueryOptions};
 use std::collections::BTreeSet;
 use std::path::Path;
 
-/// Return the index generation token of `reader`, or `no-index` when no index exists.
+/// Compiler-pinned transitional stub for untouched W5 `score_baseline.rs`.
 pub(super) fn index_generation(reader: Option<&CodeMapReader>) -> String {
     let Some(reader) = reader else {
         return "no-index".to_owned();
@@ -80,11 +80,12 @@ pub(super) fn for_each_candidate_file(
         ignore_requires_git: true,
         ..WalkOptions::default()
     };
-    let files = workspace_files(worktree, options, move |name| match name.to_str() {
-        Some(".git" | ".worktrees") => false,
-        Some("target" | ".acdd") => !skip_internal_artifacts,
-        _ => true,
-    });
+    let mut ignored = BTreeSet::from([".git".to_owned(), ".worktrees".to_owned()]);
+    if skip_internal_artifacts {
+        ignored.insert("target".to_owned());
+        ignored.insert(".acdd".to_owned());
+    }
+    let files = nested_files_ignoring(worktree, worktree, options, ignored);
     for path in files {
         let Ok(rel) = path.strip_prefix(worktree) else {
             continue;

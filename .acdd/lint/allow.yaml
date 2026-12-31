@@ -71,8 +71,8 @@ entries:
   caller: compute_docs_digest
   reason: compute_docs_digest hashes every admitted documentation file once to build the docs digest; each file is distinct and there is no batch read API.
 - rule_id: perf.no_io_in_loop
-  path: src/state_bridge/lint_domain/check.rs
+  path: crates/acdd-code/src/cli/provider/domain/lint_checks.rs
   symbol: fs::read
-  target: src/state_bridge/lint_domain/check.rs
-  caller: hash_scoped_lint_sources
-  reason: hash_scoped_lint_sources hashes each scoped lint source file once to bind the lint receipt; each file is distinct and there is no batch read API.
+  target: crates/acdd-code/src/cli/provider/domain/lint_checks.rs
+  caller: compute_live_digest
+  reason: compute_live_digest hashes each scoped lint source file once to bind the lint receipt; each file is distinct and there is no batch read API.

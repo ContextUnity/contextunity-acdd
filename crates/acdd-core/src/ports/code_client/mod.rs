@@ -2,6 +2,7 @@
 
 pub mod analyze;
 pub mod common;
+pub mod domain;
 pub mod graph;
 pub mod nav;
 pub mod score;
@@ -9,6 +10,15 @@ pub mod wire;
 
 pub use analyze::{AnalyzePayload, AnalyzeResultView};
 pub use common::CodeImpactDirection;
+pub use domain::{
+    BudgetFactsRoundWire, BudgetFactsWireReq, BudgetFactsWireResp, CanonicalOwnerWire,
+    CodeSymbolItemWire, CodeTestItemWire, ConfigDiagnosticWire, ConfigValidationWire,
+    ContextLensReqWire, ContextLensRespWire, DomainCheckSpecWire, EffectiveAdapterWire,
+    ExternalCallerItemWire, FallbackInvariantSectionWire, IndexedInvariantWire, LintCategoryWire,
+    LintCheckParamsWire, LintConfigWarningWire, LintSeverityWire, ReferenceOutlineWire,
+    SymbolClaimEntryWire, SymbolClaimWire, SymbolDiscoveryWire, TestDiscoveryWire,
+    ValidateLintScopeWire,
+};
 pub use graph::{CodeGraphOp, GraphQueryPayload};
 pub use nav::{
     AmbiguousCandidateView, CodeExplainDirection, CodeExportFormat, ExportMapResultView,
@@ -352,7 +362,7 @@ mod tests {
         let oversized = format!(
             "{}\n{}\n",
             "x".repeat(64),
-            serde_json::to_string(&CodeRequest::OverlayMeta).unwrap()
+            serde_json::to_string(&CodeRequest::OverlayMeta {}).unwrap()
         );
         let mut cursor = Cursor::new(oversized);
         assert!(matches!(
@@ -361,7 +371,7 @@ mod tests {
         ));
         assert!(matches!(
             read_ndjson_frame_step::<_, CodeRequest>(&mut cursor, 64).unwrap(),
-            FrameStep::Frame(CodeRequest::OverlayMeta)
+            FrameStep::Frame(CodeRequest::OverlayMeta {})
         ));
         assert!(matches!(
             read_ndjson_frame_step::<_, CodeRequest>(&mut Cursor::new(b"   \n"), 64).unwrap(),

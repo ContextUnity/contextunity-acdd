@@ -636,6 +636,18 @@ fn ensure_snapshot_stable(
     Ok(())
 }
 
+fn record_symbol_seed_row(row: &Value, names: &mut BTreeSet<String>, hashes: &mut BTreeSet<i64>) {
+    if let Some(h) = row["seed_hash"].as_i64() {
+        hashes.insert(h);
+    }
+    if let Some(name) = row["name"].as_str().filter(|s| !s.is_empty()) {
+        names.insert(name.to_owned());
+    }
+    if let Some(qn) = row["qualname"].as_str().filter(|s| !s.is_empty()) {
+        names.insert(qn.to_owned());
+    }
+}
+
 fn collect_symbol_seed_rows(
     lattice: &dyn LatticeView,
     sql: &str,
@@ -644,19 +656,7 @@ fn collect_symbol_seed_rows(
     hashes: &mut BTreeSet<i64>,
 ) -> Result<()> {
     for row in lattice.query_rows_str(sql, &[param], 100_000)? {
-        if let Some(h) = row
-            .as_object()
-            .and_then(|o| o.values().next())
-            .and_then(Value::as_i64)
-        {
-            hashes.insert(h);
-        }
-        if let Some(name) = row["name"].as_str().filter(|s| !s.is_empty()) {
-            names.insert(name.to_owned());
-        }
-        if let Some(qn) = row["qualname"].as_str().filter(|s| !s.is_empty()) {
-            names.insert(qn.to_owned());
-        }
+        record_symbol_seed_row(&row, names, hashes);
     }
     Ok(())
 }
@@ -688,7 +688,7 @@ pub fn collect_changed_symbol_seeds(
         let ranges_json = change_ranges_json(&effective_ranges)?;
         let from = changed_range_from_sql();
         let sql = format!(
-            "SELECT DISTINCT n.node_hash, n.name, n.qualname FROM {from} \
+            "SELECT DISTINCT n.node_hash AS seed_hash, n.name, n.qualname FROM {from} \
              WHERE n.kind NOT IN ('doc', 'doc_section', 'invariant', 'component')"
         );
         collect_symbol_seed_rows(lattice, &sql, &ranges_json, &mut names, &mut hashes)?;
@@ -699,7 +699,7 @@ pub fn collect_changed_symbol_seeds(
         .collect();
     if !untracked_paths.is_empty() {
         let paths_json = serde_json::to_string(&untracked_paths)?;
-        let sql = "SELECT DISTINCT n.node_hash, n.name, n.qualname
+        let sql = "SELECT DISTINCT n.node_hash AS seed_hash, n.name, n.qualname
              FROM nodes n
              JOIN path_dictionary p ON p.path_id = n.path_id
              WHERE p.path IN (SELECT value FROM json_each(?1))
@@ -792,4 +792,29 @@ pub(super) fn changed_impact_with_path_options(
         "unmapped_changes":core.unmapped_changes,
         "complete":core.complete
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn record_symbol_seed_row_reads_seed_hash_by_key_not_first_column() {
+        // Alphabetically `name` and `qualname` precede `seed_hash` in serde_json::Map (BTreeMap).
+        let row = json!({
+            "name": "zeta",
+            "qualname": "src.zeta",
+            "seed_hash": 4242_i64,
+        });
+        let mut names = BTreeSet::new();
+        let mut hashes = BTreeSet::new();
+        record_symbol_seed_row(&row, &mut names, &mut hashes);
+        assert!(
+            hashes.contains(&4242),
+            "expected seed_hash=4242 in {hashes:?}"
+        );
+        assert!(names.contains("zeta"));
+        assert!(names.contains("src.zeta"));
+    }
 }

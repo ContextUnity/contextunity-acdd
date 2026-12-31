@@ -164,6 +164,7 @@ fn command_to_request(cmd: Command) -> Result<CodeRequest, String> {
                 Ok(CodeRequest::EditPulse {
                     paths: vec![live_path],
                     git_baseline: Some("HEAD".to_owned()),
+                    adapter: None,
                 })
             }
             None => Ok(CodeRequest::Lint {

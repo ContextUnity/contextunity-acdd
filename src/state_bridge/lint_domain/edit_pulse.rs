@@ -1,19 +1,18 @@
-//! `lint.edit_pulse` context lens: ranked live-edit findings for the changed or admitted paths.
+//! `lint.edit_pulse` context lens delegating live-edit evaluation to `acdd-code`.
 
+use super::super::common::{code_provider_for, resolve_worktree_adapter};
 use super::super::diff_paths::{collect_active_diff_paths, effective_baseline_ref};
 use super::super::spec_collection::collect_memory_owner_overlaps;
-use super::super::worktree_db::{
-    open_strict_readonly_code_snapshot, resolve_worktree_config, WorktreeConfig,
-};
 use super::super::worktree_scope::collect_scoped_worktree_files;
 use super::common::LintDomainProvider;
-use acdd_core::path_policy::WorkspacePathPolicy;
+use acdd_core::ports::code_client::{
+    CodeProviderClient, CodeRequest, CodeResponse, EffectiveAdapterWire,
+};
 use acdd_core::ports::DomainContextReq;
 use acdd_state::context::budget::pack_json_lens;
 use anyhow::Result;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
-use std::path::Path;
 
 impl LintDomainProvider {
     pub(super) fn provide_edit_pulse(&self, req: &DomainContextReq) -> Result<Value> {
@@ -31,22 +30,17 @@ impl LintDomainProvider {
             )
             .0);
         }
-
-        let WorktreeConfig {
-            adapter: worktree_adapter,
-            lint,
-        } = resolve_worktree_config(&self.root, &req.worktree, &self.config, &self.lint)?;
-        let snapshot =
-            open_strict_readonly_code_snapshot(&self.root, &req.worktree, self.code_db.as_deref());
-        let report = acdd_code::reader::codemap::evaluate_edit_pulse(
-            snapshot.as_ref().map(|s| s.reader()),
-            &live_edit_request(
-                (&req.worktree, &req.path_policy, req.baseline_ref.as_deref()),
-                &target_paths,
-                &lint,
-                &worktree_adapter,
-            ),
-        )?;
+        let worktree_adapter = resolve_worktree_adapter(&self.root, &req.worktree, &self.config)?;
+        let client = code_provider_for(&self.root, &req.worktree, self.code_db.as_deref());
+        let resp = client.call(&CodeRequest::EditPulse {
+            paths: target_paths.clone(),
+            git_baseline: Some(effective_baseline_ref(req.baseline_ref.as_deref()).to_owned()),
+            adapter: Some(EffectiveAdapterWire::from_adapter(&worktree_adapter)),
+        })?;
+        let findings = match resp {
+            CodeResponse::EditPulse { findings, .. } => findings,
+            other => anyhow::bail!("unexpected edit_pulse response: {other:?}"),
+        };
         let memory_overlaps = collect_memory_owner_overlaps(
             &req.workspace_root,
             &req.worktree,
@@ -54,9 +48,8 @@ impl LintDomainProvider {
             &target_paths,
             &BTreeSet::new(),
         );
-
         let mut items: Vec<(u64, Value)> = Vec::new();
-        for finding in report.findings {
+        for finding in findings {
             let score = (1_u64 << 32).saturating_sub(u64::from(finding.priority));
             let mut entry = json!({
                 "kind": finding.kind,
@@ -92,23 +85,5 @@ impl LintDomainProvider {
             req.max_bytes,
         )
         .0)
-    }
-}
-
-/// The live-edit pulse request over `paths` of a gate worktree against its effective baseline.
-pub(super) fn live_edit_request<'a>(
-    (worktree, policy, baseline_ref): (&'a Path, &'a WorkspacePathPolicy, Option<&'a str>),
-    paths: &'a [String],
-    lint: &'a acdd_code::lint_contract::ArchitectureConfig,
-    adapter: &'a acdd_core::config::Adapter,
-) -> acdd_code::spectrum::lint::EditPulseRequest<'a> {
-    acdd_code::spectrum::lint::EditPulseRequest {
-        workspace_root: worktree,
-        paths,
-        architecture: Some(lint),
-        policy,
-        git_baseline: Some(effective_baseline_ref(baseline_ref)),
-        adapter: Some(adapter),
-        link_fn: Some(acdd_code::linker::link_compact_with_typed_registry),
     }
 }

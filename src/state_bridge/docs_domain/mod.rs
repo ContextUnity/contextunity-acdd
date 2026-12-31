@@ -1,14 +1,16 @@
 //! Host `DocsDomainProvider` (`domain_id = "docs"`) implementation.
 
 mod invariants;
+mod local_lint;
 mod ranking;
 mod specs_check;
 mod walk;
 
 use self::invariants::{
     collect_fallback_db_invariants, collect_filesystem_invariants, collect_scoped_db_invariants,
-    enforced_invariant_ids, InvariantFilter,
+    InvariantFilter,
 };
+use self::local_lint::read_local_lint_metadata;
 use self::ranking::{
     build_doc_id_tokens, classify_path_candidate, first_markdown_heading, is_archived_doc_rel,
     rank_and_budget_candidates, RankedDocCandidate,
@@ -18,17 +20,23 @@ use self::specs_check::{
     resolve_target_spec_collections,
 };
 use self::walk::{collect_scoped_agents_md, compute_docs_digest};
-use super::common::{unsupported_domain_action, DOCS_INSTRUCTIONS_DIRECTIVE};
+use super::common::{
+    code_provider_for, has_code_index_candidate, resolve_worktree_adapter,
+    unsupported_domain_action, DOCS_INSTRUCTIONS_DIRECTIVE,
+};
 use super::spec_collection::{collect_spec_collection_entries, parse_frontmatter_metadata};
 use super::specs_digest::{collect_profile_dir_files, combine_file_hashes, compute_specs_digest};
-use super::worktree_db::{open_code_db_readonly_result, resolve_worktree_config, WorktreeConfig};
-use acdd_code::pipeline::effective_file_role_classifier;
 use acdd_core::config::Adapter;
 use acdd_core::contracts::schema::SchemaDef;
 use acdd_core::errors::{AcddError, ErrorCode};
+use acdd_core::file_roles::{FileRoleClassifier, FileRoleConfig};
 use acdd_core::format::json::estimate_json_bytes;
 use acdd_core::fs::{workspace_paths::is_doc_path, ConfinedDir};
 use acdd_core::path_policy::{expand_glob_braces, CompiledGlobSet};
+use acdd_core::ports::code_client::{
+    CodeProviderClient, CodeRequest, CodeResponse, ContextLensReqWire, ContextLensRespWire,
+    EffectiveAdapterWire,
+};
 use acdd_core::ports::{
     CheckCapability, ContextCapability, ContextScopeMode, DomainActionReq, DomainActionResult,
     DomainCapabilities, DomainCheckOutcome, DomainCheckReq, DomainContextReq, DomainProvider,
@@ -51,7 +59,6 @@ enum LinksScope {
 pub(crate) struct DocsDomainProvider {
     root: PathBuf,
     config: Adapter,
-    lint: acdd_code::lint_contract::ArchitectureConfig,
     code_db: Option<PathBuf>,
 }
 
@@ -60,13 +67,12 @@ impl DocsDomainProvider {
     pub fn with_code_db(
         root: PathBuf,
         config: Adapter,
-        lint: acdd_code::lint_contract::ArchitectureConfig,
+        _lint: acdd_code::lint_contract::ArchitectureConfig,
         code_db: Option<PathBuf>,
     ) -> Self {
         Self {
             root,
             config,
-            lint,
             code_db,
         }
     }
@@ -138,8 +144,7 @@ impl DocsDomainProvider {
 
     fn run_specs_check(&self, params: &Value, req: &DomainCheckReq) -> Result<DomainCheckOutcome> {
         let parsed = parse_docs_specs_params(params)?;
-        let worktree_adapter =
-            resolve_worktree_config(&self.root, &req.worktree, &self.config, &self.lint)?.adapter;
+        let worktree_adapter = resolve_worktree_adapter(&self.root, &req.worktree, &self.config)?;
         let effective_cols = acdd_core::spec::effective_spec_collections(&worktree_adapter.specs);
         let target_cols = resolve_target_spec_collections(&parsed, &effective_cols)?;
         let live_digest = compute_specs_digest(
@@ -209,10 +214,8 @@ impl DocsDomainProvider {
         } else {
             BTreeMap::new()
         };
-        let roles = effective_file_role_classifier(
-            &req.worktree,
-            &resolve_worktree_config(&self.root, &req.worktree, &self.config, &self.lint)?.adapter,
-        );
+        let worktree_adapter = resolve_worktree_adapter(&self.root, &req.worktree, &self.config)?;
+        let roles = FileRoleClassifier::new(FileRoleConfig::from_adapter(&worktree_adapter));
         let lens_globs = CompiledGlobSet::new(&req.lens_globs);
         let matched = walk::collect_matching_worktree_files_for_globs(
             &req.worktree,
@@ -264,6 +267,7 @@ impl DocsDomainProvider {
         let mut budgeted = rank_and_budget_candidates(
             &self.root,
             self.code_db.as_deref(),
+            &worktree_adapter,
             name,
             candidates,
             req,
@@ -276,8 +280,7 @@ impl DocsDomainProvider {
     }
 
     fn provide_specs_lens(&self, name: &str, req: &DomainContextReq) -> Result<Value> {
-        let worktree_adapter =
-            resolve_worktree_config(&self.root, &req.worktree, &self.config, &self.lint)?.adapter;
+        let worktree_adapter = resolve_worktree_adapter(&self.root, &req.worktree, &self.config)?;
         let entries = collect_spec_collection_entries(
             &req.workspace_root,
             &req.worktree,
@@ -314,6 +317,7 @@ impl DocsDomainProvider {
         rank_and_budget_candidates(
             &self.root,
             self.code_db.as_deref(),
+            &worktree_adapter,
             name,
             candidates,
             req,
@@ -324,10 +328,7 @@ impl DocsDomainProvider {
     fn provide_invariants(&self, req: &DomainContextReq) -> Result<Value> {
         let mut items: Vec<Value> = Vec::new();
         let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
-        let WorktreeConfig {
-            adapter: worktree_adapter,
-            lint,
-        } = resolve_worktree_config(&self.root, &req.worktree, &self.config, &self.lint)?;
+        let worktree_adapter = resolve_worktree_adapter(&self.root, &req.worktree, &self.config)?;
         let effective_cols = acdd_core::spec::effective_spec_collections(&worktree_adapter.specs);
         let default_docs_globs = [
             "docs/**".to_owned(),
@@ -339,34 +340,60 @@ impl DocsDomainProvider {
         } else {
             req.lens_globs.as_slice()
         });
-        let roles = effective_file_role_classifier(&req.worktree, &worktree_adapter);
+        let roles = FileRoleClassifier::new(FileRoleConfig::from_adapter(&worktree_adapter));
         let filter = InvariantFilter {
             docs_globs: &docs_globs,
             effective_cols: &effective_cols,
             roles: &roles,
         };
-        let reader =
-            open_code_db_readonly_result(&self.root, &req.worktree, self.code_db.as_deref())?;
-        let enforced_ids = enforced_invariant_ids(reader.as_ref(), &lint)?;
-        if let Some(reader) = reader {
-            if !req.admitted_scope.is_empty() {
-                collect_scoped_db_invariants(
-                    &reader,
-                    &req.admitted_scope,
-                    &filter,
-                    &enforced_ids,
-                    &mut seen,
-                    &mut items,
-                );
-            }
-            if req.admitted_scope.is_empty() || items.is_empty() {
-                collect_fallback_db_invariants(
-                    &reader,
-                    &filter,
-                    &enforced_ids,
-                    &mut seen,
-                    &mut items,
-                )?;
+        let mut enforced_ids =
+            read_local_lint_metadata(&req.worktree, &worktree_adapter).enforced_ids;
+        if has_code_index_candidate(&self.root, &req.worktree, self.code_db.as_deref()) {
+            let client = code_provider_for(&self.root, &req.worktree, self.code_db.as_deref());
+            match client.call(&CodeRequest::ContextLens {
+                req: ContextLensReqWire::DocsInvariantsEnrich {
+                    workspace_root: self.root.clone(),
+                    worktree: req.worktree.clone(),
+                    admitted_scope: req.admitted_scope.clone(),
+                    fallback_limit: 64,
+                    adapter: EffectiveAdapterWire::from_adapter(&worktree_adapter),
+                },
+            }) {
+                Ok(CodeResponse::ContextLens(ContextLensRespWire::DocsInvariantsEnrich {
+                    has_index,
+                    direct,
+                    fallback,
+                    enforced_ids: remote_enforced,
+                })) => {
+                    enforced_ids.extend(remote_enforced);
+                    if has_index {
+                        if !req.admitted_scope.is_empty() {
+                            collect_scoped_db_invariants(
+                                direct,
+                                &filter,
+                                &enforced_ids,
+                                &mut seen,
+                                &mut items,
+                            );
+                        }
+                        if req.admitted_scope.is_empty() || items.is_empty() {
+                            collect_fallback_db_invariants(
+                                fallback,
+                                &filter,
+                                &enforced_ids,
+                                &mut seen,
+                                &mut items,
+                            );
+                        }
+                    }
+                }
+                Err(err) if err.code == ErrorCode::SiblingBinaryMissing => {}
+                Err(err) => return Err(err.into()),
+                other => {
+                    return Err(anyhow::anyhow!(
+                        "unexpected docs_invariants_enrich response: {other:?}"
+                    ));
+                }
             }
         }
 
@@ -408,10 +435,7 @@ impl DocsDomainProvider {
         use acdd_state::usecases::lifecycle::next_spec_id_for_prefix;
         use acdd_state::usecases::queries::max_spec_numbers_readonly;
 
-        let WorktreeConfig {
-            adapter: worktree_adapter,
-            lint,
-        } = resolve_worktree_config(&self.root, &req.worktree, &self.config, &self.lint)?;
+        let worktree_adapter = resolve_worktree_adapter(&self.root, &req.worktree, &self.config)?;
         // allow-discard: optional state DB; file-only spec numbering
         let state_db_path = super::common::resolve_effective_state_db_with_fallback(
             &req.worktree,
@@ -483,7 +507,7 @@ impl DocsDomainProvider {
             "docs_roots": worktree_adapter.docs,
             "workflows_dirs": worktree_adapter.workflows_dirs,
             "available_workflows": available_workflows,
-            "architecture_zones": lint_zones(&lint),
+            "architecture_zones": read_local_lint_metadata(&req.worktree, &worktree_adapter).zones,
             "limits": {
                 "max_metadata_bytes": worktree_adapter.limits.max_metadata_bytes,
             },
@@ -586,8 +610,7 @@ impl DomainProvider for DocsDomainProvider {
             "specs" => {
                 let parsed = parse_docs_specs_params(params)?;
                 let worktree_adapter =
-                    resolve_worktree_config(&self.root, &req.worktree, &self.config, &self.lint)?
-                        .adapter;
+                    resolve_worktree_adapter(&self.root, &req.worktree, &self.config)?;
                 let effective_cols =
                     acdd_core::spec::effective_spec_collections(&worktree_adapter.specs);
                 resolve_target_spec_collections(&parsed, &effective_cols)?;
@@ -654,13 +677,112 @@ fn unknown_docs_check(check: &str) -> anyhow::Error {
     .into()
 }
 
-/// Configured lint zones for the context payload; none without the `lint` feature.
-#[cfg(feature = "lint")]
-fn lint_zones(lint: &acdd_code::lint_contract::ArchitectureConfig) -> Value {
-    json!(lint.zones)
-}
+#[cfg(test)]
+mod tests {
+    use super::super::common::{
+        commit_and_add_linked_worktree, init_primary_and_linked_worktree, test_git,
+    };
+    use super::*;
+    use acdd_core::contracts::ids::{GateId, NodeCursor, RunId};
+    use acdd_core::path_policy::WorkspacePathPolicy;
 
-#[cfg(not(feature = "lint"))]
-fn lint_zones(_: &acdd_code::lint_contract::ArchitectureConfig) -> Value {
-    json!({})
+    #[test]
+    fn docs_memories_sealed_section_edge_outranks_unlinked_on_primary_and_linked_worktrees() {
+        let (_cleanup, primary, linked) = init_primary_and_linked_worktree("acdd-docs-rank");
+        std::fs::create_dir_all(primary.join("src/billing")).expect("mkdir billing");
+        std::fs::create_dir_all(primary.join("docs/memories")).expect("mkdir memories");
+        std::fs::write(
+            primary.join("acdd.yaml"),
+            "roots:\n  - src\ndocs:\n  - docs/memories\nspecs:\n  memories:\n    path: docs/memories\n    base: memory\n    roadmap: false\n",
+        )
+        .expect("cfg");
+        std::fs::write(
+            primary.join("src/billing/mod.rs"),
+            "pub fn refund() -> u32 { 1 }\npub fn charge() -> u32 { 2 }\n",
+        )
+        .expect("billing");
+        std::fs::write(
+            primary.join("docs/memories/edge_boost.md"),
+            "---\nid: MEM-1\ntitle: Billing Memory\nspec: memories\nstatus: active\nowners:\n  - src/billing/**\n---\n\n### rule: alpha-unlinked\n```yaml\nscope:\n  - src/billing/**\nstatement: Unlinked rule.\nstatus: active\nevidence:\n  - src/billing/mod.rs\n```\n\nUnrelated prose.\n\n### rule: zeta-edge-linked\n```yaml\nscope:\n  - src/billing/**\nstatement: Linked rule.\nstatus: active\nevidence:\n  - src/billing/mod.rs\n```\n\nSee [`charge`](../../src/billing/mod.rs).\n",
+        )
+        .expect("memory");
+        commit_and_add_linked_worktree(&primary, &linked);
+
+        let prov_primary = code_provider_for(&primary, &primary, None);
+        match prov_primary
+            .call(&CodeRequest::Build { output: None })
+            .expect("primary build")
+        {
+            CodeResponse::Build { .. } => {}
+            other => panic!("unexpected build resp: {other:?}"),
+        }
+
+        let adapter = acdd_core::config::load_adapter(&primary, None).expect("adapter");
+        let docs_provider = DocsDomainProvider {
+            root: primary.clone(),
+            config: adapter,
+            code_db: None,
+        };
+        let assert_zeta_leads = |wt: &PathBuf, label: &str| {
+            let req = DomainContextReq {
+                run_id: RunId::new("r1").unwrap(),
+                node_cursor: NodeCursor::root(vec![GateId::new("build").unwrap()]).unwrap(),
+                gate_id: GateId::new("build").unwrap(),
+                workspace_root: primary.clone(),
+                worktree: wt.clone(),
+                admitted_scope: vec!["src/billing/**".to_owned()],
+                target: None,
+                max_bytes: 8192,
+                path_policy: WorkspacePathPolicy::default(),
+                baseline_ref: Some("HEAD".to_owned()),
+                candidate_tree: None,
+                candidate_object_dir: None,
+                rejected_claim_trees: Vec::new(),
+                reserved_task_scopes: Vec::new(),
+                lens_globs: Vec::new(),
+                citation_text: None,
+                params: Value::Null,
+            };
+            let out = docs_provider
+                .provide_context("specs.memories", &req)
+                .expect("specs.memories");
+            let items = out["items"].as_array().expect("items");
+            let pos = |needle: &str| {
+                items
+                    .iter()
+                    .position(|v| v["ref"].as_str() == Some(needle))
+                    .unwrap_or_else(|| panic!("{label}: missing {needle} in {items:?}"))
+            };
+            assert!(
+                pos("zeta-edge-linked") < pos("alpha-unlinked"),
+                "{label}: expected zeta-edge-linked before alpha-unlinked in {items:?}"
+            );
+        };
+
+        std::fs::write(
+            primary.join("src/billing/mod.rs"),
+            "pub fn refund() -> u32 { 1 }\npub fn charge() -> u32 { 9 }\n",
+        )
+        .expect("primary edit");
+        assert_zeta_leads(&primary, "primary");
+        test_git(&primary, &["checkout", "--", "src/billing/mod.rs"]);
+
+        std::fs::write(
+            linked.join("src/billing/mod.rs"),
+            "pub fn refund() -> u32 { 1 }\npub fn charge() -> u32 { 10 }\n",
+        )
+        .expect("linked edit");
+        let prov_linked = code_provider_for(&primary, &linked, None);
+        match prov_linked
+            .call(&CodeRequest::Delta {
+                modified: vec!["src/billing/mod.rs".to_owned()],
+                adapter: None,
+            })
+            .expect("linked delta")
+        {
+            CodeResponse::Delta { .. } => {}
+            other => panic!("unexpected delta resp: {other:?}"),
+        }
+        assert_zeta_leads(&linked, "linked");
+    }
 }

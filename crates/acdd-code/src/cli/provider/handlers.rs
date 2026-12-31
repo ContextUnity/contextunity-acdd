@@ -1,9 +1,12 @@
 //! Core read/overview/analyze/build/delta/overlay RPC handlers and dispatch.
 
 use super::codec::{
-    decode_typed, open_reader, open_reader_if_present, paged_with_gen, rpc_schema_err, storage_err,
+    decode_typed, open_reader, open_snapshot_if_present, paged_with_gen, rpc_schema_err,
+    storage_err,
 };
-use super::{analyze_handlers, graph_handlers, lint_handlers, nav_handlers, search_handlers};
+use super::{
+    analyze_handlers, domain, graph_handlers, lint_handlers, nav_handlers, search_handlers,
+};
 use acdd_code::pipeline;
 use acdd_code::reader::{acdd_read_tool, ReadConfig, ReadRequest};
 use acdd_code::spectrum::analyze::AnalyzeRequest;
@@ -308,11 +311,18 @@ pub(super) fn handle_request(
         CodeRequest::EditPulse {
             paths,
             git_baseline,
-        } => lint_handlers::handle_edit_pulse(root, db, paths, git_baseline.as_deref()),
+            adapter,
+        } => lint_handlers::handle_edit_pulse(
+            root,
+            db,
+            paths,
+            git_baseline.as_deref(),
+            adapter.as_ref(),
+        ),
         CodeRequest::PreEditShields { paths, protected } => {
             lint_handlers::handle_pre_edit_shields(root, db, paths, protected)
         }
-        CodeRequest::OverlayMeta => handle_overlay_meta(root, db),
+        CodeRequest::OverlayMeta {} => handle_overlay_meta(root, db),
         CodeRequest::Delta { modified, adapter } => {
             let paths: Vec<PathBuf> = modified.iter().map(PathBuf::from).collect();
             let raw =
@@ -458,6 +468,23 @@ pub(super) fn handle_request(
             include_suggestions,
             limit,
         } => analyze_handlers::handle_score(root, db, target, *include_suggestions, *limit),
+        CodeRequest::RunDomainCheck { spec, adapter, req } => {
+            domain::handle_run_domain_check(root, db, spec, adapter, req)
+        }
+        CodeRequest::ObserveFreshness { spec, adapter, req } => {
+            domain::handle_observe_freshness(root, db, spec, adapter, req)
+        }
+        CodeRequest::ValidateLintConfig { adapter, scope } => {
+            domain::handle_validate_config(root, db, adapter, scope)
+        }
+        CodeRequest::RefreshWorktreeIndex {
+            adapter,
+            explicit_db,
+        } => domain::handle_refresh_index(root, db, adapter, *explicit_db),
+        CodeRequest::BudgetFacts { req } => Ok(CodeResponse::BudgetFacts {
+            facts: domain::handle_budget_facts(root, req),
+        }),
+        CodeRequest::ContextLens { req } => domain::handle_lens(root, db, req),
     }
 }
 
@@ -517,7 +544,7 @@ fn handle_analyze(
 
 fn handle_read(root: &Path, db: &Path, rreq: ReadRequest) -> Result<CodeResponse, AcddError> {
     let (adapter, lint_cfg) = acdd_code::scanner::load_workspace(root, None)?;
-    let reader = open_reader_if_present(db, root)?;
+    let reader = open_snapshot_if_present(db, root)?.reader;
     let page = paged_with_gen(None, None, None)?;
     let source = SourceOptions::resolve(
         &ResponsePolicy::default(),

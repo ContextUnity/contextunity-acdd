@@ -1,7 +1,7 @@
 //! Git diff path collection scoped to workspace path policy.
 
 use acdd_core::git::{git_command, git_common_dir};
-use acdd_core::path_policy::{normalize_rel_path, WorkspacePathPolicy};
+use acdd_core::path_policy::normalize_rel_path;
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -10,18 +10,6 @@ pub(super) fn effective_baseline_ref(baseline_ref: Option<&str>) -> &str {
         .map(str::trim)
         .filter(|s| !s.is_empty() && !s.starts_with('-'))
         .unwrap_or("HEAD")
-}
-
-pub(super) fn collect_git_diff_paths(
-    worktree: &Path,
-    policy: &WorkspacePathPolicy,
-    baseline: &str,
-    diff_filter: &str,
-    predicate: impl Fn(&str) -> bool,
-) -> Vec<String> {
-    collect_git_diff_paths_raw(worktree, baseline, diff_filter, |norm| {
-        policy.is_candidate_included(norm) && predicate(norm)
-    })
 }
 
 fn is_non_meta_rel(norm: &str) -> bool {

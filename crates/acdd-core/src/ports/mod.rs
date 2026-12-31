@@ -14,8 +14,9 @@ pub use composite::{is_builtin_mcp_tool, CompositeDomainProvider};
 #[cfg(test)]
 pub use domain::NoopDomainProvider;
 pub use domain::{
-    DomainActionReq, DomainActionResult, DomainCheckOutcome, DomainCheckReq, DomainContextReq,
-    DomainProvider, DomainTaskScope, DomainToolReq, FreshnessObservation,
+    lint_check_input_schema, truncate_single_line, DomainActionReq, DomainActionResult,
+    DomainCheckOutcome, DomainCheckReq, DomainContextReq, DomainProvider, DomainTaskScope,
+    DomainToolReq, FreshnessObservation, SymbolSelector,
 };
 pub use validation::{is_rel_under_dirs, ConfigDiagnostic, ConfigScope, ConfigValidation};
 

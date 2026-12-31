@@ -1,66 +1,86 @@
-//! `code.claims` symbol and index-freshness grounding check for `ClaimGrounder`.
+//! Thin host adapter for `code.claims` delegating to `acdd-code` over [`SubprocessCodeProvider`].
 
-use super::super::worktree_db::{open_code_db_readonly_result, resolve_worktree_config};
-use super::super::worktree_scope::index_generation;
+use super::super::common::{code_provider_for, resolve_worktree_adapter};
 use super::common::CodeDomainProvider;
-use acdd_code::reader::codemap::SymbolDefiningPathMap;
-use acdd_code::store::LiveSourceOverlay;
-use acdd_core::ports::{DomainCheckOutcome, DomainCheckReq};
+use acdd_core::ports::code_client::{
+    CodeProviderClient, CodeRequest, CodeResponse, DomainCheckSpecWire, EffectiveAdapterWire,
+    SymbolClaimEntryWire, SymbolClaimWire,
+};
+use acdd_core::ports::{DomainCheckOutcome, DomainCheckReq, FreshnessObservation};
 use anyhow::Result;
 use serde_json::Value;
-use std::collections::HashMap;
 
-type ParsedSymbolClaim = (Option<String>, String, String);
-type IndexedSymbolClaim = (usize, Result<ParsedSymbolClaim, String>);
+fn parse_single_claim(e: &Value) -> SymbolClaimEntryWire {
+    match e {
+        Value::String(s) if !s.trim().is_empty() => {
+            let sym = s.trim().to_owned();
+            SymbolClaimEntryWire::Valid(SymbolClaimWire {
+                path: None,
+                symbol: sym.clone(),
+                raw: sym,
+            })
+        }
+        Value::Object(m) => match m.get("symbol").and_then(Value::as_str).map(str::trim) {
+            Some(sym) if !sym.is_empty() => {
+                let path = match m.get("path") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(p)) if !p.trim().is_empty() => Some(p.trim().to_owned()),
+                    _ => {
+                        return SymbolClaimEntryWire::Malformed {
+                            reason: "invalid symbol path".to_owned(),
+                        };
+                    }
+                };
+                let raw = path
+                    .as_deref()
+                    .map_or_else(|| sym.to_owned(), |p| format!("{p}::{sym}"));
+                SymbolClaimEntryWire::Valid(SymbolClaimWire {
+                    path,
+                    symbol: sym.to_owned(),
+                    raw,
+                })
+            }
+            _ => SymbolClaimEntryWire::Malformed {
+                reason: "missing or invalid symbol name".to_owned(),
+            },
+        },
+        _ => SymbolClaimEntryWire::Malformed {
+            reason: "malformed symbol citation".to_owned(),
+        },
+    }
+}
 
-fn parse_symbol_claims(params: &Value) -> Result<Vec<IndexedSymbolClaim>, String> {
+fn parse_symbol_claims(params: &Value) -> Result<Vec<SymbolClaimEntryWire>, String> {
     let Some(symbols_val) = params.get("symbols") else {
         return Ok(Vec::new());
     };
     let Some(arr) = symbols_val.as_array() else {
         return Err("expected 'symbols' to be an array".to_owned());
     };
-    Ok(arr
-        .iter()
-        .enumerate()
-        .map(|(idx, e)| {
-            let parsed = match e {
-                Value::String(s) if !s.trim().is_empty() => {
-                    let sym = s.trim().to_owned();
-                    Ok((None, sym.clone(), sym))
-                }
-                Value::Object(m) => match m.get("symbol").and_then(Value::as_str).map(str::trim) {
-                    Some(sym) if !sym.is_empty() => {
-                        let path = match m.get("path") {
-                            None | Some(Value::Null) => None,
-                            Some(Value::String(p)) if !p.trim().is_empty() => {
-                                Some(p.trim().to_owned())
-                            }
-                            _ => return (idx, Err("invalid symbol path".to_owned())),
-                        };
-                        let raw = path
-                            .as_deref()
-                            .map_or_else(|| sym.to_owned(), |p| format!("{p}::{sym}"));
-                        Ok((path, sym.to_owned(), raw))
-                    }
-                    _ => Err("missing or invalid symbol name".to_owned()),
-                },
-                _ => Err("malformed symbol citation".to_owned()),
-            };
-            (idx, parsed)
-        })
-        .collect())
+    Ok(arr.iter().map(parse_single_claim).collect())
 }
 
 impl CodeDomainProvider {
+    fn claims_adapter(&self, req: &DomainCheckReq) -> Result<EffectiveAdapterWire> {
+        Ok(EffectiveAdapterWire::from_adapter(
+            &resolve_worktree_adapter(&self.root, &req.worktree, &self.config)?,
+        ))
+    }
+
     pub(super) fn observe_claims_freshness(
         &self,
         req: &DomainCheckReq,
-    ) -> Result<(String, String)> {
-        let reader =
-            open_code_db_readonly_result(&self.root, &req.worktree, self.code_db.as_deref())?;
-        let index_gen = index_generation(reader.as_ref());
-        Ok((index_gen.clone(), format!("index_generation={index_gen}")))
+    ) -> Result<FreshnessObservation> {
+        let client = code_provider_for(&self.root, &req.worktree, self.code_db.as_deref());
+        let resp = client.call(&CodeRequest::ObserveFreshness {
+            spec: DomainCheckSpecWire::CodeClaims { claims: Vec::new() },
+            adapter: self.claims_adapter(req)?,
+            req: req.clone(),
+        })?;
+        match resp {
+            CodeResponse::FreshnessObservation(obs) => Ok(obs),
+            other => anyhow::bail!("unexpected code.claims freshness response: {other:?}"),
+        }
     }
 
     pub(super) fn run_claims_check(
@@ -77,157 +97,15 @@ impl CodeDomainProvider {
                 });
             }
         };
-        if claims.is_empty() {
-            return Ok(DomainCheckOutcome::Passed {
-                summary: "code.claims verified 0 symbol citation(s)".to_owned(),
-                diagnostics: Vec::new(),
-                execution_digest_salt: None,
-            });
+        let client = code_provider_for(&self.root, &req.worktree, self.code_db.as_deref());
+        let resp = client.call(&CodeRequest::RunDomainCheck {
+            spec: DomainCheckSpecWire::CodeClaims { claims },
+            adapter: self.claims_adapter(req)?,
+            req: req.clone(),
+        })?;
+        match resp {
+            CodeResponse::DomainCheckOutcome(outcome) => Ok(outcome),
+            other => anyhow::bail!("unexpected code.claims response: {other:?}"),
         }
-        let Some(reader) =
-            open_code_db_readonly_result(&self.root, &req.worktree, self.code_db.as_deref())?
-        else {
-            return Ok(DomainCheckOutcome::Failed {
-                summary: format!(
-                    "CLAIM_HELD: code-map.sqlite unavailable for {} symbol(s)",
-                    claims.len()
-                ),
-                diagnostics: claims
-                    .into_iter()
-                    .map(|(idx, entry)| match entry {
-                        Ok((_, _, raw)) => format!(
-                            "[CLAIM_HELD] [claim:{idx}] unresolved symbol '{raw}' (no index)"
-                        ),
-                        Err(reason) => {
-                            format!("[CLAIM_HELD] [claim:{idx}] malformed symbol ({reason})")
-                        }
-                    })
-                    .collect(),
-            });
-        };
-        let adapter =
-            resolve_worktree_config(&self.root, &req.worktree, &self.config, &self.lint)?.adapter;
-        let overlay = LiveSourceOverlay::with_roles(
-            &req.worktree,
-            &adapter,
-            acdd_code::pipeline::effective_file_role_classifier(&req.worktree, &adapter),
-        );
-        let mut explicit_paths: Vec<&str> = claims
-            .iter()
-            .filter_map(|(_, entry)| entry.as_ref().ok()?.0.as_deref())
-            .collect();
-        explicit_paths.sort_unstable();
-        explicit_paths.dedup();
-        let mut indexed_digests = reader.file_digests(&explicit_paths)?;
-        let mut file_fresh: HashMap<String, bool> = HashMap::new();
-        record_file_freshness(&mut file_fresh, &overlay, &indexed_digests, &explicit_paths);
-        let queries: Vec<(Option<&str>, &str)> = claims
-            .iter()
-            .filter_map(|(_, entry)| {
-                let (path, symbol, _) = entry.as_ref().ok()?;
-                if path
-                    .as_deref()
-                    .is_some_and(|rel| !file_fresh.get(rel).copied().unwrap_or(false))
-                {
-                    return None;
-                }
-                Some((path.as_deref(), symbol.as_str()))
-            })
-            .collect();
-        let inspect_cache: SymbolDefiningPathMap<'_> =
-            reader.resolve_symbol_defining_paths_batch(&queries);
-        let mut def_paths: Vec<&str> = inspect_cache
-            .values()
-            .filter_map(|res| res.as_ref().ok()?.as_deref())
-            .filter(|rel| !file_fresh.contains_key(*rel))
-            .collect();
-        def_paths.sort_unstable();
-        def_paths.dedup();
-        if !def_paths.is_empty() {
-            indexed_digests.extend(reader.file_digests(&def_paths)?);
-            record_file_freshness(&mut file_fresh, &overlay, &indexed_digests, &def_paths);
-        }
-        let mut diagnostics = Vec::new();
-        for (idx, entry) in &claims {
-            let claim = match entry {
-                Ok(c) => c,
-                Err(reason) => {
-                    diagnostics.push(format!(
-                        "[CLAIM_HELD] [claim:{idx}] malformed symbol ({reason})"
-                    ));
-                    continue;
-                }
-            };
-            if let Some(diag) = check_single_claim(&file_fresh, &inspect_cache, *idx, claim) {
-                diagnostics.push(diag);
-            }
-        }
-        if diagnostics.is_empty() {
-            let index_gen = index_generation(Some(&reader));
-            Ok(DomainCheckOutcome::Passed {
-                summary: format!("code.claims verified {} symbol citation(s)", claims.len()),
-                diagnostics: Vec::new(),
-                execution_digest_salt: Some(format!("index_generation={index_gen}")),
-            })
-        } else {
-            Ok(DomainCheckOutcome::Failed {
-                summary: format!(
-                    "CLAIM_HELD: {} unverified symbol citation(s)",
-                    diagnostics.len()
-                ),
-                diagnostics,
-            })
-        }
-    }
-}
-
-fn record_file_freshness(
-    file_fresh: &mut HashMap<String, bool>,
-    overlay: &LiveSourceOverlay,
-    digests: &HashMap<String, String>,
-    paths: &[&str],
-) {
-    for &rel in paths {
-        file_fresh.entry(rel.to_owned()).or_insert_with(|| {
-            let indexed = digests.get(rel);
-            // allow-discard: unreadable or missing live file is treated as stale/not fresh
-            let live_digest = overlay.read(rel).ok().map(|file| file.digest);
-            indexed.is_some() && indexed == live_digest.as_ref()
-        });
-    }
-}
-
-fn check_single_claim<'a>(
-    file_fresh: &HashMap<String, bool>,
-    inspect_cache: &SymbolDefiningPathMap<'a>,
-    idx: usize,
-    (path, symbol, raw): &'a ParsedSymbolClaim,
-) -> Option<String> {
-    if let Some(rel) = path {
-        if !file_fresh.get(rel.as_str()).copied().unwrap_or(false) {
-            return Some(format!(
-                "[CLAIM_HELD] [claim:{idx}] stale code map for '{rel}' ('{raw}')"
-            ));
-        }
-    }
-    let resolved = inspect_cache.get(&(path.as_deref(), symbol.as_str()));
-    match resolved {
-        None => Some(format!(
-            "[CLAIM_HELD] [claim:{idx}] unresolved symbol '{raw}'"
-        )),
-        Some(Err(err)) => Some(format!(
-            "[CLAIM_HELD] [claim:{idx}] unresolved symbol '{raw}': {err}"
-        )),
-        Some(Ok(None)) => Some(format!(
-            "[CLAIM_HELD] [claim:{idx}] unresolved defining path for '{raw}'"
-        )),
-        Some(Ok(Some(def_path)))
-            if !file_fresh.get(def_path.as_str()).copied().unwrap_or(false) =>
-        {
-            Some(format!(
-                "[CLAIM_HELD] [claim:{idx}] stale code map for '{def_path}' ('{raw}')"
-            ))
-        }
-        Some(Ok(Some(_))) => None,
     }
 }

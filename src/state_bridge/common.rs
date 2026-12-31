@@ -32,40 +32,6 @@ pub(super) const DOCS_INSTRUCTIONS_DIRECTIVE: &str =
 pub(super) const DOCS_INVARIANT_FALLBACK_ITEM_LIMIT: usize = 8;
 /// Maximum rule summary characters kept per entry in `docs.invariants` so full rules stay readable without mid-word clipping.
 pub(super) const DOCS_INVARIANT_MAX_RULE_CHARS: usize = 400;
-/// Maximum declarations per file below which private helpers remain visible alongside public symbols in `code.symbols`.
-pub(super) const CODE_SYMBOLS_SMALL_FILE_PRIVATE_THRESHOLD: usize = 5;
-/// Maximum scoped symbol entries retained in `code.symbols` after per-file round-robin ranking.
-pub(super) const CODE_SYMBOLS_MAX_ITEMS: usize = 20;
-/// Maximum single-line signature character length kept per entry in `code.symbols`.
-pub(super) const CODE_SYMBOLS_MAX_SIG_CHARS: usize = 120;
-/// Maximum scoped files queried against the indexed test graph when building `code.tests`.
-pub(super) const CODE_TESTS_LENS_SCOPED_FILE_LIMIT: usize = 10;
-/// Maximum inbound test entries fetched per scoped file from the indexed test graph in `code.tests`.
-pub(super) const CODE_TESTS_LENS_PAGE_SIZE: usize = 25;
-/// Maximum inbound graph test entries retained per scoped file before interleaving sibling files in `code.tests`.
-pub(super) const CODE_TESTS_PER_FILE_GRAPH_LIMIT: usize = 8;
-/// Maximum total unique-path test entries retained in `code.tests` per claim context.
-pub(super) const CODE_TESTS_MAX_ITEMS: usize = 8;
-/// Maximum external-caller symbol entries (and callers per entry) retained in `code.external_callers` per claim context.
-pub(super) const CODE_EXTERNAL_CALLERS_MAX_ITEMS: usize = 5;
-/// Maximum candidate call edges rendered in `code.seam` reachability failure diagnostics.
-pub(super) const CODE_SEAM_DIAGNOSTIC_EDGE_LIMIT: usize = 10;
-
-/// Collapse whitespace into a single line and truncate cleanly at a UTF-8 word boundary within `max_chars`.
-pub(super) fn truncate_single_line(text: &str, max_chars: usize) -> String {
-    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut chars = collapsed.chars();
-    let prefix: String = chars.by_ref().take(max_chars).collect();
-    if chars.next().is_some() {
-        let trimmed = prefix
-            .rfind(char::is_whitespace)
-            .filter(|&idx| idx * 2 >= prefix.len())
-            .map_or(prefix.as_str(), |idx| prefix[..idx].trim_end());
-        format!("{trimmed}...")
-    } else {
-        prefix
-    }
-}
 
 /// Construct a [`CompositeDomainProvider`] applying `config.modules` enablement flags to `providers`.
 pub(super) fn build_composite_providers(
@@ -112,6 +78,11 @@ pub(crate) fn resolve_effective_state_db_with_fallback(
     }
 }
 
+fn state_db_override_for(primary: &Path, configured: PathBuf) -> Option<PathBuf> {
+    let default_state_db = primary.join(".acdd/state.sqlite");
+    (configured != default_state_db).then_some(configured)
+}
+
 /// Construct a [`StateEngineConfig`] from workspace root, active worktree, optional `--state-db` / `--db` overrides, and [`Adapter`].
 pub(crate) fn state_engine_config(
     root: &Path,
@@ -121,9 +92,8 @@ pub(crate) fn state_engine_config(
     config: &Adapter,
 ) -> Result<StateEngineConfig, AcddError> {
     let primary = primary_worktree_root(root).unwrap_or_else(|| root.to_path_buf());
-    let default_state_db = primary.join(".acdd/state.sqlite");
     let configured = resolve_effective_state_db_with_fallback(root, state_db, config)?;
-    let state_db_override = (configured != default_state_db).then_some(configured);
+    let state_db_override = state_db_override_for(&primary, configured);
     let allowed_binary_extensions = config.limits.normalized_allowed_binary_extensions()?;
     Ok(assemble_state_engine_config(
         primary,
@@ -256,8 +226,7 @@ pub(super) fn build_state_engine_config(
     code_db: Option<&Path>,
     adapter: &Adapter,
 ) -> StateEngineConfig {
-    let default_state_db = primary.join(".acdd/state.sqlite");
-    let state_db_override = (state_db != default_state_db).then(|| state_db.to_path_buf());
+    let state_db_override = state_db_override_for(&primary, state_db.to_path_buf());
     let allowed_binary_extensions = adapter // allow-discard: invalid extensions already rejected by adapter load
         .limits
         .normalized_allowed_binary_extensions()
@@ -271,4 +240,734 @@ pub(super) fn build_state_engine_config(
         adapter,
         allowed_binary_extensions,
     )
+}
+
+// --- SubprocessCodeProvider (shared across code_domain, lint_domain, docs_domain per #4153) ---
+
+use acdd_core::ports::code_client::{
+    read_ndjson_frame, write_ndjson_frame, CodeHandshake, CodeProviderClient, CodeRequest,
+    CodeResponse, MAX_CODE_RPC_FRAME_BYTES,
+};
+use std::ffi::OsStr;
+use std::io::{BufReader, Read};
+use std::process::{Child, Command, Stdio};
+use std::sync::{mpsc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+/// Canonical executable basename for the standalone code-provider binary.
+#[cfg(windows)]
+const CODE_PROVIDER_BIN: &str = "acdd-code.exe";
+/// Canonical executable basename for the standalone code-provider binary.
+#[cfg(not(windows))]
+const CODE_PROVIDER_BIN: &str = "acdd-code";
+
+const MAX_STDERR_BYTES: u64 = 4096;
+
+fn find_worktree_adapter_path(root: &Path, worktree: &Path, fallback: &Adapter) -> Option<PathBuf> {
+    let explicit = fallback.adapter_path.as_deref().and_then(|abs| {
+        if acdd_core::fs::path_identity::canonicalize_macos_var(worktree)
+            == acdd_core::fs::path_identity::canonicalize_macos_var(root)
+        {
+            return abs.is_file().then(|| abs.to_path_buf());
+        }
+        let rel = abs.strip_prefix(root).ok()?;
+        // allow-discard: fall back to default acdd.yaml when remapped path escapes worktree
+        acdd_core::fs::confined_io::checked_child(worktree, rel)
+            .ok()
+            .filter(|p| p.is_file())
+    });
+    // allow-discard: fall back to host adapter when default acdd.yaml is absent or unconfined
+    let default_cfg = acdd_core::fs::confined_io::checked_child(
+        worktree,
+        Path::new(acdd_core::config::ACDD_CONFIG_FILE),
+    )
+    .ok()
+    .filter(|p| p.is_file());
+    explicit.or(default_cfg)
+}
+
+/// Loads a worktree-local `acdd.yaml` (or remapped explicit `fallback.adapter_path`) via pure `acdd-core`
+/// regardless of whether `worktree == root`. Fails closed with `WorkflowSchemaInvalid` on parse/load errors,
+/// and returns `Ok(fallback.clone())` only when no adapter file exists on disk in `worktree`.
+pub(crate) fn resolve_worktree_adapter(
+    root: &Path,
+    worktree: &Path,
+    fallback: &Adapter,
+) -> Result<Adapter, AcddError> {
+    let Some(cfg_path) = find_worktree_adapter_path(root, worktree, fallback) else {
+        return Ok(fallback.clone());
+    };
+    let loaded = acdd_core::config::load_adapter(worktree, Some(&cfg_path))
+        .map_err(|err| AcddError::new(ErrorCode::WorkflowSchemaInvalid, err.to_string()))?;
+    Ok(loaded)
+}
+
+/// Pure-FS check for whether either a worktree or primary `code-map.sqlite` exists on disk.
+pub(crate) fn has_code_index_candidate(
+    root: &Path,
+    worktree: &Path,
+    explicit_db: Option<&Path>,
+) -> bool {
+    let (wt_db, primary_db) =
+        super::worktree_db::worktree_code_db_candidate(root, worktree, explicit_db);
+    wt_db.is_file() || primary_db.is_file()
+}
+
+/// Builds a [`SubprocessCodeProvider`] bound to `worktree` and its worktree code DB path.
+pub(crate) fn code_provider_for(
+    root: &Path,
+    worktree: &Path,
+    explicit_db: Option<&Path>,
+) -> SubprocessCodeProvider {
+    let (wt_db, _primary_db) =
+        super::worktree_db::worktree_code_db_candidate(root, worktree, explicit_db);
+    SubprocessCodeProvider::new(worktree.to_path_buf(), wt_db)
+}
+
+/// Discovers `acdd-code` next to the running `acdd` binary first, then on `PATH`.
+pub(crate) fn discover_code_provider_binary() -> Result<PathBuf, AcddError> {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+    resolve_binary_in(exe_dir.as_deref(), std::env::var_os("PATH").as_deref())
+}
+
+fn sibling_in_exe_dir(dir: &Path) -> Option<PathBuf> {
+    let sibling = dir.join(CODE_PROVIDER_BIN);
+    if sibling.is_file() {
+        return Some(sibling);
+    }
+    let profile_dir = match dir.file_name().and_then(OsStr::to_str) {
+        Some("deps") => dir.parent(),
+        Some("out") => dir
+            .ancestors()
+            .skip(2)
+            .take(2)
+            .find(|p| p.file_name() == Some(OsStr::new("build")))
+            .and_then(Path::parent),
+        _ => None,
+    }?;
+    let candidate = profile_dir.join(CODE_PROVIDER_BIN);
+    candidate.is_file().then_some(candidate)
+}
+
+fn resolve_binary_in(
+    exe_dir: Option<&Path>,
+    path_var: Option<&OsStr>,
+) -> Result<PathBuf, AcddError> {
+    if let Some(found) = exe_dir.and_then(sibling_in_exe_dir) {
+        return Ok(found);
+    }
+    if let Some(paths) = path_var {
+        for dir in std::env::split_paths(paths) {
+            let candidate = dir.join(CODE_PROVIDER_BIN);
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+        }
+    }
+    Err(AcddError::new(
+        ErrorCode::SiblingBinaryMissing,
+        format!(
+            "sibling binary '{CODE_PROVIDER_BIN}' not found next to executable or on PATH; install acdd-code alongside acdd"
+        ),
+    ))
+}
+
+fn map_provider_error(code: &str, message: &str) -> AcddError {
+    let err_code = code.parse::<ErrorCode>().unwrap_or(ErrorCode::StorageError);
+    AcddError::new(err_code, message.to_owned())
+}
+
+fn reap_and_stderr(child: &mut Child, stderr_h: Option<JoinHandle<String>>) -> String {
+    drop(child.kill());
+    drop(child.wait());
+    let s = stderr_h.and_then(|h| h.join().ok()).unwrap_or_default();
+    if s.trim().is_empty() {
+        String::new()
+    } else {
+        format!("; stderr: {}", s.trim())
+    }
+}
+
+/// Isolated oneshot subprocess adapter implementing [`CodeProviderClient`].
+pub struct SubprocessCodeProvider {
+    root: PathBuf,
+    db: PathBuf,
+    explicit_binary: Option<PathBuf>,
+    timeout: Duration,
+    verified_handshake: Mutex<Option<CodeHandshake>>,
+}
+
+impl SubprocessCodeProvider {
+    /// Creates a provider discovering `acdd-code` next to `current_exe()` or on `PATH`.
+    #[must_use]
+    pub fn new(root: PathBuf, db: PathBuf) -> Self {
+        Self {
+            root,
+            db,
+            explicit_binary: None,
+            timeout: Duration::from_secs(30),
+            verified_handshake: Mutex::new(None),
+        }
+    }
+
+    /// Creates a provider bound to an explicit `acdd-code` binary path.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn with_binary(root: PathBuf, db: PathBuf, binary: PathBuf) -> Self {
+        Self {
+            root,
+            db,
+            explicit_binary: Some(binary),
+            timeout: Duration::from_secs(30),
+            verified_handshake: Mutex::new(None),
+        }
+    }
+
+    #[cfg(test)]
+    fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    fn resolve_binary(&self) -> Result<PathBuf, AcddError> {
+        match &self.explicit_binary {
+            Some(path) if path.is_file() => Ok(path.clone()),
+            Some(path) => Err(AcddError::new(
+                ErrorCode::SiblingBinaryMissing,
+                format!(
+                    "configured code provider binary '{}' does not exist",
+                    path.display()
+                ),
+            )),
+            None => discover_code_provider_binary(),
+        }
+    }
+
+    /// Validates the remote `acdd-code` protocol and `ENGINE_SCHEMA_VERSION` handshake once per instance.
+    pub fn verify_handshake(&self) -> Result<CodeHandshake, AcddError> {
+        if let Ok(guard) = self.verified_handshake.lock() {
+            if let Some(hs) = *guard {
+                return Ok(hs);
+            }
+        }
+        let expected = CodeHandshake::current()?;
+        let binary = self.resolve_binary()?;
+        let resp = self.run_oneshot(
+            &binary,
+            "stdio-oneshot",
+            &CodeRequest::Handshake { client: expected },
+        )?;
+        match resp {
+            CodeResponse::Handshake { server } => {
+                server.check_compatibility(&expected)?;
+                if let Ok(mut guard) = self.verified_handshake.lock() {
+                    *guard = Some(server);
+                }
+                Ok(server)
+            }
+            CodeResponse::Error { code, message } => Err(map_provider_error(&code, &message)),
+            other => Err(AcddError::new(
+                ErrorCode::CodeProviderVersionSkew,
+                format!("unexpected handshake response from acdd-code: {other:?}"),
+            )),
+        }
+    }
+
+    fn run_oneshot(
+        &self,
+        binary: &Path,
+        subcommand: &str,
+        request: &CodeRequest,
+    ) -> Result<CodeResponse, AcddError> {
+        let mut cmd = Command::new(binary);
+        cmd.arg("--root").arg(&self.root);
+        let default_db = acdd_core::config::resolve_code_db_path(&self.root, None);
+        if self.db != default_db {
+            cmd.arg("--db").arg(&self.db);
+        }
+        cmd.arg(subcommand)
+            .current_dir(&self.root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        for (key, _) in std::env::vars_os() {
+            if key.to_str().is_some_and(|k| k.starts_with("ACDD_")) {
+                cmd.env_remove(key);
+            }
+        }
+        let mut child = cmd.spawn().map_err(|err| {
+            AcddError::new(
+                ErrorCode::SiblingBinaryMissing,
+                format!("failed to spawn '{}': {err}", binary.display()),
+            )
+        })?;
+        // Drain stderr concurrently (capped in memory, remaining discarded) to prevent pipe deadlock.
+        let stderr_handle = child.stderr.take().map(|mut err_pipe| {
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                if let Err(err) = (&mut err_pipe).take(MAX_STDERR_BYTES).read_to_end(&mut buf) {
+                    return format!("(failed reading stderr: {err})");
+                }
+                drop(std::io::copy(&mut err_pipe, &mut std::io::sink()));
+                String::from_utf8_lossy(&buf).into_owned()
+            })
+        });
+        let deadline = Instant::now() + self.timeout;
+        let write_err = child.stdin.take().and_then(|mut stdin| {
+            write_ndjson_frame(&mut stdin, request, MAX_CODE_RPC_FRAME_BYTES).err()
+        });
+        let Some(stdout) = child.stdout.take() else {
+            let s = reap_and_stderr(&mut child, stderr_handle);
+            return Err(AcddError::new(
+                ErrorCode::StorageError,
+                format!("acdd-code stdout pipe missing{s}"),
+            ));
+        };
+        let (frame_tx, frame_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let res = read_ndjson_frame::<_, CodeResponse>(
+                &mut BufReader::new(stdout),
+                MAX_CODE_RPC_FRAME_BYTES,
+            );
+            drop(frame_tx.send(res));
+        });
+        let mut frame_res = None;
+        let status = loop {
+            if frame_res.is_none() {
+                if let Ok(res) = frame_rx.try_recv() {
+                    frame_res = Some(res);
+                }
+            }
+            match child.try_wait() {
+                Ok(Some(st)) => break Some(st),
+                Ok(None) => {}
+                Err(err) => {
+                    let suffix = reap_and_stderr(&mut child, stderr_handle);
+                    return Err(AcddError::new(
+                        ErrorCode::StorageError,
+                        format!("wait acdd-code: {err}{suffix}"),
+                    ));
+                }
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                break None;
+            }
+            std::thread::sleep(
+                deadline
+                    .saturating_duration_since(now)
+                    .min(Duration::from_millis(5)),
+            );
+        };
+        let Some(status) = status else {
+            let s = reap_and_stderr(&mut child, stderr_handle);
+            return Err(AcddError::new(
+                ErrorCode::StorageError,
+                format!(
+                    "acdd-code timed out after {}ms{s}",
+                    self.timeout.as_millis()
+                ),
+            ));
+        };
+        let stderr_suffix = stderr_handle
+            .and_then(|h| h.join().ok())
+            .filter(|s| !s.trim().is_empty())
+            .map_or_else(String::new, |s| format!("; stderr: {}", s.trim()));
+        if let Some(err) = write_err {
+            return Err(AcddError::new(
+                err.code,
+                format!("{}{stderr_suffix}", err.message),
+            ));
+        }
+        let frame_res = frame_res.unwrap_or_else(|| {
+            frame_rx
+                .recv_timeout(Duration::from_millis(50))
+                .unwrap_or(Ok(None))
+        });
+        let frame = frame_res
+            .map_err(|err| AcddError::new(err.code, format!("{}{stderr_suffix}", err.message)))?;
+        match frame {
+            Some(resp) => Ok(resp),
+            None => Err(AcddError::new(
+                ErrorCode::StorageError,
+                format!("acdd-code exited ({status}) with empty response{stderr_suffix}"),
+            )),
+        }
+    }
+}
+
+impl CodeProviderClient for SubprocessCodeProvider {
+    fn call(&self, request: &CodeRequest) -> Result<CodeResponse, AcddError> {
+        if matches!(request, CodeRequest::Handshake { .. }) {
+            let server = self.verify_handshake()?;
+            return Ok(CodeResponse::Handshake { server });
+        }
+        self.verify_handshake()?;
+        let binary = self.resolve_binary()?;
+        let subcommand = if matches!(request, CodeRequest::HookProbe { .. }) {
+            "hook-probe"
+        } else {
+            "stdio-oneshot"
+        };
+        match self.run_oneshot(&binary, subcommand, request)? {
+            CodeResponse::Error { code, message } => Err(map_provider_error(&code, &message)),
+            ok => Ok(ok),
+        }
+    }
+}
+
+#[cfg(test)]
+pub(super) struct TestDirGuard(pub(super) PathBuf);
+
+#[cfg(test)]
+impl Drop for TestDirGuard {
+    fn drop(&mut self) {
+        drop(std::fs::remove_dir_all(&self.0));
+    }
+}
+
+#[cfg(test)]
+pub(super) fn test_git(dir: &Path, args: &[&str]) {
+    let env = [
+        ("GIT_AUTHOR_NAME", "t"),
+        ("GIT_AUTHOR_EMAIL", "t@t"),
+        ("GIT_COMMITTER_NAME", "t"),
+        ("GIT_COMMITTER_EMAIL", "t@t"),
+    ];
+    acdd_core::git::run_git_raw(dir, args, None, &env, None)
+        .unwrap_or_else(|e| panic!("git {args:?}: {e}"));
+}
+
+#[cfg(test)]
+pub(super) fn init_primary_and_linked_worktree(prefix: &str) -> (TestDirGuard, PathBuf, PathBuf) {
+    let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join(format!("target/{prefix}-{}", std::process::id()));
+    drop(std::fs::remove_dir_all(&base));
+    let guard = TestDirGuard(base.clone());
+    let primary = base.join("primary");
+    let linked = base.join("linked");
+    std::fs::create_dir_all(&primary).expect("mkdir primary");
+    (guard, primary, linked)
+}
+
+#[cfg(test)]
+pub(super) fn commit_and_add_linked_worktree(primary: &Path, linked: &Path) {
+    test_git(primary, &["init", "-b", "main"]);
+    test_git(primary, &["add", "."]);
+    test_git(primary, &["commit", "-m", "init"]);
+    test_git(
+        primary,
+        &["worktree", "add", "-b", "wt", linked.to_str().unwrap()],
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn provider_salt_discovery_and_error_mapping_matrix() {
+        let missing = resolve_binary_in(None, Some(OsStr::new(""))).unwrap_err();
+        assert_eq!(missing.code, ErrorCode::SiblingBinaryMissing);
+
+        let layout = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("target/acdd-layout-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&layout));
+        let _layout_guard = TestDirGuard(layout.clone());
+        let profile = layout.join("target/debug");
+        let bin = profile.join(CODE_PROVIDER_BIN);
+        let deps_dir = profile.join("deps");
+        let out_dir = profile.join("build/pkg-hash/out");
+        let nested_out_dir = profile.join("build/pkg/hash/out");
+        for dir in [&deps_dir, &out_dir, &nested_out_dir] {
+            std::fs::create_dir_all(dir).expect("mkdir");
+        }
+        std::fs::write(&bin, b"").expect("bin");
+        for dir in [&deps_dir, &out_dir, &nested_out_dir] {
+            let found = resolve_binary_in(Some(dir), Some(OsStr::new("/usr/bin:/bin"))).unwrap();
+            assert_eq!(found, bin);
+        }
+
+        let provider = SubprocessCodeProvider::with_binary(
+            PathBuf::from("."),
+            PathBuf::from(".acdd/code-map.sqlite"),
+            PathBuf::from("/nonexistent/acdd-code-missing"),
+        );
+        assert_eq!(
+            provider.verify_handshake().unwrap_err().code,
+            ErrorCode::SiblingBinaryMissing
+        );
+
+        let fallback = acdd_core::config::Adapter::default();
+        let resolved_same =
+            resolve_worktree_adapter(Path::new("."), Path::new("."), &fallback).unwrap();
+        let expected_local = acdd_core::config::load_adapter(Path::new("."), None).unwrap();
+        assert_eq!(resolved_same.docs, expected_local.docs);
+        let missing_wt = Path::new("/nonexistent/acdd-wt-missing");
+        let resolved_missing =
+            resolve_worktree_adapter(Path::new("."), missing_wt, &fallback).unwrap();
+        assert_eq!(resolved_missing.digest, fallback.digest);
+        let wt_provider = code_provider_for(Path::new("."), missing_wt, None);
+        assert_eq!(
+            wt_provider.db,
+            acdd_core::config::resolve_code_db_path(missing_wt, None)
+        );
+        assert_eq!(wt_provider.root, missing_wt.to_path_buf());
+
+        let cases = [
+            (
+                "CODE_PROVIDER_VERSION_SKEW",
+                ErrorCode::CodeProviderVersionSkew,
+            ),
+            ("SIBLING_BINARY_MISSING", ErrorCode::SiblingBinaryMissing),
+            ("AMBIGUOUS_SELECTOR", ErrorCode::AmbiguousSelector),
+            (
+                ErrorCode::WorkflowSchemaInvalid.as_str(),
+                ErrorCode::WorkflowSchemaInvalid,
+            ),
+            ("OTHER", ErrorCode::StorageError),
+        ];
+        for (raw, expected) in cases {
+            assert_eq!(map_provider_error(raw, "msg").code, expected);
+        }
+
+        let services = crate::state_bridge::WorkspaceServices::with_providers(
+            PathBuf::from("."),
+            PathBuf::from("."),
+            None,
+            Some(PathBuf::from(".acdd/code-map.sqlite")),
+            std::sync::Arc::new(acdd_core::config::Adapter::default()),
+            std::sync::Arc::new(acdd_code::lint_contract::ArchitectureConfig::default()),
+            std::sync::Arc::new(
+                acdd_core::ports::CompositeDomainProvider::with_module_flags(
+                    Vec::new(),
+                    std::collections::BTreeMap::new(),
+                )
+                .expect("empty composite provider"),
+            ),
+        );
+        let svc_provider = services.code_provider();
+        assert_eq!(svc_provider.root, PathBuf::from("."));
+        assert_eq!(svc_provider.db, PathBuf::from("./.acdd/code-map.sqlite"));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let d = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("target/acdd-prov-{}", std::process::id()));
+            drop(std::fs::remove_dir_all(&d));
+            std::fs::create_dir_all(&d).expect("mkdir");
+            let hs = CodeHandshake::current().expect("handshake");
+            let ok = format!("{{\"kind\":\"handshake\",\"server\":{{\"protocol_version\":{},\"engine_schema_version\":{}}}}}", hs.protocol_version, hs.engine_schema_version);
+            let bad = ok.replace(
+                &hs.engine_schema_version.to_string(),
+                &(hs.engine_schema_version + 1).to_string(),
+            );
+            let cases = [
+                ("skew", format!("read _; printf '%s\\n' '{bad}'"), "CodeProviderVersionSkew"),
+                ("err", format!("read l; case \"$l\" in *handshake*) printf '%s\\n' '{ok}';; *) printf '%s\\n' '{{\"kind\":\"error\",\"code\":\"AMBIGUOUS_SELECTOR\",\"message\":\"boom\"}}';; esac"), "AmbiguousSelector"),
+                ("over", format!("read _; printf '%{}s\\n' '' | tr ' ' x", MAX_CODE_RPC_FRAME_BYTES + 16), "WorkflowSchemaInvalid"),
+                ("hang", "sleep 5".to_owned(), "timed out"),
+                ("linger", format!("read _; printf '%s\\n' '{ok}'; sleep 5"), "timed out"),
+                ("flood", format!("read _; head -c 200000 /dev/zero | tr '\\0' e >&2; printf '%s\\n' '{ok}'"), ""),
+                ("early", "echo early-boom >&2; exit 1".to_owned(), "early-boom"),
+            ];
+            for (n, body, want) in cases {
+                let b = d.join(n);
+                std::fs::write(&b, format!("#!/bin/sh\n{body}\n")).expect("write");
+                std::fs::set_permissions(&b, std::fs::Permissions::from_mode(0o755))
+                    .expect("chmod");
+                let ms = if n == "hang" || n == "linger" {
+                    150
+                } else {
+                    2000
+                };
+                let p = SubprocessCodeProvider::with_binary(d.to_path_buf(), d.join("db"), b)
+                    .with_timeout(Duration::from_millis(ms));
+                let r = if n == "err" {
+                    p.call(&CodeRequest::Overview { path: None }).map(|_| ())
+                } else {
+                    p.verify_handshake().map(|_| ())
+                };
+                assert!(
+                    want.is_empty() && r.is_ok() || format!("{:?}", r.unwrap_err()).contains(want),
+                    "{n}"
+                );
+            }
+            drop(std::fs::remove_dir_all(&d));
+        }
+    }
+
+    #[test]
+    fn subprocess_linked_overlay_observe_is_lock_free_and_tracks_generation() {
+        use acdd_core::contracts::ids::{GateId, NodeCursor, RunId};
+        use acdd_core::path_policy::WorkspacePathPolicy;
+        use acdd_core::ports::code_client::{
+            DomainCheckSpecWire, EffectiveAdapterWire, LintCheckParamsWire,
+        };
+        use acdd_core::ports::{DomainCheckOutcome, DomainCheckReq, FreshnessObservation};
+
+        fn parse_salt_field<'a>(salt: &'a str, key: &str) -> &'a str {
+            salt.split(';')
+                .find_map(|p| p.strip_prefix(key).and_then(|v| v.strip_prefix('=')))
+                .unwrap_or_else(|| panic!("missing {key} in {salt}"))
+        }
+        fn list_rel_tree(root: &Path) -> Vec<String> {
+            let mut out = Vec::new();
+            let mut stack = vec![root.to_path_buf()];
+            while let Some(dir) = stack.pop() {
+                if let Ok(rd) = std::fs::read_dir(&dir) {
+                    for ent in rd.flatten() {
+                        let p = ent.path();
+                        if p.is_dir() {
+                            stack.push(p);
+                        } else if let Ok(rel) = p.strip_prefix(root) {
+                            out.push(rel.to_string_lossy().replace('\\', "/"));
+                        }
+                    }
+                }
+            }
+            out.sort();
+            out
+        }
+
+        let (_cleanup, primary, linked) = init_primary_and_linked_worktree("acdd-linked-subproc");
+        std::fs::create_dir_all(primary.join("src")).expect("mkdir");
+        std::fs::write(primary.join("acdd.yaml"), "roots:\n  - src\n").expect("cfg");
+        std::fs::write(primary.join("src/lib.rs"), "pub fn a() -> i32 { 1 }\n").expect("lib");
+        commit_and_add_linked_worktree(&primary, &linked);
+
+        let prov_primary = code_provider_for(&primary, &primary, None);
+        match prov_primary
+            .call(&CodeRequest::Build { output: None })
+            .expect("primary build")
+        {
+            CodeResponse::Build { .. } => {}
+            other => panic!("unexpected build resp: {other:?}"),
+        }
+
+        let adapter = acdd_core::config::load_adapter(&linked, None).expect("adapter");
+        let adapter_wire = EffectiveAdapterWire::from_adapter(&adapter);
+        let req = DomainCheckReq {
+            run_id: RunId::new("r1").unwrap(),
+            node_cursor: NodeCursor::root(vec![GateId::new("lint").unwrap()]).unwrap(),
+            gate_id: GateId::new("lint").unwrap(),
+            workspace_root: primary.clone(),
+            worktree: linked.clone(),
+            admitted_scope: vec!["src/lib.rs".to_owned()],
+            changed_paths: vec!["src/lib.rs".to_owned()],
+            test_target: None,
+            path_policy: WorkspacePathPolicy::default(),
+            baseline_ref: Some("HEAD".to_owned()),
+            node_tags: Vec::new(),
+            deferred_public_seams: Vec::new(),
+            candidate_tree: None,
+            gate_trees: BTreeMap::new(),
+        };
+        let lint_spec = DomainCheckSpecWire::LintLint(LintCheckParamsWire::default());
+        let prov_linked = code_provider_for(&primary, &linked, None);
+
+        std::fs::write(linked.join("src/lib.rs"), "pub fn a() -> i32 { 2 }\n").expect("edit 1");
+        let salt1 = match prov_linked
+            .call(&CodeRequest::RunDomainCheck {
+                spec: lint_spec.clone(),
+                adapter: adapter_wire.clone(),
+                req: req.clone(),
+            })
+            .expect("lint 1")
+        {
+            CodeResponse::DomainCheckOutcome(DomainCheckOutcome::Passed {
+                execution_digest_salt: Some(s),
+                ..
+            }) => s,
+            other => panic!("unexpected lint 1 resp: {other:?}"),
+        };
+        let oid1 = parse_salt_field(&salt1, "base_tree_oid").to_owned();
+        let gen1 = parse_salt_field(&salt1, "overlay_generation").to_owned();
+        assert!(!oid1.is_empty());
+        assert!(!gen1.is_empty());
+
+        // Delete primary lock and composed overlay cache/lock; ObserveFreshness must recreate NONE.
+        let primary_acdd = primary.join(".acdd");
+        let primary_lock = primary_acdd.join("code-map.sqlite.lock");
+        drop(std::fs::remove_file(&primary_lock));
+        let overlays_dir = primary_acdd.join("overlays");
+        if let Ok(rd) = std::fs::read_dir(&overlays_dir) {
+            for ent in rd.flatten() {
+                let name = ent.file_name().to_string_lossy().into_owned();
+                if name.ends_with(".composed.sqlite") || name.ends_with(".composed.sqlite.lock") {
+                    drop(std::fs::remove_file(ent.path()));
+                }
+            }
+        }
+        let before_primary = list_rel_tree(&primary_acdd);
+        let before_linked = list_rel_tree(&linked);
+        let obs_salt = match prov_linked
+            .call(&CodeRequest::ObserveFreshness {
+                spec: lint_spec.clone(),
+                adapter: adapter_wire.clone(),
+                req: req.clone(),
+            })
+            .expect("observe 1")
+        {
+            CodeResponse::FreshnessObservation(FreshnessObservation::Passed {
+                execution_digest_salt: Some(s),
+                ..
+            }) => s,
+            other => panic!("unexpected observe 1 resp: {other:?}"),
+        };
+        let after_primary = list_rel_tree(&primary_acdd);
+        let after_linked = list_rel_tree(&linked);
+        assert_eq!(parse_salt_field(&obs_salt, "base_tree_oid"), oid1.as_str());
+        assert_eq!(
+            parse_salt_field(&obs_salt, "overlay_generation"),
+            gen1.as_str()
+        );
+        assert!(!primary_lock.exists(), "observe recreated primary .lock");
+        assert_eq!(before_primary, after_primary, "observe mutated .acdd tree");
+        assert_eq!(before_linked, after_linked, "observe mutated linked tree");
+
+        std::fs::write(linked.join("src/lib.rs"), "pub fn a() -> i32 { 3 }\n").expect("edit 2");
+        let salt2 = match prov_linked
+            .call(&CodeRequest::RunDomainCheck {
+                spec: lint_spec.clone(),
+                adapter: adapter_wire.clone(),
+                req: req.clone(),
+            })
+            .expect("lint 2")
+        {
+            CodeResponse::DomainCheckOutcome(DomainCheckOutcome::Passed {
+                execution_digest_salt: Some(s),
+                ..
+            }) => s,
+            other => panic!("unexpected lint 2 resp: {other:?}"),
+        };
+        let gen2 = parse_salt_field(&salt2, "overlay_generation").to_owned();
+        assert_ne!(salt1, salt2);
+        assert_eq!(parse_salt_field(&salt2, "base_tree_oid"), oid1.as_str());
+        assert_ne!(gen2.as_str(), gen1.as_str());
+
+        let obs_salt2 = match prov_linked
+            .call(&CodeRequest::ObserveFreshness {
+                spec: lint_spec,
+                adapter: adapter_wire,
+                req,
+            })
+            .expect("observe 2")
+        {
+            CodeResponse::FreshnessObservation(FreshnessObservation::Passed {
+                execution_digest_salt: Some(s),
+                ..
+            }) => s,
+            other => panic!("unexpected observe 2 resp: {other:?}"),
+        };
+        assert_eq!(parse_salt_field(&obs_salt2, "base_tree_oid"), oid1.as_str());
+        assert_eq!(
+            parse_salt_field(&obs_salt2, "overlay_generation"),
+            gen2.as_str()
+        );
+    }
 }

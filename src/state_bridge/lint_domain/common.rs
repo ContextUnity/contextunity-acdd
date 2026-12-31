@@ -8,7 +8,6 @@ use std::path::PathBuf;
 pub struct LintDomainProvider {
     pub(super) root: PathBuf,
     pub(super) config: Adapter,
-    pub(super) lint: ArchitectureConfig,
     pub(super) code_db: Option<PathBuf>,
 }
 
@@ -17,13 +16,12 @@ impl LintDomainProvider {
     pub fn with_code_db(
         root: PathBuf,
         config: Adapter,
-        lint: ArchitectureConfig,
+        _lint: ArchitectureConfig,
         code_db: Option<PathBuf>,
     ) -> Self {
         Self {
             root,
             config,
-            lint,
             code_db,
         }
     }

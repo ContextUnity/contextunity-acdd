@@ -1,11 +1,15 @@
 //! Candidate ranking, citation matching, and frontmatter metadata parsing for `paths.*` / `specs.*` lenses.
 
+use super::super::common::{code_provider_for, has_code_index_candidate};
 use super::super::diff_paths::collect_active_diff_paths;
 use super::super::spec_collection::{candidate_matches_diff_symbols, is_global_wildcard};
-use super::super::worktree_db::open_code_db_readonly_result;
-use acdd_code::reader::codemap::CodeMapReader;
+use acdd_core::config::Adapter;
 use acdd_core::file_roles::FileRoleClassifier;
-use acdd_core::path_policy::{scopes_overlap, WorkspacePathPolicy};
+use acdd_core::path_policy::scopes_overlap;
+use acdd_core::ports::code_client::{
+    CodeProviderClient, CodeRequest, CodeResponse, ContextLensReqWire, ContextLensRespWire,
+    EffectiveAdapterWire,
+};
 use acdd_core::ports::DomainContextReq;
 use acdd_state::context::budget::pack_json_lens;
 use anyhow::Result;
@@ -29,6 +33,7 @@ pub(super) struct RankedDocCandidate {
 pub(super) fn rank_and_budget_candidates(
     root: &Path,
     code_db: Option<&Path>,
+    adapter: &Adapter,
     kind: &str,
     mut candidates: Vec<RankedDocCandidate>,
     req: &DomainContextReq,
@@ -40,39 +45,55 @@ pub(super) fn rank_and_budget_candidates(
     let diff_paths_vec: Vec<String> = diff_paths.iter().cloned().collect();
 
     let (scope_linked_paths, diff_linked_paths, diff_symbol_sections, diff_symbols) =
-        if candidate_paths.is_empty() {
+        if candidate_paths.is_empty()
+            || !has_code_index_candidate(root, &req.worktree, code_db)
+            || (req.admitted_scope.is_empty() && diff_paths.is_empty())
+        {
             (
                 BTreeSet::new(),
                 BTreeSet::new(),
                 BTreeSet::new(),
                 BTreeSet::new(),
             )
-        } else if let Some(reader) = open_code_db_readonly_result(root, &req.worktree, code_db)? {
-            let (symbols, changed_hashes) = if !diff_paths.is_empty() {
-                reader.changed_symbol_seeds(
-                    &req.worktree,
-                    req.baseline_ref.as_deref(),
-                    &diff_paths,
-                )?
-            } else {
-                (BTreeSet::new(), BTreeSet::new())
-            };
-            let (scope_linked, diff_linked, symbol_sections) = collect_code_map_doc_edge_paths(
-                &reader,
-                &candidate_paths,
-                &req.admitted_scope,
-                &diff_paths,
-                &changed_hashes,
-                &req.path_policy,
-            )?;
-            (scope_linked, diff_linked, symbol_sections, symbols)
         } else {
-            (
-                BTreeSet::new(),
-                BTreeSet::new(),
-                BTreeSet::new(),
-                BTreeSet::new(),
-            )
+            let client = code_provider_for(root, &req.worktree, code_db);
+            match client.call(&CodeRequest::ContextLens {
+                req: ContextLensReqWire::DocsRankingEnrich {
+                    workspace_root: root.to_path_buf(),
+                    worktree: req.worktree.clone(),
+                    candidate_paths: candidate_paths.iter().cloned().collect(),
+                    admitted_scope: req.admitted_scope.clone(),
+                    diff_paths: diff_paths_vec.clone(),
+                    baseline_ref: req.baseline_ref.clone(),
+                    path_policy: req.path_policy.clone(),
+                    adapter: EffectiveAdapterWire::from_adapter(adapter),
+                },
+            }) {
+                Ok(CodeResponse::ContextLens(ContextLensRespWire::DocsRankingEnrich {
+                    scope_linked_paths,
+                    diff_linked_paths,
+                    diff_symbol_sections,
+                    diff_symbols,
+                })) => (
+                    scope_linked_paths,
+                    diff_linked_paths,
+                    diff_symbol_sections.into_iter().collect(),
+                    diff_symbols,
+                ),
+                // Degrade cleanly to autonomous pure-FS ranking when `acdd-code` or index is unavailable.
+                Err(err) if err.code == acdd_core::errors::ErrorCode::SiblingBinaryMissing => (
+                    BTreeSet::new(),
+                    BTreeSet::new(),
+                    BTreeSet::new(),
+                    BTreeSet::new(),
+                ),
+                Err(err) => return Err(err.into()),
+                other => {
+                    return Err(anyhow::anyhow!(
+                        "unexpected docs_ranking_enrich response: {other:?}"
+                    ));
+                }
+            }
         };
 
     let mut citation_corpus = String::new();
@@ -307,62 +328,4 @@ fn is_direct_citation(cand: &RankedDocCandidate, citation_lower: &str) -> bool {
     cand.title
         .as_deref()
         .is_some_and(|title| title.len() >= 4 && contains_ascii_ci_word(citation_lower, title))
-}
-
-type DocEdgeMatches = (
-    BTreeSet<String>,
-    BTreeSet<String>,
-    BTreeSet<(String, String)>,
-);
-
-fn collect_code_map_doc_edge_paths(
-    reader: &CodeMapReader,
-    candidate_paths: &BTreeSet<String>,
-    admitted_scope: &[String],
-    diff_paths: &BTreeSet<String>,
-    changed_hashes: &BTreeSet<i64>,
-    policy: &WorkspacePathPolicy,
-) -> Result<DocEdgeMatches> {
-    let mut scope_linked = BTreeSet::new();
-    let mut diff_linked = BTreeSet::new();
-    let mut symbol_sections = BTreeSet::new();
-    if admitted_scope.is_empty() && diff_paths.is_empty() {
-        return Ok((scope_linked, diff_linked, symbol_sections));
-    }
-    let rows = reader.doc_edge_endpoints(candidate_paths)?;
-    let mut record_endpoint =
-        |doc_path: &str, doc_kind: &str, doc_name: &str, peer_path: &str, peer_hash: i64| {
-            if !candidate_paths.contains(doc_path) {
-                return;
-            }
-            if !changed_hashes.is_empty()
-                && changed_hashes.contains(&peer_hash)
-                && doc_kind == "doc_section"
-            {
-                symbol_sections.insert((doc_path.to_owned(), doc_name.to_owned()));
-            }
-            if !diff_paths.is_empty() && diff_paths.contains(peer_path) {
-                diff_linked.insert(doc_path.to_owned());
-            }
-            if !admitted_scope.is_empty() && policy.is_scope_admitted(peer_path, admitted_scope) {
-                scope_linked.insert(doc_path.to_owned());
-            }
-        };
-    for row in rows {
-        record_endpoint(
-            &row.src_path,
-            &row.src_kind,
-            &row.src_name,
-            &row.dst_path,
-            row.dst_hash,
-        );
-        record_endpoint(
-            &row.dst_path,
-            &row.dst_kind,
-            &row.dst_name,
-            &row.src_path,
-            row.src_hash,
-        );
-    }
-    Ok((scope_linked, diff_linked, symbol_sections))
 }

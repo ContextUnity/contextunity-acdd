@@ -6,7 +6,6 @@ mod command;
 mod common;
 mod context;
 mod diff_bounds;
-mod provider;
 
 mod review_signals;
 #[cfg(test)]
@@ -15,6 +14,8 @@ mod score_baseline;
 mod seam;
 mod signature_scope;
 
+#[cfg(any(test, feature = "test-support"))]
+pub use super::common::SubprocessCodeProvider;
 pub(crate) use command::{
     budget_exhaustion_hint, lint_if_enabled, AnalyzeDispatchInput, CodeCommand, CodeEnv,
     CodeImpact, CodeQuery, QueryMode,
@@ -22,9 +23,6 @@ pub(crate) use command::{
 #[cfg(feature = "lint")]
 pub(crate) use command::{trimmed_rule_ids, CodeLint, LintAction, LintDiffSelector};
 pub use common::CodeDomainProvider;
-pub(crate) use provider::execution_digest_salt;
-#[cfg(any(test, feature = "test-support"))]
-pub use provider::SubprocessCodeProvider;
 pub(crate) use score_baseline::run_score_with_baseline_typed;
 
 use acdd_core::contracts::schema::SchemaDef;
@@ -134,30 +132,9 @@ impl DomainProvider for CodeDomainProvider {
         req: &DomainCheckReq,
     ) -> std::result::Result<FreshnessObservation, AcddError> {
         let res: Result<FreshnessObservation> = match check {
-            "seam" => self.prepare_seam_state(req).map(|state| {
-                let salt = state.salt();
-                FreshnessObservation::Passed {
-                    index_generation: Some(state.index_gen),
-                    execution_digest_salt: Some(salt),
-                }
-            }),
-            "signature_scope" => {
-                self.observe_signature_scope_state(req)
-                    .map(|(_, index_gen, _, live_digest)| {
-                        let salt =
-                            provider::execution_digest_salt(&index_gen, &live_digest, None, None);
-                        FreshnessObservation::Passed {
-                            index_generation: Some(index_gen),
-                            execution_digest_salt: Some(salt),
-                        }
-                    })
-            }
-            "claims" => self.observe_claims_freshness(req).map(|(index_gen, salt)| {
-                FreshnessObservation::Passed {
-                    index_generation: Some(index_gen),
-                    execution_digest_salt: Some(salt),
-                }
-            }),
+            "seam" => self.observe_seam_freshness(params, req),
+            "signature_scope" => self.observe_signature_scope_freshness(req),
+            "claims" => self.observe_claims_freshness(req),
             "score" => self.observe_score_freshness(params, req),
             "diff_bounds" => diff_bounds::observe_diff_bounds_freshness(params, req),
             _ => {
