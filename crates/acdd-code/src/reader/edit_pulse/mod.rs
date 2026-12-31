@@ -306,7 +306,10 @@ pub(crate) fn evaluate(
         available.then(|| origins.iter().filter_map(at_live).collect())
     });
 
-    let (arch_cfg, loaded_rules) = rules::resolve_live_rules(conn, request.architecture)?;
+    let (arch_cfg, loaded_rules) = rules::resolve_live_rules(
+        conn.map(|c| c as &dyn crate::store::lattice::LintLattice),
+        request.architecture,
+    )?;
     let known_zones = arch_cfg.zone_names();
     let parse = arch_cfg.settings.rule(BuiltinRuleId::SyntaxParse);
     let parse_priority = parse
@@ -328,7 +331,7 @@ pub(crate) fn evaluate(
         rules::evaluate_live_rules(
             &rules::LiveRuleContext {
                 root: &canonical_root,
-                conn,
+                conn: conn.map(|c| c as &dyn crate::store::lattice::LintLattice),
                 arch: &arch_cfg,
                 loaded_rules: &loaded_rules,
                 live_code: &live_code,

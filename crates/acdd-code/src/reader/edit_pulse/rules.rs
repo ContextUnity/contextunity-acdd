@@ -10,7 +10,7 @@ use super::types::{
 use crate::languages::dependency_registry::{is_dependency_manifest_filename, DependencyRegistry};
 use crate::lint_contract::{ArchRuleKind, ArchRuleSpec, ArchitectureConfig};
 use crate::models::details::live_detail_keys;
-use crate::models::tags::{CoverageStatus, LanguageId, NodeKind};
+use crate::models::tags::CoverageStatus;
 use crate::models::{Facts, Node};
 use crate::semantic::typed_facts::TypedFacts;
 use crate::spectrum::lint::arch::membership::RuleSelectors;
@@ -28,15 +28,14 @@ use crate::spectrum::lint::catalog::rules::{
 use crate::spectrum::lint::types::{
     is_external_symbol_reason, is_test_line, ExternalOccurrence, IndexedNode, NodeLintDetails,
 };
+use crate::store::lattice::LintLattice;
 use anyhow::Result;
-use rusqlite::Connection;
-use serde_json::Value;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 pub(super) fn resolve_live_rules(
-    conn: Option<&Connection>,
+    conn: Option<&dyn LintLattice>,
     explicit: Option<&ArchitectureConfig>,
 ) -> Result<(ArchitectureConfig, Vec<LoadedRule>)> {
     let Some(c) = conn else {
@@ -98,6 +97,8 @@ fn rule_finding(
 }
 
 fn load_bounded_dependency_registry(root: &Path, live_code: &[LiveCodeFile]) -> DependencyRegistry {
+    use crate::store::source::{ConfinedWorkspaceSource, WorkspaceSourcePort};
+    let source_port = ConfinedWorkspaceSource::new(root);
     let mut visited_dirs: HashSet<PathBuf> = HashSet::new();
     let mut manifests: BTreeSet<PathBuf> = BTreeSet::new();
     for live in live_code {
@@ -106,23 +107,15 @@ fn load_bounded_dependency_registry(root: &Path, live_code: &[LiveCodeFile]) -> 
             if !visited_dirs.insert(dir.to_path_buf()) {
                 continue;
             }
-            let Ok(entries) = std::fs::read_dir(root.join(dir)) else {
+            let Ok(names) = source_port.read_dir_names(dir) else {
                 continue;
             };
-            for entry in entries.flatten() {
-                let name = entry.file_name();
+            for name in names {
                 let Some(name_str) = name.to_str().filter(|n| is_dependency_manifest_filename(n))
                 else {
                     continue;
                 };
-                let Ok(checked) =
-                    acdd_core::fs::confined_io::checked_child(root, &dir.join(name_str))
-                else {
-                    continue;
-                };
-                if std::fs::symlink_metadata(&checked)
-                    .is_ok_and(|meta| meta.is_file() && !meta.file_type().is_symlink())
-                {
+                if let Some(checked) = source_port.confined_regular_file(&dir.join(name_str)) {
                     manifests.insert(checked);
                 }
             }
@@ -135,7 +128,7 @@ fn load_bounded_dependency_registry(root: &Path, live_code: &[LiveCodeFile]) -> 
 
 fn build_live_link_catalog(
     root: &Path,
-    conn: Option<&Connection>,
+    conn: Option<&dyn LintLattice>,
     registry: &DependencyRegistry,
     live_code: &[LiveCodeFile],
     adapter: Option<&crate::scanner::Adapter>,
@@ -169,67 +162,18 @@ fn build_live_link_catalog(
     };
     let keys_json = serde_json::to_string(&ref_keys.iter().collect::<Vec<_>>())?;
     let live_json = serde_json::to_string(&live_paths.iter().collect::<Vec<_>>())?;
-    let mut stmt = conn.prepare(
-        "SELECT p.path, f.language, n.id, n.kind, n.name, n.qualname,
-                n.line, n.end_line, n.is_test, n.details
-         FROM nodes n
-         JOIN path_dictionary p ON p.path_id = n.path_id
-         JOIN files f ON f.path = p.path
-         WHERE p.path NOT IN (SELECT value FROM json_each(?2))
-           AND (
-               n.kind IN ('module', 'module_declaration')
-               OR n.name IN (SELECT value FROM json_each(?1))
-               OR n.qualname IN (SELECT value FROM json_each(?1))
-               OR EXISTS (
-                   SELECT 1 FROM shared_owners so
-                   WHERE so.owner_id = n.path_id AND so.kind_id = 2
-               )
-           )",
-    )?;
-    let rows = stmt.query_map([&keys_json, &live_json], |row| {
-        let kind = NodeKind::parse(&row.get::<_, String>(3)?);
-        let language = row
-            .get::<_, Option<String>>(1)?
-            .as_deref()
-            .and_then(LanguageId::parse);
-        let (Some(kind), Some(language)) = (kind, language) else {
-            return Ok(None);
-        };
-        let details = row
-            .get::<_, Option<String>>(9)?
-            .filter(|raw| !raw.is_empty())
-            .map_or(Value::Null, |raw| {
-                serde_json::from_str::<Value>(&raw).unwrap_or(Value::Null)
-            });
-        let line: i64 = row.get(6)?;
-        let end_line: i64 = row.get(7)?;
-        Ok(Some(Node {
-            id: row.get(2)?,
-            kind,
-            name: row.get(4)?,
-            qualname: row.get(5)?,
-            path: row.get(0)?,
-            language,
-            line: crate::models::sql_usize(line, 1),
-            end_line: crate::models::sql_usize(end_line.max(line), 1),
-            is_test: row.get::<_, i64>(8)? != 0,
-            generated: false,
-            details,
-            native_semantic: None,
-        }))
-    })?;
     let mut by_path: BTreeMap<String, Vec<Node>> = BTreeMap::new();
-    for node in rows {
-        if let Some(node) = node? {
-            by_path.entry(node.path.clone()).or_default().push(node);
-        }
+    for node in conn.live_link_neighbors(&keys_json, &live_json)? {
+        by_path.entry(node.path.clone()).or_default().push(node);
     }
     for (path, nodes) in by_path {
-        let facts = Facts {
-            nodes,
-            ..Default::default()
-        };
-        catalog.insert(path, TypedFacts::from_public(facts));
+        catalog.insert(
+            path,
+            TypedFacts::from_public(Facts {
+                nodes,
+                ..Default::default()
+            }),
+        );
     }
     Ok(catalog)
 }
@@ -303,7 +247,7 @@ fn extract_unindexed_link_neighbors(
 #[derive(Clone, Copy)]
 pub(super) struct LiveRuleContext<'a> {
     pub(super) root: &'a Path,
-    pub(super) conn: Option<&'a Connection>,
+    pub(super) conn: Option<&'a dyn LintLattice>,
     pub(super) arch: &'a ArchitectureConfig,
     pub(super) loaded_rules: &'a [LoadedRule],
     pub(super) live_code: &'a [LiveCodeFile],
@@ -629,22 +573,22 @@ fn evaluate_live_index_rules(
             (p.clone(), lang.to_owned(), false)
         })
         .collect();
-    let mut eval_conn = Connection::open_in_memory()?;
-    let eval_catalog = with_text_only_neighbor_annotations(catalog, &owners);
-    super::super::eval::populate_eval_db(&mut eval_conn, &files, &eval_catalog, graph)?;
-    let scope_paths: Vec<String> = owners.into_iter().collect();
-    let scope = crate::spectrum::lint::types::LintScope::from_request(
-        &eval_conn,
-        None,
-        Some(&scope_paths),
+    let lattice = crate::store::lattice::InMemoryLattice::from_catalog_with_owners(
+        &files,
+        catalog,
+        graph,
+        Some(&owners),
     )?;
-    let mut index = crate::spectrum::lint::types::LintIndexData::load_base(&eval_conn, scope)?
+    let scope_paths: Vec<String> = owners.into_iter().collect();
+    let scope =
+        crate::spectrum::lint::types::LintScope::from_request(&lattice, None, Some(&scope_paths))?;
+    let mut index = crate::spectrum::lint::types::LintIndexData::load_base(&lattice, scope)?
         .with_workspace_root(Some(root));
     index.preset_dependency_registry(registry);
     let mut violations = Vec::new();
     if check_stub {
         crate::spectrum::lint::hygiene::stub_and_equality::collect_stub_and_equality_violations(
-            &eval_conn,
+            &lattice,
             &index,
             &[crate::lint_contract::BuiltinRuleId::SyntaxReachableStub],
             &mut violations,
@@ -652,7 +596,7 @@ fn evaluate_live_index_rules(
     }
     if check_perf {
         crate::spectrum::lint::arch::collect_perf_io_violations(
-            &eval_conn,
+            &lattice,
             &mut index,
             arch,
             &mut violations,
@@ -673,36 +617,4 @@ fn evaluate_live_index_rules(
         ));
     }
     Ok(())
-}
-
-/// `catalog` with the type annotations of persisted neighbor nodes (outside `owners`) removed: the persisted
-/// `nodes.details` keeps them as text only, which the strict `local_facts` decoder of the eval index rejects.
-fn with_text_only_neighbor_annotations(
-    catalog: &BTreeMap<String, TypedFacts>,
-    owners: &BTreeSet<String>,
-) -> BTreeMap<String, TypedFacts> {
-    use acdd_core::contracts::facts::NodeDetailKey as Key;
-    let mut out = catalog.clone();
-    for typed in out
-        .iter_mut()
-        .filter_map(|(p, t)| (!owners.contains(p)).then_some(t))
-    {
-        for map in typed
-            .facts
-            .nodes
-            .iter_mut()
-            .filter_map(|n| n.details.as_object_mut())
-        {
-            for key in [
-                Key::RECEIVER_TYPE,
-                Key::IMPL_TRAIT,
-                "field_type",
-                Key::RETURN_TYPE,
-                Key::PARAM_TYPES,
-            ] {
-                map.remove(key);
-            }
-        }
-    }
-    out
 }

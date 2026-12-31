@@ -340,6 +340,9 @@ scope:
   - crates/acdd-code/src/ast/
   - crates/acdd-code/src/docs/
   - crates/acdd-code/src/languages/import_context.rs
+  - crates/acdd-code/src/languages/manifests/activation.rs
+  - crates/acdd-code/src/languages/manifests/semantic.rs
+  - crates/acdd-code/tests/framework_manifests/activation/user_manifests.rs
   - crates/acdd-code/src/languages/mod.rs
   - crates/acdd-code/src/languages/markup/html/linker.rs
   - crates/acdd-code/src/languages/markup/html/mod.rs
@@ -352,8 +355,20 @@ scope:
   - crates/acdd-code/src/languages/programming/typescript/mod.rs
   - crates/acdd-code/src/linker/
   - crates/acdd-code/src/lint_contract/
+  - crates/acdd-code/src/models/details.rs
+  - crates/acdd-code/src/models/facts.rs
+  - crates/acdd-code/src/models/types.rs
+  - crates/acdd-code/src/pipeline/delta_frontiers/polymorphic.rs
+  - crates/acdd-code/src/semantic/typed_facts/binary.rs
+  - crates/acdd-code/src/semantic/typed_facts/string_table.rs
+  - crates/acdd-code/src/spectrum/analyze/score_suggest.rs
   - crates/acdd-code/src/spectrum/lint/
   - crates/acdd-code/src/reader/codemap/
+  - crates/acdd-code/src/reader/edit_pulse/docs.rs
+  - crates/acdd-code/src/reader/eval.rs
+  - crates/acdd-code/tests/core/arch_lint/registry_and_examples.rs
+  - crates/acdd-code/tests/core/arch_lint/selectors_and_ast_patterns.rs
+  - crates/acdd-code/tests/languages/profiles/baseline.rs
   - crates/acdd-code/AGENTS.md
   - .acdd/lint/zones.yaml
   - .acdd/lint/rules-code.yaml

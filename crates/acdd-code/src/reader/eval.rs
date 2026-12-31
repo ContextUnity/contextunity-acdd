@@ -7,9 +7,7 @@ use crate::languages::dependency_registry::{
 use crate::lint_contract::{
     ArchRuleKind, ArchitectureConfig, BuiltinRuleId, RuleExampleFixture, RuleExamples,
 };
-use crate::models::details::NodeDetailKey;
 use crate::models::FileEntry;
-use crate::models::{compact_graph::CompactGraph, stable_hash64};
 use crate::semantic::typed_facts::TypedFacts;
 use crate::spectrum::lint::arch;
 use crate::spectrum::lint::catalog::embedded_examples::embedded_examples;
@@ -18,11 +16,9 @@ use crate::spectrum::lint::docs_lint::{self, DocIntegrityFinding};
 use crate::spectrum::lint::hygiene::baseline_source::BaselineSource;
 use crate::spectrum::lint::registry;
 use crate::spectrum::lint::types::{ArchSourceProvider, LintIndexData, LintScope, LintViolation};
-use crate::store::schema::SCHEMA_DDL;
-use crate::store::writer::graph_persistence::prepare_dependencies;
+use crate::store::lattice::{InMemoryLattice, LintLattice};
 use acdd_core::path_policy::normalize_rel_path;
 use anyhow::{Context, Result};
-use rusqlite::{params, Connection};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -120,7 +116,7 @@ struct EvalCx<'a> {
     link_fn: EditPulseLinkFn,
 }
 
-/// Evaluate all `examples` fixtures of repository rules and built-in rules strictly in memory via SQLite `:memory:`.
+/// Evaluate all `examples` fixtures of repository rules and built-in rules strictly in memory via [`InMemoryLattice`].
 ///
 /// A built-in rule runs its repository-declared `settings:` examples and its embedded examples (built here, from its
 /// resolved settings, and only for enabled rules), with or without a code map.
@@ -280,11 +276,10 @@ fn eval_single_fixture(
     };
     let registry = DependencyRegistry::try_collect_from_sources([workspace])?;
     let graph = (cx.link_fn)(&catalog, None, None, &registry);
-    let mut conn = Connection::open_in_memory()?;
-    populate_eval_db(&mut conn, &file_langs, &catalog, &graph)?;
+    let lattice = InMemoryLattice::from_catalog(&file_langs, &catalog, &graph)?;
 
-    let scope = LintScope::from_request(&conn, None, None)?;
-    let mut index = LintIndexData::load_base(&conn, scope)?.with_public_surface_roots(
+    let scope = LintScope::from_request(&lattice, None, None)?;
+    let mut index = LintIndexData::load_base(&lattice, scope)?.with_public_surface_roots(
         crate::spectrum::lint::types::collect_public_surface_roots(cx.arch),
     );
     index.preset_dependency_registry(registry);
@@ -295,13 +290,13 @@ fn eval_single_fixture(
         Target::Repository(rule) => {
             let doc_findings = if rule.spec.kind == ArchRuleKind::DocIntegrity {
                 let enforced = rules::enforced_set_from_rules(arch, std::slice::from_ref(rule));
-                docs_lint::collect_scoped_doc_findings(&conn, &index, &enforced)?
+                docs_lint::collect_scoped_doc_findings(&lattice, &index, &enforced)?
             } else {
                 Vec::new()
             };
             let rules = [rule];
             arch::evaluate_arch_rules(
-                &conn,
+                &lattice,
                 &mut index,
                 arch,
                 &rules,
@@ -311,10 +306,10 @@ fn eval_single_fixture(
             )?;
         }
         Target::Builtin(id) => {
-            let (findings, rule_loading) = builtin_doc_inputs(&conn, &index, arch, id)?;
+            let (findings, rule_loading) = builtin_doc_inputs(&lattice, &index, arch, id)?;
             let covered = HashSet::new();
             let mut run = registry::Cx {
-                conn: &conn,
+                conn: &lattice,
                 index: &mut index,
                 arch,
                 sources,
@@ -378,7 +373,7 @@ fn eval_single_fixture(
 /// The document and rule-loading findings built-in rule `id` reports, each collected only for the family reporting it
 /// (the registry's family selection, as in live lint), so a fixture of another rule never runs those passes.
 fn builtin_doc_inputs(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     index: &LintIndexData,
     arch: &ArchitectureConfig,
     id: BuiltinRuleId,
@@ -435,251 +430,17 @@ fn fixture_file_facts(
     Ok((language.to_owned(), typed))
 }
 
-fn intern_str_id(
-    tx: &rusqlite::Transaction<'_>,
-    map: &mut BTreeMap<String, i64>,
-    next_id: &mut i64,
-    insert_sql: &str,
-    value: &str,
-) -> Result<i64> {
-    if let Some(&id) = map.get(value) {
-        return Ok(id);
-    }
-    let id = *next_id;
-    *next_id += 1;
-    tx.execute(insert_sql, params![id, value])?;
-    map.insert(value.to_owned(), id);
-    Ok(id)
-}
-
-pub(crate) fn populate_eval_db(
-    conn: &mut Connection,
-    files: &[(String, String, bool)],
-    catalog: &BTreeMap<String, TypedFacts>,
-    graph: &CompactGraph,
-) -> Result<()> {
-    const INSERT_PATH: &str = "INSERT INTO path_dictionary(path_id, path) VALUES (?1, ?2)";
-    const INSERT_EV: &str = "INSERT INTO coverage_evidence(evidence_id, evidence) VALUES (?1, ?2)";
-    const INSERT_EXPR: &str =
-        "INSERT INTO coverage_expressions(expression_id, expression) VALUES (?1, ?2)";
-
-    conn.execute_batch(SCHEMA_DDL)?;
-    let tx = conn.transaction()?;
-    let (mut path_ids, mut next_path_id) = (BTreeMap::new(), 1i64);
-    for (path, lang, _is_doc) in files {
-        intern_str_id(&tx, &mut path_ids, &mut next_path_id, INSERT_PATH, path)?;
-        let role = acdd_core::file_roles::classify_path(path);
-        let file_is_test = i64::from(role.is_test());
-        tx.execute(
-            "INSERT INTO files(path, status, digest, size, language, is_test, generated, path_hash, file_role)
-             VALUES (?1, 'indexed', 'eval', 0, ?2, ?3, 0, ?4, ?5)",
-            params![path, lang, file_is_test, stable_hash64(path) as i64, role.as_str()],
-        )?;
-        tx.execute(
-            "INSERT INTO local_facts(path, source_digest, language, is_test, generated, facts_blob)
-             VALUES (?1, 'eval', ?2, ?3, 0, ?4)",
-            params![
-                path,
-                lang,
-                file_is_test,
-                crate::semantic::typed_facts::encode_facts(&catalog[path])?
-            ],
-        )?;
-        for error in &catalog[path].facts.errors {
-            tx.execute(
-                "INSERT INTO errors VALUES(?1, ?2, ?3)",
-                params![error.path, error.line, error.message],
-            )?;
-        }
-    }
-    let mut node_id_seq = 1i64;
-    let graph_ranks = crate::store::writer::entrypoints::cold_ranks(graph, catalog);
-    for (path, typed) in catalog {
-        let pid = intern_str_id(&tx, &mut path_ids, &mut next_path_id, INSERT_PATH, path)?;
-        for node in &typed.facts.nodes {
-            let nh = stable_hash64(&node.id) as i64;
-            let category = crate::store::writer::entrypoints::effective_category(
-                node.detail_get(NodeDetailKey::ENTRYPOINT_BASE),
-                graph_ranks.get(node.id.as_str()).copied().flatten(),
-            );
-            let details = serde_json::to_string(
-                &node
-                    .navigation_details_with_documentation(&node.details)
-                    .persisted(None, category, false),
-            )?;
-            tx.execute(
-                "INSERT OR IGNORE INTO nodes(node_id, id, kind, name, qualname, path_id, line, end_line, is_test, language, generated, details, node_hash, owner_path_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?6)",
-                params![
-                    node_id_seq,
-                    node.id,
-                    node.kind.as_str(),
-                    node.name,
-                    node.qualname,
-                    pid,
-                    node.line,
-                    node.end_line,
-                    node.is_test as i64,
-                    node.language.as_str(),
-                    node.generated as i64,
-                    details,
-                    nh,
-                ],
-            )?;
-            node_id_seq += 1;
-        }
-        for sec in &typed.facts.docs {
-            tx.execute(
-                "INSERT OR IGNORE INTO doc_sections(doc_id, path, section_title, doc_type, content, invariants, referenced_symbols, mtime, size, is_invariant)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                params![
-                    sec.doc_id.as_str(),
-                    sec.path,
-                    sec.section_title,
-                    sec.doc_type,
-                    sec.content,
-                    serde_json::to_string(&sec.invariants)?,
-                    serde_json::to_string(&sec.referenced_symbols)?,
-                    sec.mtime,
-                    sec.size,
-                    i64::from(sec.is_invariant),
-                ],
-            )?;
-        }
-    }
-    let (mut ev_ids, mut next_ev) = (BTreeMap::new(), 1i64);
-    for (ordinal, edge) in (0i64..).zip(&graph.edges) {
-        let pid = intern_str_id(
-            &tx,
-            &mut path_ids,
-            &mut next_path_id,
-            INSERT_PATH,
-            edge.path.as_ref(),
-        )?;
-        let ev_id = intern_str_id(
-            &tx,
-            &mut ev_ids,
-            &mut next_ev,
-            INSERT_EV,
-            edge.evidence.as_str(),
-        )?;
-        let conf_id = intern_str_id(
-            &tx,
-            &mut ev_ids,
-            &mut next_ev,
-            INSERT_EV,
-            edge.confidence.as_str(),
-        )?;
-        tx.execute(
-            "INSERT OR IGNORE INTO edges(src_hash, kind, dst_hash, path_id, line, evidence_id, confidence_id, occurrence_count)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1)",
-            params![
-                stable_hash64(edge.src.as_ref()) as i64,
-                edge.kind.as_str(),
-                stable_hash64(edge.dst.as_ref()) as i64,
-                pid,
-                edge.line,
-                ev_id,
-                conf_id,
-            ],
-        )?;
-        tx.execute(
-            "INSERT INTO edge_occurrences(owner_id, ordinal, src_hash, dst_hash, kind, line, evidence_id, confidence_id, in_loop)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![
-                pid,
-                ordinal,
-                stable_hash64(edge.src.as_ref()) as i64,
-                stable_hash64(edge.dst.as_ref()) as i64,
-                edge.kind.as_str(),
-                edge.line,
-                ev_id,
-                conf_id,
-                i64::from(edge.in_loop),
-            ],
-        )?;
-    }
-    let (mut expr_ids, mut next_expr) = (BTreeMap::new(), 1i64);
-    for cov in &graph.coverage {
-        let pid = intern_str_id(
-            &tx,
-            &mut path_ids,
-            &mut next_path_id,
-            INSERT_PATH,
-            cov.path.as_ref(),
-        )?;
-        let ev_id = intern_str_id(
-            &tx,
-            &mut ev_ids,
-            &mut next_ev,
-            INSERT_EV,
-            cov.evidence.as_ref(),
-        )?;
-        let expr_id = intern_str_id(
-            &tx,
-            &mut expr_ids,
-            &mut next_expr,
-            INSERT_EXPR,
-            &cov.expression,
-        )?;
-        tx.execute(
-            "INSERT OR IGNORE INTO resolution_coverage(path_id, line, span, expression_id, status, evidence_id, reason_id, in_loop)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![
-                pid,
-                cov.line,
-                cov.span,
-                expr_id,
-                cov.status.as_str(),
-                ev_id,
-                cov.reason.id(),
-                i64::from(cov.in_loop),
-            ],
-        )?;
-    }
-    let endpoint = |id: &str| Some(stable_hash64(id) as i64);
-    let resolved: Vec<_> = graph
-        .edges
-        .iter()
-        .map(|e| (endpoint(e.src.as_ref()), endpoint(e.dst.as_ref())))
-        .collect();
-    let dependencies = prepare_dependencies(graph, catalog, None, &resolved)?;
-    for rows in dependencies.chunk_by(|a, b| a.owner == b.owner) {
-        let owner = intern_str_id(
-            &tx,
-            &mut path_ids,
-            &mut next_path_id,
-            INSERT_PATH,
-            rows[0].owner,
-        )?;
-        for (ordinal, row) in rows.iter().enumerate() {
-            tx.execute(
-                "INSERT INTO dependencies VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
-                params![
-                    owner,
-                    ordinal,
-                    row.target_hash,
-                    row.kind,
-                    row.symbol,
-                    row.resolution
-                ],
-            )?;
-        }
-    }
-    tx.commit()?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::compact_graph::CompactGraph;
 
     /// Built-in eval runs the document-findings and rule-loading passes only for a fixture of the family reporting
     /// them: with the tables those passes read dropped, preparing another rule's fixture still succeeds.
     #[test]
     fn builtin_eval_skips_document_passes_of_other_families() -> Result<()> {
-        let mut conn = Connection::open_in_memory()?;
-        populate_eval_db(&mut conn, &[], &BTreeMap::new(), &CompactGraph::default())?;
+        let conn = rusqlite::Connection::open_in_memory()?;
+        conn.execute_batch(crate::store::schema::SCHEMA_DDL)?;
         let index = LintIndexData::load_base(&conn, LintScope::from_request(&conn, None, None)?)?;
         conn.execute_batch("DROP TABLE errors; DROP TABLE nodes")?;
         let arch = ArchitectureConfig::default();
@@ -692,6 +453,18 @@ mod tests {
             let prepared = builtin_doc_inputs(&conn, &index, &arch, id);
             assert_eq!(prepared.is_err(), runs, "{id}");
         }
+        let lattice =
+            InMemoryLattice::from_catalog(&[], &BTreeMap::new(), &CompactGraph::default())?;
+        let mem_index =
+            LintIndexData::load_base(&lattice, LintScope::from_request(&lattice, None, None)?)?;
+        assert!(builtin_doc_inputs(
+            &lattice,
+            &mem_index,
+            &arch,
+            BuiltinRuleId::SyntaxCognitiveComplexityExceeded
+        )?
+        .0
+        .is_empty());
         Ok(())
     }
 }

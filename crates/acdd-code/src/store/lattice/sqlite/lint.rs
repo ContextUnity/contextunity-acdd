@@ -704,6 +704,55 @@ impl LintLattice for SqliteLattice<'_> {
         let check = || budget.check();
         f(&check).map_err(|e| budget.classify_err(e))
     }
+
+    fn live_link_neighbors(
+        &self,
+        keys_json: &str,
+        live_json: &str,
+    ) -> Result<Vec<crate::models::Node>> {
+        let mut stmt = self.0.prepare(
+            "SELECT p.path, f.language, n.id, n.kind, n.name, n.qualname, n.line, n.end_line, n.is_test, n.details \
+             FROM nodes n JOIN path_dictionary p ON p.path_id = n.path_id JOIN files f ON f.path = p.path \
+             WHERE p.path NOT IN (SELECT value FROM json_each(?2)) AND (\
+               n.kind IN ('module', 'module_declaration') OR n.name IN (SELECT value FROM json_each(?1)) \
+               OR n.qualname IN (SELECT value FROM json_each(?1)) \
+               OR EXISTS (SELECT 1 FROM shared_owners so WHERE so.owner_id = n.path_id AND so.kind_id = 2))",
+        )?;
+        let rows = stmt.query_map([keys_json, live_json], |row| {
+            let (Some(kind), Some(language)) = (
+                NodeKind::parse(&row.get::<_, String>(3)?),
+                row.get::<_, Option<String>>(1)?
+                    .as_deref()
+                    .and_then(crate::models::tags::LanguageId::parse),
+            ) else {
+                return Ok(None);
+            };
+            let details = row
+                .get::<_, Option<String>>(9)?
+                .filter(|r| !r.is_empty())
+                .map_or(serde_json::Value::Null, |r| {
+                    serde_json::from_str(&r).unwrap_or(serde_json::Value::Null)
+                });
+            let (line, end_line): (i64, i64) = (row.get(6)?, row.get(7)?);
+            Ok(Some(crate::models::Node {
+                id: row.get(2)?,
+                kind,
+                name: row.get(4)?,
+                qualname: row.get(5)?,
+                path: row.get(0)?,
+                language,
+                line: crate::models::sql_usize(line, 1),
+                end_line: crate::models::sql_usize(end_line.max(line), 1),
+                is_test: row.get::<_, i64>(8)? != 0,
+                generated: false,
+                details,
+                native_semantic: None,
+            }))
+        })?;
+        rows.filter_map(Result::transpose)
+            .collect::<rusqlite::Result<_>>()
+            .map_err(Into::into)
+    }
 }
 
 macro_rules! fwd_lint_lattice {
@@ -764,4 +813,5 @@ fwd_lint_lattice! {
     fn with_budget_duration(&self, duration: std::time::Duration, f: &mut super::super::view::BudgetScope<'_>) -> Result<()>;
     fn with_budget_class(&self, class: acdd_core::contracts::limits::QueryBudgetClass, f: &mut super::super::view::BudgetScope<'_>) -> Result<()>;
     fn with_budget_snapshot(&self, snap: Option<crate::store::paging::ActiveBudget>, fallback: acdd_core::contracts::limits::QueryBudgetClass, f: &mut super::super::view::BudgetScope<'_>) -> Result<()>;
+    fn live_link_neighbors(&self, keys_json: &str, live_json: &str) -> Result<Vec<crate::models::Node>>;
 }

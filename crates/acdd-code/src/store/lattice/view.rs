@@ -18,6 +18,23 @@ pub(crate) fn path_in_scope(path: &str, scope: &str) -> bool {
         || (path.starts_with(scope) && path.as_bytes().get(scope.len()) == Some(&b'/'))
 }
 
+/// Shared scope normalization and indexed-inventory check for [`LatticeView::resolve_scope`].
+pub(crate) fn resolve_scope_with(
+    target: &str,
+    exists: impl FnOnce(&str, &str, &str) -> Result<bool>,
+) -> Result<String> {
+    let cleaned = crate::store::reader::selectors::strip_selector_uri_prefix(target.trim())
+        .trim_end_matches('/');
+    if cleaned.is_empty() {
+        return Ok(String::new());
+    }
+    let (prefix, end) = crate::store::reader::selectors::path_bounds(cleaned);
+    if !exists(cleaned, &prefix, &end)? {
+        anyhow::bail!("PATH_NOT_INDEXED: '{cleaned}' was not found in the indexed inventory");
+    }
+    Ok(cleaned.to_owned())
+}
+
 /// Returns `true` when raw node JSON `details` marks a `#[cfg(test)]` (non-production) node.
 pub(crate) fn is_non_prod_raw(details: &str) -> bool {
     use crate::models::details::{NodeDetailFlags, NodeDetailKey};
@@ -339,6 +356,11 @@ pub trait LintLattice: LatticeView {
         fallback: QueryBudgetClass,
         f: &mut BudgetScope<'_>,
     ) -> Result<()>;
+    fn live_link_neighbors(
+        &self,
+        keys_json: &str,
+        live_json: &str,
+    ) -> Result<Vec<crate::models::Node>>;
 }
 
 /// Raw node row for `spectrum/analyze/` loaders.

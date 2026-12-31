@@ -329,6 +329,48 @@ pub(crate) fn is_symlink_or_dir(abs: &Path) -> bool {
     matches!(std::fs::symlink_metadata(abs), Ok(m) if m.file_type().is_symlink() || m.is_dir())
 }
 
+/// Confined, read-only directory-listing and regular-file metadata port over a workspace root.
+pub(crate) trait WorkspaceSourcePort {
+    /// Lists entry file names inside workspace-relative directory `rel_dir`.
+    fn read_dir_names(&self, rel_dir: &Path) -> std::io::Result<Vec<std::ffi::OsString>>;
+    /// Returns the confined path when workspace-relative `rel_path` is a regular non-symlink file.
+    fn confined_regular_file(&self, rel_path: &Path) -> Option<PathBuf>;
+}
+
+/// Default confined filesystem implementation of [`WorkspaceSourcePort`].
+pub(crate) struct ConfinedWorkspaceSource<'a> {
+    root: &'a Path,
+}
+
+impl<'a> ConfinedWorkspaceSource<'a> {
+    pub(crate) fn new(root: &'a Path) -> Self {
+        Self { root }
+    }
+}
+
+impl WorkspaceSourcePort for ConfinedWorkspaceSource<'_> {
+    fn read_dir_names(&self, rel_dir: &Path) -> std::io::Result<Vec<std::ffi::OsString>> {
+        let dir = if rel_dir.as_os_str().is_empty() {
+            self.root.to_path_buf()
+        } else {
+            acdd_core::fs::confined_io::checked_child(self.root, rel_dir)?
+        };
+        let mut names = Vec::new();
+        for entry in std::fs::read_dir(dir)? {
+            names.push(entry?.file_name());
+        }
+        Ok(names)
+    }
+
+    fn confined_regular_file(&self, rel_path: &Path) -> Option<PathBuf> {
+        // allow-discard: unconfined or missing candidate is treated as absent
+        let checked = acdd_core::fs::confined_io::checked_child(self.root, rel_path).ok()?;
+        std::fs::symlink_metadata(&checked)
+            .is_ok_and(|meta| meta.is_file() && !meta.file_type().is_symlink())
+            .then_some(checked)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -355,5 +397,48 @@ mod tests {
                 .classify("src/special.rs"),
             FileRole::Production
         );
+    }
+
+    #[test]
+    fn confined_workspace_source_admits_regular_file_and_rejects_dir() {
+        let port = ConfinedWorkspaceSource::new(Path::new(env!("CARGO_MANIFEST_DIR")));
+        assert!(port
+            .confined_regular_file(Path::new("Cargo.toml"))
+            .is_some());
+        assert!(port.confined_regular_file(Path::new("src")).is_none());
+        assert!(port
+            .confined_regular_file(Path::new("missing.txt"))
+            .is_none());
+        assert!(port
+            .confined_regular_file(Path::new("../Cargo.toml"))
+            .is_none());
+        assert!(port
+            .confined_regular_file(Path::new("/etc/hosts"))
+            .is_none());
+        #[cfg(unix)]
+        {
+            struct RemoveOnDrop(PathBuf);
+            impl Drop for RemoveOnDrop {
+                fn drop(&mut self) {
+                    drop(std::fs::remove_dir_all(&self.0)); // allow-discard: best-effort test cleanup
+                }
+            }
+            let base = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../.acdd/tmp")
+                .join(format!("source-port-sym-{}", std::process::id()));
+            std::fs::create_dir_all(&base).unwrap();
+            let _guard = RemoveOnDrop(base.clone());
+            std::fs::write(base.join("real.txt"), "ok").unwrap();
+            std::os::unix::fs::symlink(base.join("real.txt"), base.join("link.txt")).unwrap();
+            let sym_port = ConfinedWorkspaceSource::new(&base);
+            assert!(sym_port
+                .confined_regular_file(Path::new("real.txt"))
+                .is_some());
+            assert!(sym_port
+                .confined_regular_file(Path::new("link.txt"))
+                .is_none());
+        }
+        let names = port.read_dir_names(Path::new("")).unwrap();
+        assert!(names.iter().any(|n| n == "Cargo.toml"));
     }
 }

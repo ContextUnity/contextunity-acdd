@@ -273,15 +273,13 @@ mod tests {
     use crate::languages::dependency_registry::DependencyRegistry;
     use crate::linker::link_compact_with_typed_registry;
     use crate::models::tags::LanguageId;
-    use crate::reader::eval::populate_eval_db;
     use crate::semantic::typed_facts::TypedFacts;
     use crate::spectrum::lint::{evaluate_lint, LintCategory, LintRequest};
+    use crate::store::lattice::InMemoryLattice;
     use acdd_core::response::QueryOptions;
-    use rusqlite::Connection;
     use std::collections::BTreeMap;
 
-    fn build_in_memory_db(files: &[(&str, LanguageId, &str)]) -> Connection {
-        let mut conn = Connection::open_in_memory().unwrap();
+    fn build_in_memory_lattice(files: &[(&str, LanguageId, &str)]) -> InMemoryLattice {
         let registry = DependencyRegistry::bundled_framework_rules();
         let mut facts = BTreeMap::new();
         let mut file_langs = Vec::new();
@@ -291,14 +289,12 @@ mod tests {
             file_langs.push((path.to_owned(), lang.as_str().to_owned(), false));
         }
         let graph = link_compact_with_typed_registry(&facts, None, None, registry);
-        populate_eval_db(&mut conn, &file_langs, &facts, &graph).unwrap();
-        crate::store::commitments::write_metadata(
-            &conn,
-            crate::store::commitments::MetadataKey::OutputRoot,
-            "test-gen",
-        )
-        .unwrap();
-        conn
+        InMemoryLattice::from_catalog(&file_langs, &facts, &graph)
+            .unwrap()
+            .with_metadata(
+                crate::store::commitments::MetadataKey::OutputRoot,
+                "test-gen",
+            )
     }
 
     #[test]
@@ -355,7 +351,7 @@ mod tests {
         .unwrap();
         let rule_ids = [BuiltinRuleId::PerfNoIoInLoop.as_str().to_owned()];
         for (label, path, lang, source, expected_violations) in cases {
-            let conn = build_in_memory_db(&[(path, lang, source)]);
+            let conn = build_in_memory_lattice(&[(path, lang, source)]);
             let report = evaluate_lint(
                 &conn,
                 &LintRequest {
@@ -391,7 +387,7 @@ mod tests {
 
         // Genuine partial site: delete `edge_occurrences` for an in-scope and an out-of-scope caller
         // reaching an I/O sink, and verify only the in-scope site appears with concrete `path:line (reason)`.
-        let conn = build_in_memory_db(&[
+        let mut conn = build_in_memory_lattice(&[
             (
                 "src/in_scope.rs",
                 LanguageId::Rust,
@@ -405,7 +401,7 @@ mod tests {
                  pub fn caller(p: &str) { sink(p); }\n",
             ),
         ]);
-        conn.execute("DELETE FROM edge_occurrences", []).unwrap();
+        conn.clear_edge_occurrences();
         let report = evaluate_lint(
             &conn,
             &LintRequest {

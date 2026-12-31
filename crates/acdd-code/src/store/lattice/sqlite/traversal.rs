@@ -747,21 +747,13 @@ impl LatticeView for super::types::SqliteLattice<'_> {
         Ok(crate::store::test_scope::FileRoles::load(self.0)?.scope_is_test(scope))
     }
     fn resolve_scope(&self, target: &str) -> Result<String> {
-        let cleaned = crate::store::reader::selectors::strip_selector_uri_prefix(target.trim())
-            .trim_end_matches('/');
-        if cleaned.is_empty() {
-            return Ok(String::new());
-        }
-        let (prefix, end) = path_bounds(cleaned);
-        let exists: bool = self.0.query_row(
-            "SELECT EXISTS(SELECT 1 FROM files WHERE status='indexed' AND (path=?1 OR (path>=?2 AND path<?3)))",
-            rusqlite::params![cleaned, prefix, end],
-            |r| r.get(0),
-        )?;
-        if !exists {
-            bail!("PATH_NOT_INDEXED: '{cleaned}' was not found in the indexed inventory");
-        }
-        Ok(cleaned.to_owned())
+        super::super::view::resolve_scope_with(target, |cleaned, prefix, end| {
+            Ok(self.0.query_row(
+                "SELECT EXISTS(SELECT 1 FROM files WHERE status='indexed' AND (path=?1 OR (path>=?2 AND path<?3)))",
+                rusqlite::params![cleaned, prefix, end],
+                |r| r.get(0),
+            )?)
+        })
     }
     fn indexed_file_digest(&self, path: &str) -> Result<Option<String>> {
         use rusqlite::OptionalExtension;

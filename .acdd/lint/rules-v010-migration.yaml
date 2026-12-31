@@ -1678,7 +1678,7 @@ rules:
             pub fn allowed(p: &std::path::Path) { let _ = open_raw_confined_readonly(p); }
 
   - id: ARCH-V010-LINT-NO-DIRECT-FS
-    severity: warn
+    severity: error
     kind: ast_pattern
     from:
       paths:
