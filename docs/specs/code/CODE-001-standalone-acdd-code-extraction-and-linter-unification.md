@@ -22,6 +22,7 @@ owners:
   - crates/acdd-core/src/response.rs
   - crates/acdd-core/src/ports/mod.rs
   - crates/acdd-core/src/ports/code_client.rs
+  - crates/acdd-core/src/ports/code_client/
   - crates/acdd-core/src/config/
   - crates/acdd-code/Cargo.toml
   - crates/acdd-code/build.rs
@@ -494,16 +495,123 @@ subtasks:
     title: "Migrate CodeDomainProvider, LintDomainProvider, BudgetSpansProvider, DocsDomainProvider, spec_collection/specs_digest, worktree_db/scope, overview, and src/engine/ onto CodeProviderClient and typed Serialize DTOs"
 ```
 
+### task: code-provider-stdio-serve-and-core-rpcs
+
+```yaml
+task_ref: code-provider-stdio-serve-and-core-rpcs
+target: "Fix the W2 ensure_profile_linker_dispatch() delta panic permanently at the entry of crates/acdd-code/src/linker/model/contracts.rs::resolution_digest and crates/acdd-code/src/pipeline/delta.rs::delta_with_test_hooks with a fresh-process delta regression test (#4107); expose public OverlayMeta (base_tree_oid, overlay_generation, worktree_path, schema_version, manifest_digest) and its confined read-only accessor in crates/acdd-code/src/store/facade/overlay.rs; add persistent multi-request NDJSON server mode (acdd-code stdio-serve) bounded per frame by MAX_CODE_RPC_FRAME_BYTES for lazy idle-expiring MCP child management; and expand closed typed CodeRequest/CodeResponse enums in crates/acdd-core/src/ports/code_client (zero serde_json::Value RPC bags, zero raw-JSON string smuggling) + crates/acdd-code/src/cli/provider/ covering core read, search, ast_grep, get_doc, full lint (report + ratchets + rules/allow), edit_pulse, pre_edit_shields, overlay_meta, and delta operations over existing CodeMapReader/pipeline/reader/spectrum owners (validate_lint_config and budget_spans remain solely in W4d)"
+max_net_loc: 500
+contract_revision: 1
+depends_on:
+  - spectrum-csr-graph-and-architecture-map
+  - subprocess-code-provider-and-state-bridges
+tags:
+  - default
+scope:
+  - crates/acdd-core/src/ports/mod.rs
+  - crates/acdd-core/src/ports/code_client.rs
+  - crates/acdd-core/src/ports/code_client/
+  - crates/acdd-code/src/cli/
+  - crates/acdd-code/src/store/facade/overlay.rs
+  - crates/acdd-code/src/linker/model/contracts.rs
+  - crates/acdd-code/src/linker/rust/forwarding/mod.rs
+  - crates/acdd-code/src/linker/rust/linker_impl/imports.rs
+  - crates/acdd-code/src/pipeline/delta.rs
+  - crates/acdd-code/src/spectrum/lint/hygiene/unused_public_api/over_wide.rs
+  - crates/acdd-code/tests/core/
+  - crates/acdd-code/tests/incremental/
+  - crates/acdd-code/tests/linker.rs
+invariants:
+  - 'INV-SLIM-ACDD-ZERO-TREESITTER: `CodeRequest`/`CodeResponse` in `crates/acdd-core/src/ports/code_client` carries closed typed wire DTOs (zero `serde_json::Value` RPC bags) for core read/search/docs/lint/edit_pulse/shields/overlay_meta/delta operations over `acdd-code stdio-oneshot` and persistent `acdd-code stdio-serve`, `store/facade/overlay.rs` exposes typed `OverlayMeta`, and fresh-process `delta` initializes `ensure_profile_linker_dispatch()` without panicking.'
+acceptance_criteria:
+  - 'AC-2: Fresh-process delta refresh passes without `ensure_profile_linker_dispatch()` panic; `OverlayMeta` (`base_tree_oid`, `overlay_generation`) is publicly readable; `acdd-code stdio-serve` serves multiple typed NDJSON `CodeRequest` frames until EOF; and all core read/search/ast_grep/get_doc/lint/edit_pulse/shields/overlay_meta/delta typed RPC variants pass round-trip parity tests with zero `serde_json::Value` on the RPC boundary.'
+status: planned
+subtasks:
+  - subtask_ref: fix-delta-dispatch-and-overlay-meta
+    title: "Call ensure_profile_linker_dispatch() in resolution_digest and delta_with_test_hooks with fresh-process regression test, and expose public OverlayMeta in store/facade/overlay.rs"
+  - subtask_ref: add-stdio-serve-and-core-rpcs
+    title: "Add persistent acdd-code stdio-serve loop and closed typed CodeRequest/CodeResponse contracts and handlers for read, search, ast_grep, get_doc, lint, edit_pulse, pre_edit_shields, overlay_meta, and delta"
+```
+
+### task: code-provider-graph-and-analyze-rpcs
+
+```yaml
+task_ref: code-provider-graph-and-analyze-rpcs
+target: "Expand closed typed CodeRequest/CodeResponse enums in crates/acdd-core/src/ports/code_client (zero serde_json::Value RPC bags, zero raw-JSON string smuggling) + crates/acdd-code/src/cli/provider/ covering graph queries (sql, untested, implementations, slice, unwired, duplicates, dead_tails, tests, prove_removal, syntax), inspect, explain, impact, export_map, full overview, all 10 AnalyzeMode per-mode typed payloads, score, and typed AmbiguousSelector candidates over existing CodeMapReader/spectrum owners"
+max_net_loc: 500
+contract_revision: 1
+depends_on:
+  - code-provider-stdio-serve-and-core-rpcs
+tags:
+  - default
+scope:
+  - crates/acdd-core/src/ports/code_client.rs
+  - crates/acdd-core/src/ports/code_client/
+  - crates/acdd-code/src/cli/
+  - crates/acdd-code/tests/core/
+invariants:
+  - 'INV-SLIM-ACDD-ZERO-TREESITTER: `CodeRequest`/`CodeResponse` in `crates/acdd-core/src/ports/code_client` carries closed typed wire DTOs (zero `serde_json::Value` RPC bags) for all graph query, inspect/explain/impact, export_map, full overview, all 10 `AnalyzeMode` payloads, score, and typed `AmbiguousSelector` candidates over `acdd-code stdio-oneshot` and `stdio-serve`.'
+acceptance_criteria:
+  - 'AC-2: All graph query, inspect, explain, impact, export_map, full overview, all 10 `AnalyzeMode` per-mode payloads, score, and `AmbiguousSelector` typed RPC variants pass round-trip parity tests against canonical `CodeMapReader` outputs on a shared index generation with zero `serde_json::Value` on the RPC boundary.'
+status: planned
+subtasks:
+  - subtask_ref: add-graph-query-and-export-rpcs
+    title: "Add closed typed CodeRequest/CodeResponse DTOs and handlers for graph queries, inspect, explain, impact, export_map, full overview, and AmbiguousSelector candidates"
+  - subtask_ref: add-all-analyze-modes-and-score-rpcs
+    title: "Add closed typed per-mode AnalyzeMode (all 10 modes) and score RPC DTOs, server handlers, and canonical parity tests"
+```
+
+### task: migrate-remaining-state-bridges-off-acdd-code
+
+```yaml
+task_ref: migrate-remaining-state-bridges-off-acdd-code
+target: "Reuse existing Serialize/Deserialize acdd_core::ports::{DomainCheckReq, DomainCheckOutcome, FreshnessObservation} directly on CodeRequest/CodeResponse and define closed typed wire DTOs in crates/acdd-core/src/ports/code_client for ValidateLintConfig (zero Vec<Value>), BudgetFacts (BudgetFactsReq/BudgetTestFacts wire DTOs), and ContextLens params (converting DomainContextReq.params at the host DomainProvider edge so code_client and cli/provider/** carry zero serde_json::Value); atomically move acdd_code-coupled domain-check and lens evaluators (seam, signature_scope, claims, budget_facts, review_signals, lint_domain, docs_domain/{invariants,ranking}) from the 18 disjoint src/state_bridge/ files into crates/acdd-code/src/cli/provider/ (single commit = zero cross-crate duplicates); diagnose and fix #4104 item 3 (tests/acdd/spec_schemas/memory.rs:707 zeta-edge-linked ranking) at its production owner (docs_domain/ranking.rs / reader/codemap/facade.rs); switch the 18 src/state_bridge/ files onto SubprocessCodeProvider with real (base_tree_oid, overlay_generation) execution_digest_salt binding and autonomous pure-FS fallback (14 files drop 100% of acdd_code imports immediately, while strictly 4 thin zero-business-logic compile stubs remain pinned for untouched W5 score_baseline.rs/command.rs until W5 deletes them atomically); and lift #[cfg(any(test, feature = \"test-support\"))] on SubprocessCodeProvider"
+max_net_loc: 480
+contract_revision: 2
+depends_on:
+  - code-provider-graph-and-analyze-rpcs
+tags:
+  - default
+scope:
+  - crates/acdd-core/src/ports/code_client.rs
+  - crates/acdd-core/src/ports/code_client/
+  - crates/acdd-code/src/cli/
+  - crates/acdd-code/src/reader/codemap/facade.rs
+  - src/state_bridge/code_domain/budget_facts.rs
+  - src/state_bridge/code_domain/claims.rs
+  - src/state_bridge/code_domain/common.rs
+  - src/state_bridge/code_domain/context.rs
+  - src/state_bridge/code_domain/mod.rs
+  - src/state_bridge/code_domain/provider.rs
+  - src/state_bridge/code_domain/review_signals.rs
+  - src/state_bridge/code_domain/seam.rs
+  - src/state_bridge/code_domain/signature_scope.rs
+  - src/state_bridge/docs_domain/
+  - src/state_bridge/lint_domain/
+  - src/state_bridge/spec_collection.rs
+  - src/state_bridge/specs_digest.rs
+  - src/state_bridge/worktree_scope.rs
+invariants:
+  - 'INV-AUTONOMOUS-TEXT-READ-AND-DOCS: Strictly 14 of the 18 migrated `src/state_bridge/` files carry zero `acdd_code` imports while strictly 4 thin zero-business-logic compile stubs (`code_domain/common.rs::CodeDomainProvider.lint`, `worktree_scope.rs::index_generation`, `lint_domain/categories.rs::GatedCategories`, `lint_domain/check.rs::write_lint_allow_file`) remain compiler-pinned for untouched W5 `score_baseline.rs`/`command.rs` until W5 deletes them atomically; all indexed domain checks/lenses bind live `(base_tree_oid, overlay_generation)` into `execution_digest_salt` and route over live `SubprocessCodeProvider` via closed typed wire DTOs (zero `serde_json::Value` in `code_client` or `cli/provider/**`); and pure-FS `DocsDomainProvider` checks/lenses remain autonomous when `acdd-code` is absent.'
+acceptance_criteria:
+  - 'AC-2: `SubprocessCodeProvider` compiles unconditionally (no `#[cfg(any(test, feature = "test-support"))]` gate) with live production callers across `CodeDomainProvider`, `LintDomainProvider`, `BudgetSpansProvider`, and `DocsDomainProvider`; exact `14-zero-imports + 4-compiler-pinned-stubs` boundary holds across the 18 scoped `src/state_bridge/` files; closed typed wire DTOs in `code_client` cover `ValidateLintConfig`, `BudgetFacts`, and `ContextLens` params with zero `serde_json::Value` in `code_client`/`cli/provider/**` (`DomainContextReq.params` converted at the host `DomainProvider` edge); `(base_tree_oid, overlay_generation)` from `OverlayMeta` binds into `execution_digest_salt`; `#4104` item 3 (`zeta-edge-linked` memory ranking in `docs_domain/ranking.rs`) is fixed at its production owner; and untouched CLI/MCP callers stay compile-clean via the 6 thin transitional bridges + 4 stubs pending Task 5.'
+status: planned
+subtasks:
+  - subtask_ref: move-domain-evaluators-into-code-provider
+    title: "Add closed typed RunDomainCheck/ObserveFreshness/ValidateLintConfig/BudgetFacts/ContextLens RPCs (reusing DomainCheckReq/DomainCheckOutcome/FreshnessObservation and closed wire DTOs with zero Value), move acdd_code check/lens evaluators atomically into crates/acdd-code/src/cli/provider/, and fix #4104 item 3 ranking"
+  - subtask_ref: switch-18-state-bridge-files-to-subprocess
+    title: "Switch the 18 disjoint src/state_bridge/ files onto SubprocessCodeProvider (14 zero-imports + 4 compiler-pinned stubs) with live (base_tree_oid, overlay_generation) salt binding, autonomous pure-FS fallback, and unconditional SubprocessCodeProvider visibility"
+```
+
 ### task: cli-mcp-hooks-delegation-and-zero-treesitter-fence
 
 ```yaml
 task_ref: cli-mcp-hooks-delegation-and-zero-treesitter-fence
-target: "Route all remaining root CLI files (src/cli/{commands/code.rs,commands/code/,hooks/,dispatch_code.rs,lint.rs,score.rs,paths.rs,docs_check.rs,mod.rs}, typing DocsCheckReport with schema_version: 1 + #[serde(deny_unknown_fields)] in docs_check.rs and retiring raw json! while ensuring --format json emits a single JSON ErrorEnvelope without duplicate stdout+stderr error noise), all 17 MCP tools (lazy idle-expiring acdd-code child, ErrorCode::AmbiguousSelector from CORE-001, consuming acdd_core::contracts::facts::AnalyzeMode in src/mcp/tools/inputs/mod.rs so ARCH-V010-HOST-NO-INDEX-COUPLING reaches 0, and deduplicating the 90-LOC federated search between dispatch_code.rs and mcp/tools/code_tools/search.rs), and typed src/format/ rendering + provenance spotlighting through CodeProviderClient; atomically delete all 6 transitional acdd_code adapter wrappers in src/state_bridge/{mod.rs,services.rs,worktree_db.rs,overview.rs,code_domain/command.rs,code_domain/score_baseline.rs} and src/engine/guide.rs; drop acdd-code plus dev-dependencies rusqlite and tree-sitter from root Cargo.toml; narrow ARCH-V010-NO-VALUE-IN-CODE-PROVIDER from.paths in .acdd/lint/rules-v010-migration.yaml strictly to the CodeProviderClient RPC boundary (code_client.rs, cli/provider/**, code_domain/provider.rs) so DomainProvider::Value trait impls do not false-positive and promote it to error at 0 violations; and benchmark cold-CLI --live-edit latency"
+target: "Route all remaining root CLI files (src/cli/{commands/code.rs,commands/code/,hooks/,dispatch_code.rs,lint.rs,score.rs,paths.rs,docs_check.rs,mod.rs}, typing DocsCheckReport with schema_version: 1 + #[serde(deny_unknown_fields)] in docs_check.rs and retiring raw json! while ensuring --format json emits a single JSON ErrorEnvelope without duplicate stdout+stderr error noise), all 17 MCP tools (lazy idle-expiring acdd-code stdio-serve child, ErrorCode::AmbiguousSelector from CORE-001, consuming acdd_core::contracts::facts::AnalyzeMode in src/mcp/tools/inputs/mod.rs so ARCH-V010-HOST-NO-INDEX-COUPLING reaches 0, and deduplicating the 90-LOC federated search between dispatch_code.rs and mcp/tools/code_tools/search.rs), and typed src/format/ rendering + provenance spotlighting through CodeProviderClient; lift #[cfg(any(test, feature = \"test-support\"))] on WorkspaceServices::code_provider (#4102) and retire the 31 static-help json! literals in src/engine/guide.rs (#4102); atomically delete all 6 transitional acdd_code adapter wrappers in src/state_bridge/{mod.rs,services.rs,worktree_db.rs,overview.rs,code_domain/command.rs,code_domain/score_baseline.rs} and src/engine/guide.rs plus the 4 residual W4d compiler-pinned stubs (code_domain/common.rs, worktree_scope.rs, lint_domain/categories.rs, lint_domain/check.rs admitted at W5 rebind after W4d delivers); relocate remaining code-plane tests (tests/query_context/ + code-only tests/core/) into crates/acdd-code/tests/, resolve #4104 items 1-2 (analyze_score_matrix.rs:123 BuiltinRuleId, LintSeverity 'warning' test) + verify #4104 item 3 (memory.rs:707 fixed in W4d) + resolve inherited #4049 query_context failures (linked_workspaces overlay drift & symbol_context budget message); drop acdd-code plus dev-dependencies rusqlite and tree-sitter from root Cargo.toml; narrow ARCH-V010-NO-VALUE-IN-CODE-PROVIDER from.paths in .acdd/lint/rules-v010-migration.yaml strictly to the CodeProviderClient RPC boundary (code_client, cli/provider/**, code_domain/provider.rs) and promote both it and ARCH-V010-HOST-NO-INDEX-COUPLING to error at 0 violations; and benchmark cold-CLI --live-edit latency"
 max_net_loc: 460
-contract_revision: 6
+contract_revision: 8
 depends_on:
-  - spectrum-csr-graph-and-architecture-map
-  - subprocess-code-provider-and-state-bridges
+  - migrate-remaining-state-bridges-off-acdd-code
 tags:
   - default
 scope:
@@ -527,14 +635,24 @@ scope:
   - src/engine/guide.rs
   - Cargo.toml
   - Cargo.lock
+  - crates/acdd-code/Cargo.toml
+  - crates/acdd-code/tests/core.rs
+  - crates/acdd-code/tests/query_context.rs
+  - crates/acdd-code/tests/query_context/
+  - crates/acdd-code/tests/common/
   - .acdd/lint/rules-v010-migration.yaml
+  - tests/common/
+  - tests/core.rs
+  - tests/core/
+  - tests/query_context.rs
+  - tests/query_context/
   - tests/mcp/
   - tests/acdd/
   - tests/commitment_integrity/
 invariants:
   - 'INV-SLIM-ACDD-ZERO-TREESITTER: `cargo tree -p acdd` contains zero `acdd-code`, `tree-sitter*`, `petgraph`, or code-map `rusqlite` dependencies across normal and dev targets; root `src/` carries zero `acdd_code` imports (`ARCH-V010-HOST-NO-INDEX-COUPLING` = 0); and narrowed `ARCH-V010-NO-VALUE-IN-CODE-PROVIDER` is promoted to `error` at `0` violations.'
 acceptance_criteria:
-  - 'AC-2: CLI, MCP, hook, and commitment_integrity tests pass across typed `CodeProviderClient` delegation with provenance spotlighting hooks and typed code formatters (`src/format/`); all 6 transitional state_bridge/engine bridge adapters are deleted; root `Cargo.toml` drops `acdd-code` and `[dev-dependencies]` `tree-sitter`/`rusqlite`; pure-FS `acdd read` and `acdd docs check` succeed when `acdd-code` is absent; and `--release` cold-CLI `acdd lint --live-edit` (`spawn(acdd) -> spawn(acdd-code)`, ad-hoc `codesign`ed on macOS) achieves `p50 <= 25 ms` and `p95 <= 25 ms`.'
+  - 'AC-2: CLI, MCP, hook, and commitment_integrity tests pass across typed `CodeProviderClient` delegation with provenance spotlighting hooks and typed code formatters (`src/format/`); all 6 transitional state_bridge/engine bridge adapters plus the 4 residual W4d compiler-pinned stubs (`code_domain/common.rs`, `worktree_scope.rs`, `lint_domain/categories.rs`, `lint_domain/check.rs`, admitted at W5 rebind) are deleted; remaining `tests/query_context/` and code-only `tests/core/` tests relocate into `crates/acdd-code/tests/` (resolving `#4104` items 1–2, verifying `#4104` item 3 fixed in W4d, and resolving inherited `#4049` `linked_workspaces`/`symbol_context` failures); root `Cargo.toml` drops `acdd-code` and `[dev-dependencies]` `tree-sitter`/`rusqlite`; pure-FS `acdd read` and `acdd docs check` succeed when `acdd-code` is absent; and `--release` cold-CLI `acdd lint --live-edit` (`spawn(acdd) -> spawn(acdd-code)`, ad-hoc `codesign`ed on macOS) achieves `p50 <= 25 ms` and `p95 <= 25 ms`.'
 status: planned
 subtasks:
   - subtask_ref: delegate-cli-hooks-and-format-provenance
@@ -559,6 +677,7 @@ scope:
   - Cargo.lock
   - crates/acdd-core/src/config/constants.rs
   - crates/acdd-core/src/ports/code_client.rs
+  - crates/acdd-core/src/ports/code_client/
   - crates/acdd-code/Cargo.toml
   - crates/acdd-code/build.rs
   - crates/acdd-code/vendor/

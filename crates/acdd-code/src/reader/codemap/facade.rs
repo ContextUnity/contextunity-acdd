@@ -658,6 +658,16 @@ impl CodeMapReader {
         crate::spectrum::analyze::analyze_score_card(self.conn(), req, Some(&self.lint_cache))
             .map_err(IndexError::from_anyhow)
     }
+    /// Exports the deterministic Spectrum Architecture Map (`json` or `graphml`) over the read lattice.
+    pub fn export_architecture_map(
+        &self,
+        format: crate::spectrum::map::ExportFormat,
+        opts: &crate::spectrum::map::MapOptions<'_>,
+    ) -> Result<String, IndexError> {
+        let map = crate::spectrum::map::build_architecture_map(self.conn(), opts)
+            .map_err(IndexError::from_anyhow)?;
+        crate::spectrum::map::export_architecture_map(&map, format).map_err(IndexError::from_anyhow)
+    }
     /// Query stored syntax diagnostics paged by `page`.
     pub fn syntax_paged(&self, target: &str, page: &QueryOptions) -> Result<Value, IndexError> {
         syntax_paged(self.conn(), target, page).map_err(IndexError::from_anyhow)

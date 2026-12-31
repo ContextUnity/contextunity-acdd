@@ -97,6 +97,8 @@ impl<'a> LintQuery<'a> {
 
 #[path = "core/arch_lint.rs"]
 mod arch_lint;
+#[path = "core/architecture_map.rs"]
+mod architecture_map;
 #[path = "core/ast_contracts.rs"]
 mod ast_contracts;
 #[path = "core/build_query_roundtrip.rs"]

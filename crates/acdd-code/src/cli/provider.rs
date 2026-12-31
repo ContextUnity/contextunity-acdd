@@ -91,6 +91,50 @@ pub(super) fn dispatch_request(root: &Path, db: &Path, req: &CodeRequest) -> Cod
         .unwrap_or_else(|err| CodeResponse::from_error(&err))
 }
 
+/// Exports the deterministic Spectrum Architecture Map (`json` or `graphml`).
+pub(super) fn export_map(
+    root: &Path,
+    db: &Path,
+    format: &str,
+    scope: Option<&str>,
+    seed: Option<&str>,
+    max_depth: usize,
+) -> Result<String> {
+    use acdd_code::spectrum::map::ExportFormat;
+    let fmt = match format.trim().to_ascii_lowercase().as_str() {
+        "json" => ExportFormat::Json,
+        "graphml" | "xml" => ExportFormat::GraphMl,
+        other => anyhow::bail!("unsupported export format '{other}'; expected 'json' or 'graphml'"),
+    };
+    let reader = CodeMapReader::open(db, root)?;
+    let opts = acdd_code::spectrum::map::MapOptions {
+        scope,
+        seed,
+        max_depth,
+    };
+    use acdd_code::store::reader::SelectorError;
+    reader
+        .export_architecture_map(fmt, &opts)
+        .map_err(|err| match err {
+            acdd_code::store::IndexError::Storage(inner) => {
+                if let Some(sel) = inner.downcast_ref::<SelectorError>() {
+                    let code = match sel {
+                        SelectorError::NotFound { .. } => "NODE_NOT_FOUND",
+                        SelectorError::Ambiguous { .. } | SelectorError::AmbiguousPaths { .. } => {
+                            "AMBIGUOUS_SELECTOR"
+                        }
+                        SelectorError::InvalidSyntax { .. } => "EMPTY_SCOPE",
+                        SelectorError::DocLink { .. } => "INVALID_SELECTOR",
+                    };
+                    anyhow::Error::msg(format!("{code}: {sel}"))
+                } else {
+                    anyhow::Error::msg(inner.to_string())
+                }
+            }
+            other => anyhow::Error::msg(other.to_string()),
+        })
+}
+
 fn default_page() -> Result<QueryOptions, AcddError> {
     QueryOptions::resolve(&ResponsePolicy::default(), None, 0, None, None)
 }

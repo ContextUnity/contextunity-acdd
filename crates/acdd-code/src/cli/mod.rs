@@ -54,10 +54,30 @@ enum Command {
         #[arg(long)]
         live_edit: Option<String>,
     },
+    /// Run a code-map query subcommand.
+    Query {
+        #[command(subcommand)]
+        query: QueryCommand,
+    },
     /// Serve one typed NDJSON `CodeRequest` over stdin and write one `CodeResponse` to stdout.
     StdioOneshot,
     /// Fast-path single NDJSON `HookProbe` request/response over stdio.
     HookProbe,
+}
+
+#[derive(Debug, Subcommand)]
+enum QueryCommand {
+    /// Export the deterministic Spectrum Architecture Map (`json` or `graphml`).
+    Export {
+        #[arg(long, default_value = "json")]
+        format: String,
+        #[arg(long)]
+        scope: Option<String>,
+        #[arg(long)]
+        seed: Option<String>,
+        #[arg(long, default_value_t = 4)]
+        max_depth: usize,
+    },
 }
 
 /// Parses process arguments and dispatches without calling `std::process::exit`.
@@ -77,6 +97,23 @@ pub fn run_from_env() -> ExitCode {
     let res = match cli.command {
         Command::StdioOneshot => provider::serve_stdio(&cli.root, &db, false),
         Command::HookProbe => provider::serve_stdio(&cli.root, &db, true),
+        Command::Query {
+            query:
+                QueryCommand::Export {
+                    format,
+                    scope,
+                    seed,
+                    max_depth,
+                },
+        } => provider::export_map(
+            &cli.root,
+            &db,
+            &format,
+            scope.as_deref(),
+            seed.as_deref(),
+            max_depth,
+        )
+        .and_then(|out| print_raw(&out)),
         cmd => {
             let req = match command_to_request(cmd) {
                 Ok(req) => req,
@@ -121,8 +158,21 @@ fn command_to_request(cmd: Command) -> Result<CodeRequest, String> {
             path,
             live_edit,
         }),
-        Command::StdioOneshot | Command::HookProbe => Err("internal dispatch error".to_owned()),
+        Command::Query { .. } | Command::StdioOneshot | Command::HookProbe => {
+            Err("internal dispatch error".to_owned())
+        }
     }
+}
+
+fn print_raw(output: &str) -> anyhow::Result<()> {
+    use std::io::{self, Write};
+    let mut stdout = io::stdout().lock();
+    stdout.write_all(output.as_bytes())?;
+    if !output.ends_with('\n') {
+        stdout.write_all(b"\n")?;
+    }
+    stdout.flush()?;
+    Ok(())
 }
 
 fn print_response(resp: &CodeResponse) -> anyhow::Result<()> {
