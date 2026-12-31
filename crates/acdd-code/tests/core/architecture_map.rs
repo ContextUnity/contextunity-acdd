@@ -159,3 +159,6 @@ fn xml_escape_and_cli_export_are_deterministic_and_well_formed() {
         );
     }
 }
+
+#[path = "provider_graph_analyze_parity.rs"]
+mod provider_graph_analyze_parity;

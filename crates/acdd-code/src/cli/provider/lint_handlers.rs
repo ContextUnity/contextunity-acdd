@@ -1,7 +1,7 @@
 //! Lint, `edit_pulse`, and `pre_edit_shields` handlers for `acdd-code` RPCs.
 
 use super::codec::{
-    decode_typed, default_page, open_reader, open_reader_if_present, rpc_schema_err, storage_err,
+    decode_typed, open_reader, open_reader_if_present, paged_with_gen, rpc_schema_err, storage_err,
 };
 use acdd_code::lint_contract::LintCategory;
 use acdd_code::reader::codemap::evaluate_edit_pulse;
@@ -137,7 +137,7 @@ pub(super) fn handle_lint(
     let docs_enabled = adapter.modules.is_enabled(SubsystemId::Docs.as_str());
     let cats = effective_categories(&parsed_cats, None, docs_enabled)?;
     let reader = open_reader(db, root)?;
-    let page = default_page(None)?;
+    let page = paged_with_gen(None, None, None)?;
     let raw = reader
         .run_lint_with_diff(
             &LintRequest {
@@ -249,7 +249,7 @@ pub(super) fn handle_lint_detail(
         }
         CodeLintOp::Report | CodeLintOp::Ratchets => {
             let reader = reader.ok_or_else(|| storage_err("code-map database not open"))?;
-            let page = default_page(None)?;
+            let page = paged_with_gen(None, None, None)?;
             let diff_paths: Vec<String> = path.into_iter().map(str::to_owned).collect();
             let diff_ctx = matches!(op, CodeLintOp::Ratchets).then_some(LintDiffContext {
                 diff_paths: &diff_paths,

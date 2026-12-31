@@ -1,8 +1,11 @@
 //! Typed `CodeRequest` -> `CodeResponse` server loops for `stdio-oneshot`, `stdio-serve`, and `hook-probe`.
 
+mod analyze_handlers;
 mod codec;
+mod graph_handlers;
 mod handlers;
 mod lint_handlers;
+mod nav_handlers;
 mod search_handlers;
 
 use acdd_code::reader::codemap::CodeMapReader;

@@ -1,6 +1,6 @@
 //! Search, AST grep, and `get_doc` RPC handlers delegating to canonical `acdd_code` owners.
 
-use super::codec::{decode_typed, default_page, open_reader, storage_err};
+use super::codec::{decode_typed, open_reader, paged_with_gen, storage_err};
 use acdd_code::reader::{acdd_read_tool, ReadConfig, ReadRequest};
 use acdd_code::store::reader::DocSearchOptions;
 use acdd_code::store::symbols::SearchOptions;
@@ -24,7 +24,7 @@ pub(super) fn handle_search(
     limit: Option<usize>,
 ) -> Result<CodeResponse, AcddError> {
     let reader = open_reader(db, root)?;
-    let page = default_page(limit)?;
+    let page = paged_with_gen(limit, None, None)?;
     if matches!(scope, CodeSearchScope::Docs) {
         let raw = reader
             .search_docs_with_options(
@@ -150,7 +150,7 @@ pub(super) fn handle_ast_grep(
         .resolve_ast_languages(root, &adapter, pattern, language, path)
         .map_err(storage_err)?;
     let lang_refs: Vec<&str> = langs.iter().map(String::as_str).collect();
-    let page = default_page(limit)?;
+    let page = paged_with_gen(limit, None, None)?;
     let raw = reader
         .search_paged_languages_with_adapter(root, &adapter, pattern, &lang_refs, path, &page)
         .map_err(storage_err)?;

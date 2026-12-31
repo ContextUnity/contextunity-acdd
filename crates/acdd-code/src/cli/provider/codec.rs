@@ -1,15 +1,17 @@
 //! Shared paging, error-mapping, and fail-closed typed JSON decoding helpers.
 
 use acdd_code::reader::codemap::CodeMapReader;
+use acdd_code::store::facade::codemap_handle::IndexError;
 use acdd_code::store::facade::overlay::{boundary_entry, overlay_path_for_worktree};
+use acdd_code::store::reader::SelectorError;
 use acdd_core::config::resolve_code_db_path;
 use acdd_core::errors::{AcddError, ErrorCode};
+use acdd_core::ports::code_client::{AmbiguousCandidateView, CodeResponse, SelectorFailureView};
 use acdd_core::response::{QueryOptions, ResponsePolicy};
 use serde::de::DeserializeOwned;
 use std::path::Path;
 
 /// Opens a read-only [`CodeMapReader`] honoring linked-worktree composed overlays.
-/// Returns `Ok(None)` only when neither a standalone database nor a linked overlay exists.
 pub(super) fn open_reader_if_present(
     db: &Path,
     root: &Path,
@@ -41,8 +43,70 @@ pub(super) fn open_reader(db: &Path, root: &Path) -> Result<CodeMapReader, AcddE
         .ok_or_else(|| storage_err(format!("code-map index not found for '{}'", root.display())))
 }
 
-pub(super) fn default_page(limit: Option<usize>) -> Result<QueryOptions, AcddError> {
-    QueryOptions::resolve(&ResponsePolicy::default(), limit, 0, None, None)
+pub(super) fn paged_with_gen(
+    limit: Option<usize>,
+    offset: Option<usize>,
+    generation: Option<&str>,
+) -> Result<QueryOptions, AcddError> {
+    QueryOptions::resolve(
+        &ResponsePolicy::default(),
+        limit,
+        offset.unwrap_or(0),
+        None,
+        generation.map(str::to_owned),
+    )
+}
+
+/// Converts a `SelectorError` wrapped in `IndexError` into a structured `CodeResponse::SelectorError`.
+pub(super) fn index_err_to_response(err: IndexError) -> Result<CodeResponse, AcddError> {
+    if let IndexError::Storage(ref inner) = err {
+        if let Some(sel) = inner.downcast_ref::<SelectorError>() {
+            return Ok(CodeResponse::SelectorError(selector_to_view(sel)));
+        }
+    }
+    Err(storage_err(err))
+}
+
+pub(super) fn selector_to_view(sel: &SelectorError) -> SelectorFailureView {
+    match sel {
+        SelectorError::NotFound {
+            selector,
+            suggestions,
+        } => SelectorFailureView::NotFound {
+            selector: selector.clone(),
+            suggestions: suggestions.clone(),
+        },
+        SelectorError::Ambiguous {
+            selector,
+            candidates,
+        } => SelectorFailureView::Ambiguous {
+            selector: selector.clone(),
+            candidates: candidates
+                .iter()
+                .map(|c| AmbiguousCandidateView {
+                    id: c.id.clone(),
+                    path: c.path.clone(),
+                    line: c.line,
+                    qualname: c.qualname.clone(),
+                    signature: c.signature.clone(),
+                })
+                .collect(),
+        },
+        SelectorError::AmbiguousPaths {
+            selector,
+            candidates,
+        } => SelectorFailureView::AmbiguousPaths {
+            selector: selector.clone(),
+            candidates: candidates.clone(),
+        },
+        SelectorError::InvalidSyntax { selector, reason } => SelectorFailureView::InvalidSyntax {
+            selector: selector.clone(),
+            reason: reason.clone(),
+        },
+        SelectorError::DocLink { target } => SelectorFailureView::DocLink {
+            target: target.clone(),
+        },
+    }
 }
 
 pub(super) fn storage_err(err: impl std::fmt::Display) -> AcddError {

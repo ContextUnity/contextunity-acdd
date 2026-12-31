@@ -1,5 +1,13 @@
 //! Closed typed `CodeRequest`/`CodeResponse` wire enums and DTOs for `acdd-code`.
 
+use super::analyze::AnalyzeResultView;
+use super::common::CodeImpactDirection;
+use super::graph::{CodeGraphOp, GraphQueryPayload};
+use super::nav::{
+    CodeExplainDirection, CodeExportFormat, ExplainResultView, ExportMapResultView,
+    FullOverviewView, ImpactResultView, InspectResultView, SelectorFailureView,
+};
+use super::score::ScoreResultView;
 use crate::config::versions::SchemaVersionRegistry;
 use crate::config::ENGINE_SCHEMA_VERSION;
 use crate::contracts::facts::AnalyzeMode;
@@ -345,10 +353,77 @@ pub enum CodeRequest {
         modified: Vec<String>,
         adapter: Option<String>,
     },
+    GraphQuery {
+        query_op: CodeGraphOp,
+        selector: Option<String>,
+        path: Option<String>,
+        depth: Option<u32>,
+        limit: Option<usize>,
+        offset: Option<usize>,
+        generation: Option<String>,
+    },
+    Inspect {
+        selector: String,
+        path: Option<String>,
+        limit: Option<usize>,
+        #[serde(default)]
+        offset: Option<usize>,
+        generation: Option<String>,
+    },
+    Explain {
+        selector: String,
+        path: Option<String>,
+        direction: CodeExplainDirection,
+        limit: Option<usize>,
+        #[serde(default)]
+        offset: Option<usize>,
+        generation: Option<String>,
+    },
+    Impact {
+        selector: Option<String>,
+        changes: Option<String>,
+        path: Option<String>,
+        direction: CodeImpactDirection,
+        depth: Option<u32>,
+        limit: Option<usize>,
+        #[serde(default)]
+        offset: Option<usize>,
+        generation: Option<String>,
+    },
+    ExportMap {
+        format: CodeExportFormat,
+        scope: Option<String>,
+        seed: Option<String>,
+        max_depth: usize,
+    },
+    FullOverview {
+        path: Option<String>,
+        aspects: Vec<String>,
+        limit: Option<usize>,
+        #[serde(default)]
+        offset: Option<usize>,
+        #[serde(default)]
+        generation: Option<String>,
+    },
+    AnalyzeDetail {
+        mode: AnalyzeMode,
+        target: String,
+        to: Option<String>,
+        include_cycles: Option<bool>,
+        base: Option<String>,
+        limit: Option<usize>,
+        offset: Option<usize>,
+        generation: Option<String>,
+    },
+    Score {
+        target: String,
+        include_suggestions: bool,
+        limit: Option<usize>,
+    },
 }
 
 /// Closed response enum returned by `acdd-code`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CodeResponse {
     Handshake {
@@ -393,6 +468,15 @@ pub enum CodeResponse {
     Delta {
         report: DeltaReport,
     },
+    GraphQuery(GraphQueryPayload),
+    Inspect(InspectResultView),
+    Explain(ExplainResultView),
+    Impact(ImpactResultView),
+    ExportMap(ExportMapResultView),
+    FullOverview(FullOverviewView),
+    AnalyzeDetail(AnalyzeResultView),
+    Score(ScoreResultView),
+    SelectorError(SelectorFailureView),
     Error {
         code: String,
         message: String,

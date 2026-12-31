@@ -1,9 +1,9 @@
 //! Core read/overview/analyze/build/delta/overlay RPC handlers and dispatch.
 
 use super::codec::{
-    decode_typed, default_page, open_reader, open_reader_if_present, rpc_schema_err, storage_err,
+    decode_typed, open_reader, open_reader_if_present, paged_with_gen, rpc_schema_err, storage_err,
 };
-use super::{lint_handlers, search_handlers};
+use super::{analyze_handlers, graph_handlers, lint_handlers, nav_handlers, search_handlers};
 use acdd_code::pipeline;
 use acdd_code::reader::{acdd_read_tool, ReadConfig, ReadRequest};
 use acdd_code::spectrum::analyze::AnalyzeRequest;
@@ -322,12 +322,148 @@ pub(super) fn handle_request(
                 report: decode_delta(raw)?,
             })
         }
+        CodeRequest::GraphQuery {
+            query_op,
+            selector,
+            path,
+            depth,
+            limit,
+            offset,
+            generation,
+        } => graph_handlers::handle_graph_query(
+            root,
+            db,
+            graph_handlers::GraphQueryArgs {
+                op: *query_op,
+                selector: selector.as_deref(),
+                path: path.as_deref(),
+                depth: *depth,
+                limit: *limit,
+                offset: *offset,
+                generation: generation.as_deref(),
+            },
+        ),
+        CodeRequest::Inspect {
+            selector,
+            path,
+            limit,
+            offset,
+            generation,
+        } => nav_handlers::handle_inspect(
+            root,
+            db,
+            nav_handlers::PagedSelectorArgs {
+                selector,
+                path: path.as_deref(),
+                limit: *limit,
+                offset: *offset,
+                generation: generation.as_deref(),
+            },
+        ),
+        CodeRequest::Explain {
+            selector,
+            path,
+            direction,
+            limit,
+            offset,
+            generation,
+        } => nav_handlers::handle_explain(
+            root,
+            db,
+            nav_handlers::PagedSelectorArgs {
+                selector,
+                path: path.as_deref(),
+                limit: *limit,
+                offset: *offset,
+                generation: generation.as_deref(),
+            },
+            *direction,
+        ),
+        CodeRequest::Impact {
+            selector,
+            changes,
+            path,
+            direction,
+            depth,
+            limit,
+            offset,
+            generation,
+        } => nav_handlers::handle_impact(
+            root,
+            db,
+            nav_handlers::ImpactArgs {
+                selector: selector.as_deref(),
+                changes: changes.as_deref(),
+                path: path.as_deref(),
+                direction: *direction,
+                depth: *depth,
+                limit: *limit,
+                offset: *offset,
+                generation: generation.as_deref(),
+            },
+        ),
+        CodeRequest::ExportMap {
+            format,
+            scope,
+            seed,
+            max_depth,
+        } => nav_handlers::handle_export_map(
+            root,
+            db,
+            *format,
+            scope.as_deref(),
+            seed.as_deref(),
+            *max_depth,
+        ),
+        CodeRequest::FullOverview {
+            path,
+            aspects,
+            limit,
+            offset,
+            generation,
+        } => nav_handlers::handle_full_overview(
+            root,
+            db,
+            path.as_deref(),
+            aspects,
+            *limit,
+            *offset,
+            generation.as_deref(),
+        ),
+        CodeRequest::AnalyzeDetail {
+            mode,
+            target,
+            to,
+            include_cycles,
+            base,
+            limit,
+            offset,
+            generation,
+        } => analyze_handlers::handle_analyze_detail(
+            root,
+            db,
+            analyze_handlers::AnalyzeDetailArgs {
+                mode: *mode,
+                target,
+                to: to.as_deref(),
+                include_cycles: *include_cycles,
+                base: base.as_deref(),
+                limit: *limit,
+                offset: *offset,
+                generation: generation.as_deref(),
+            },
+        ),
+        CodeRequest::Score {
+            target,
+            include_suggestions,
+            limit,
+        } => analyze_handlers::handle_score(root, db, target, *include_suggestions, *limit),
     }
 }
 
 fn handle_overview(root: &Path, db: &Path, path: Option<&str>) -> Result<CodeResponse, AcddError> {
     let reader = open_reader(db, root)?;
-    let page = default_page(None)?;
+    let page = paged_with_gen(None, None, None)?;
     let raw = match path {
         Some(p) => reader.overview_for_path(p, &page, None),
         None => reader.overview_with_options(&OverviewOptions {
@@ -355,7 +491,7 @@ fn handle_analyze(
     to: Option<&str>,
 ) -> Result<CodeResponse, AcddError> {
     let reader = open_reader(db, root)?;
-    let page = default_page(None)?;
+    let page = paged_with_gen(None, None, None)?;
     let raw = reader
         .analyze_with_mode(&AnalyzeRequest {
             mode,
@@ -382,7 +518,7 @@ fn handle_analyze(
 fn handle_read(root: &Path, db: &Path, rreq: ReadRequest) -> Result<CodeResponse, AcddError> {
     let (adapter, lint_cfg) = acdd_code::scanner::load_workspace(root, None)?;
     let reader = open_reader_if_present(db, root)?;
-    let page = default_page(None)?;
+    let page = paged_with_gen(None, None, None)?;
     let source = SourceOptions::resolve(
         &ResponsePolicy::default(),
         matches!(rreq.mode, ReadMode::Snippet).then_some(true),

@@ -1,7 +1,20 @@
 //! Closed typed inter-binary protocol between host `acdd` and `acdd-code`.
 
+pub mod analyze;
+pub mod common;
+pub mod graph;
+pub mod nav;
+pub mod score;
 pub mod wire;
 
+pub use analyze::{AnalyzePayload, AnalyzeResultView};
+pub use common::CodeImpactDirection;
+pub use graph::{CodeGraphOp, GraphQueryPayload};
+pub use nav::{
+    AmbiguousCandidateView, CodeExplainDirection, CodeExportFormat, ExportMapResultView,
+    FullOverviewView, ImpactResultView, SelectorFailureView,
+};
+pub use score::{RuleSuggestionView, ScoreResultView, ScorecardView};
 pub use wire::{
     AnalyzeSummary, AstGrepHitView, AstGrepResultView, CodeDocDetail, CodeHandshake, CodeLintOp,
     CodeReadMode, CodeRequest, CodeResponse, CodeSearchScope, DeltaReport, DocResultView,
