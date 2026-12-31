@@ -54,6 +54,7 @@ pub fn delta_with_test_hooks(
     modified: &[PathBuf],
     hooks: &PipelineTestHooks,
 ) -> Result<Value> {
+    crate::linker::ensure_profile_linker_dispatch();
     delta_inner(root, db, modified, None, Some(hooks), None)
 }
 
@@ -317,6 +318,7 @@ pub(super) fn delta_inner(
     test_hooks: Option<&PipelineTestHooks>,
     before_publish: Option<&(dyn Fn() -> Result<()> + Sync)>,
 ) -> Result<Value> {
+    crate::linker::ensure_profile_linker_dispatch();
     if let Some(primary_root) = crate::store::facade::overlay::boundary_entry(root, Some(db))? {
         return delta_linked_worktree_overlay(
             root,

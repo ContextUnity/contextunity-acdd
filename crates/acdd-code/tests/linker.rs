@@ -118,13 +118,25 @@ mod self_crate_resolution_tests {
         let files = [
             (
                 "src/lib.rs",
-                "pub mod sub;\npub fn target() {}\npub fn bad_self_call() { my_crate::target(); }\npub fn good_crate_call() { crate::target(); }\n",
+                "pub mod sub;\npub fn target() {}\nfn secret() {}\npub fn bad_self_call() { my_crate::target(); }\npub fn good_crate_call() { crate::target(); }\n",
             ),
             (
                 "src/sub.rs",
                 "use my_crate::target as imported_target;\npub fn bad_sub_direct() { my_crate::target(); }\npub fn bad_sub_use() { imported_target(); }\n",
             ),
-            ("src/main.rs", "fn main_calls() { my_crate::target(); }\n"),
+            ("src/main.rs", "mod cli;\nfn main_calls() { my_crate::target(); }\n"),
+            (
+                "src/cli.rs",
+                "use my_crate::target;\npub fn cli_calls() { target(); }\n",
+            ),
+            (
+                "crates/sub_crate/src/main.rs",
+                "mod cli;\nfn main_calls() { sub_crate::target(); }\n",
+            ),
+            (
+                "crates/sub_crate/src/cli.rs",
+                "use sub_crate::target;\npub fn sub_cli_calls() { target(); }\n",
+            ),
             ("src/bin/cli.rs", "fn bin_calls() { my_crate::target(); }\n"),
             ("tests/it.rs", "#[test]\nfn test_calls() { my_crate::target(); }\n"),
             ("examples/demo.rs", "fn example_calls() { my_crate::target(); }\n"),
@@ -167,6 +179,20 @@ mod self_crate_resolution_tests {
         };
 
         for (src_path, src_fn, dst_path, expect_linked, label) in [
+            (
+                "src/cli.rs",
+                "cli_calls",
+                "src/lib.rs",
+                true,
+                "root bin submodule",
+            ),
+            (
+                "crates/sub_crate/src/cli.rs",
+                "sub_cli_calls",
+                "crates/sub_crate/src/lib.rs",
+                true,
+                "workspace member bin submodule",
+            ),
             (
                 "src/lib.rs",
                 "bad_self_call",

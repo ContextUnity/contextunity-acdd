@@ -285,16 +285,32 @@ impl<'a> RustForwarding<'a> {
                 root => return root,
             }
         } else {
-            let Some((ns, _)) = resolve_workspace_crate_namespace(
+            let root_path =
+                declaration_root(&self.declared_by, requester_path).unwrap_or(requester_path);
+            match resolve_workspace_crate_namespace(
                 self.lib_modules.iter().map(|node| node.path.as_str()),
                 dependencies,
-                requester_path,
+                root_path,
                 crate_name,
                 "",
-            ) else {
-                return CrateRoot::None;
-            };
-            ns
+            ) {
+                Some((ns, _)) => ns,
+                None if dependencies.is_rust_sibling_target_path(root_path) => {
+                    let Some((pkg_scope, lib_name)) = dependencies.rust_package_for_path(root_path)
+                    else {
+                        return CrateRoot::None;
+                    };
+                    if lib_name != crate_name {
+                        return CrateRoot::None;
+                    }
+                    if pkg_scope.is_empty() {
+                        "src".to_owned()
+                    } else {
+                        format!("{}.src", pkg_scope.replace('/', "."))
+                    }
+                }
+                None => return CrateRoot::None,
+            }
         };
         let lib_qual = format!("{ns}.lib");
         let lib = (self.lib_modules.iter().copied()).find(|node| node.qualname == lib_qual);

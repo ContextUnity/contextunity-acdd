@@ -417,13 +417,33 @@ fn module_graph_start<'a, 'r>(
             start => return Some(start),
         }
     }
-    let tail = strip_component(raw, "crate")?;
-    match root() {
-        CrateRoot::Unique(root) if is_test_binary_root(dependencies, &root.path) => {
-            Some(Some((root, tail)))
-        }
-        CrateRoot::Ambiguous => Some(None),
-        _ => integration_tests_dir(dependencies, context.path).map(|_| None),
+    if let Some(tail) = strip_component(raw, "crate") {
+        return match root() {
+            CrateRoot::Unique(root) if is_test_binary_root(dependencies, &root.path) => {
+                Some(Some((root, tail)))
+            }
+            CrateRoot::Ambiguous => Some(None),
+            _ => integration_tests_dir(dependencies, context.path).map(|_| None),
+        };
+    }
+    workspace_crate_start(context, raw)
+}
+
+fn workspace_crate_start<'a, 'r>(
+    context: &ImportContext<'_, 'a, '_>,
+    raw: &'r str,
+) -> Option<Option<(&'a Node, &'r str)>> {
+    if context.normalized.is_some() {
+        return None;
+    }
+    let (head, tail) = raw.split_once("::")?;
+    if matches!(head, "crate" | "self" | "super") {
+        return None;
+    }
+    let state = context.language_state?;
+    match state.workspace_crate_root(context.dependencies, context.path, head) {
+        CrateRoot::Unique(lib_root) => Some(Some((lib_root, tail))),
+        _ => None,
     }
 }
 

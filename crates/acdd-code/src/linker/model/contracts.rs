@@ -61,6 +61,7 @@ impl<'a> Contracts<'a> {
 
     /// Hashes resolution-relevant node identities as a sorted set of fixed-size digests.
     pub fn resolution_digest(&self, facts: &'a Facts) -> anyhow::Result<BTreeSet<[u8; 16]>> {
+        crate::linker::ensure_profile_linker_dispatch();
         let mut digests = BTreeSet::new();
         for (index, node) in facts
             .nodes

@@ -82,13 +82,14 @@ impl OverlayAnchor {
     }
 }
 
+/// Confined read-only metadata describing a linked-worktree delta overlay.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct OverlayMeta {
-    base_tree_oid: OverlayAnchor,
-    overlay_generation: String,
-    worktree_path: String,
-    schema_version: String,
-    manifest_digest: String,
+pub struct OverlayMeta {
+    pub base_tree_oid: OverlayAnchor,
+    pub overlay_generation: String,
+    pub worktree_path: String,
+    pub schema_version: String,
+    pub manifest_digest: String,
 }
 
 /// Inputs required to atomically write a linked-worktree delta overlay database.
@@ -249,29 +250,65 @@ fn read_path_set(conn: &Connection, table: &str) -> Result<BTreeSet<String>> {
     Ok(rows)
 }
 
+/// Reads typed metadata from an existing confined overlay database (`Ok(None)` when absent or
+/// written by a previous `ENGINE_SCHEMA_VERSION`). Fails closed on corrupt files or current-schema
+/// overlays missing required `overlay_meta` fields.
 fn read_overlay_meta(overlay_path: &Path) -> Result<Option<OverlayMeta>> {
     if !overlay_path.is_file() {
         return Ok(None);
     }
-    let conn = match open_raw_confined_readonly(overlay_path) {
-        Ok(c) => c,
-        Err(_) => return Ok(None),
+    let conn = open_raw_confined_readonly(overlay_path)
+        .with_context(|| format!("OVERLAY_CORRUPT: cannot open '{}'", overlay_path.display()))?;
+    let required = |key: &str| -> Result<String> {
+        read_meta_key(&conn, "overlay_meta", key)?.with_context(|| {
+            format!(
+                "OVERLAY_CORRUPT: overlay_meta missing required key '{key}' in '{}'",
+                overlay_path.display()
+            )
+        })
     };
-    let (Some(base_tree_oid), Some(worktree_path)) = (
-        read_meta_key(&conn, "overlay_meta", "base_tree_oid")?,
-        read_meta_key(&conn, "overlay_meta", "worktree_path")?,
-    ) else {
+    let schema_version = required("schema_version")?;
+    if schema_version != ENGINE_SCHEMA_VERSION {
+        return Ok(None);
+    }
+    Ok(Some(OverlayMeta {
+        base_tree_oid: OverlayAnchor(required("base_tree_oid")?),
+        overlay_generation: required("overlay_generation")?,
+        worktree_path: required("worktree_path")?,
+        schema_version,
+        manifest_digest: required("manifest_digest")?,
+    }))
+}
+
+fn ensure_anchor_matches(meta: &OverlayMeta, base_output_root: &str) -> Result<()> {
+    if meta.base_tree_oid.as_str() != base_output_root {
+        bail!(
+            "OVERLAY_STALE_ANCHOR: overlay base_tree_oid '{}' does not match primary output_root '{}'; re-run 'acdd delta' in the linked worktree",
+            meta.base_tree_oid.as_str(),
+            base_output_root
+        );
+    }
+    Ok(())
+}
+
+/// Validates and returns an overlay's metadata against `primary_db`'s `output_root` under a
+/// shared lock (`Ok(None)` when the overlay file is absent or stale-schema).
+pub fn read_validated_overlay_meta(
+    primary_db: &Path,
+    overlay_path: &Path,
+) -> Result<Option<OverlayMeta>> {
+    let _lock = cache::shared_lock(primary_db)?;
+    let Some(meta) = read_overlay_meta(overlay_path)? else {
         return Ok(None);
     };
-    Ok(Some(OverlayMeta {
-        base_tree_oid: OverlayAnchor(base_tree_oid),
-        overlay_generation: read_meta_key(&conn, "overlay_meta", "overlay_generation")?
-            .unwrap_or_default(),
-        worktree_path,
-        schema_version: read_meta_key(&conn, "overlay_meta", "schema_version")?.unwrap_or_default(),
-        manifest_digest: read_meta_key(&conn, "overlay_meta", "manifest_digest")?
-            .unwrap_or_default(),
-    }))
+    let base_conn = open_raw_confined_readonly(primary_db)?;
+    let base_output_root: String = base_conn.query_row(
+        "SELECT value FROM metadata WHERE key='output_root'",
+        [],
+        |r| r.get(0),
+    )?;
+    ensure_anchor_matches(&meta, &base_output_root)?;
+    Ok(Some(meta))
 }
 
 /// Anchored overlay baseline: `(admitted_entries, skipped_files, manifest_digest)`.
@@ -384,12 +421,13 @@ pub(crate) fn prune_stale_overlays_locked(primary_root: &Path) -> Result<usize> 
         if !name.ends_with(".sqlite") || name.ends_with(".composed.sqlite") || !path.is_file() {
             continue;
         }
-        let is_live = read_overlay_meta(&path)?
-            .map(|meta| {
+        let is_live = match read_overlay_meta(&path) {
+            Ok(Some(meta)) => {
                 let wt = canonicalize_macos_var(Path::new(&meta.worktree_path));
                 live_worktrees.contains(&wt)
-            })
-            .unwrap_or(false);
+            }
+            Ok(None) | Err(_) => false,
+        };
         if !is_live && remove_overlay_bundle(&path) {
             pruned += 1;
         }
@@ -649,13 +687,7 @@ pub(crate) fn open_composed_readonly_locked(
 
     let meta = read_overlay_meta(overlay_path)?
         .context("OVERLAY_CORRUPT: overlay_meta missing from worktree overlay")?;
-    if meta.base_tree_oid.as_str() != base_output_root {
-        bail!(
-            "OVERLAY_STALE_ANCHOR: overlay base_tree_oid '{}' does not match primary output_root '{}'; re-run 'acdd delta' in the linked worktree",
-            meta.base_tree_oid.as_str(),
-            base_output_root
-        );
-    }
+    ensure_anchor_matches(&meta, &base_output_root)?;
 
     let composed_path = composed_cache_path(overlay_path);
     if composed_cache_matches(&composed_path, &base_output_root, &meta.overlay_generation) {

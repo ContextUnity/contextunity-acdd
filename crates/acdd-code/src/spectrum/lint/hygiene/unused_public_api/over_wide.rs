@@ -7,7 +7,7 @@ use crate::languages::profile::visibility::VisibilityModel;
 use crate::lint_contract::{BuiltinRuleId, LintCategory, LintSeverity};
 use crate::spectrum::lint::types::{LintScope, LintViolation};
 use crate::spectrum::traversal::dead_tails::DeadTailsNode;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 pub(crate) struct OverWideInputs<'a> {
     pub(crate) scope: &'a LintScope,
@@ -30,9 +30,76 @@ fn visibility_model(language: &str) -> VisibilityModel {
 }
 
 /// Whether `consumer` is a library module of the package that owns `scope` (not a sibling Cargo target).
-fn inside_package(consumer: &str, scope: &str, registry: Option<&DependencyRegistry>) -> bool {
+fn inside_package(
+    consumer: &str,
+    scope: &str,
+    registry: Option<&DependencyRegistry>,
+    sibling_only: &HashSet<String>,
+) -> bool {
     pkg_scope_for_path(consumer, registry) == scope
         && !registry.is_some_and(|r| r.is_rust_sibling_target_path(consumer))
+        && !sibling_only.contains(consumer)
+}
+
+fn bfs_reachable<'a>(
+    adj: &HashMap<&'a str, HashSet<&'a str>>,
+    starts: Vec<&'a str>,
+) -> HashSet<String> {
+    let mut seen = HashSet::new();
+    let mut queue = VecDeque::new();
+    for s in starts {
+        if seen.insert(s.to_owned()) {
+            queue.push_back(s);
+        }
+    }
+    while let Some(cur) = queue.pop_front() {
+        for &nxt in adj.get(cur).into_iter().flatten() {
+            if seen.insert(nxt.to_owned()) {
+                queue.push_back(nxt);
+            }
+        }
+    }
+    seen
+}
+
+/// Computes same-package paths reachable from sibling Cargo target roots (`src/main.rs`,
+/// `src/bin/*`) without being reachable from `src/lib.rs`, so bin-only submodules are not
+/// misclassified as library-internal consumers.
+fn sibling_only_paths(
+    nodes: &HashMap<i64, DeadTailsNode>,
+    ev: &EdgeEvidence,
+    registry: Option<&DependencyRegistry>,
+) -> HashSet<String> {
+    let Some(registry) = registry else {
+        return HashSet::new();
+    };
+    let mut adj: HashMap<&str, HashSet<&str>> = HashMap::new();
+    for (dst_hash, consumers) in &ev.consumers {
+        let Some(dst) = nodes.get(dst_hash) else {
+            continue;
+        };
+        let dst_scope = pkg_scope_for_path(&dst.path, Some(registry));
+        for consumer in consumers {
+            if pkg_scope_for_path(consumer, Some(registry)) == dst_scope {
+                adj.entry(consumer.as_str())
+                    .or_default()
+                    .insert(dst.path.as_str());
+            }
+        }
+    }
+    let sib_roots = nodes
+        .values()
+        .filter(|n| registry.is_rust_sibling_target_path(&n.path))
+        .map(|n| n.path.as_str())
+        .collect();
+    let lib_roots = nodes
+        .values()
+        .filter(|n| n.path == "src/lib.rs" || n.path.ends_with("/src/lib.rs"))
+        .map(|n| n.path.as_str())
+        .collect();
+    let sib_reach = bfs_reachable(&adj, sib_roots);
+    let lib_reach = bfs_reachable(&adj, lib_roots);
+    sib_reach.difference(&lib_reach).cloned().collect()
 }
 
 /// Flags tracked public items whose visibility exceeds their consumers: under `PackageScoped`, items consumed only
@@ -45,6 +112,7 @@ pub(crate) fn emit_over_wide_violations(
     violations: &mut Vec<LintViolation>,
 ) {
     let registry = inputs.dep_registry;
+    let sibling_only = sibling_only_paths(inputs.nodes, ev, registry);
     let mut cross = inputs.exported.clone();
     cross.retain(|hash| {
         inputs
@@ -67,14 +135,15 @@ pub(crate) fn emit_over_wide_violations(
             continue;
         }
         let scope = pkg_scope_for_path(&node.path, registry);
-        let named_outside = inputs
-            .name_refs
-            .get(&node.name)
-            .is_some_and(|paths| paths.iter().any(|p| !inside_package(p, &scope, registry)));
+        let named_outside = inputs.name_refs.get(&node.name).is_some_and(|paths| {
+            paths
+                .iter()
+                .any(|p| !inside_package(p, &scope, registry, &sibling_only))
+        });
         if named_outside
             || consumers
                 .iter()
-                .any(|c| !inside_package(c, &scope, registry))
+                .any(|c| !inside_package(c, &scope, registry, &sibling_only))
         {
             cross.insert(*hash);
         }
@@ -112,5 +181,28 @@ pub(crate) fn emit_over_wide_violations(
             suggestion: Some("Narrow to package-private (non-exported) visibility that matches the actual consumers.".to_owned()),
             ..Default::default()
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inside_package_excludes_sibling_only_paths() {
+        let mut sibling_only = HashSet::new();
+        sibling_only.insert("src/cli/handler.rs".to_owned());
+        assert!(!inside_package(
+            "src/cli/handler.rs",
+            "",
+            None,
+            &sibling_only
+        ));
+        assert!(inside_package(
+            "src/store/overlay.rs",
+            "",
+            None,
+            &sibling_only
+        ));
     }
 }

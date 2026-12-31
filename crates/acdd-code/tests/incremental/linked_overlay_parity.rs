@@ -179,6 +179,69 @@ fn linked_worktree_overlay_parity_and_policy_drift_matrix() {
     );
     drop(composed);
 
+    // F5: persistent stdio-serve over linked overlay sees overlay-only symbol without creating wt_db
+    fs::write(
+        wt_dir.join("src/app.py"),
+        "def app_main():\n    return 2\n\ndef overlay_rpc_only():\n    return 77\n",
+    )
+    .unwrap();
+    let f5_resps = run_stdio_serve(
+        &wt_dir,
+        &[
+            serde_json::to_string(&acdd_core::ports::code_client::CodeRequest::Delta {
+                modified: vec!["src/app.py".to_owned()],
+                adapter: None,
+            })
+            .unwrap(),
+            serde_json::to_string(&acdd_core::ports::code_client::CodeRequest::OverlayMeta)
+                .unwrap(),
+            serde_json::to_string(&acdd_core::ports::code_client::CodeRequest::Search {
+                query: "overlay_rpc_only".to_owned(),
+                scope: acdd_core::ports::code_client::CodeSearchScope::Code,
+                path: None,
+                kind: None,
+                limit: None,
+            })
+            .unwrap(),
+            serde_json::to_string(&acdd_core::ports::code_client::CodeRequest::Read {
+                path: None,
+                selector: Some("overlay_rpc_only".to_owned()),
+                mode: acdd_core::ports::code_client::CodeReadMode::Snippet,
+                start_line: None,
+                line_count: None,
+                pattern: None,
+                regex: false,
+                context: None,
+                baseline: None,
+            })
+            .unwrap(),
+        ],
+    );
+    assert_eq!(f5_resps.len(), 4);
+    assert!(matches!(
+        &f5_resps[0],
+        acdd_core::ports::code_client::CodeResponse::Delta {
+            report: acdd_core::ports::code_client::DeltaReport::Overlay {
+                base_tree_anchor,
+                modified_files: 1,
+                ..
+            },
+        } if !base_tree_anchor.is_empty()
+    ));
+    assert!(matches!(
+        &f5_resps[1],
+        acdd_core::ports::code_client::CodeResponse::OverlayMeta { meta: Some(_) }
+    ));
+    assert!(matches!(
+        &f5_resps[2],
+        acdd_core::ports::code_client::CodeResponse::Search(s) if s.total >= 1 && s.matches.iter().any(|m| m.name == "overlay_rpc_only")
+    ));
+    assert!(matches!(
+        &f5_resps[3],
+        acdd_core::ports::code_client::CodeResponse::Read(r) if r.content.contains("def overlay_rpc_only()")
+    ));
+    assert!(!wt_db.exists(), "linked overlay RPC must not create wt_db");
+
     // Policy drift matrix: add, remove, and repoint auto-fall back to a local standalone index
     // and clear the stale overlay bundle instead of failing with OVERLAY_POLICY_DRIFT.
     let drift_cases = [
@@ -314,5 +377,415 @@ fn linked_worktree_overlay_parity_and_policy_drift_matrix() {
     assert!(
         !overlay_path.exists(),
         "fallback must not leave stale overlay"
+    );
+}
+
+fn run_stdio_serve(
+    root: &Path,
+    frames: &[String],
+) -> Vec<acdd_core::ports::code_client::CodeResponse> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(env!("CARGO_BIN_EXE_acdd-code"))
+        .args(["-C", root.to_str().unwrap(), "stdio-serve"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn stdio-serve");
+    {
+        let stdin = child.stdin.as_mut().unwrap();
+        for f in frames {
+            writeln!(stdin, "{f}").unwrap();
+        }
+    }
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "stdio-serve failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("typed NDJSON response"))
+        .collect()
+}
+
+#[test]
+fn fresh_process_delta_and_stdio_serve_core_rpcs() {
+    use acdd_core::ports::code_client::{
+        CodeHandshake, CodeLintOp, CodeRequest, CodeResponse, DeltaReport,
+    };
+    use std::process::Command;
+
+    let tmp = acdd_core::fs::temp::ScopedTempDir::create("acdd-w4c1-delta").unwrap();
+    let root = tmp.path();
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(
+        root.join("acdd.yaml"),
+        "roots:\n  - src\ndocs:\n  - README.md\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("README.md"),
+        "# Guide\n\nHello documentation body.\n",
+    )
+    .unwrap();
+    fs::write(root.join("src/app.py"), "def hello():\n    return 1\n").unwrap();
+    git(root, &["init", "-q"]);
+    git(root, &["add", "."]);
+    git(root, &["commit", "-q", "-m", "init"]);
+
+    let bin = env!("CARGO_BIN_EXE_acdd-code");
+    let build_status = Command::new(bin)
+        .args(["-C", root.to_str().unwrap(), "build"])
+        .status()
+        .expect("run acdd-code build");
+    assert!(build_status.success(), "cold build failed");
+
+    // Modify source with an unreasoned # noqa post-commit (#4107 + F4 ratchet diff)
+    fs::write(
+        root.join("src/app.py"),
+        "def hello():\n    return 2  # noqa\n\ndef extra():\n    return hello()\n",
+    )
+    .unwrap();
+    let hs = CodeHandshake::current().unwrap();
+    let frames = [
+        serde_json::to_string(&CodeRequest::Handshake { client: hs }).unwrap(),
+        "   ".to_owned(),
+        "{malformed".to_owned(),
+        serde_json::to_string(&CodeRequest::Delta {
+            modified: vec!["src/app.py".to_owned()],
+            adapter: None,
+        })
+        .unwrap(),
+        serde_json::to_string(&CodeRequest::OverlayMeta).unwrap(),
+        serde_json::to_string(&CodeRequest::LintDetail {
+            lint_op: CodeLintOp::Rules,
+            categories: vec![],
+            path: None,
+            rule_id: None,
+            allow_path: None,
+        })
+        .unwrap(),
+        serde_json::to_string(&CodeRequest::Read {
+            path: Some("src/app.py".to_owned()),
+            selector: None,
+            mode: acdd_core::ports::code_client::CodeReadMode::Lines,
+            start_line: Some(1),
+            line_count: Some(2),
+            pattern: None,
+            regex: false,
+            context: None,
+            baseline: None,
+        })
+        .unwrap(),
+        serde_json::to_string(&CodeRequest::Read {
+            path: None,
+            selector: Some("hello".to_owned()),
+            mode: acdd_core::ports::code_client::CodeReadMode::Snippet,
+            start_line: None,
+            line_count: None,
+            pattern: None,
+            regex: false,
+            context: None,
+            baseline: None,
+        })
+        .unwrap(),
+        serde_json::to_string(&CodeRequest::Search {
+            query: "hello".to_owned(),
+            scope: acdd_core::ports::code_client::CodeSearchScope::Code,
+            path: None,
+            kind: None,
+            limit: None,
+        })
+        .unwrap(),
+        serde_json::to_string(&CodeRequest::Search {
+            query: "documentation".to_owned(),
+            scope: acdd_core::ports::code_client::CodeSearchScope::Docs,
+            path: None,
+            kind: None,
+            limit: None,
+        })
+        .unwrap(),
+        serde_json::to_string(&CodeRequest::GetDoc {
+            target: "README.md".to_owned(),
+            section: None,
+            detail: acdd_core::ports::code_client::CodeDocDetail::Full,
+        })
+        .unwrap(),
+        serde_json::to_string(&CodeRequest::AstGrep {
+            pattern: "def $NAME(): $$$BODY".to_owned(),
+            language: Some("python".to_owned()),
+            path: Some("src/app.py".to_owned()),
+            limit: None,
+        })
+        .unwrap(),
+        serde_json::to_string(&CodeRequest::LintDetail {
+            lint_op: CodeLintOp::Report,
+            categories: vec![],
+            path: Some("src/app.py".to_owned()),
+            rule_id: None,
+            allow_path: None,
+        })
+        .unwrap(),
+        serde_json::to_string(&CodeRequest::LintDetail {
+            lint_op: CodeLintOp::Ratchets,
+            categories: vec![],
+            path: Some("src/app.py".to_owned()),
+            rule_id: None,
+            allow_path: None,
+        })
+        .unwrap(),
+        serde_json::to_string(&CodeRequest::LintDetail {
+            lint_op: CodeLintOp::Ratchets,
+            categories: vec!["syntax".to_owned()],
+            path: Some("src/app.py".to_owned()),
+            rule_id: Some("syntax.suppression_growth".parse().unwrap()),
+            allow_path: None,
+        })
+        .unwrap(),
+        serde_json::to_string(&CodeRequest::LintDetail {
+            lint_op: CodeLintOp::Ratchets,
+            categories: vec!["arch".to_owned()],
+            path: Some("src/app.py".to_owned()),
+            rule_id: Some("syntax.suppression_growth".parse().unwrap()),
+            allow_path: None,
+        })
+        .unwrap(),
+        serde_json::to_string(&CodeRequest::Lint {
+            categories: vec![],
+            path: None,
+            live_edit: Some("src/app.py".to_owned()),
+        })
+        .unwrap(),
+        serde_json::to_string(&CodeRequest::EditPulse {
+            paths: vec!["src/app.py".to_owned()],
+            git_baseline: Some("HEAD".to_owned()),
+        })
+        .unwrap(),
+    ];
+    let resps = run_stdio_serve(root, &frames);
+    assert_eq!(resps.len(), 17);
+    assert!(matches!(resps[0], CodeResponse::Handshake { .. }));
+    assert!(matches!(resps[1], CodeResponse::Error { .. }));
+    assert!(matches!(
+        &resps[2],
+        CodeResponse::Delta {
+            report: DeltaReport::IncrementalDelta {
+                output_root,
+                changed_files: 1,
+                affected_owners: 1,
+            },
+        } if !output_root.is_empty()
+    ));
+    assert!(matches!(resps[3], CodeResponse::OverlayMeta { meta: None }));
+    assert!(matches!(resps[4], CodeResponse::LintDetail { .. }));
+    match &resps[5] {
+        CodeResponse::Read(r) => {
+            assert!(r.content.contains("def hello()"), "got: {}", r.content);
+            assert!(!r.content.trim_start().starts_with('{'));
+        }
+        other => panic!("expected Read lines response, got {other:?}"),
+    }
+    match &resps[6] {
+        CodeResponse::Read(r) => {
+            assert_eq!(r.path, "src/app.py");
+            assert!(r.content.contains("def hello()"), "got: {}", r.content);
+        }
+        other => panic!("expected Read snippet response, got {other:?}"),
+    }
+    match &resps[7] {
+        CodeResponse::Search(s) => {
+            assert!(s.total >= 1 && !s.matches.is_empty(), "code search: {s:?}");
+        }
+        other => panic!("expected code Search response, got {other:?}"),
+    }
+    match &resps[8] {
+        CodeResponse::Search(s) => {
+            assert!(s.total >= 1 && !s.matches.is_empty(), "doc search: {s:?}");
+        }
+        other => panic!("expected doc Search response, got {other:?}"),
+    }
+    match &resps[9] {
+        CodeResponse::GetDoc(d) => {
+            assert!(
+                d.content.contains("Hello documentation body."),
+                "doc body: {d:?}"
+            );
+        }
+        other => panic!("expected GetDoc response, got {other:?}"),
+    }
+    match &resps[10] {
+        CodeResponse::AstGrep(a) => {
+            assert!(a.total >= 1 && !a.matches.is_empty(), "ast_grep: {a:?}");
+        }
+        other => panic!("expected AstGrep response, got {other:?}"),
+    }
+    match (&resps[11], &resps[12]) {
+        (
+            CodeResponse::LintDetail {
+                lint_op: CodeLintOp::Report,
+                summary: r_sum,
+                findings: r_findings,
+                ..
+            },
+            CodeResponse::LintDetail {
+                lint_op: CodeLintOp::Ratchets,
+                summary: rat_sum,
+                findings: rat_findings,
+                ..
+            },
+        ) => {
+            assert!(r_sum.rules_evaluated > 0);
+            assert_eq!(r_findings.len(), r_sum.errors + r_sum.warnings);
+            assert!(
+                !r_findings
+                    .iter()
+                    .any(|f| f.rule_id.as_str() == "syntax.suppression_growth"),
+                "Report must not emit diff-only suppression_growth: {r_findings:?}"
+            );
+            assert!(rat_sum.rules_evaluated > 0);
+            assert!(
+                rat_findings
+                    .iter()
+                    .any(|f| f.rule_id.as_str() == "syntax.suppression_growth"),
+                "Ratchets must emit suppression_growth for new # noqa: {rat_findings:?}"
+            );
+        }
+        other => panic!("expected Report+Ratchets responses, got {other:?}"),
+    }
+    assert!(matches!(
+        &resps[13],
+        CodeResponse::LintDetail {
+            lint_op: CodeLintOp::Ratchets,
+            findings,
+            ..
+        } if findings.iter().any(|f| f.rule_id.as_str() == "syntax.suppression_growth")
+    ));
+    assert!(matches!(
+        &resps[14],
+        CodeResponse::LintDetail {
+            lint_op: CodeLintOp::Ratchets,
+            findings,
+            ..
+        } if findings.is_empty()
+    ));
+    assert!(matches!(
+        &resps[15],
+        CodeResponse::Error { code, .. }
+            if code == acdd_core::errors::ErrorCode::WorkflowSchemaInvalid.as_str()
+    ));
+    assert!(matches!(
+        &resps[16],
+        CodeResponse::EditPulse { checked_paths, .. } if checked_paths.iter().any(|p| p == "src/app.py")
+    ));
+
+    // CLI lint --live-edit rejects --categories with exit code 2 and uses HEAD baseline.
+    let bad_cli = Command::new(bin)
+        .args([
+            "-C",
+            root.to_str().unwrap(),
+            "lint",
+            "--live-edit",
+            "src/app.py",
+            "--categories",
+            "docs",
+        ])
+        .output()
+        .expect("run acdd-code lint --live-edit --categories");
+    assert_eq!(bad_cli.status.code(), Some(2));
+    fs::write(root.join("src/app.py"), "def hello(arg):\n    return arg\n").unwrap();
+    let live_out = Command::new(bin)
+        .args([
+            "-C",
+            root.to_str().unwrap(),
+            "lint",
+            "--live-edit",
+            "src/app.py",
+        ])
+        .output()
+        .expect("run acdd-code lint --live-edit");
+    assert!(live_out.status.success());
+    let live_resp: CodeResponse =
+        serde_json::from_slice(&live_out.stdout).expect("decode EditPulse CLI response");
+    assert!(
+        matches!(
+            &live_resp,
+            CodeResponse::EditPulse { findings, .. }
+                if findings.iter().any(|f| f.kind == "signature_changed")
+        ),
+        "expected signature_changed from HEAD baseline, got: {live_resp:?}"
+    );
+
+    // Explicit categories=[docs] fails closed with FeatureDisabled when modules.docs is false.
+    fs::write(
+        root.join("acdd.yaml"),
+        "roots:\n  - src\nmodules:\n  code: true\n  docs: false\n",
+    )
+    .unwrap();
+    let docs_gated = run_stdio_serve(
+        root,
+        &[
+            serde_json::to_string(&CodeRequest::Lint {
+                categories: vec!["docs".to_owned()],
+                path: None,
+                live_edit: None,
+            })
+            .unwrap(),
+            serde_json::to_string(&CodeRequest::LintDetail {
+                lint_op: CodeLintOp::Report,
+                categories: vec!["docs".to_owned()],
+                path: None,
+                rule_id: None,
+                allow_path: None,
+            })
+            .unwrap(),
+        ],
+    );
+    assert_eq!(docs_gated.len(), 2);
+    for resp in &docs_gated {
+        assert!(
+            matches!(
+                resp,
+                CodeResponse::Error { code, .. }
+                    if code == acdd_core::errors::ErrorCode::FeatureDisabled.as_str()
+            ),
+            "expected FeatureDisabled for docs category when docs module disabled, got: {resp:?}"
+        );
+    }
+
+    // Public OverlayMeta accessor returns None when absent, Err when corrupt
+    let primary_db = root.join(".acdd/code-map.sqlite");
+    assert!(
+        overlay::read_validated_overlay_meta(&primary_db, &root.join(".acdd/missing.sqlite"))
+            .unwrap()
+            .is_none()
+    );
+    let corrupt = root.join(".acdd/corrupt.sqlite");
+    fs::write(&corrupt, b"not a sqlite db").unwrap();
+    assert!(overlay::read_validated_overlay_meta(&primary_db, &corrupt).is_err());
+
+    // Validated overlay metadata checks anchor against primary output_root
+    let fake_ov = root.join(".acdd/stale-anchor.sqlite");
+    let conn = rusqlite::Connection::open(&fake_ov).unwrap();
+    conn.execute_batch("CREATE TABLE overlay_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        .unwrap();
+    for (k, v) in [
+        ("base_tree_oid", "0000000000000000"),
+        ("overlay_generation", "g1"),
+        ("worktree_path", "wt"),
+        ("schema_version", acdd_core::config::ENGINE_SCHEMA_VERSION),
+        ("manifest_digest", "m1"),
+    ] {
+        conn.execute("INSERT INTO overlay_meta VALUES (?1, ?2)", [k, v])
+            .unwrap();
+    }
+    drop(conn);
+    let err = overlay::read_validated_overlay_meta(&primary_db, &fake_ov).unwrap_err();
+    assert!(
+        err.to_string().contains("OVERLAY_STALE_ANCHOR"),
+        "expected OVERLAY_STALE_ANCHOR, got: {err}"
     );
 }

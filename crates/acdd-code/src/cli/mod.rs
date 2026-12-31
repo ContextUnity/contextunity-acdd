@@ -61,6 +61,8 @@ enum Command {
     },
     /// Serve one typed NDJSON `CodeRequest` over stdin and write one `CodeResponse` to stdout.
     StdioOneshot,
+    /// Serve sequential typed NDJSON `CodeRequest` frames over stdio until EOF.
+    StdioServe,
     /// Fast-path single NDJSON `HookProbe` request/response over stdio.
     HookProbe,
 }
@@ -96,6 +98,7 @@ pub fn run_from_env() -> ExitCode {
         .unwrap_or_else(|| resolve_code_db_path(&cli.root, None));
     let res = match cli.command {
         Command::StdioOneshot => provider::serve_stdio(&cli.root, &db, false),
+        Command::StdioServe => provider::serve_stdio_loop(&cli.root, &db),
         Command::HookProbe => provider::serve_stdio(&cli.root, &db, true),
         Command::Query {
             query:
@@ -153,14 +156,26 @@ fn command_to_request(cmd: Command) -> Result<CodeRequest, String> {
             categories,
             path,
             live_edit,
-        } => Ok(CodeRequest::Lint {
-            categories,
-            path,
-            live_edit,
-        }),
-        Command::Query { .. } | Command::StdioOneshot | Command::HookProbe => {
-            Err("internal dispatch error".to_owned())
-        }
+        } => match live_edit {
+            Some(live_path) => {
+                if !categories.is_empty() {
+                    return Err("--categories is not supported with --live-edit".to_owned());
+                }
+                Ok(CodeRequest::EditPulse {
+                    paths: vec![live_path],
+                    git_baseline: Some("HEAD".to_owned()),
+                })
+            }
+            None => Ok(CodeRequest::Lint {
+                categories,
+                path,
+                live_edit: None,
+            }),
+        },
+        Command::Query { .. }
+        | Command::StdioOneshot
+        | Command::StdioServe
+        | Command::HookProbe => Err("internal dispatch error".to_owned()),
     }
 }
 
