@@ -4,7 +4,7 @@
 use super::evaluate::third_party_origin;
 use super::lookup::{resolve_type, ValueFlowIndex};
 use super::types::{node_position, SemanticResolver, TypeTarget};
-use crate::languages::profile::ProfileLinker;
+use crate::linker::profile::ProfileLinker;
 use crate::models::Node;
 use crate::semantic::types::primitives::SourcePosition;
 

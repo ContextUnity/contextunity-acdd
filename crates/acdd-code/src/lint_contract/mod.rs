@@ -305,4 +305,45 @@ rules:
             assert!(err.contains(valid_key), "missing '{valid_key}' in: {err}");
         }
     }
+
+    #[test]
+    fn lint_contract_hardening_matrix() {
+        for (yaml, expect_ok, expect_needle) in [
+            ("rules: []\n", true, ""),
+            ("version: 0\nrules: []\n", false, "SCHEMA_VERSION_SKEW"),
+            ("version: 1\nrules: []\n", true, ""),
+            ("version: 2\nrules: []\n", false, "SCHEMA_VERSION_SKEW"),
+            (
+                "settings:\n  syntax.parse:\n    severity: warning\n",
+                false,
+                "unknown variant",
+            ),
+            ("settings:\n  syntax.parse:\n    severity: warn\n", true, ""),
+        ] {
+            let res = validate_lint_file_yaml(".acdd/lint/test.yaml", yaml);
+            assert_eq!(res.is_ok(), expect_ok, "yaml={yaml:?}, res={res:?}");
+            if let Err(err) = res {
+                assert!(
+                    err.to_string().contains(expect_needle),
+                    "yaml={yaml:?}, err={err}"
+                );
+            }
+        }
+        assert!(serde_json::from_value::<LintSeverity>(json!("warning")).is_err());
+        assert_eq!(
+            serde_json::from_value::<LintSeverity>(json!("warn")).unwrap(),
+            LintSeverity::Warn
+        );
+        for val in [
+            settings::EffectiveSettingValue::Bool(true),
+            settings::EffectiveSettingValue::Severity(LintSeverity::Warn),
+            settings::EffectiveSettingValue::Str("INV-TEST".to_owned()),
+            settings::EffectiveSettingValue::Count(42),
+            settings::EffectiveSettingValue::Names(vec!["a".to_owned(), "b".to_owned()]),
+        ] {
+            let encoded = serde_json::to_string(&val).unwrap();
+            let decoded: settings::EffectiveSettingValue = serde_json::from_str(&encoded).unwrap();
+            assert_eq!(decoded, val, "encoded={encoded}");
+        }
+    }
 }

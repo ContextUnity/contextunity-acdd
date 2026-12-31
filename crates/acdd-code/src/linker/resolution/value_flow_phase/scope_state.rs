@@ -59,7 +59,7 @@ where
         .alias_for(q.first, q.owner, definition_scope)
         .filter(|_| {
             ctx.language_linker.import_visible_at(
-                &crate::linker::traits::ImportVisibility {
+                &crate::linker::profile::traits::ImportVisibility {
                     input: ctx.input,
                     path: ctx.path,
                     aliases: ctx.aliases,

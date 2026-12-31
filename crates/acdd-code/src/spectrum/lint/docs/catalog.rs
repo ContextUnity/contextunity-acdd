@@ -1,9 +1,9 @@
 //! Workspace documentation checks against the lint rule catalog (`acdd docs check`): `acdd-rule`
 //! block errors, inline rule-id references, and documentation of error-rule invariants.
 
-use super::catalog::rules::{load_rules_without_db, LoadedRule, RuleCatalog};
-use super::types::{classify_path, RuleSource};
 use crate::lint_contract::{ArchRuleSpec, ArchitectureConfig, LintSeverity};
+use crate::spectrum::lint::catalog::rules::{load_rules_without_db, LoadedRule, RuleCatalog};
+use crate::spectrum::lint::types::{classify_path, RuleSource};
 use anyhow::Result;
 use serde_json::Value;
 use std::collections::BTreeSet;

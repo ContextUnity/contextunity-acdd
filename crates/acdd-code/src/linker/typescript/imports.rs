@@ -4,7 +4,7 @@
 use super::package_exports::target;
 use crate::languages::{manifests, types::LanguageFamily};
 use crate::linker::indexing::prefer_runtime_module;
-use crate::linker::traits::{resolve_default_import, ImportContext, ImportResolution};
+use crate::linker::profile::traits::{resolve_default_import, ImportContext, ImportResolution};
 use crate::models::Node;
 
 fn component_module_paths(name: &str, root: &str, extension: &str) -> Vec<String> {

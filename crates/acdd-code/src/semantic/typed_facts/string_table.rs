@@ -321,9 +321,7 @@ impl TypedFacts {
             docs,
             errors,
             pending_flow_nodes,
-            activation_signals: crate::languages::manifests::semantic::FileActivationSignals {
-                syntax_attributes,
-            },
+            activation_signals: crate::models::facts::FileActivationSignals { syntax_attributes },
             statement_fingerprints,
             ..Default::default()
         };

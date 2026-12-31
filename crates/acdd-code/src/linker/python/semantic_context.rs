@@ -294,7 +294,7 @@ impl<'a> crate::linker::semantic_context::context::Context<'a> {
             scope = scope.rsplit_once('.').map_or("", |(parent, _)| parent);
         }
         match self.lookup_language_member("python", class, member, true, owner) {
-            crate::languages::profile::member_index::LanguageMemberResult::Local(node) => {
+            crate::linker::profile::member_index::LanguageMemberResult::Local(node) => {
                 Symbol::Callable(node)
             }
             _ => Symbol::Unknown,

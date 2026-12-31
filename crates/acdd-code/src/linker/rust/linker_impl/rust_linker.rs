@@ -1,7 +1,7 @@
 //! The Rust language linker type and its value-flow hooks.
 
 use super::typing;
-use crate::languages::profile::value_flow::ValueFlowLinker;
+use crate::linker::profile::value_flow::ValueFlowLinker;
 use crate::models::Node;
 
 pub(crate) struct RustLinker;
@@ -64,7 +64,7 @@ impl ValueFlowLinker for RustLinker {
     }
     fn evaluate_language_value<'a>(
         &self,
-        eval: &crate::languages::profile::value_flow::CallEvalContext<'_, 'a, '_>,
+        eval: &crate::linker::profile::value_flow::CallEvalContext<'_, 'a, '_>,
         value: &crate::semantic::types::model::ValueExpr,
         limits: crate::linker::value_flow::SemanticLimits,
         evaluate: &dyn Fn(
@@ -240,8 +240,8 @@ impl ValueFlowLinker for RustLinker {
     fn value_projection(
         &self,
         member: &str,
-    ) -> Option<crate::languages::profile::value_flow::LanguageValueProjection> {
-        use crate::languages::profile::value_flow::LanguageValueProjection as Projection;
+    ) -> Option<crate::linker::profile::value_flow::LanguageValueProjection> {
+        use crate::linker::profile::value_flow::LanguageValueProjection as Projection;
         Some(match member {
             adapter if crate::linker::rust::value_flow::is_adapter(adapter) => Projection::Adapter,
             _ => return None,
@@ -250,7 +250,7 @@ impl ValueFlowLinker for RustLinker {
 
     fn evaluate_call_fallback<'a>(
         &self,
-        eval: &crate::languages::profile::value_flow::CallEvalContext<'_, 'a, '_>,
+        eval: &crate::linker::profile::value_flow::CallEvalContext<'_, 'a, '_>,
         callee: &str,
         _site: Option<&crate::semantic::types::model::CallSiteEvidence>,
     ) -> Option<crate::linker::value_flow::TypeTarget<'a>> {

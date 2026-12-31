@@ -1,7 +1,7 @@
-use super::places::ELEMENT_SEGMENT;
 use super::syntax::{text, Syntax};
+pub(crate) use crate::languages::types::{reference, type_name};
 use crate::languages::types::{CompiledSyntaxGrammar, KindFlag};
-use crate::models::{Facts, Reference};
+use crate::models::Facts;
 
 #[derive(Clone, Copy)]
 pub(crate) struct RelationSpan<'a, 'tree> {
@@ -29,39 +29,6 @@ impl<'a, 'tree> RelationSpan<'a, 'tree> {
     #[inline]
     fn parent(self) -> Option<Syntax<'tree>> {
         self.parent.unwrap_or_else(|| self.node.parent())
-    }
-}
-
-pub(crate) fn reference(facts: &mut Facts, owner: &str, expression: &str, kind: &str, line: usize) {
-    if expression.is_empty() || expression == "_" {
-        return;
-    }
-    facts.push_reference(Reference {
-        source: owner.into(),
-        expression: expression.into(),
-        kind: kind.into(),
-        line,
-        column: 0,
-        alias: None,
-        module: None,
-        dynamic: !expression
-            .replace(ELEMENT_SEGMENT, "")
-            .chars()
-            .all(|c| c.is_alphanumeric() || "_.:".contains(c)),
-        receiver_hint: None,
-        in_loop: false,
-    });
-}
-
-pub(crate) fn type_name<'a>(node: Syntax<'_>, source: &'a str, type_wrappers: &[&str]) -> &'a str {
-    if type_wrappers.contains(&node.kind()) {
-        node.child_by_field_name("name")
-            .or_else(|| node.child_by_field_name("value"))
-            .or_else(|| node.child_by_field_name("function"))
-            .map(|n| text(n, source))
-            .unwrap_or_else(|| text(node, source))
-    } else {
-        text(node, source)
     }
 }
 

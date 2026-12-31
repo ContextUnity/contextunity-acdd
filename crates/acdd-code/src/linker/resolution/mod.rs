@@ -1,6 +1,6 @@
 use crate::languages::module_name;
-use crate::languages::profile::ProfileLinker;
 use crate::linker::model::compact::GraphPart;
+use crate::linker::profile::ProfileLinker;
 use crate::linker::semantic_context;
 use crate::models::tags::{EdgeConfidence, EdgeKind, NodeKind};
 use rayon::prelude::*;
@@ -32,7 +32,7 @@ pub(super) fn resolve<'a>(input: ResolutionInput<'a>, memory_budget: u64) -> Vec
     } = input;
     let member_lookup = semantic_context::LanguageMemberLookup::new(semantic_context);
 
-    let workspace = crate::linker::traits::ReferenceWorkspace {
+    let workspace = crate::linker::profile::traits::ReferenceWorkspace {
         all: input.all,
         flows: input.flows,
         interner: input.interner,
@@ -103,7 +103,7 @@ pub(super) fn resolve<'a>(input: ResolutionInput<'a>, memory_budget: u64) -> Vec
             documentation::phase_documentation(&input, path, facts, &mut file_resolver.graph);
             if let Some(profile) = profile {
                 profile.linker().compose_file_relations(
-                    &mut crate::linker::traits::FileRelationContext {
+                    &mut crate::linker::profile::traits::FileRelationContext {
                         path,
                         facts,
                         references,

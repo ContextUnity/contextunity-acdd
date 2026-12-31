@@ -3,7 +3,7 @@ use crate::languages::{
     programming::python::common::normalize_python_import,
     types::{self as languages, LanguageFamily},
 };
-use crate::linker::traits::{insert_package_export, package_export, PackageExports};
+use crate::linker::profile::traits::{insert_package_export, package_export, PackageExports};
 use crate::linker::{indexing::prefer_runtime_module, model::types::NodeBindingIndex};
 use crate::models::interner::LinkerInterner;
 use crate::models::{Facts, Node};
@@ -296,7 +296,7 @@ fn register_export<'a>(
         })
         .collect();
     prefer_live_declaration(&mut candidates);
-    crate::linker::traits::filter_stubs_and_overloads(&mut candidates);
+    crate::linker::profile::traits::filter_stubs_and_overloads(&mut candidates);
     if candidates.len() == 1
         && candidates[0].kind == crate::models::tags::NodeKind::Variable
         && provider

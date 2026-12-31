@@ -22,6 +22,48 @@ zones:
   index_db:
     - "crates/acdd-code/src/store/**"
     - "crates/acdd-code/src/spectrum/**"
+  code_models_and_semantic:
+    - "crates/acdd-code/src/models/**"
+    - "crates/acdd-code/src/semantic/**"
+  code_lint_contract:
+    - "crates/acdd-code/src/lint_contract/**"
+  code_syntax_primitives:
+    - "crates/acdd-code/src/ast/syntax.rs"
+    - "crates/acdd-code/src/ast/walk.rs"
+    - "crates/acdd-code/src/ast/scope_analysis.rs"
+  code_language_contracts:
+    - "crates/acdd-code/src/languages/types/**"
+  code_ast_helpers:
+    - "crates/acdd-code/src/ast/bindings.rs"
+    - "crates/acdd-code/src/ast/declarations.rs"
+    - "crates/acdd-code/src/ast/fingerprints.rs"
+    - "crates/acdd-code/src/ast/mutation.rs"
+    - "crates/acdd-code/src/ast/places.rs"
+    - "crates/acdd-code/src/ast/relations.rs"
+    - "crates/acdd-code/src/ast/string_literal.rs"
+  code_profiles_and_discovery:
+    - "crates/acdd-code/src/scanner/**"
+    - "crates/acdd-code/src/docs/**"
+    - "crates/acdd-code/src/languages/**"
+  code_ast_engine:
+    - "crates/acdd-code/src/ast/mod.rs"
+    - "crates/acdd-code/src/ast/parse.rs"
+    - "crates/acdd-code/src/ast/route_includes.rs"
+    - "crates/acdd-code/src/ast/search/**"
+    - "crates/acdd-code/src/ast/visitor/**"
+  code_linker:
+    - "crates/acdd-code/src/linker/**"
+  code_store:
+    - "crates/acdd-code/src/store/**"
+  code_pipeline:
+    - "crates/acdd-code/src/pipeline/**"
+  code_spectrum:
+    - "crates/acdd-code/src/spectrum/**"
+  code_reader:
+    - "crates/acdd-code/src/reader/**"
+  code_cli:
+    - "crates/acdd-code/src/cli/**"
+    - "crates/acdd-code/src/main.rs"
   state:
     - "crates/acdd-state/src/**"
     - "crates/acdd/src/state/**"

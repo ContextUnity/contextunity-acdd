@@ -339,7 +339,8 @@ fn invalid_user_framework_manifest_fails_before_index_publication() {
 
 #[test]
 fn activation_condition_and_language_context_matrix() {
-    use languages::manifests::semantic::{ActivationCondition, FileActivationSignals};
+    use acdd_code::models::facts::FileActivationSignals;
+    use languages::manifests::semantic::ActivationCondition;
     use std::collections::BTreeSet;
 
     let legacy_toml = r#"

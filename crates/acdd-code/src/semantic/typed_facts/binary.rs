@@ -347,7 +347,7 @@ macro_rules! validated_struct_codec {
 struct_codecs! {
     NodeSemanticEntry { bindings, rebindings, param_types, admitted };
     crate::semantic::types::primitives::TypeAnnotation { text, expr };
-    crate::languages::manifests::semantic::FileActivationSignals { syntax_attributes };
+    crate::models::facts::FileActivationSignals { syntax_attributes };
     Node { id, kind, name, qualname, path, line, end_line, is_test, language, generated, details, native_semantic };
     Edge { src, dst, kind, path, line, evidence, confidence, in_loop };
     Reference { source, expression, kind, line, column, alias, module, dynamic, receiver_hint, in_loop };
@@ -629,8 +629,7 @@ impl BinaryDecode for TypedFacts {
             docs: Vec::decode(bytes, cursor)?,
             errors: Vec::decode(bytes, cursor)?,
             pending_flow_nodes: Vec::decode(bytes, cursor)?,
-            activation_signals:
-                crate::languages::manifests::semantic::FileActivationSignals::decode(bytes, cursor)?,
+            activation_signals: crate::models::facts::FileActivationSignals::decode(bytes, cursor)?,
             statement_fingerprints: Vec::decode(bytes, cursor)?,
             ..Default::default()
         };

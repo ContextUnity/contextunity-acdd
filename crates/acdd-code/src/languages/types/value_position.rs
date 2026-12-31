@@ -287,3 +287,82 @@ impl ValuePositionSyntax {
         self.callable_refs.iter().find(|c| c.kind == kind)
     }
 }
+
+/// Single-pass scan over non-extra named children yielding `(count, first, last)`.
+pub(crate) fn child_bounds(
+    node: crate::ast::syntax::Syntax<'_>,
+) -> (
+    usize,
+    Option<crate::ast::syntax::Syntax<'_>>,
+    Option<crate::ast::syntax::Syntax<'_>>,
+) {
+    let mut count = 0usize;
+    let mut first = None;
+    let mut last = None;
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        if child.is_extra() {
+            continue;
+        }
+        count += 1;
+        if first.is_none() {
+            first = Some(child);
+        }
+        last = Some(child);
+    }
+    (count, first, last)
+}
+
+/// Resolves a single-child selector against `node` (returns `None` for `AllNamed`).
+pub(crate) fn select_child<'t>(
+    node: crate::ast::syntax::Syntax<'t>,
+    selector: ValueChild,
+) -> Option<crate::ast::syntax::Syntax<'t>> {
+    match selector {
+        ValueChild::Field(name) => node.child_by_field_name(name),
+        ValueChild::LastNamed { min } => {
+            let (count, _, last) = child_bounds(node);
+            (count >= min).then_some(last).flatten()
+        }
+        ValueChild::SelfNode => Some(node),
+        ValueChild::AllNamed => None,
+    }
+}
+
+/// Joins a qualified path node from its declared `path`/`name` fields while unwrapping generic wrappers.
+pub(crate) fn qualified_path_without_generics(
+    node: crate::ast::syntax::Syntax<'_>,
+    source: &str,
+    qp: QualifiedPathSyntax,
+    wrappers: &[ValueSlotSyntax],
+) -> String {
+    fn collect<'a>(
+        node: crate::ast::syntax::Syntax<'_>,
+        source: &'a str,
+        qp: QualifiedPathSyntax,
+        wrappers: &[ValueSlotSyntax],
+        out: &mut Vec<&'a str>,
+    ) {
+        if let Some(wrapper) = wrappers.iter().find(|w| w.kind == node.kind()) {
+            let inner = select_child(node, wrapper.child).or_else(|| node.named_child(0));
+            if let Some(inner) = inner {
+                collect(inner, source, qp, wrappers, out);
+            }
+            return;
+        }
+        if let Some(name) = node.child_by_field_name(qp.name) {
+            if let Some(path) = node.child_by_field_name(qp.path) {
+                collect(path, source, qp, wrappers, out);
+            }
+            collect(name, source, qp, wrappers, out);
+            return;
+        }
+        let seg = crate::ast::syntax::text(node, source).trim();
+        if !seg.is_empty() {
+            out.push(seg);
+        }
+    }
+    let mut parts = Vec::new();
+    collect(node, source, qp, wrappers, &mut parts);
+    parts.join(qp.separator)
+}

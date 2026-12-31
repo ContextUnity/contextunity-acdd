@@ -90,7 +90,7 @@ closed_lint_enum! {
     /// Closed diagnostic severity level ordered from lowest (`warn`) to highest (`error`).
     #[derive(Default)]
     pub enum LintSeverity {
-        Warn => "warn" | "warning",
+        Warn => "warn",
         #[default]
         Error => "error",
     }

@@ -1,7 +1,7 @@
 const PARALLEL_LINKER_PREP_MIN_NODES: usize = 2048;
 
-use crate::languages::profile::ProfileLinker;
 use crate::languages::types::dotted_any;
+use crate::linker::profile::ProfileLinker;
 
 use crate::languages::{self};
 use crate::models::{compact_graph::CompactGraph as Graph, Graph as PublicGraph};
@@ -18,20 +18,46 @@ pub(crate) mod html;
 mod indexing;
 pub(crate) mod javascript;
 pub mod model;
+pub(crate) mod profile;
 pub(crate) mod python;
 pub(crate) mod resolution;
 #[cfg(feature = "lang-rust")]
 pub(crate) mod rust;
 pub(crate) mod semantic_context;
-pub mod traits;
 pub(crate) mod typescript;
 /// Intra-procedural receiver and call value-flow inference engine.
 pub mod value_flow;
 pub(crate) mod vue;
-pub(crate) use facts::admission::{
-    configured_callable_provider_paths, configured_result_names, needs_reference_identity,
-    reference_identity_changed, required_full_typed_facts,
-};
+pub(crate) use facts::admission::{configured_callable_provider_paths, configured_result_names};
+
+pub(crate) fn needs_reference_identity(path: &str, facts: &Facts) -> bool {
+    ensure_profile_linker_dispatch();
+    facts::admission::needs_reference_identity_inner(path, facts)
+}
+
+pub(crate) fn reference_identity_changed(path: &str, old: &Facts, new: &Facts) -> bool {
+    ensure_profile_linker_dispatch();
+    facts::admission::reference_identity_changed_inner(path, old, new)
+}
+
+pub(crate) fn required_full_typed_facts(
+    facts: &std::collections::BTreeMap<String, crate::semantic::typed_facts::TypedFacts>,
+    affected: &std::collections::BTreeSet<String>,
+    catalog: &[(&str, &str)],
+    dependencies: &languages::dependency_registry::DependencyRegistry,
+    named_candidates: &std::collections::BTreeSet<String>,
+    route_catalog: &[Node],
+) -> std::collections::BTreeSet<String> {
+    ensure_profile_linker_dispatch();
+    facts::admission::required_full_typed_facts_inner(
+        facts,
+        affected,
+        catalog,
+        dependencies,
+        named_candidates,
+        route_catalog,
+    )
+}
 pub(crate) use model::types::qualified;
 pub(crate) use model::types::LinkerIndex;
 pub use model::types::NodeBindingIndex;
@@ -80,6 +106,30 @@ fn intern_flow_inputs<'a>(
         }));
     }
     (flows, uncertainties, faults)
+}
+
+static PROFILE_LINKERS: &[&dyn profile::LanguageLinker] = &[
+    #[cfg(feature = "lang-html")]
+    &html::profile_linker::HTML_LINKER,
+    #[cfg(feature = "lang-python")]
+    &python::profile_linker::PYTHON_LINKER,
+    #[cfg(feature = "lang-rust")]
+    &rust::linker_impl::RUST_LINKER,
+    #[cfg(feature = "lang-typescript")]
+    &typescript::profile_linker::TYPESCRIPT_LINKER,
+];
+
+fn profile_linker_for_id(id: &str) -> &'static dyn profile::LanguageLinker {
+    PROFILE_LINKERS
+        .iter()
+        .copied()
+        .find(|linker| linker.matches_profile(id))
+        .unwrap_or(&profile::GENERIC_LINKER)
+}
+
+/// Register the static profile-to-linker dispatch table idempotently before any `.linker()` call.
+pub(crate) fn ensure_profile_linker_dispatch() {
+    profile::register_profile_linker_dispatch(profile_linker_for_id);
 }
 
 /// Links compact catalog symbols under the host-derived memory budget (test seam).
@@ -399,6 +449,7 @@ fn link_compact_impl<'a, 'maps, 'uncertainties>(
     input: CompactLinkInputs<'maps, 'a, 'uncertainties>,
     occurrences: Option<&BTreeMap<String, Vec<u8>>>,
 ) -> Graph {
+    ensure_profile_linker_dispatch();
     let CompactLinkInputs {
         flows,
         uncertainties,
@@ -519,14 +570,15 @@ fn link_compact_impl<'a, 'maps, 'uncertainties>(
         let commonjs_bindings = javascript::commonjs_bindings::ResolvedCommonJsBindings::build(all);
         let mut import_states: HashMap<
             &'static str,
-            &'_ (dyn languages::import_context::LanguageImportState + '_),
+            &'_ (dyn crate::linker::profile::import_context::LanguageImportState + '_),
         > = HashMap::new();
         for profile in languages::profiles() {
             match languages::profile::profile_owners(profile.id()).import_state {
                 Some(languages::profile::ImportStateSlot::CommonJs) => {
                     import_states.insert(
                         profile.id(),
-                        &commonjs_bindings as &dyn languages::import_context::LanguageImportState,
+                        &commonjs_bindings
+                            as &dyn crate::linker::profile::import_context::LanguageImportState,
                     );
                 }
                 #[cfg(feature = "lang-rust")]

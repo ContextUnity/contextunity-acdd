@@ -1,9 +1,9 @@
 //! Import and module resolution hooks plus the default import normalizers.
 
-use super::language_profile::LanguageProfile;
+use super::import_context::ImportContext;
+use crate::languages::profile::language_profile::LanguageProfile;
 use crate::languages::{
     dependency_registry::{parser::ModulePrefix, DependencyRegistry},
-    import_context::ImportContext,
     types::{self as languages, ImportPath, LanguageFamily},
 };
 use crate::linker::model::types::{ModulesByNamespace, NodeBindingIndex, PackageExports};
@@ -65,14 +65,14 @@ pub(crate) struct FileRelationContext<'ctx, 'a> {
 pub(crate) trait ImportLinker: Send + Sync {
     fn reference_extension_factory<'a>(
         &self,
-        _input: &crate::linker::traits::ReferenceWorkspace<'a>,
-    ) -> Option<Box<dyn crate::linker::traits::ReferenceExtensionFactory<'a> + 'a>> {
+        _input: &crate::linker::profile::traits::ReferenceWorkspace<'a>,
+    ) -> Option<Box<dyn crate::linker::profile::traits::ReferenceExtensionFactory<'a> + 'a>> {
         None
     }
     /// Finds declarations reachable through an explicit module reexport.
     fn explicit_reexport_targets<'a>(
         &self,
-        _query: crate::linker::traits::ExplicitReexport<'a, '_>,
+        _query: crate::linker::profile::traits::ExplicitReexport<'a, '_>,
     ) -> Vec<&'a Node> {
         Vec::new()
     }
@@ -96,8 +96,8 @@ pub(crate) trait ImportLinker: Send + Sync {
     fn explicit_module_target(
         &self,
         _profile: &dyn LanguageProfile,
-        _phase: &crate::linker::traits::ReferencePhase<'_, '_>,
-    ) -> Option<crate::linker::traits::ExplicitModuleTarget> {
+        _phase: &crate::linker::profile::traits::ReferencePhase<'_, '_>,
+    ) -> Option<crate::linker::profile::traits::ExplicitModuleTarget> {
         None
     }
     fn supports_static_import_receiver(&self) -> bool {
@@ -108,7 +108,7 @@ pub(crate) trait ImportLinker: Send + Sync {
     }
     fn explicit_module_visible(
         &self,
-        _query: &crate::linker::traits::ExplicitModuleVisibility<'_, '_>,
+        _query: &crate::linker::profile::traits::ExplicitModuleVisibility<'_, '_>,
     ) -> bool {
         true
     }
@@ -117,7 +117,7 @@ pub(crate) trait ImportLinker: Send + Sync {
     }
     fn import_visible_at(
         &self,
-        _context: &crate::linker::traits::ImportVisibility<'_, '_, '_>,
+        _context: &crate::linker::profile::traits::ImportVisibility<'_, '_, '_>,
         _reference: &crate::models::Reference,
         _definition_scope: bool,
     ) -> bool {
@@ -125,7 +125,7 @@ pub(crate) trait ImportLinker: Send + Sync {
     }
     fn imported_callable<'a>(
         &self,
-        _phase: &crate::linker::traits::ReferencePhase<'a, '_>,
+        _phase: &crate::linker::profile::traits::ReferencePhase<'a, '_>,
         _targets: &[&'a Node],
         _member: &str,
     ) -> Vec<&'a Node> {
@@ -133,20 +133,20 @@ pub(crate) trait ImportLinker: Send + Sync {
     }
     fn imported_external_member<'a>(
         &self,
-        _phase: &crate::linker::traits::ReferencePhase<'a, '_>,
+        _phase: &crate::linker::profile::traits::ReferencePhase<'a, '_>,
         _module: &'a Node,
         _member: &str,
         _lookup: &mut String,
-    ) -> Option<crate::linker::traits::ExternalMember<'a>> {
+    ) -> Option<crate::linker::profile::traits::ExternalMember<'a>> {
         None
     }
     fn imported_default_callable<'a>(
         &self,
-        _phase: &crate::linker::traits::ReferencePhase<'a, '_>,
+        _phase: &crate::linker::profile::traits::ReferencePhase<'a, '_>,
         _first: &str,
         _facts: &crate::models::Facts,
         _imported: &[&'a Node],
-        _exports: &crate::linker::traits::PackageExports<'a>,
+        _exports: &crate::linker::profile::traits::PackageExports<'a>,
         _lookup: &mut String,
     ) -> Option<&'a Node> {
         None
@@ -215,7 +215,7 @@ pub(crate) trait ImportLinker: Send + Sync {
         _interner: &LinkerInterner<'a>,
         _module: &'a Node,
         _member: &str,
-        _index: &crate::linker::LinkerIndex<'a>,
+        _index: &crate::linker::model::types::LinkerIndex<'a>,
         _exports: &PackageExports<'a>,
         _lookup_key: &mut String,
     ) -> Vec<&'a Node> {
@@ -257,7 +257,7 @@ pub(crate) trait ImportLinker: Send + Sync {
 
     fn apply_wildcard_import<'a, 'file>(
         &self,
-        _state: &mut crate::linker::traits::ImportScopeState<'a, '_, 'file>,
+        _state: &mut crate::linker::profile::traits::ImportScopeState<'a, '_, 'file>,
         _reference: &'a Reference,
         _profile: Option<&dyn LanguageProfile>,
         _scope: &'file str,
@@ -270,7 +270,7 @@ pub(crate) trait ImportLinker: Send + Sync {
     }
     fn apply_aliased_external_fallback<'a, 'file>(
         &self,
-        _state: &mut crate::linker::traits::ImportScopeState<'a, '_, 'file>,
+        _state: &mut crate::linker::profile::traits::ImportScopeState<'a, '_, 'file>,
         _reference: &'a Reference,
         _normalized: Option<&ImportPath>,
         _scope: &'file str,
@@ -281,7 +281,7 @@ pub(crate) trait ImportLinker: Send + Sync {
     }
     fn apply_module_star_reexports<'a, 'file>(
         &self,
-        _state: &mut crate::linker::traits::ImportScopeState<'a, '_, 'file>,
+        _state: &mut crate::linker::profile::traits::ImportScopeState<'a, '_, 'file>,
     ) where
         'a: 'file,
     {
@@ -331,23 +331,7 @@ pub(crate) trait ImportLinker: Send + Sync {
     }
 }
 
-pub(crate) fn normalize_prefix_namespace(prefix: &str) -> String {
-    prefix
-        .trim_end_matches(['/', '\\', '.', ':'])
-        .replace(['/', '\\', ':'], ".")
-}
-
-fn strip_prefix_segments<'a>(value: &'a str, prefix: &str) -> Option<&'a str> {
-    if prefix.is_empty() {
-        return None;
-    }
-    if value == prefix {
-        return Some("");
-    }
-    value
-        .strip_prefix(prefix)
-        .and_then(|rest| rest.strip_prefix('.'))
-}
+pub(crate) use crate::languages::profile::normalize_prefix_namespace;
 
 pub(crate) fn prefixed_module_namespace(
     profile: &dyn LanguageProfile,
@@ -376,60 +360,7 @@ pub(crate) fn prefixed_module_namespace(
     Some((full, rel_mod))
 }
 
-fn map_module_prefix(
-    namespace: &str,
-    prefixes: &[&ModulePrefix],
-    symbol_path: bool,
-) -> Option<ImportPath> {
-    for mp in prefixes {
-        let norm_prefix = normalize_prefix_namespace(&mp.prefix);
-        if let Some(rest) = strip_prefix_segments(namespace, &norm_prefix) {
-            let (_, root_local) = languages::workspace_path(&mp.source_root);
-            let root_ns = if root_local.is_empty() {
-                String::new()
-            } else {
-                normalize_prefix_namespace(root_local)
-            };
-            let mapped = match (root_ns.is_empty(), rest.is_empty()) {
-                (true, true) => String::new(),
-                (true, false) => rest.to_owned(),
-                (false, true) => root_ns,
-                (false, false) => format!("{root_ns}.{rest}"),
-            };
-            if !mapped.is_empty() {
-                return Some(ImportPath {
-                    namespace: mapped,
-                    relative: false,
-                    symbol_path,
-                });
-            }
-        }
-    }
-    None
-}
-
-pub(crate) fn normalize_import_with_prefixes(
-    profile: &dyn LanguageProfile,
-    path: &str,
-    module: &str,
-    root: Option<&Path>,
-    dependencies: &DependencyRegistry,
-) -> Option<ImportPath> {
-    let prefixes = dependencies.module_prefixes_for_path(profile.family(), path);
-    if let Some(normalized) = profile.normalize_import_with_root(root, path, module) {
-        if !normalized.relative && !prefixes.is_empty() {
-            if let Some(mapped) =
-                map_module_prefix(&normalized.namespace, &prefixes, normalized.symbol_path)
-            {
-                return Some(mapped);
-            }
-        }
-        return Some(normalized);
-    }
-    (!prefixes.is_empty())
-        .then(|| map_module_prefix(&normalize_prefix_namespace(module), &prefixes, true))
-        .flatten()
-}
+pub(crate) use crate::languages::profile::normalize_import_with_prefixes;
 
 pub(crate) fn resolve_default_import<'ctx, 'a, 'input>(
     context: &mut ImportContext<'ctx, 'a, 'input>,

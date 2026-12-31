@@ -4,11 +4,12 @@
 //! and `acdd lint eval` run built-in rules only through [`run`]: a disabled rule is never evaluated, and each finding
 //! takes its rule's resolved `severity` and `invariant`, except a rule-specific escalation, which keeps its severity.
 
-use super::docs_lint::{self, DocIntegrityFinding};
+use super::docs::{self as docs_lint, DocIntegrityFinding};
 use super::hygiene::baseline_source::BaselineSource;
+use super::hygiene::parallel_helpers as duplicates;
 use super::types::LintDiffContext;
 use super::types::{ArchSourceProvider, LintIndexData, LintViolation};
-use super::{arch as arch_rules, design_depth, duplicates, hygiene, syntax};
+use super::{arch as arch_rules, design_depth, hygiene, syntax};
 use crate::lint_contract::{ArchitectureConfig, BuiltinRuleId};
 use crate::store::facade::codemap_handle::IndexError;
 use crate::store::lattice::{view::BudgetCheck, LintLattice, OwnedSqliteLattice};

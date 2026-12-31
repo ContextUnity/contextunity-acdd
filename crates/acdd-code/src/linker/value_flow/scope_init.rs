@@ -6,7 +6,7 @@ use super::types::{
     SemanticLimits, SemanticResolver, Symbol, SymbolRole, TypeTarget, EMPTY_SCOPE_FACTS,
 };
 use super::validation::valid_scope;
-use crate::languages::profile::ProfileLinker;
+use crate::linker::profile::ProfileLinker;
 use crate::models::Node;
 use crate::semantic::types::model::ValueFlowFacts;
 use hashbrown::HashMap;
@@ -179,7 +179,7 @@ pub(super) fn field_owner<'a>(
         return Some(owner);
     }
     if crate::languages::by_id(owner.language.as_str()).is_some_and(|profile| {
-        crate::languages::profile::ProfileLinker::linker(profile).owns_module_fields(owner)
+        crate::linker::profile::ProfileLinker::linker(profile).owns_module_fields(owner)
     }) {
         return Some(owner);
     }

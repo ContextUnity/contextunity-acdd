@@ -1,7 +1,7 @@
 use super::super::context::{chained_member_receiver, emit_inferred};
 use super::super::input::ResolutionInput;
-use crate::languages::profile::ProfileLinker;
 use crate::languages::LanguageProfile;
+use crate::linker::profile::ProfileLinker;
 use crate::linker::{semantic_context, value_flow};
 use crate::models::{compact_graph::CompactGraph as Graph, Node, ReceiverHint, Reference};
 use acdd_core::contracts::facts::UnresolvedReason;

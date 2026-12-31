@@ -1,12 +1,12 @@
-use crate::languages::profile::ProfileLinker;
 use crate::linker::model::types::LinkerIndex;
+use crate::linker::profile::ProfileLinker;
 use crate::models::interner::{LinkerInterner, SymbolId};
 use crate::models::{tags::NodeKind, Facts, Node};
 use crate::{
     languages::{
         self, dependency_registry::DependencyRegistry, ImportPath, LanguageFamily, LanguageProfile,
     },
-    linker::traits::{ImportNormalizationContext, ModulesByNamespace, PackageExports},
+    linker::profile::traits::{ImportNormalizationContext, ModulesByNamespace, PackageExports},
 };
 use hashbrown::HashMap;
 use rayon::prelude::*;
@@ -196,7 +196,7 @@ pub(super) fn package_exports<'index, 'a>(
     profiles: &'index HashMap<&'a str, &'static dyn LanguageProfile>,
     modules_by_namespace: &'index ModulesByNamespace<'a>,
     by_module: &'index HashMap<&'a str, Vec<&'a Node>>,
-    node_rebindings: &'index super::NodeBindingIndex,
+    node_rebindings: &'index crate::linker::model::types::NodeBindingIndex,
     all: &'a dyn crate::FactsLookup,
     dependencies: &DependencyRegistry,
     interner: &mut LinkerInterner<'a>,

@@ -4,7 +4,7 @@ use super::super::types::{same_target, TypeTarget};
 
 fn join_tuple_elements<'a>(
     targets: &[TypeTarget<'a>],
-    linker: Option<&dyn crate::languages::profile::LanguageLinker>,
+    linker: Option<&dyn crate::linker::profile::LanguageLinker>,
 ) -> Option<TypeTarget<'a>> {
     let TypeTarget::Tuple(first) = targets.first()? else {
         return None;
@@ -37,7 +37,7 @@ fn join_tuple_elements<'a>(
 pub(super) fn join_branch_targets<'a>(
     targets: Vec<TypeTarget<'a>>,
     collapse_identical_local: bool,
-    linker: Option<&dyn crate::languages::profile::LanguageLinker>,
+    linker: Option<&dyn crate::linker::profile::LanguageLinker>,
 ) -> TypeTarget<'a> {
     if targets.is_empty() || targets.iter().all(|t| matches!(t, TypeTarget::Unknown)) {
         return TypeTarget::Unknown;

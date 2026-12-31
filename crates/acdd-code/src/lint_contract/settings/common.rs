@@ -8,7 +8,6 @@ use acdd_core::errors::{AcddError, ErrorCode};
 use schemars::JsonSchema;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::{json, Value};
 use serde_yaml::Mapping;
 use std::collections::BTreeMap;
 
@@ -120,11 +119,22 @@ impl<'de> Deserialize<'de> for RuleOverride {
     }
 }
 
+/// Typed value of one effective lint setting emitted without untyped `serde_json::Value`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum EffectiveSettingValue {
+    Bool(bool),
+    Severity(LintSeverity),
+    Str(String),
+    Count(usize),
+    Names(Vec<String>),
+}
+
 /// One effective setting value and the lint file that overrides it (`None` = declared default).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct EffectiveSetting {
     pub name: String,
-    pub value: Value,
+    pub value: EffectiveSettingValue,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
 }
@@ -202,26 +212,28 @@ impl<'a> ResolvedRule<'a> {
         let mut out = vec![
             EffectiveSetting {
                 name: "enabled".to_owned(),
-                value: json!(self.enabled()),
+                value: EffectiveSettingValue::Bool(self.enabled()),
                 source: self.enabled_source().map(str::to_owned),
             },
             EffectiveSetting {
                 name: "severity".to_owned(),
-                value: json!(self.severity()),
+                value: EffectiveSettingValue::Severity(self.severity()),
                 source: src(common.is_some_and(|c| c.severity.is_some())),
             },
         ];
         if let Some(inv) = self.invariant() {
             out.push(EffectiveSetting {
                 name: "invariant".to_owned(),
-                value: json!(inv),
+                value: EffectiveSettingValue::Str(inv.to_owned()),
                 source: src(common.is_some_and(|c| c.invariant.is_some())),
             });
         }
         for opt in self.decl.options {
             let value = match opt.kind {
-                OptionKind::Names | OptionKind::Zones => Some(json!(self.names(opt.name))),
-                _ => self.count(opt.name).map(|n| json!(n)),
+                OptionKind::Names | OptionKind::Zones => {
+                    Some(EffectiveSettingValue::Names(self.names(opt.name).to_vec()))
+                }
+                _ => self.count(opt.name).map(EffectiveSettingValue::Count),
             };
             if let Some(value) = value {
                 out.push(EffectiveSetting {

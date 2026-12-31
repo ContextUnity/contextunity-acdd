@@ -1,9 +1,9 @@
-use crate::languages::profile::member_index::{
-    ImplementorSet, LanguageMemberIndex, LanguageMemberResult,
-};
 use crate::linker::model::structural::{
     match_structural_implementors, CandidateMemberKind, MemberRequirement, StructuralCandidate,
     StructuralContract,
+};
+use crate::linker::profile::member_index::{
+    ImplementorSet, LanguageMemberIndex, LanguageMemberResult,
 };
 use crate::linker::value_flow::types::{SemanticResolver, Symbol, SymbolRole, TypeTarget};
 use crate::models::Node;

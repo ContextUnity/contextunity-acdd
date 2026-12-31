@@ -2,7 +2,7 @@
 
 use super::types::{EditPulseFinding, LiveCodeFile, LiveDocFile, PRIORITY_DOC_LINK};
 use crate::models::tags::{EdgeKind, NodeKind};
-use crate::spectrum::lint::docs_lint::{
+use crate::spectrum::lint::docs::{
     collect_claim_refs_from_details, is_document_link_target, load_symbol_claim_targets_for_paths,
     match_symbol_claim, SymbolClaimRef, SymbolClaimTargets, TargetCandidateNode,
 };

@@ -16,7 +16,7 @@ pub(crate) use predicates::{
 
 use super::ast_pattern::eval_ast_patterns_batched;
 use super::catalog::rules::LoadedRule;
-use super::docs_lint::{evaluate_doc_integrity_rule, DocIntegrityFinding};
+use super::docs::{evaluate_doc_integrity_rule, DocIntegrityFinding};
 use super::types::{ArchSourceProvider, LintIndexData, LintViolation};
 use crate::lint_contract::{ArchRuleKind, ArchitectureConfig, ZoneSelector};
 use crate::models::tags::EdgeKind;

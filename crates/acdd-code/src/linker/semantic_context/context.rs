@@ -4,11 +4,11 @@
 //! workspace namespaces as ordinary graph linking. No disk or SQL is consulted
 //! while reducing values or resolving calls.
 
-use crate::languages::profile::ProfileLinker;
 pub(super) use crate::languages::{
     self, context::LanguageContext, dependency_registry::DependencyRegistry, types::ImportPath,
 };
 pub(super) use crate::linker::model::types::import_provider_modules;
+use crate::linker::profile::ProfileLinker;
 pub(super) use crate::linker::value_flow::{SemanticResolver, Symbol, SymbolRole, TypeTarget};
 pub(super) use crate::models::interner::{PathId, SymbolId};
 pub(super) use crate::{
@@ -154,10 +154,14 @@ pub(crate) struct Context<'a> {
     pub(super) callable_scopes: HashMap<PathId, Vec<std::sync::Arc<CallableScope<'a>>>>,
     pub(super) members: HashMap<(SymbolId, SymbolId, bool), Vec<&'a Node>>,
     pub(super) member_bases: HashMap<SymbolId, Vec<SymbolId>>,
-    pub(super) member_states:
-        HashMap<&'static str, &'a (dyn languages::profile::member_index::LanguageMemberIndex + 'a)>,
-    pub(super) import_states:
-        HashMap<&'static str, &'a (dyn languages::import_context::LanguageImportState + 'a)>,
+    pub(super) member_states: HashMap<
+        &'static str,
+        &'a (dyn crate::linker::profile::member_index::LanguageMemberIndex + 'a),
+    >,
+    pub(super) import_states: HashMap<
+        &'static str,
+        &'a (dyn crate::linker::profile::import_context::LanguageImportState + 'a),
+    >,
     pub(in crate::linker) shadowed_root_bindings: HashSet<(PathId, SymbolId)>,
     pub(super) symbol_memo: Option<super::symbol_resolution::SymbolMemo>,
 }
@@ -204,7 +208,7 @@ impl<'ctx, 'a> LanguageMemberLookup<'ctx, 'a> {
     fn member_state(
         &self,
         language_id: &str,
-    ) -> Option<&'a (dyn languages::profile::member_index::LanguageMemberIndex + 'a)> {
+    ) -> Option<&'a (dyn crate::linker::profile::member_index::LanguageMemberIndex + 'a)> {
         self.context.member_state(language_id)
     }
 
@@ -215,7 +219,7 @@ impl<'ctx, 'a> LanguageMemberLookup<'ctx, 'a> {
         member: &str,
         associated: bool,
         caller: &Node,
-    ) -> languages::profile::member_index::LanguageMemberResult<'a> {
+    ) -> crate::linker::profile::member_index::LanguageMemberResult<'a> {
         self.context
             .lookup_language_member(language_id, receiver, member, associated, caller)
     }
@@ -241,14 +245,14 @@ impl<'a> Context<'a> {
     pub(in crate::linker) fn import_state(
         &self,
         language_id: &str,
-    ) -> Option<&'a (dyn languages::import_context::LanguageImportState + 'a)> {
+    ) -> Option<&'a (dyn crate::linker::profile::import_context::LanguageImportState + 'a)> {
         self.import_states.get(language_id).copied()
     }
 
     pub(in crate::linker) fn member_state(
         &self,
         language_id: &str,
-    ) -> Option<&'a (dyn languages::profile::member_index::LanguageMemberIndex + 'a)> {
+    ) -> Option<&'a (dyn crate::linker::profile::member_index::LanguageMemberIndex + 'a)> {
         self.member_states.get(language_id).copied()
     }
 
@@ -259,9 +263,9 @@ impl<'a> Context<'a> {
         member: &str,
         associated: bool,
         caller: &Node,
-    ) -> languages::profile::member_index::LanguageMemberResult<'a> {
+    ) -> crate::linker::profile::member_index::LanguageMemberResult<'a> {
         languages::by_id(language_id).map_or(
-            languages::profile::member_index::LanguageMemberResult::Unknown,
+            crate::linker::profile::member_index::LanguageMemberResult::Unknown,
             |profile| {
                 profile.linker().lookup_member(
                     &self.member_states,
@@ -280,9 +284,9 @@ impl<'a> Context<'a> {
         language_id: &str,
         receiver: &Node,
         member: &str,
-    ) -> languages::profile::member_index::LanguageMemberResult<'a> {
+    ) -> crate::linker::profile::member_index::LanguageMemberResult<'a> {
         self.member_state(language_id).map_or(
-            languages::profile::member_index::LanguageMemberResult::Unknown,
+            crate::linker::profile::member_index::LanguageMemberResult::Unknown,
             |state| state.lookup_property(receiver, member),
         )
     }
@@ -294,9 +298,9 @@ impl<'a> Context<'a> {
         member: &str,
         associated: bool,
         caller: &Node,
-    ) -> languages::profile::member_index::LanguageMemberResult<'a> {
+    ) -> crate::linker::profile::member_index::LanguageMemberResult<'a> {
         languages::by_id(language_id).map_or(
-            languages::profile::member_index::LanguageMemberResult::Unknown,
+            crate::linker::profile::member_index::LanguageMemberResult::Unknown,
             |profile| {
                 profile.linker().lookup_builtin(
                     &self.member_states,
@@ -762,7 +766,7 @@ impl<'a> Context<'a> {
 
     pub(in crate::linker) fn with_member_state(
         mut self,
-        state: &'a (dyn languages::profile::member_index::LanguageMemberIndex + 'a),
+        state: &'a (dyn crate::linker::profile::member_index::LanguageMemberIndex + 'a),
     ) -> Self {
         for &language_id in state.language_ids() {
             self.member_states.insert(language_id, state);
@@ -798,7 +802,7 @@ impl<'a> Context<'a> {
                 }
             })
             .collect();
-        crate::linker::traits::filter_stubs_and_overloads(&mut candidates);
+        crate::linker::profile::traits::filter_stubs_and_overloads(&mut candidates);
         if candidates.is_empty() {
             return Symbol::Unknown;
         }
@@ -856,7 +860,7 @@ impl<'a> Context<'a> {
             .filter(|state| state.handles_receiver(receiver))
         {
             return match state.lookup_local_member(receiver, member, associated, caller) {
-                languages::profile::member_index::LanguageMemberResult::Ambiguous => {
+                crate::linker::profile::member_index::LanguageMemberResult::Ambiguous => {
                     Symbol::Ambiguous
                 }
                 result => Self::classify(result.into_nodes().into_iter(), SymbolRole::Callable),
@@ -911,10 +915,10 @@ impl<'a> Context<'a> {
             return Member::Unknown;
         }
         match self.lookup_language_property(receiver.language.as_str(), receiver, member) {
-            languages::profile::member_index::LanguageMemberResult::Local(field) => {
+            crate::linker::profile::member_index::LanguageMemberResult::Local(field) => {
                 Member::Local(field)
             }
-            languages::profile::member_index::LanguageMemberResult::Candidates(fields)
+            crate::linker::profile::member_index::LanguageMemberResult::Candidates(fields)
                 if fields.len() > 1 =>
             {
                 Member::Ambiguous

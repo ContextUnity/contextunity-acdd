@@ -1,13 +1,14 @@
 //! Pre-link admission: which names, providers, and full typed facts a relink requires.
 
-use crate::languages::profile::ProfileLinker;
 use crate::languages::{self};
-use crate::linker::{framework, traits};
+use crate::linker::framework;
+use crate::linker::profile::traits;
+use crate::linker::profile::ProfileLinker;
 use crate::models::{tags::NodeKind, Facts, Node};
 use std::collections::BTreeMap;
 
 /// Reports whether reference identities in `facts` must be diffed for incremental relinking.
-pub(crate) fn needs_reference_identity(path: &str, facts: &Facts) -> bool {
+pub(crate) fn needs_reference_identity_inner(path: &str, facts: &Facts) -> bool {
     let language = facts
         .nodes
         .iter()
@@ -21,7 +22,7 @@ pub(crate) fn needs_reference_identity(path: &str, facts: &Facts) -> bool {
         .needs_reference_identity(path, facts)
 }
 /// Reports whether stored reference identities differ between `old` and `new` facts.
-pub(crate) fn reference_identity_changed(path: &str, old: &Facts, new: &Facts) -> bool {
+pub(crate) fn reference_identity_changed_inner(path: &str, old: &Facts, new: &Facts) -> bool {
     let language = new
         .nodes
         .iter()
@@ -36,7 +37,7 @@ pub(crate) fn reference_identity_changed(path: &str, old: &Facts, new: &Facts) -
 }
 
 /// Resolves full typed facts required for linker resolution.
-pub(crate) fn required_full_typed_facts(
+pub(crate) fn required_full_typed_facts_inner(
     facts: &BTreeMap<String, crate::semantic::typed_facts::TypedFacts>,
     affected: &std::collections::BTreeSet<String>,
     catalog: &[(&str, &str)],

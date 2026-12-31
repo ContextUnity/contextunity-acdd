@@ -1,5 +1,6 @@
 mod local_facts;
 mod records;
+mod report;
 mod scope;
 mod violation;
 
@@ -24,6 +25,8 @@ use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+pub(crate) use report::SkippedRule;
+pub use report::{LintReport, LintRequest};
 pub use scope::LintDiffContext;
 pub(crate) use scope::{manifest_package_scope, LintScope};
 pub(crate) use violation::LintViolation;

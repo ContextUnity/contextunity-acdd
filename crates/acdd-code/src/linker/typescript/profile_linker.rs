@@ -1,8 +1,4 @@
 use super::package_exports::{javascript, package_exports, target};
-use crate::languages::profile::{
-    imports::ImportLinker, references::ReferenceLinker, type_resolution::TypeLinker,
-    value_flow::ValueFlowLinker,
-};
 use crate::languages::{
     dependency_registry, manifests,
     profile::language_profile::LanguageProfile,
@@ -11,9 +7,13 @@ use crate::languages::{
     types::ImportPath,
 };
 use crate::linker::model::types::NodeBindingIndex;
-use crate::linker::traits::{
+use crate::linker::profile::traits::{
     BuiltinPropertyLookup, ImportContext, ImportNormalizationContext, ImportResolution,
     LanguageLinker, ModulesByNamespace, PackageExports,
+};
+use crate::linker::profile::{
+    imports::ImportLinker, references::ReferenceLinker, type_resolution::TypeLinker,
+    value_flow::ValueFlowLinker,
 };
 use crate::linker::value_flow::types::TypeTarget;
 use crate::models::interner::LinkerInterner;
@@ -52,11 +52,11 @@ impl ImportLinker for TypeScriptLinker {
     }
     fn imported_default_callable<'a>(
         &self,
-        phase: &crate::linker::traits::ReferencePhase<'a, '_>,
+        phase: &crate::linker::profile::traits::ReferencePhase<'a, '_>,
         first: &str,
         facts: &crate::models::Facts,
         imported: &[&'a Node],
-        exports: &crate::linker::traits::PackageExports<'a>,
+        exports: &crate::linker::profile::traits::PackageExports<'a>,
         lookup: &mut String,
     ) -> Option<&'a Node> {
         crate::linker::javascript::resolution::commonjs_default_callable(
@@ -109,7 +109,7 @@ impl ImportLinker for TypeScriptLinker {
         interner: &LinkerInterner<'a>,
         module: &'a Node,
         member: &str,
-        _index: &crate::linker::LinkerIndex<'a>,
+        _index: &crate::linker::model::types::LinkerIndex<'a>,
         exports: &PackageExports<'a>,
         _lookup_key: &mut String,
     ) -> Vec<&'a Node> {
@@ -181,9 +181,9 @@ impl ImportLinker for TypeScriptLinker {
 impl ReferenceLinker for TypeScriptLinker {
     fn structural_contract_prefilter(
         &self,
-    ) -> Option<crate::languages::profile::references::StructuralContractPrefilter> {
+    ) -> Option<crate::linker::profile::references::StructuralContractPrefilter> {
         Some(
-            crate::languages::profile::references::StructuralContractPrefilter {
+            crate::linker::profile::references::StructuralContractPrefilter {
                 node_kinds: &[crate::models::tags::NodeKind::Interface],
                 ref_token: None,
             },
@@ -291,7 +291,7 @@ impl ReferenceLinker for TypeScriptLinker {
     }
     fn template_lexical_reference(
         &self,
-        phase: &mut crate::linker::traits::ReferencePhase<'_, '_>,
+        phase: &mut crate::linker::profile::traits::ReferencePhase<'_, '_>,
         first: &str,
         component: Option<&Node>,
     ) -> bool {
@@ -310,7 +310,7 @@ impl ReferenceLinker for TypeScriptLinker {
     }
     fn configured_template_reference(
         &self,
-        phase: &mut crate::linker::traits::ReferencePhase<'_, '_>,
+        phase: &mut crate::linker::profile::traits::ReferencePhase<'_, '_>,
         context: &crate::languages::LanguageContext,
         signals: &crate::languages::manifests::semantic::FileActivationSignals,
     ) -> bool {
@@ -393,7 +393,7 @@ impl ReferenceLinker for TypeScriptLinker {
     }
     fn component_slot_reference(
         &self,
-        context: &mut crate::linker::traits::ComponentSlotReference<'_, '_>,
+        context: &mut crate::linker::profile::traits::ComponentSlotReference<'_, '_>,
     ) -> bool {
         let Some(owner) = context.phase.owner else {
             return false;
@@ -419,13 +419,13 @@ impl ReferenceLinker for TypeScriptLinker {
     }
     fn object_reference(
         &self,
-        context: &mut crate::linker::traits::ObjectReference<'_, '_, '_>,
+        context: &mut crate::linker::profile::traits::ObjectReference<'_, '_, '_>,
     ) -> bool {
         crate::linker::javascript::resolution::object_factory_this_member(context)
     }
     fn lexical_this_member(
         &self,
-        phase: &mut crate::linker::traits::ReferencePhase<'_, '_>,
+        phase: &mut crate::linker::profile::traits::ReferencePhase<'_, '_>,
         expression: &str,
         calls: &hashbrown::HashSet<(&str, usize, usize, &str)>,
     ) -> bool {
@@ -441,7 +441,7 @@ impl ReferenceLinker for TypeScriptLinker {
     }
     fn builtin_this_member(
         &self,
-        phase: &crate::linker::traits::ReferencePhase<'_, '_>,
+        phase: &crate::linker::profile::traits::ReferencePhase<'_, '_>,
         expression: &str,
         writes: &hashbrown::HashSet<(&str, &str)>,
     ) -> bool {
@@ -456,7 +456,7 @@ impl ReferenceLinker for TypeScriptLinker {
     }
     fn template_tag_reference(
         &self,
-        phase: &mut crate::linker::traits::ReferencePhase<'_, '_>,
+        phase: &mut crate::linker::profile::traits::ReferencePhase<'_, '_>,
     ) -> bool {
         crate::linker::vue::resolution::resolve_component_tag(
             phase.input,
@@ -497,7 +497,7 @@ impl ReferenceLinker for TypeScriptLinker {
 
     fn property_reference(
         &self,
-        phase: &mut crate::linker::traits::ReferencePhase<'_, '_>,
+        phase: &mut crate::linker::profile::traits::ReferencePhase<'_, '_>,
     ) -> bool {
         let Some((result, emit)) = super::resolution::property_reference(
             phase.input,
@@ -716,7 +716,7 @@ impl ValueFlowLinker for TypeScriptLinker {
 
     fn evaluate_call_fallback<'a>(
         &self,
-        eval: &crate::languages::profile::value_flow::CallEvalContext<'_, 'a, '_>,
+        eval: &crate::linker::profile::value_flow::CallEvalContext<'_, 'a, '_>,
         callee: &str,
         site: Option<&crate::semantic::types::model::CallSiteEvidence>,
     ) -> Option<TypeTarget<'a>> {
@@ -737,7 +737,7 @@ impl ValueFlowLinker for TypeScriptLinker {
 
     fn evaluate_member_call_fallback<'a>(
         &self,
-        eval: &crate::languages::profile::value_flow::CallEvalContext<'_, 'a, '_>,
+        eval: &crate::linker::profile::value_flow::CallEvalContext<'_, 'a, '_>,
         receiver: &TypeTarget<'a>,
         callee: &str,
     ) -> Option<TypeTarget<'a>> {
@@ -769,4 +769,8 @@ impl ValueFlowLinker for TypeScriptLinker {
     }
 }
 
-impl LanguageLinker for TypeScriptLinker {}
+impl LanguageLinker for TypeScriptLinker {
+    fn matches_profile(&self, id: &str) -> bool {
+        matches!(id, "typescript" | "javascript" | "vue")
+    }
+}

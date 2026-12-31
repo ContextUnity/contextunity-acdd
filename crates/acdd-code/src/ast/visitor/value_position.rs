@@ -2,8 +2,8 @@
 
 use crate::ast::syntax::{text, Syntax};
 use crate::languages::types::{
-    CallableRefSyntax, QualifiedPathSyntax, ValueChild, ValuePositionSyntax, ValueSlotSyntax,
-    ValueWrapperChildren,
+    child_bounds, qualified_path_without_generics, select_child, CallableRefSyntax, ValueChild,
+    ValuePositionSyntax, ValueWrapperChildren,
 };
 use crate::models::{tags::NodeKind, Edge, Facts, ReceiverHint, Reference};
 use std::collections::{HashMap, HashSet};
@@ -15,38 +15,6 @@ const MAX_VALUE_POSITION_NODES: usize = 1024;
 /// Hard cap on nesting depth when walking container/wrapper expressions.
 const MAX_VALUE_POSITION_DEPTH: usize = 16;
 
-/// Single-pass scan over non-extra named children yielding `(count, first, last)`.
-fn child_bounds(node: Syntax<'_>) -> (usize, Option<Syntax<'_>>, Option<Syntax<'_>>) {
-    let mut count = 0usize;
-    let mut first = None;
-    let mut last = None;
-    let mut cursor = node.walk();
-    for child in node.named_children(&mut cursor) {
-        if child.is_extra() {
-            continue;
-        }
-        count += 1;
-        if first.is_none() {
-            first = Some(child);
-        }
-        last = Some(child);
-    }
-    (count, first, last)
-}
-
-/// Resolves a single-child selector against `node` (returns `None` for `AllNamed`).
-fn select_child<'t>(node: Syntax<'t>, selector: ValueChild) -> Option<Syntax<'t>> {
-    match selector {
-        ValueChild::Field(name) => node.child_by_field_name(name),
-        ValueChild::LastNamed { min } => {
-            let (count, _, last) = child_bounds(node);
-            (count >= min).then_some(last).flatten()
-        }
-        ValueChild::SelfNode => Some(node),
-        ValueChild::AllNamed => None,
-    }
-}
-
 fn child_matches_selector(parent: Syntax<'_>, selector: ValueChild, child: Syntax<'_>) -> bool {
     match selector {
         ValueChild::AllNamed => true,
@@ -55,44 +23,6 @@ fn child_matches_selector(parent: Syntax<'_>, selector: ValueChild, child: Synta
             select_child(parent, selector).is_some_and(|n| n.id() == child.id())
         }
     }
-}
-
-/// Joins a qualified path node from its declared `path`/`name` fields while unwrapping generic wrappers.
-pub(crate) fn qualified_path_without_generics(
-    node: Syntax<'_>,
-    source: &str,
-    qp: QualifiedPathSyntax,
-    wrappers: &[ValueSlotSyntax],
-) -> String {
-    fn collect<'a>(
-        node: Syntax<'_>,
-        source: &'a str,
-        qp: QualifiedPathSyntax,
-        wrappers: &[ValueSlotSyntax],
-        out: &mut Vec<&'a str>,
-    ) {
-        if let Some(wrapper) = wrappers.iter().find(|w| w.kind == node.kind()) {
-            let inner = select_child(node, wrapper.child).or_else(|| node.named_child(0));
-            if let Some(inner) = inner {
-                collect(inner, source, qp, wrappers, out);
-            }
-            return;
-        }
-        if let Some(name) = node.child_by_field_name(qp.name) {
-            if let Some(path) = node.child_by_field_name(qp.path) {
-                collect(path, source, qp, wrappers, out);
-            }
-            collect(name, source, qp, wrappers, out);
-            return;
-        }
-        let seg = text(node, source).trim();
-        if !seg.is_empty() {
-            out.push(seg);
-        }
-    }
-    let mut parts = Vec::new();
-    collect(node, source, qp, wrappers, &mut parts);
-    parts.join(qp.separator)
 }
 
 fn unwrap_tail_stmt<'t>(

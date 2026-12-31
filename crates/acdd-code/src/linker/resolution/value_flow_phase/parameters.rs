@@ -1,6 +1,6 @@
 use super::context::PhaseContext;
-use crate::languages::profile::LanguageLinker;
 use crate::linker::model::types::{qualified, ReceiverType};
+use crate::linker::profile::LanguageLinker;
 use crate::models::{tags::NodeKind, Node};
 use crate::semantic::types::primitives::{TypeAnnotation, TypeExpr};
 use hashbrown::HashMap;
@@ -147,17 +147,18 @@ where
         .qualname
         .rsplit_once('.')
         .map_or("", |(parent, _)| parent);
-    let has_binding_in_scope = |scope: &str, index: &crate::linker::NodeBindingIndex| {
-        ctx.input.by_qual.get(scope).is_some_and(|scope_nodes| {
-            scope_nodes.iter().any(|scope_node| {
-                scope_node.path == *ctx.path
-                    && ctx
-                        .input
-                        .interner
-                        .has_node_binding(index, scope_node.id.as_str(), head)
+    let has_binding_in_scope =
+        |scope: &str, index: &crate::linker::model::types::NodeBindingIndex| {
+            ctx.input.by_qual.get(scope).is_some_and(|scope_nodes| {
+                scope_nodes.iter().any(|scope_node| {
+                    scope_node.path == *ctx.path
+                        && ctx
+                            .input
+                            .interner
+                            .has_node_binding(index, scope_node.id.as_str(), head)
+                })
             })
-        })
-    };
+        };
     while !scope.is_empty() {
         if check_binding_shadowing && has_binding_in_scope(scope, ctx.input.node_rebindings) {
             return true;

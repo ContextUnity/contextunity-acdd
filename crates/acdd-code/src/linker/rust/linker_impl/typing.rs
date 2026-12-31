@@ -1,7 +1,7 @@
 //! Rust type-annotation, applied-type, and adapter-result resolution used by `RustLinker`.
 
 use crate::languages::profile::language_profile::LanguageProfile;
-use crate::linker::traits::LanguageLinker;
+use crate::linker::profile::traits::LanguageLinker;
 use crate::linker::value_flow::{
     resolve_type, RustWrapperKind, SemanticLimits, SemanticResolver, Symbol, TypeTarget,
 };

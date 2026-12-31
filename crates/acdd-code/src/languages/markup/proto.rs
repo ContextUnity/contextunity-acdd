@@ -11,6 +11,8 @@ extern "C" {
 }
 
 fn language() -> Language {
+    // SAFETY: `tree_sitter_proto` is a statically linked C grammar entrypoint compiled by
+    // `build.rs` that takes no pointers and returns a valid immutable `TSLanguage*`.
     unsafe { tree_sitter_proto() }
 }
 

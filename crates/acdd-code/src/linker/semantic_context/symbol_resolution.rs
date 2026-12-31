@@ -7,7 +7,7 @@ use super::context::{
     SourcePosition, Symbol, SymbolRole, TypeTarget,
 };
 use super::shadowing::scope_nodes_shadow_value;
-use crate::languages::profile::ProfileLinker;
+use crate::linker::profile::ProfileLinker;
 use hashbrown::HashMap;
 use std::sync::RwLock;
 

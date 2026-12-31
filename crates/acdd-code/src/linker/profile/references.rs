@@ -1,7 +1,7 @@
 //! Reference-resolution linker hooks: candidate selection, member lookup, and builtins.
 
-use super::language_profile::LanguageProfile;
 use super::member_index::{LanguageMemberIndex, LanguageMemberResult};
+use crate::languages::profile::language_profile::LanguageProfile;
 use crate::languages::{context::LanguageContext, dependency_registry::DependencyRegistry};
 use crate::linker::{model::types::BuiltinPropertyLookup, value_flow::types::TypeTarget};
 use crate::models::interner::{LinkerInterner, SymbolId};
@@ -40,7 +40,7 @@ pub(crate) trait ReferenceLinker: Send + Sync {
     /// Resolves a language-specific implementation source when applicable.
     fn implementation_source(
         &self,
-        _input: crate::linker::traits::ImplementationSource<'_, '_>,
+        _input: crate::linker::profile::traits::ImplementationSource<'_, '_>,
     ) -> Option<(Option<String>, bool)> {
         None
     }
@@ -206,7 +206,7 @@ pub(crate) trait ReferenceLinker: Send + Sync {
     /// Resolves language-specific property references before generic admission.
     fn property_reference(
         &self,
-        _phase: &mut crate::linker::traits::ReferencePhase<'_, '_>,
+        _phase: &mut crate::linker::profile::traits::ReferencePhase<'_, '_>,
     ) -> bool {
         false
     }
@@ -214,7 +214,7 @@ pub(crate) trait ReferenceLinker: Send + Sync {
     /// Resolves language-specific references after generic admission.
     fn special_reference(
         &self,
-        _phase: &mut crate::linker::traits::ReferencePhase<'_, '_>,
+        _phase: &mut crate::linker::profile::traits::ReferencePhase<'_, '_>,
     ) -> bool {
         false
     }
@@ -241,24 +241,27 @@ pub(crate) trait ReferenceLinker: Send + Sync {
 
     fn dynamic_reference(
         &self,
-        _phase: &mut crate::linker::traits::ReferencePhase<'_, '_>,
+        _phase: &mut crate::linker::profile::traits::ReferencePhase<'_, '_>,
     ) -> bool {
         false
     }
 
-    fn early_reference(&self, _phase: &mut crate::linker::traits::ReferencePhase<'_, '_>) -> bool {
+    fn early_reference(
+        &self,
+        _phase: &mut crate::linker::profile::traits::ReferencePhase<'_, '_>,
+    ) -> bool {
         false
     }
 
     fn template_tag_reference(
         &self,
-        _phase: &mut crate::linker::traits::ReferencePhase<'_, '_>,
+        _phase: &mut crate::linker::profile::traits::ReferencePhase<'_, '_>,
     ) -> bool {
         false
     }
     fn configured_template_reference(
         &self,
-        _phase: &mut crate::linker::traits::ReferencePhase<'_, '_>,
+        _phase: &mut crate::linker::profile::traits::ReferencePhase<'_, '_>,
         _context: &crate::languages::LanguageContext,
         _signals: &crate::languages::manifests::semantic::FileActivationSignals,
     ) -> bool {
@@ -273,7 +276,7 @@ pub(crate) trait ReferenceLinker: Send + Sync {
     }
     fn builtin_this_member(
         &self,
-        _phase: &crate::linker::traits::ReferencePhase<'_, '_>,
+        _phase: &crate::linker::profile::traits::ReferencePhase<'_, '_>,
         _expression: &str,
         _writes: &hashbrown::HashSet<(&str, &str)>,
     ) -> bool {
@@ -281,7 +284,7 @@ pub(crate) trait ReferenceLinker: Send + Sync {
     }
     fn lexical_this_member(
         &self,
-        _phase: &mut crate::linker::traits::ReferencePhase<'_, '_>,
+        _phase: &mut crate::linker::profile::traits::ReferencePhase<'_, '_>,
         _expression: &str,
         _calls: &hashbrown::HashSet<(&str, usize, usize, &str)>,
     ) -> bool {
@@ -289,13 +292,13 @@ pub(crate) trait ReferenceLinker: Send + Sync {
     }
     fn object_reference(
         &self,
-        _context: &mut crate::linker::traits::ObjectReference<'_, '_, '_>,
+        _context: &mut crate::linker::profile::traits::ObjectReference<'_, '_, '_>,
     ) -> bool {
         false
     }
     fn component_slot_reference(
         &self,
-        _context: &mut crate::linker::traits::ComponentSlotReference<'_, '_>,
+        _context: &mut crate::linker::profile::traits::ComponentSlotReference<'_, '_>,
     ) -> bool {
         false
     }
@@ -308,7 +311,7 @@ pub(crate) trait ReferenceLinker: Send + Sync {
     }
     fn template_lexical_reference(
         &self,
-        _phase: &mut crate::linker::traits::ReferencePhase<'_, '_>,
+        _phase: &mut crate::linker::profile::traits::ReferencePhase<'_, '_>,
         _first: &str,
         _component: Option<&Node>,
     ) -> bool {
@@ -335,13 +338,13 @@ pub(crate) trait ReferenceLinker: Send + Sync {
     }
     fn implicit_receiver_member<'a>(
         &self,
-        _query: &mut crate::linker::traits::ImplicitReceiver<'a, '_, '_>,
+        _query: &mut crate::linker::profile::traits::ImplicitReceiver<'a, '_, '_>,
     ) -> Option<LanguageMemberResult<'a>> {
         None
     }
     fn computed_receiver<'a, 'b>(
         &self,
-        _query: &mut crate::linker::traits::DynamicReceiver<'a, 'b, '_>,
+        _query: &mut crate::linker::profile::traits::DynamicReceiver<'a, 'b, '_>,
     ) -> (LanguageMemberResult<'b>, bool)
     where
         'a: 'b,

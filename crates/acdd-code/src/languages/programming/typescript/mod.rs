@@ -169,8 +169,13 @@ impl LanguageProfile for TypeScript {
         node: Syntax<'tree>,
         source: &'source str,
         _file: &FileContext,
-    ) -> Option<ScopeAnalysis<'source, 'tree>> {
-        Some(ScopeAnalysis::typescript(node, source))
+    ) -> Option<ScopeAnalysis<'source, 'tree>>
+    where
+        'source: 'tree,
+    {
+        Some(ScopeAnalysis::from_visitor(
+            value_flow::TypeScriptValueFlowCollector::new(node, source),
+        ))
     }
 
     fn id(&self) -> &'static str {

@@ -12,7 +12,7 @@ use crate::semantic::typed_facts::TypedFacts;
 use crate::spectrum::lint::arch;
 use crate::spectrum::lint::catalog::embedded_examples::embedded_examples;
 use crate::spectrum::lint::catalog::rules::{self, LoadedRule};
-use crate::spectrum::lint::docs_lint::{self, DocIntegrityFinding};
+use crate::spectrum::lint::docs::{self, DocIntegrityFinding};
 use crate::spectrum::lint::hygiene::baseline_source::BaselineSource;
 use crate::spectrum::lint::registry;
 use crate::spectrum::lint::types::{ArchSourceProvider, LintIndexData, LintScope, LintViolation};
@@ -290,7 +290,7 @@ fn eval_single_fixture(
         Target::Repository(rule) => {
             let doc_findings = if rule.spec.kind == ArchRuleKind::DocIntegrity {
                 let enforced = rules::enforced_set_from_rules(arch, std::slice::from_ref(rule));
-                docs_lint::collect_scoped_doc_findings(&lattice, &index, &enforced)?
+                docs::collect_scoped_doc_findings(&lattice, &index, &enforced)?
             } else {
                 Vec::new()
             };
@@ -389,7 +389,7 @@ fn builtin_doc_inputs(
             arch,
             loaded.as_ref().map_or(&[], |l| l.rules.as_slice()),
         );
-        docs_lint::collect_scoped_doc_findings(conn, index, &enforced)?
+        docs::collect_scoped_doc_findings(conn, index, &enforced)?
     } else {
         Vec::new()
     };

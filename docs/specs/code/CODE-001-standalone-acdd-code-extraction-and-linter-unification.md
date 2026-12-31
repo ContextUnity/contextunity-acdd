@@ -397,6 +397,11 @@ tags:
   - default
 scope:
   - Cargo.lock
+  - .acdd/lint/allow.yaml
+  - .acdd/lint/rules.yaml
+  - crates/acdd-core/src/config/mod.rs
+  - crates/acdd-core/src/config/versions.rs
+  - crates/acdd-core/src/config/epoch.rs
   - crates/acdd-core/src/contracts/facts.rs
   - crates/acdd-core/src/ports/mod.rs
   - crates/acdd-core/src/ports/code_client.rs

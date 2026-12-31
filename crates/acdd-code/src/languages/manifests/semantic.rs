@@ -1,7 +1,6 @@
-pub use super::activation::{
-    ActivationCondition, ActivationMatch, FileActivationSignals, SyntaxActivationKeys,
-};
+pub use super::activation::{ActivationCondition, ActivationMatch, SyntaxActivationKeys};
 use super::projections::{Api, AttachmentSource, EndpointAttachment, Slot};
+pub(crate) use crate::models::facts::FileActivationSignals;
 use crate::models::tags::LanguageId;
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};

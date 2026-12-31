@@ -4,12 +4,11 @@
 use super::super::context::emit_inferred;
 use super::context::{receiver_scope, PhaseContext};
 use super::inferred::{RefQuery, ReferenceState};
-use crate::languages::profile::{member_index::LanguageMemberResult, ProfileLinker};
+use crate::linker::profile::{member_index::LanguageMemberResult, ProfileLinker};
 use crate::linker::{
     model::types::{qualified, ReceiverType},
-    semantic_context,
-    traits::receiver_language_requires_static,
-    value_flow,
+    profile::traits::receiver_language_requires_static,
+    semantic_context, value_flow,
 };
 use crate::models::{
     compact_graph::CompactGraph as Graph,
@@ -399,19 +398,19 @@ fn needs_explicit_reexport(candidates: &[&Node]) -> bool {
 
 fn extend_explicit_reexports<'a, 'file, 'res>(
     ctx: &'res PhaseContext<'a, 'file, 'res>,
-    target: &crate::linker::traits::ExplicitModuleTarget,
+    target: &crate::linker::profile::traits::ExplicitModuleTarget,
     candidates: &mut Vec<&'res Node>,
 ) where
     'a: 'file,
     'file: 'res,
 {
-    let reexported =
-        ctx.language_linker
-            .explicit_reexport_targets(crate::linker::traits::ExplicitReexport {
-                input: ctx.input,
-                file_module: ctx.file_module,
-                target,
-            });
+    let reexported = ctx.language_linker.explicit_reexport_targets(
+        crate::linker::profile::traits::ExplicitReexport {
+            input: ctx.input,
+            file_module: ctx.file_module,
+            target,
+        },
+    );
     if !reexported.is_empty() {
         candidates.retain(|n| !matches!(n.kind, NodeKind::Module | NodeKind::ModuleDeclaration));
         candidates.extend(reexported);
@@ -422,7 +421,7 @@ fn resolve_explicit_paths<'a, 'file, 'res>(
     ctx: &'res PhaseContext<'a, 'file, 'res>,
     owner: Option<&'res Node>,
     keyword_explicit: bool,
-    module_target: Option<&crate::linker::traits::ExplicitModuleTarget>,
+    module_target: Option<&crate::linker::profile::traits::ExplicitModuleTarget>,
     state: &ReferenceState<'res>,
     candidates: &mut Vec<&'res Node>,
 ) -> bool
@@ -456,7 +455,7 @@ where
                     .copied()
                     .filter(|n| {
                         ctx.language_linker.explicit_module_visible(
-                            &crate::linker::traits::ExplicitModuleVisibility {
+                            &crate::linker::profile::traits::ExplicitModuleVisibility {
                                 input: ctx.input,
                                 node: n,
                                 file_module: ctx.file_module,
@@ -479,7 +478,7 @@ fn lookup_associated_member<'a>(
     member_name: &str,
     owner: &Node,
     member_lookup: &semantic_context::LanguageMemberLookup<'_, 'a>,
-    linker: &dyn crate::languages::profile::LanguageLinker,
+    linker: &dyn crate::linker::profile::LanguageLinker,
 ) -> Vec<&'a Node> {
     let mut matching = candidates
         .iter()

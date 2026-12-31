@@ -13,7 +13,7 @@ pub(in crate::linker) fn rust_explicit_module_target(
     path: &str,
     file_module: &str,
     expression: &str,
-) -> Option<crate::linker::traits::ExplicitModuleTarget> {
+) -> Option<crate::linker::profile::traits::ExplicitModuleTarget> {
     if profile.is_none_or(|profile| profile.id() != "rust") {
         return None;
     }
@@ -21,7 +21,7 @@ pub(in crate::linker) fn rust_explicit_module_target(
     if let Some(namespace) =
         super::forwarding::resolve_relative_module_prefix(path, file_module, expression)
     {
-        return Some(crate::linker::traits::ExplicitModuleTarget {
+        return Some(crate::linker::profile::traits::ExplicitModuleTarget {
             namespace,
             workspace: local_workspace.to_owned(),
         });
@@ -42,7 +42,7 @@ pub(in crate::linker) fn rust_explicit_module_target(
     else {
         return None;
     };
-    Some(crate::linker::traits::ExplicitModuleTarget {
+    Some(crate::linker::profile::traits::ExplicitModuleTarget {
         namespace,
         workspace,
     })
@@ -52,7 +52,7 @@ pub(in crate::linker) fn rust_explicit_module_target(
 pub(in crate::linker) fn explicit_reexport_targets<'a>(
     input: &crate::linker::resolution::input::ResolutionInput<'a>,
     file_module: &str,
-    target: &crate::linker::traits::ExplicitModuleTarget,
+    target: &crate::linker::profile::traits::ExplicitModuleTarget,
 ) -> Vec<&'a Node> {
     let Some(rust_modules) = input
         .modules_by_namespace

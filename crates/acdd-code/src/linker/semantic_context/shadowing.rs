@@ -1,6 +1,7 @@
 //! Shadowing of value names by local bindings during symbol resolution.
 
-use crate::languages::{self, profile::ProfileLinker};
+use crate::languages;
+use crate::linker::profile::ProfileLinker;
 use crate::linker::value_flow::SymbolRole;
 use crate::models::Node;
 

@@ -209,10 +209,10 @@ fn python_member<'a>(
     super_call: bool,
 ) -> super::receivers::PythonReceiverMember<'a> {
     match member_lookup.lookup_member("python", class, member, super_call, class) {
-        crate::languages::profile::member_index::LanguageMemberResult::Local(node) => {
+        crate::linker::profile::member_index::LanguageMemberResult::Local(node) => {
             super::receivers::PythonReceiverMember::Local(node)
         }
-        crate::languages::profile::member_index::LanguageMemberResult::External {
+        crate::linker::profile::member_index::LanguageMemberResult::External {
             module,
             import_line,
             provider,
@@ -223,7 +223,7 @@ fn python_member<'a>(
             provider,
             hierarchy,
         ),
-        crate::languages::profile::member_index::LanguageMemberResult::Ambiguous => {
+        crate::linker::profile::member_index::LanguageMemberResult::Ambiguous => {
             super::receivers::PythonReceiverMember::Ambiguous
         }
         _ => super::receivers::PythonReceiverMember::Unknown,
@@ -349,10 +349,9 @@ where
             constructor_shadowed = true;
             break;
         }
-        if let Some(nodes) = input
-            .by_qual
-            .get(crate::linker::qualified(lookup_key, scope, callee))
-        {
+        if let Some(nodes) = input.by_qual.get(crate::linker::model::types::qualified(
+            lookup_key, scope, callee,
+        )) {
             candidates.extend(nodes.iter().copied().filter(|node| node.path == path));
         }
         if crate::linker::model::types::shadowed_by_late_import(
@@ -391,7 +390,11 @@ where
         candidates.extend(
             input
                 .by_qual
-                .get(crate::linker::qualified(lookup_key, &target.qualname, tail))
+                .get(crate::linker::model::types::qualified(
+                    lookup_key,
+                    &target.qualname,
+                    tail,
+                ))
                 .into_iter()
                 .flatten()
                 .copied()
@@ -549,7 +552,7 @@ fn resolve_super_receiver_member<'a>(
 /// Returns whether the first visible Python import is available at this reference position.
 /// Non-Python references and scopes with no matching import retain the shared resolver's fallthrough.
 pub(in crate::linker) fn import_visible_at<'ctx, 'a, 'keys>(
-    context: &crate::linker::traits::ImportVisibility<'a, 'ctx, 'keys>,
+    context: &crate::linker::profile::traits::ImportVisibility<'a, 'ctx, 'keys>,
     reference: &Reference,
     definition_scope: bool,
 ) -> bool {

@@ -1,8 +1,9 @@
 //! Cross-file linker behaviour of HTML pages and templates.
 
-use crate::languages::profile::{
-    imports::ImportLinker, language_profile::LanguageProfile, references::ReferenceLinker,
-    type_resolution::TypeLinker, value_flow::ValueFlowLinker, LanguageLinker, GENERIC_LINKER,
+use crate::languages::profile::language_profile::LanguageProfile;
+use crate::linker::profile::{
+    imports::ImportLinker, references::ReferenceLinker, type_resolution::TypeLinker,
+    value_flow::ValueFlowLinker, LanguageLinker, GENERIC_LINKER,
 };
 
 pub(crate) struct HtmlLinker;
@@ -11,8 +12,8 @@ pub(crate) static HTML_LINKER: HtmlLinker = HtmlLinker;
 impl ImportLinker for HtmlLinker {
     fn reference_extension_factory<'a>(
         &self,
-        input: &crate::linker::traits::ReferenceWorkspace<'a>,
-    ) -> Option<Box<dyn crate::linker::traits::ReferenceExtensionFactory<'a> + 'a>> {
+        input: &crate::linker::profile::traits::ReferenceWorkspace<'a>,
+    ) -> Option<Box<dyn crate::linker::profile::traits::ReferenceExtensionFactory<'a> + 'a>> {
         Some(Box::new(
             crate::linker::html::reference_phase::WorkspaceReferences::new(input),
         ))
@@ -31,8 +32,8 @@ impl ImportLinker for HtmlLinker {
     }
     fn resolve_import<'ctx, 'a, 'input>(
         &self,
-        context: &mut crate::languages::import_context::ImportContext<'ctx, 'a, 'input>,
-    ) -> crate::languages::profile::imports::ImportResolution<'a> {
+        context: &mut crate::linker::profile::import_context::ImportContext<'ctx, 'a, 'input>,
+    ) -> crate::linker::profile::imports::ImportResolution<'a> {
         GENERIC_LINKER.resolve_import(context)
     }
 
@@ -80,7 +81,10 @@ impl ReferenceLinker for HtmlLinker {
         &self,
         node: &crate::models::Node,
         flows: Option<
-            &hashbrown::HashMap<crate::models::interner::SymbolId, &'a crate::semantic::typed_facts::FlowState>,
+            &hashbrown::HashMap<
+                crate::models::interner::SymbolId,
+                &'a crate::semantic::typed_facts::FlowState,
+            >,
         >,
         interner: &crate::models::interner::LinkerInterner<'_>,
         rules: &[crate::languages::manifests::syntax::SyntaxRule],
@@ -94,7 +98,10 @@ impl ReferenceLinker for HtmlLinker {
         facts: &'a crate::models::Facts,
         references: &'b [crate::models::Reference],
         flows: Option<
-            &hashbrown::HashMap<crate::models::interner::SymbolId, &'a crate::semantic::typed_facts::FlowState>,
+            &hashbrown::HashMap<
+                crate::models::interner::SymbolId,
+                &'a crate::semantic::typed_facts::FlowState,
+            >,
         >,
         interner: &crate::models::interner::LinkerInterner<'_>,
         rules: &[crate::languages::manifests::syntax::SyntaxRule],
@@ -115,7 +122,7 @@ impl ReferenceLinker for HtmlLinker {
     }
     fn template_lexical_reference(
         &self,
-        phase: &mut crate::linker::traits::ReferencePhase<'_, '_>,
+        phase: &mut crate::linker::profile::traits::ReferencePhase<'_, '_>,
         first: &str,
         component: Option<&crate::models::Node>,
     ) -> bool {
@@ -134,7 +141,10 @@ impl ReferenceLinker for HtmlLinker {
     fn allows_typed_member_read(&self, known_receiver: bool) -> bool {
         !known_receiver
     }
-    fn special_reference(&self, phase: &mut crate::linker::traits::ReferencePhase<'_, '_>) -> bool {
+    fn special_reference(
+        &self,
+        phase: &mut crate::linker::profile::traits::ReferencePhase<'_, '_>,
+    ) -> bool {
         phase.resolve_extension()
     }
 
@@ -202,4 +212,8 @@ impl TypeLinker for HtmlLinker {
 
 impl ValueFlowLinker for HtmlLinker {}
 
-impl LanguageLinker for HtmlLinker {}
+impl LanguageLinker for HtmlLinker {
+    fn matches_profile(&self, id: &str) -> bool {
+        id == "html"
+    }
+}

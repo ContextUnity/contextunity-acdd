@@ -285,7 +285,7 @@ impl<'a> Contracts<'a> {
                 FlowState::Valid { facts } if facts.is_empty() => None,
                 FlowState::Valid { facts }
                     if crate::languages::by_id(node.language.as_str()).is_some_and(|profile| {
-                        crate::languages::profile::ProfileLinker::linker(profile)
+                        crate::linker::profile::ProfileLinker::linker(profile)
                             .strips_component_macro_raw_details(node)
                     }) =>
                 {
@@ -555,8 +555,7 @@ impl<'a> Contracts<'a> {
             "class" | "struct" | "enum" | "interface"
         ) && (matches!(value, ValueExpr::Construct { .. })
             || crate::languages::by_id(owner.language.as_str()).is_some_and(|profile| {
-                crate::languages::profile::ProfileLinker::linker(profile)
-                    .prefers_construct_contract()
+                crate::linker::profile::ProfileLinker::linker(profile).prefers_construct_contract()
             }))
         {
             return nominal(target);
@@ -625,7 +624,7 @@ impl<'a> Contracts<'a> {
             )) {
                 let enforces_position = crate::languages::by_id(owner.language.as_str())
                     .is_some_and(|profile| {
-                        crate::languages::profile::ProfileLinker::linker(profile)
+                        crate::linker::profile::ProfileLinker::linker(profile)
                             .enforces_local_contract_position()
                     });
                 let mut visible = nodes.iter().copied().filter(|node| {

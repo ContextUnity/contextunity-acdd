@@ -51,7 +51,7 @@ pub(in crate::linker) fn admits_static_receiver_candidate(
     candidate: &Node,
     expression: &str,
 ) -> bool {
-    if !crate::linker::traits::receiver_language_requires_static(candidate)
+    if !crate::linker::profile::traits::receiver_language_requires_static(candidate)
         || candidate.kind != crate::models::tags::NodeKind::Method
         || *candidate.detail_entry(crate::models::details::NodeDetailKey::IS_STATIC) == true
     {

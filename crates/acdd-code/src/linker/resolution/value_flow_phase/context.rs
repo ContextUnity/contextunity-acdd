@@ -1,10 +1,10 @@
 use super::super::context::{reference_scope, ExternalAliases, FileResolver, LinkerContext};
 use super::super::input::ResolutionInput;
-use crate::languages::profile::ProfileLinker;
 use crate::languages::{self, LanguageProfile};
+use crate::linker::profile::ProfileLinker;
 use crate::linker::{
     model::types::PackageExports,
-    traits::{LanguageLinker, GENERIC_LINKER},
+    profile::traits::{LanguageLinker, GENERIC_LINKER},
 };
 use crate::models::{
     compact_graph::CompactGraph as Graph,
@@ -25,7 +25,7 @@ pub(super) struct PhaseContext<'a, 'file, 'res> {
     pub(super) aliases: &'res HashMap<&'file str, HashMap<&'a str, Vec<&'a Node>>>,
     pub(super) external_aliases: &'res HashMap<&'file str, ExternalAliases<'a>>,
     pub(super) type_only_aliases: &'res HashMap<&'file str, HashSet<&'a str>>,
-    reference_extension: Option<&'res dyn crate::linker::traits::ReferenceExtension>,
+    reference_extension: Option<&'res dyn crate::linker::profile::traits::ReferenceExtension>,
     pub(super) profile: Option<&'a dyn LanguageProfile>,
     pub(super) language_linker: &'static dyn LanguageLinker,
     pub(super) value_queries: HashSet<(crate::models::interner::SymbolId, &'a str, usize, usize)>,
@@ -40,7 +40,7 @@ pub(super) struct PhaseContext<'a, 'file, 'res> {
     pub(super) ordinary_member_receivers: HashSet<&'file str>,
 }
 
-impl<'a, 'file, 'res> crate::linker::traits::DynamicAliasResolver<'a>
+impl<'a, 'file, 'res> crate::linker::profile::traits::DynamicAliasResolver<'a>
     for PhaseContext<'a, 'file, 'res>
 where
     'a: 'file,
@@ -75,8 +75,8 @@ where
         reference: &'b Reference,
         owner: Option<&'a Node>,
         profile: Option<&'a dyn LanguageProfile>,
-    ) -> crate::linker::traits::ReferencePhase<'a, 'b> {
-        crate::linker::traits::ReferencePhase {
+    ) -> crate::linker::profile::traits::ReferencePhase<'a, 'b> {
+        crate::linker::profile::traits::ReferencePhase {
             input: self.input,
             reference,
             profile,
@@ -218,7 +218,7 @@ where
 
     pub(super) fn reference_extension(
         &self,
-    ) -> Option<&dyn crate::linker::traits::ReferenceExtension> {
+    ) -> Option<&dyn crate::linker::profile::traits::ReferenceExtension> {
         self.reference_extension
     }
 

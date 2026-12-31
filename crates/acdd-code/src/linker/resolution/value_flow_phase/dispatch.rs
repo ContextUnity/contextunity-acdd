@@ -4,7 +4,7 @@ use super::context::PhaseContext;
 use super::inferred::{self, RefQuery, ReferenceState};
 use super::parameters::TypedParameters;
 use super::{lexical_candidates, members, scope_state};
-use crate::languages::profile::{member_index::LanguageMemberResult, ProfileLinker};
+use crate::linker::profile::{member_index::LanguageMemberResult, ProfileLinker};
 use crate::linker::{model::types::ReceiverType, semantic_context, value_flow};
 use crate::models::{
     compact_graph::CompactGraph as Graph,
@@ -137,9 +137,9 @@ where
     }
 
     state.receiver_member = ctx.language_linker.implicit_receiver_member(
-        &mut crate::linker::traits::ImplicitReceiver {
+        &mut crate::linker::profile::traits::ImplicitReceiver {
             phase: ctx.reference_phase(graph, r, owner, ctx.profile),
-            visibility: crate::linker::traits::ImportVisibility {
+            visibility: crate::linker::profile::traits::ImportVisibility {
                 input: ctx.input,
                 path: ctx.path,
                 aliases: ctx.aliases,
@@ -281,22 +281,22 @@ fn resolve_dynamic_reference<'a, 'file, 'res>(
     if resolve_language_reference(ctx, graph, r, owner, true) {
         return;
     }
-    let (computed, literal_builtin) =
-        ctx.language_linker
-            .computed_receiver(&mut crate::linker::traits::DynamicReceiver {
-                visibility: crate::linker::traits::ImportVisibility {
-                    input: ctx.input,
-                    path: ctx.path,
-                    aliases: ctx.aliases,
-                    alias_import_positions: &ctx.alias_import_positions,
-                },
-                file_module: ctx.file_module,
-                reference: r,
-                constructor_aliases: &ctx.path_constructor_aliases,
-                candidates,
-                lookup: lookup_key,
-                resolver: ctx,
-            });
+    let (computed, literal_builtin) = ctx.language_linker.computed_receiver(
+        &mut crate::linker::profile::traits::DynamicReceiver {
+            visibility: crate::linker::profile::traits::ImportVisibility {
+                input: ctx.input,
+                path: ctx.path,
+                aliases: ctx.aliases,
+                alias_import_positions: &ctx.alias_import_positions,
+            },
+            file_module: ctx.file_module,
+            reference: r,
+            constructor_aliases: &ctx.path_constructor_aliases,
+            candidates,
+            lookup: lookup_key,
+            resolver: ctx,
+        },
+    );
     let mut reason = UnresolvedReason::Unclassified;
     let (status, evidence): (&str, Cow<'static, str>) = match computed {
         LanguageMemberResult::Local(method)
@@ -417,7 +417,7 @@ fn resolve_early_language_specials<'a>(
     if q.active_profile.is_some_and(|profile| {
         profile
             .linker()
-            .object_reference(&mut crate::linker::traits::ObjectReference {
+            .object_reference(&mut crate::linker::profile::traits::ObjectReference {
                 phase: ctx.reference_phase(graph, q.r, q.owner, q.active_profile),
                 aliases: ctx.aliases,
                 ownership: &|node| ctx.object_ownership(node),
@@ -489,7 +489,7 @@ fn run_pre_resolution_hooks<'a, 'file, 'res>(
     owner: Option<&'res Node>,
     active_profile: Option<&dyn crate::languages::LanguageProfile>,
     builtin_origin: Option<&'static str>,
-) -> Option<Option<crate::linker::traits::ExplicitModuleTarget>>
+) -> Option<Option<crate::linker::profile::traits::ExplicitModuleTarget>>
 where
     'a: 'file,
     'file: 'res,

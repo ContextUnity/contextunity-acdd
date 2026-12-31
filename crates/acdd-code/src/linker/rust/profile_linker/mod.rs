@@ -1,7 +1,5 @@
-use crate::languages::{
-    dependency_registry::DependencyRegistry,
-    profile::member_index::{LanguageMemberIndex, LanguageMemberResult},
-};
+use crate::languages::dependency_registry::DependencyRegistry;
+use crate::linker::profile::member_index::{LanguageMemberIndex, LanguageMemberResult};
 use crate::models::interner::{LinkerInterner, SymbolId};
 use crate::models::{Facts, Node};
 use crate::semantic::types::primitives::TypeExpr;

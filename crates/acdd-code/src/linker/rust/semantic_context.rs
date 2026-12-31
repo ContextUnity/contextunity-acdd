@@ -248,7 +248,7 @@ impl<'a> Context<'a> {
         segment: &str,
         next: &mut Vec<&'a Node>,
     ) {
-        use crate::languages::profile::ProfileLinker;
+        use crate::linker::profile::ProfileLinker;
         if target.kind == crate::models::tags::NodeKind::Constant {
             if let Some(method) = languages::by_id(owner.language.as_str()).and_then(|profile| {
                 profile
@@ -380,7 +380,7 @@ pub(in crate::linker) fn special_member_lookup<'s, 'a>(
     caller: &'a Node,
     associated: bool,
 ) -> Option<crate::linker::semantic_context::Member<'s>> {
-    use crate::languages::profile::member_index::LanguageMemberResult;
+    use crate::linker::profile::member_index::LanguageMemberResult;
     use crate::linker::semantic_context::Member;
     use crate::linker::value_flow::RustWrapperKind;
 
@@ -457,7 +457,7 @@ fn lookup_rust_deref_member<'s, 'a>(
     caller: &'a Node,
     associated: bool,
 ) -> crate::linker::semantic_context::Member<'s> {
-    use crate::languages::profile::ProfileLinker;
+    use crate::linker::profile::ProfileLinker;
     use crate::linker::semantic_context::Member;
     if associated {
         return Member::Unknown;

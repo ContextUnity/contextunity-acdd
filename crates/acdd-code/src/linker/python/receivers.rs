@@ -3,7 +3,7 @@ use super::protocols::{
     is_python_stub_or_overload, is_subscriptable_generic, PythonContractKind,
 };
 pub(crate) use super::protocols::{Base, PythonReceiverMember};
-use crate::languages::profile::member_index::{
+use crate::linker::profile::member_index::{
     ImplementorSet, LanguageMemberIndex, LanguageMemberResult,
 };
 use crate::models::Node;

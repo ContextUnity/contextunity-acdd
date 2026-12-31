@@ -17,7 +17,6 @@ use std::sync::Arc;
 mod common;
 mod handlers;
 mod javascript;
-mod linker;
 mod request_attributes;
 mod template_tags;
 use common::{
@@ -34,7 +33,6 @@ use template_tags::{
 
 struct Html;
 static HTML: Html = Html;
-pub(crate) use linker::HTML_LINKER;
 /// Language profiles provided by this module.
 pub(crate) static PROFILES: &[&dyn LanguageProfile] = &[&HTML];
 

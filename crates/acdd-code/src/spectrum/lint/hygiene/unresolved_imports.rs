@@ -4,7 +4,7 @@ use crate::languages::dependency_registry::{
     provenance::{ImportProvenance, ModuleDefinition},
     DependencyRegistry,
 };
-use crate::languages::profile::imports::normalize_import_with_prefixes;
+use crate::languages::profile::normalize_import_with_prefixes;
 use crate::languages::types::{workspace_path, Ecosystem, LanguageFamily};
 use crate::lint_contract::{ArchitectureConfig, BuiltinRuleId};
 use crate::spectrum::lint::design_depth::common::push_violation;

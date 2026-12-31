@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 /// Structured diagnostic emitted by [`crate::spectrum::lint::run_lint_with_diff`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LintViolation {
     pub category: LintCategory,
     pub rule_id: acdd_core::contracts::ids::RuleId,

@@ -1,7 +1,7 @@
 use crate::languages::{dependency_registry::DependencyRegistry, LanguageFamily, LanguageProfile};
 use crate::linker::model::types::NodeBindingIndex;
+use crate::linker::profile::traits::ModulesByNamespace;
 use crate::linker::semantic_context::Context;
-use crate::linker::traits::ModulesByNamespace;
 use crate::linker::value_flow::resolve_type;
 use crate::linker::value_flow::types::{SemanticLimits, Symbol, TypeTarget};
 use crate::models::interner::LinkerInterner;

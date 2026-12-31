@@ -96,7 +96,7 @@ impl<'a> ResolvedCommonJsBindings<'a> {
     }
 }
 
-impl crate::languages::import_context::LanguageImportState for ResolvedCommonJsBindings<'_> {
+impl crate::linker::profile::import_context::LanguageImportState for ResolvedCommonJsBindings<'_> {
     fn tracks_binding(&self, scope: &Node, alias: &str) -> bool {
         self.tracks(scope, alias)
     }

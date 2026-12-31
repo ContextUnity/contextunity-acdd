@@ -4,6 +4,28 @@ use crate::semantic::typed_facts::flow_store::FlowStore;
 use crate::semantic::typed_facts::node_view::NodeView;
 use crate::semantic::typed_facts::semantic_store::SemanticStore;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+/// Per-file syntax activation signals observed during single-pass extraction.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileActivationSignals {
+    /// Distinct manifest-declared syntax attributes or matched prefix hits observed in the file.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub syntax_attributes: BTreeSet<String>,
+}
+
+impl FileActivationSignals {
+    /// Reports whether no syntax activation signals were observed for the file.
+    pub fn is_empty(&self) -> bool {
+        self.syntax_attributes.is_empty()
+    }
+
+    /// Records observed syntax attributes.
+    pub fn record(&mut self, attributes: impl IntoIterator<Item = String>) {
+        self.syntax_attributes.extend(attributes);
+    }
+}
 
 #[derive(Serialize)]
 #[serde(transparent)]
@@ -81,11 +103,8 @@ pub struct Facts {
     /// Extraction diagnostics.
     pub errors: Vec<Diagnostic>,
     /// Per-file syntax activation signals observed during extraction.
-    #[serde(
-        default,
-        skip_serializing_if = "crate::languages::manifests::semantic::FileActivationSignals::is_empty"
-    )]
-    pub activation_signals: crate::languages::manifests::semantic::FileActivationSignals,
+    #[serde(default, skip_serializing_if = "FileActivationSignals::is_empty")]
+    pub activation_signals: FileActivationSignals,
     /// Per-callable normalized AST statement fingerprints for structural clone detection.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub statement_fingerprints: Vec<CallableFingerprints>,

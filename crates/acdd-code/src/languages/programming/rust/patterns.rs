@@ -71,7 +71,7 @@ pub(crate) fn collect_use(
 /// nor operators inside generic arguments reach the lookup key.
 pub(crate) fn path_without_generics(node: Syntax<'_>, source: &str) -> String {
     let vp = &super::grammar::RUST_VALUE_POSITION;
-    crate::ast::visitor::value_position::qualified_path_without_generics(
+    crate::languages::types::qualified_path_without_generics(
         node,
         source,
         vp.qualified_path.expect("rust qualified_path"),

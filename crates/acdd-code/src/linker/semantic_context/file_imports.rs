@@ -4,10 +4,10 @@ use super::context::{
     import_provider_modules, languages, Context, Facts, HashMap, Imported, Node, ReceiverHint,
     Reference, SourcePosition, SymbolId,
 };
-use crate::languages::profile::ProfileLinker;
 use crate::languages::types::syntax_for_language;
 use crate::linker::model::types::LinkerIndex;
-use crate::linker::traits::ImportContext;
+use crate::linker::profile::traits::ImportContext;
+use crate::linker::profile::ProfileLinker;
 use rayon::prelude::*;
 
 pub(super) struct PendingExternalImport<'a> {

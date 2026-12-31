@@ -649,7 +649,10 @@ impl acdd_code::languages::LanguageProfile for ScopeOrderProfile {
         node: tree_sitter::Node<'tree>,
         source: &'source str,
         file: &acdd_code::languages::context::FileContext,
-    ) -> Option<ast::scope_analysis::ScopeAnalysis<'source, 'tree>> {
+    ) -> Option<ast::scope_analysis::ScopeAnalysis<'source, 'tree>>
+    where
+        'source: 'tree,
+    {
         acdd_code::languages::require("python")
             .unwrap()
             .scope_analysis(node, source, file)

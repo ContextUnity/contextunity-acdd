@@ -2,8 +2,8 @@ use super::super::context::absent_workspace_method;
 use super::context::PhaseContext;
 use super::inferred::{RefQuery, ReferenceState};
 use super::relation_edges;
-use crate::languages::profile::{member_index::LanguageMemberResult, ProfileLinker};
 use crate::linker::model::types::ReceiverType;
+use crate::linker::profile::{member_index::LanguageMemberResult, ProfileLinker};
 use crate::models::{
     compact_graph::CompactGraph as Graph,
     tags::{CoverageStatus, EdgeConfidence, EdgeKind, NodeKind},
@@ -139,7 +139,7 @@ fn disambiguate_candidates<'a, 'file, 'res>(
 {
     candidates.sort_by(|a, b| a.id.cmp(&b.id));
     candidates.dedup_by_key(|n| &n.id);
-    crate::linker::traits::filter_stubs_and_overloads(candidates);
+    crate::linker::profile::traits::filter_stubs_and_overloads(candidates);
     if candidates.len() > 1 {
         if let Some(profile) = ctx.profile {
             profile.linker().filter_call_candidates(
@@ -383,7 +383,7 @@ where
         return default;
     };
     ctx.language_linker
-        .implementation_source(crate::linker::traits::ImplementationSource {
+        .implementation_source(crate::linker::profile::traits::ImplementationSource {
             implementation,
             file_module: ctx.file_module,
             by_qual: ctx.input.by_qual,

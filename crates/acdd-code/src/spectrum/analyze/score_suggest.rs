@@ -97,7 +97,7 @@ fn propose_for_signal(
     density: f64,
     signal: &str,
     count: usize,
-    settings_map: &mut BTreeMap<String, RuleOverride>,
+    settings_map: &mut BTreeMap<BuiltinRuleId, RuleOverride>,
     draft_rules: &mut Vec<ArchRuleSpec>,
 ) -> Result<Option<RuleSuggestion>> {
     let severity = if count >= 5 {
@@ -112,7 +112,7 @@ fn propose_for_signal(
         let options = threshold_options_for_builtin(builtin);
         let tightened_severity = LintSeverity::Error;
         settings_map.insert(
-            id.clone(),
+            builtin,
             RuleOverride {
                 common: CommonSettings {
                     enabled: Some(true),
@@ -178,7 +178,7 @@ pub fn suggest_rules(scorecard: &Scorecard) -> Result<Vec<RuleSuggestion>> {
     let mut suggestions = Vec::new();
     let mut seen_ids = BTreeSet::new();
     let mut draft_rules = Vec::new();
-    let mut settings_map: BTreeMap<String, RuleOverride> = BTreeMap::new();
+    let mut settings_map: BTreeMap<BuiltinRuleId, RuleOverride> = BTreeMap::new();
 
     for axis in &scorecard.axes {
         let mut ranked: Vec<(&String, usize)> = axis

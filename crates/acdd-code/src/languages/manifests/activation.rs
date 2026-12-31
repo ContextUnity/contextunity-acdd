@@ -57,26 +57,7 @@ impl SyntaxActivationKeys {
     }
 }
 
-/// Per-file syntax activation signals observed during single-pass extraction.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct FileActivationSignals {
-    /// Distinct manifest-declared syntax attributes or matched prefix hits observed in the file.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub syntax_attributes: BTreeSet<String>,
-}
-
-impl FileActivationSignals {
-    /// Reports whether no syntax activation signals were observed for the file.
-    pub fn is_empty(&self) -> bool {
-        self.syntax_attributes.is_empty()
-    }
-
-    /// Records observed syntax attributes.
-    pub fn record(&mut self, attributes: impl IntoIterator<Item = String>) {
-        self.syntax_attributes.extend(attributes);
-    }
-}
+use crate::models::facts::FileActivationSignals;
 
 impl ActivationCondition {
     const MAX_ANY_DEPTH: usize = 4;

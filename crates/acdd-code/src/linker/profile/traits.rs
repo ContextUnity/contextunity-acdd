@@ -1,6 +1,6 @@
 //! Language-owned import and receiver resolution used by the shared linker.
 
-pub(crate) use super::model::types::{
+pub(crate) use crate::linker::model::types::{
     import_provider_modules, insert_package_export, package_export, BuiltinPropertyLookup,
 };
 
@@ -28,7 +28,7 @@ pub(crate) fn filter_stubs_and_overloads(candidates: &mut Vec<&crate::models::No
                 .all(|node| node.language == first.language)
         {
             if let Some(profile) = crate::languages::by_id(first.language.as_str()) {
-                use crate::languages::profile::ProfileLinker;
+                use crate::linker::profile::contract::ProfileLinker;
                 profile.linker().disambiguate_candidates(candidates);
             }
         }
@@ -36,17 +36,17 @@ pub(crate) fn filter_stubs_and_overloads(candidates: &mut Vec<&crate::models::No
 }
 
 pub(in crate::linker) fn receiver_language_requires_static(node: &crate::models::Node) -> bool {
-    use crate::languages::profile::ProfileLinker;
+    use crate::linker::profile::contract::ProfileLinker;
     crate::languages::by_id(node.language.as_str())
         .is_some_and(|profile| profile.linker().receiver_requires_static())
 }
-pub use super::model::types::{ModulesByNamespace, PackageExports};
-pub use crate::languages::import_context::ImportContext;
-pub use crate::languages::profile::imports::{ImportNormalizationContext, ImportResolution};
-pub(crate) use crate::languages::profile::{
+pub use super::import_context::ImportContext;
+pub use super::imports::{ImportNormalizationContext, ImportResolution};
+pub(crate) use super::{
+    contract::{LanguageLinker, GENERIC_LINKER},
     imports::{resolve_default_import, FileRelationContext},
-    LanguageLinker, GENERIC_LINKER,
 };
+pub use crate::linker::model::types::{ModulesByNamespace, PackageExports};
 
 /// A workspace namespace selected by an explicit module path.
 pub(crate) struct ExplicitModuleTarget {

@@ -9,7 +9,7 @@ use super::types::{
     node_position, symbol_type, Definitions, ReadTrace, SemanticResolver, Symbol, SymbolRole,
     TypeTarget,
 };
-use crate::languages::profile::ProfileLinker;
+use crate::linker::profile::ProfileLinker;
 use crate::models::Node;
 use crate::semantic::types::{
     model::{ValueExpr, ValueFlowFacts},
@@ -56,7 +56,7 @@ impl<'a> ValueFlowIndex<'a> {
     ) -> TypeTarget<'a> {
         let linker =
             crate::languages::by_id(owner.language.as_str()).map(|profile| profile.linker());
-        let eval = crate::languages::profile::value_flow::CallEvalContext {
+        let eval = crate::linker::profile::value_flow::CallEvalContext {
             index: self,
             owner,
             at,
@@ -248,7 +248,7 @@ impl<'a> ValueFlowIndex<'a> {
                 }
             }
         }
-        let eval = crate::languages::profile::value_flow::CallEvalContext {
+        let eval = crate::linker::profile::value_flow::CallEvalContext {
             index: self,
             owner,
             at,
@@ -290,7 +290,7 @@ impl<'a> ValueFlowIndex<'a> {
         } = *env;
         let linker =
             crate::languages::by_id(owner.language.as_str()).map(|profile| profile.linker());
-        let eval = crate::languages::profile::value_flow::CallEvalContext {
+        let eval = crate::linker::profile::value_flow::CallEvalContext {
             index: self,
             owner,
             at,

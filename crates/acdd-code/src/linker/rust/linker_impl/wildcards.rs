@@ -5,7 +5,7 @@ use crate::models::{tags::LanguageId, Node};
 
 #[cfg(feature = "lang-rust")]
 pub(super) fn apply_rust_parent_wildcard<'a, 'file>(
-    state: &mut crate::linker::traits::ImportScopeState<'a, '_, 'file>,
+    state: &mut crate::linker::profile::traits::ImportScopeState<'a, '_, 'file>,
     r: &crate::models::Reference,
     profile: Option<&dyn LanguageProfile>,
     scope: &'file str,
@@ -130,7 +130,7 @@ pub(super) fn apply_rust_parent_wildcard<'a, 'file>(
 
 #[cfg(feature = "lang-rust")]
 pub(super) fn apply_rust_scope_wildcard_bindings<'a, 'file>(
-    state: &mut crate::linker::traits::ImportScopeState<'a, '_, 'file>,
+    state: &mut crate::linker::profile::traits::ImportScopeState<'a, '_, 'file>,
     r: &crate::models::Reference,
     scope: &'file str,
     target_module: &'a Node,
@@ -189,7 +189,7 @@ pub(super) fn apply_rust_scope_wildcard_bindings<'a, 'file>(
 
 #[cfg(feature = "lang-rust")]
 pub(super) fn apply_rust_module_star_reexports<'a, 'file>(
-    state: &mut crate::linker::traits::ImportScopeState<'a, '_, 'file>,
+    state: &mut crate::linker::profile::traits::ImportScopeState<'a, '_, 'file>,
 ) where
     'a: 'file,
 {
@@ -233,7 +233,7 @@ pub(super) fn apply_rust_module_star_reexports<'a, 'file>(
 
 #[cfg(feature = "lang-rust")]
 fn apply_rust_module_external_aliases<'a, 'file>(
-    state: &mut crate::linker::traits::ImportScopeState<'a, '_, 'file>,
+    state: &mut crate::linker::profile::traits::ImportScopeState<'a, '_, 'file>,
     module: &'a Node,
 ) where
     'a: 'file,

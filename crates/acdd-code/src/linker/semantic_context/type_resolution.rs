@@ -3,8 +3,8 @@ use super::context::{
     Symbol, SymbolRole, TypeTarget,
 };
 use super::return_projection::ReturnProjection;
-use crate::languages::profile::ProfileLinker;
 use crate::languages::types::syntax_for_language;
+use crate::linker::profile::ProfileLinker;
 
 impl<'a> Context<'a> {
     fn resolve_lexical_factory_result(
@@ -194,7 +194,7 @@ impl<'a> SemanticResolver<'a> for Context<'a> {
                 let language = class.language.as_str();
                 let (pack, _row, policy) =
                     self.member_state(language)?.return_policy(class, member)?;
-                let crate::languages::profile::member_index::LanguageMemberResult::External {
+                let crate::linker::profile::member_index::LanguageMemberResult::External {
                     module,
                     import_line: line,
                     ..

@@ -5,15 +5,15 @@ use super::super::forwarding::{
     is_module_scope, is_test_binary_root, item_visible, module_namespace, resolve_crate_namespace,
     within, WorkspaceCrateMatch,
 };
-use crate::languages::import_context::CrateRoot;
 use crate::languages::{
     profile::language_profile::LanguageProfile,
     programming::rust::RUST,
     types::{self as languages, ImportPath, LanguageFamily},
 };
+use crate::linker::profile::import_context::CrateRoot;
 use crate::models::interner::LinkerInterner;
 
-use crate::linker::traits::{
+use crate::linker::profile::traits::{
     package_export, resolve_default_import, ImportContext, ImportNormalizationContext,
     ImportResolution, PackageExports,
 };
@@ -214,7 +214,7 @@ fn resolve_same_file_import_fallback<'a>(context: &mut ImportContext<'_, 'a, '_>
 
 fn resolve_forwarding_import_fallback<'a>(
     context: &mut ImportContext<'_, 'a, '_>,
-    forwarding: &'a dyn crate::languages::import_context::LanguageImportState,
+    forwarding: &'a dyn crate::linker::profile::import_context::LanguageImportState,
     requester: &str,
     resolution: ImportResolution<'a>,
 ) -> ImportResolution<'a> {
@@ -490,7 +490,7 @@ pub(super) fn resolve_imported_member<'a>(
     interner: &LinkerInterner<'a>,
     module: &'a Node,
     member: &str,
-    index: &crate::linker::LinkerIndex<'a>,
+    index: &crate::linker::model::types::LinkerIndex<'a>,
     exports: &PackageExports<'a>,
     lookup_key: &mut String,
 ) -> Vec<&'a Node> {

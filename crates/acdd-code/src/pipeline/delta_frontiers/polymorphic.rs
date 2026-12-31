@@ -1,7 +1,8 @@
 //! Bounded nominal polymorphic delta seeding and two-phase candidate hydration.
 
 use super::super::invalidation::load_missing_old_facts;
-use crate::languages::{self, profile::ProfileLinker};
+use crate::languages;
+use crate::linker::profile::ProfileLinker;
 use crate::models::{tags::NodeKind, Facts, Node, NodeDetailKey};
 use crate::semantic::typed_facts::TypedFacts;
 use crate::store::writer::pipeline_session::PipelineDbSession;
@@ -450,6 +451,7 @@ pub(in crate::pipeline) fn polymorphic_candidate_files(
     caller_reachable: &BTreeSet<String>,
     affected: &BTreeSet<String>,
 ) -> Result<BTreeSet<String>> {
+    crate::linker::ensure_profile_linker_dispatch();
     let accessed: BTreeSet<String> = affected
         .iter()
         .filter_map(|p| facts.get(p))

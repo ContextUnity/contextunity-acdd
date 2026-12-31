@@ -601,7 +601,7 @@ impl<'a, 'b> PythonFile<'a, 'b> {
 }
 
 pub(crate) fn compose_symbol_relations<'a>(
-    ctx: &mut crate::linker::traits::FileRelationContext<'_, 'a>,
+    ctx: &mut crate::linker::profile::traits::FileRelationContext<'_, 'a>,
 ) {
     let (path, facts, references) = (ctx.path, ctx.facts, ctx.references);
     let (dependencies, semantic_context) = (ctx.dependencies, ctx.semantic_context);

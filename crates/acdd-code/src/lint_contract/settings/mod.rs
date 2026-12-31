@@ -3,6 +3,8 @@
 mod common;
 mod decl;
 
+#[cfg(test)]
+pub(super) use common::EffectiveSettingValue;
 pub use common::{CommonSettings, EffectiveSetting, ResolvedRule, RuleOverride};
 pub use decl::{
     BuiltinRuleId, BuiltinRuleKind, RuleDecl, RuleOption, DUPLICATE_HINT_PERCENT,
@@ -21,13 +23,14 @@ use std::ops::Deref;
 
 /// Decode one lint file's `settings:` mapping into overrides keyed by built-in rule id.
 ///
-/// Decoding only; [`RuleSettings::validate`] is the single validator of ids, options, types, and bounds.
+/// Decoding validates rule ids via [`BuiltinRuleId::resolve`]; [`RuleSettings::validate`] validates options, types, and bounds.
 pub(crate) fn parse_settings(
     source: &str,
     raw: BTreeMap<String, Mapping>,
-) -> Result<BTreeMap<String, RuleOverride>, AcddError> {
+) -> Result<BTreeMap<BuiltinRuleId, RuleOverride>, AcddError> {
     let mut out = BTreeMap::new();
     for (id, mapping) in raw {
+        let rule_id = BuiltinRuleId::resolve(&id)?;
         let ctx = format!("settings.{id} in '{source}'");
         let (common, mut rest) = CommonSettings::split(mapping).map_err(|err| {
             AcddError::new(
@@ -53,7 +56,7 @@ pub(crate) fn parse_settings(
         }
         let source = source.to_owned();
         out.insert(
-            id,
+            rule_id,
             RuleOverride {
                 common,
                 options,
@@ -73,19 +76,19 @@ pub(crate) fn removed_key_hint(key: &str) -> Option<&'static str> {
         .map(|(_, hint)| *hint)
 }
 
-/// Built-in rule overrides from `settings:` keyed by rule id; resolves declared defaults plus overrides.
+/// Built-in rule overrides from `settings:` keyed by [`BuiltinRuleId`]; resolves declared defaults plus overrides.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(transparent)]
-pub struct RuleSettings(BTreeMap<String, RuleOverride>);
+pub struct RuleSettings(BTreeMap<BuiltinRuleId, RuleOverride>);
 
-impl From<BTreeMap<String, RuleOverride>> for RuleSettings {
-    fn from(map: BTreeMap<String, RuleOverride>) -> Self {
+impl From<BTreeMap<BuiltinRuleId, RuleOverride>> for RuleSettings {
+    fn from(map: BTreeMap<BuiltinRuleId, RuleOverride>) -> Self {
         Self(map)
     }
 }
 
 impl Deref for RuleSettings {
-    type Target = BTreeMap<String, RuleOverride>;
+    type Target = BTreeMap<BuiltinRuleId, RuleOverride>;
     fn deref(&self) -> &Self::Target {
         &self.0
     }
@@ -96,35 +99,28 @@ impl RuleSettings {
     pub fn rule(&self, id: BuiltinRuleId) -> ResolvedRule<'_> {
         ResolvedRule {
             decl: id.decl(),
-            over: self.0.get(id.as_str()),
+            over: self.0.get(&id),
         }
     }
 
     /// Invariant ids bound by explicit overrides of enabled built-in rules.
     pub fn override_invariants(&self) -> impl Iterator<Item = &str> + '_ {
-        let enabled = self.0.iter().filter(|(id, _)| {
-            id.parse::<BuiltinRuleId>()
-                .is_ok_and(|id| self.rule(id).enabled())
-        });
+        let enabled = self.0.iter().filter(|(&id, _)| self.rule(id).enabled());
         enabled
             .filter_map(|(_, over)| over.common.invariant.as_deref().map(str::trim))
             .filter(|inv| !inv.is_empty())
     }
 
     /// `(rule id, option name, zone)` of every zone named by a zone-list option of an override.
-    pub fn zone_refs(&self) -> impl Iterator<Item = (&str, &'static str, &str)> + '_ {
-        let keyed = self
-            .0
-            .keys()
-            .filter_map(|key| Some((key.as_str(), key.parse::<BuiltinRuleId>().ok()?)));
-        keyed.flat_map(move |(key, id)| {
+    pub fn zone_refs(&self) -> impl Iterator<Item = (&'static str, &'static str, &str)> + '_ {
+        self.0.keys().copied().flat_map(move |id| {
             let options = id.decl().options.iter();
             let zones = options.filter(|opt| opt.kind == OptionKind::Zones);
             zones.flat_map(move |opt| {
                 let names = self.rule(id).names(opt.name);
                 names
                     .iter()
-                    .map(move |zone| (key, opt.name.as_str(), zone.as_str()))
+                    .map(move |zone| (id.as_str(), opt.name.as_str(), zone.as_str()))
             })
         })
     }
@@ -145,16 +141,20 @@ impl RuleSettings {
         if declared.is_empty() {
             declared = "(none)".to_owned();
         }
-        let source = &self.0[id].source;
+        let source = id
+            .parse::<BuiltinRuleId>()
+            .ok()
+            .and_then(|key| self.0.get(&key))
+            .map_or("", |over| over.source.as_str());
         Err(AcddError::new(ErrorCode::WorkflowSchemaInvalid, format!("settings.{id}.{option} in '{source}' names undeclared zone '{zone}'; declared zones: {declared}")))
     }
 
-    /// Validate every override against its declaration (ids, options, types, bounds, constraints).
+    /// Validate every override against its declaration (options, types, bounds, constraints).
     ///
     /// The single settings validator: lint file loading and the persisted adapter both end here.
     pub fn validate(&self) -> Result<(), AcddError> {
-        for (id, over) in &self.0 {
-            let rule_id = BuiltinRuleId::resolve(id)?;
+        for (&rule_id, over) in &self.0 {
+            let id = rule_id.as_str();
             let decl = rule_id.decl();
             let ctx = format!("settings.{id} in '{}'", over.source);
             for (name, value) in &over.options {
@@ -186,45 +186,43 @@ mod tests {
     use acdd_core::subsystems::SUBSYSTEMS;
     #[test]
     fn validation_is_the_single_gate_for_ids_options_and_types() {
+        assert!(BuiltinRuleId::resolve("syntax.nope")
+            .unwrap_err()
+            .to_string()
+            .contains("not a built-in rule id"));
         for (id, option, value, expected) in [
             (
-                "syntax.nope",
-                "bogus",
-                OptionValue::Count(1),
-                "not a built-in rule id",
-            ),
-            (
-                "cycles.scc",
+                BuiltinRuleId::CyclesScc,
                 "bogus",
                 OptionValue::Count(1),
                 "unknown option 'bogus'",
             ),
             (
-                "arch.design_depth.tangle",
+                BuiltinRuleId::DesignDepthTangle,
                 "max_members",
                 OptionValue::Invalid,
                 "an integer in 1..=",
             ),
             (
-                "arch.design_depth.tangle",
+                BuiltinRuleId::DesignDepthTangle,
                 "max_members",
                 OptionValue::Count(0),
                 "an integer in 1..=",
             ),
             (
-                "dead_tails.unreachable",
+                BuiltinRuleId::DeadTailsUnreachable,
                 "public_surface_roots",
                 OptionValue::Names(vec!["".to_owned()]),
                 "a list of non-empty strings",
             ),
             (
-                "dead_tails.phantom_tested",
+                BuiltinRuleId::DeadTailsPhantomTested,
                 "public_surface_roots",
                 OptionValue::Count(1),
                 "a list of non-empty strings",
             ),
             (
-                "cycles.scc",
+                BuiltinRuleId::CyclesScc,
                 "public_surface_roots",
                 OptionValue::Names(vec!["api".to_owned()]),
                 "unknown option 'public_surface_roots'",
@@ -235,7 +233,7 @@ mod tests {
                 source: "t.yaml".to_owned(),
                 ..Default::default()
             };
-            let err = RuleSettings::from(BTreeMap::from([(id.to_owned(), over)])).validate();
+            let err = RuleSettings::from(BTreeMap::from([(id, over)])).validate();
             assert!(
                 err.unwrap_err().to_string().contains(expected),
                 "{id}.{option}"
@@ -246,7 +244,7 @@ mod tests {
             .names(RuleOption::PublicSurfaceRoots)
             .is_empty());
         let valid = RuleSettings::from(BTreeMap::from([(
-            "dead_tails.unreachable".to_owned(),
+            BuiltinRuleId::DeadTailsUnreachable,
             RuleOverride {
                 options: BTreeMap::from([(
                     "public_surface_roots".to_owned(),

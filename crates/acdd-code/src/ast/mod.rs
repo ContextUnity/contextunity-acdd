@@ -481,7 +481,10 @@ mod legacy_hook_tests {
             node: Syntax<'tree>,
             source: &'source str,
             file: &FileContext,
-        ) -> Option<super::scope_analysis::ScopeAnalysis<'source, 'tree>> {
+        ) -> Option<super::scope_analysis::ScopeAnalysis<'source, 'tree>>
+        where
+            'source: 'tree,
+        {
             let inner = languages::require("python")
                 .unwrap()
                 .scope_analysis(node, source, file)?;

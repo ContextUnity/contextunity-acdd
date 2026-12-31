@@ -111,11 +111,13 @@ impl<'a> ScopeFrame<'a> {
                         .as_ref()
                         .filter(|compiled| compiled.has_value_flow_selectors())
                         .map(|compiled| {
-                            ScopeAnalysis::generic(
-                                root,
-                                context.source,
-                                std::sync::Arc::clone(compiled),
-                                context.profile.type_syntax(),
+                            ScopeAnalysis::from_visitor(
+                                crate::languages::support::value_flow_core::GenericScopeAnalysis::new(
+                                    root,
+                                    context.source,
+                                    std::sync::Arc::clone(compiled),
+                                    context.profile.type_syntax(),
+                                ),
                             )
                         })
                 }),

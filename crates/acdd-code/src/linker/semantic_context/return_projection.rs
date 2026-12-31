@@ -1,8 +1,8 @@
 //! Configured return-type projection (hierarchy policies, applied and named returns).
 
 use super::context::{languages, Context, Node, TypeTarget};
-use crate::languages::profile::ProfileLinker;
 use crate::languages::types::syntax_for_language;
+use crate::linker::profile::ProfileLinker;
 
 pub(super) struct ReturnProjection<'p, 'a> {
     pub(super) owner: &'a Node,

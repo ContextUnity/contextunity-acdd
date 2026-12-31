@@ -8,7 +8,7 @@ pub(super) struct TemplateReferenceState<'a, 'b> {
     pub(super) rules: Vec<&'b crate::languages::manifests::syntax::SyntaxRule>,
 }
 
-impl crate::linker::traits::ReferenceExtension for TemplateReferenceState<'_, '_> {
+impl crate::linker::profile::traits::ReferenceExtension for TemplateReferenceState<'_, '_> {
     fn builtin_in_scope(
         &self,
         expression: &str,
@@ -63,7 +63,7 @@ impl crate::linker::traits::ReferenceExtension for TemplateReferenceState<'_, '_
         }
         self.scripts.globals(path, name)
     }
-    fn resolve(&self, phase: &mut crate::linker::traits::ReferencePhase<'_, '_>) -> bool {
+    fn resolve(&self, phase: &mut crate::linker::profile::traits::ReferencePhase<'_, '_>) -> bool {
         super::expression_registry::resolve_reference(
             phase.input,
             self.templates,

@@ -402,8 +402,13 @@ impl LanguageProfile for Rust {
         node: Syntax<'tree>,
         source: &'source str,
         _file: &FileContext,
-    ) -> Option<ScopeAnalysis<'source, 'tree>> {
-        Some(ScopeAnalysis::rust(node, source))
+    ) -> Option<ScopeAnalysis<'source, 'tree>>
+    where
+        'source: 'tree,
+    {
+        Some(ScopeAnalysis::from_visitor(
+            value_flow::collector::RustValueFlowCollector::new(node, source),
+        ))
     }
     fn extract_imports(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
         items::extract_imports(ctx, facts);

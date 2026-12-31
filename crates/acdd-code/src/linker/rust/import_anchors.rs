@@ -2,9 +2,9 @@ use crate::languages;
 #[cfg(feature = "lang-rust")]
 use crate::languages::ImportPath;
 #[cfg(feature = "lang-rust")]
-use crate::linker::semantic_context::{Context, Imported};
+use crate::linker::profile::traits::ModulesByNamespace;
 #[cfg(feature = "lang-rust")]
-use crate::linker::traits::ModulesByNamespace;
+use crate::linker::semantic_context::{Context, Imported};
 use crate::models::{Facts, Node, Reference};
 #[cfg(feature = "lang-rust")]
 use hashbrown::HashMap;
@@ -153,7 +153,7 @@ fn has_local_scope_member(
 #[cfg(feature = "lang-rust")]
 fn apply_forwarded_module_globs<'a>(
     context: &mut Context<'a>,
-    rust_forwarding: &'a (dyn crate::languages::import_context::LanguageImportState + 'a),
+    rust_forwarding: &'a (dyn crate::linker::profile::import_context::LanguageImportState + 'a),
     rust_modules: &[(&'a Facts, &'a Node)],
 ) {
     for &(facts, module) in rust_modules {
@@ -400,7 +400,7 @@ struct RustGlobImports<'a, 'b> {
     by_id: &'a HashMap<crate::models::interner::SymbolId, &'a Node>,
     normalized_imports: &'a HashMap<(&'a str, &'a str), Option<ImportPath>>,
     modules: &'a ModulesByNamespace<'a>,
-    rust_forwarding: &'a (dyn crate::languages::import_context::LanguageImportState + 'a),
+    rust_forwarding: &'a (dyn crate::linker::profile::import_context::LanguageImportState + 'a),
     rust_modules: &'b [(&'a Facts, &'a Node)],
 }
 

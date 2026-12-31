@@ -2,7 +2,7 @@ use super::context::{
     Context, FactoryBinding, FactoryDeclarations, Node, SemanticResolver, SourcePosition,
     TypeTarget,
 };
-use crate::languages::profile::ProfileLinker;
+use crate::linker::profile::ProfileLinker;
 
 impl<'a> Context<'a> {
     pub(super) fn prepare_factory_bindings(&mut self, all: &'a dyn crate::FactsLookup) {

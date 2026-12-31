@@ -10,7 +10,7 @@ use crate::languages::{
     types::{self as languages, LanguageFamily},
 };
 use crate::linker::indexing::prefer_runtime_module;
-use crate::linker::traits::{
+use crate::linker::profile::traits::{
     insert_package_export, package_export, ModulesByNamespace, PackageExports,
 };
 use crate::models::interner::LinkerInterner;

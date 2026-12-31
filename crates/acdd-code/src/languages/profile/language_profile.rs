@@ -242,7 +242,10 @@ pub trait LanguageProfile: Send + Sync {
         _node: Syntax<'tree>,
         _source: &'source str,
         _file: &FileContext,
-    ) -> Option<ScopeAnalysis<'source, 'tree>> {
+    ) -> Option<ScopeAnalysis<'source, 'tree>>
+    where
+        'source: 'tree,
+    {
         None
     }
     /// Classifies a syntax node as an indexed symbol when applicable.

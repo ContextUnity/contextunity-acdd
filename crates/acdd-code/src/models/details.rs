@@ -5,7 +5,7 @@ use serde_json::Value;
 
 /// Roles a language profile derives from a declaration's attributes or decorators at extraction time.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "each role is an independent profile verdict"

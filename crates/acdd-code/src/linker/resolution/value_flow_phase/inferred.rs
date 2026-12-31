@@ -1,11 +1,11 @@
 use super::super::context::{chained_member_receiver, emit_inferred};
 use super::context::PhaseContext;
 use super::members;
-use crate::languages::profile::{member_index::LanguageMemberResult, ProfileLinker};
 use crate::languages::LanguageProfile;
+use crate::linker::profile::{member_index::LanguageMemberResult, ProfileLinker};
 use crate::linker::{
-    model::types::ReceiverType, semantic_context, traits::receiver_language_requires_static,
-    value_flow,
+    model::types::ReceiverType, profile::traits::receiver_language_requires_static,
+    semantic_context, value_flow,
 };
 use crate::models::{
     compact_graph::CompactGraph as Graph,
@@ -23,7 +23,7 @@ pub(super) struct RefQuery<'a, 'q> {
     pub(super) first: &'q str,
     pub(super) tail: &'q str,
     pub(super) keyword_explicit: bool,
-    pub(super) module_target: Option<&'q crate::linker::traits::ExplicitModuleTarget>,
+    pub(super) module_target: Option<&'q crate::linker::profile::traits::ExplicitModuleTarget>,
 }
 
 #[expect(
@@ -297,7 +297,7 @@ where
     if component_template_member
         && !q.tail.contains('.')
         && ctx.language_linker.component_slot_reference(
-            &mut crate::linker::traits::ComponentSlotReference {
+            &mut crate::linker::profile::traits::ComponentSlotReference {
                 phase: ctx.reference_phase(graph, q.r, Some(owner), q.active_profile),
                 first: q.first,
                 tail: q.tail,

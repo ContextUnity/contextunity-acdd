@@ -1,6 +1,6 @@
 //! Semantic-context linker hooks for type, annotation, and symbol resolution.
 
-use super::language_profile::LanguageProfile;
+use crate::languages::profile::language_profile::LanguageProfile;
 use crate::languages::{dependency_registry::DependencyRegistry, types::ParameterAnnotation};
 use crate::linker::value_flow::types::{SemanticResolver, TypeTarget};
 use crate::models::{Node, Reference};
@@ -242,7 +242,7 @@ pub(crate) trait TypeLinker: Send + Sync {
     fn prepare_semantic_context<'a>(
         &self,
         _context: &mut crate::linker::semantic_context::context::Context<'a>,
-        _prep: &crate::linker::traits::SemanticContextPrep<'a>,
+        _prep: &crate::linker::profile::traits::SemanticContextPrep<'a>,
     ) {
     }
     fn collects_argument_factory_rules(&self, _language_id: &str) -> bool {

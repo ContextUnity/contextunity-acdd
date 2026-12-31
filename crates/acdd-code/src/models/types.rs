@@ -85,6 +85,7 @@ pub(crate) struct NodeSemanticMeta {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 /// Represents a scanned source or documentation file candidate.
 pub struct FileEntry {
     /// Workspace-relative path to the file.
@@ -823,5 +824,15 @@ mod tests {
             node.detail_get(NodeDetailKey::VALUE_FLOW),
             Some(&Value::Null)
         );
+        assert!(serde_json::from_value::<FileEntry>(json!({
+            "path": "src/a.rs",
+            "digest": "d1",
+            "bytes": 1,
+            "mtime_ns": 1,
+            "language": "rust",
+            "is_doc": false,
+            "unexpected": true
+        }))
+        .is_err());
     }
 }

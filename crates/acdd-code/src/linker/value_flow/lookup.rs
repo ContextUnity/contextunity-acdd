@@ -4,7 +4,7 @@ use super::types::{
     same_target, Binding, BindingList, CollectionElements, ComputedKey, ReadTrace, Scope,
     SemanticLimits, SemanticResolver, Symbol, SymbolRole, TypeTarget, ValueFlowLookup,
 };
-use crate::languages::profile::ProfileLinker;
+use crate::linker::profile::ProfileLinker;
 use crate::models::{Node, Reference};
 use crate::semantic::types::primitives::TypeMarker;
 use crate::semantic::types::primitives::{SourcePosition, TypeExpr};
@@ -715,7 +715,7 @@ fn parent_capture(owner: &Node, module: bool, writes: &BindingList<'_>) -> (bool
 
 fn normalize_binding_target<'t, 'a>(
     mut target: &'t TypeTarget<'a>,
-    linker: Option<&dyn crate::languages::profile::LanguageLinker>,
+    linker: Option<&dyn crate::linker::profile::LanguageLinker>,
 ) -> &'t TypeTarget<'a> {
     if let Some(linker) = linker {
         loop {

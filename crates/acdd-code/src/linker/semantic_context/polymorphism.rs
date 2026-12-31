@@ -1,5 +1,5 @@
 use super::context::Context;
-use crate::languages::profile::member_index::LanguageMemberResult;
+use crate::linker::profile::member_index::LanguageMemberResult;
 use crate::models::Node;
 use hashbrown::HashSet;
 

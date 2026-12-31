@@ -1,4 +1,9 @@
-# Per-organ architecture rules for `acdd-code` (`crates/acdd-code/**` and transitional `crates/acdd-index/**`).
+# Per-organ architecture rules for `acdd-code` (`crates/acdd-code/**`).
+# Enforces the acyclic Optical Crystallography stage/sub-stage DAG:
+#   code_models -> code_semantic -> code_lint_contract -> code_syntax_primitives
+#   -> code_language_contracts -> code_ast_helpers -> code_profiles_and_discovery
+#   -> code_ast_engine -> code_linker -> code_store -> (code_pipeline || code_spectrum)
+#   -> code_reader -> code_cli
 rules:
   - id: ARCH-CODE-NO-STATE-OR-UI
     invariant: INV-CORE-LEAF
@@ -9,4 +14,241 @@ rules:
     to:
       zones: [state, cas, gw, ui, host_cli, host_mcp]
       external_symbols: ["acdd_state", "acdd_cas", "acdd_gw", "acdd_ui"]
-    message: "acdd-code/acdd-index must remain decoupled from state, cas, gw, ui, and host transport zones"
+    message: "acdd-code must remain decoupled from state, cas, gw, ui, and host transport zones"
+
+  - id: ARCH-CODE-DAG-MODELS-SEMANTIC
+    invariant: INV-CODE-FOUR-STAGE-PIPELINE
+    severity: error
+    kind: forbid_dependency
+    from:
+      zones: [code_models_and_semantic]
+    to:
+      zones:
+        - code_lint_contract
+        - code_syntax_primitives
+        - code_language_contracts
+        - code_ast_helpers
+        - code_profiles_and_discovery
+        - code_ast_engine
+        - code_linker
+        - code_store
+        - code_pipeline
+        - code_spectrum
+        - code_reader
+        - code_cli
+    message: "Stage 0 code_models_and_semantic must not depend on any higher stage"
+
+  - id: ARCH-CODE-DAG-LINT-CONTRACT
+    invariant: INV-CODE-FOUR-STAGE-PIPELINE
+    severity: error
+    kind: forbid_dependency
+    from:
+      zones: [code_lint_contract]
+    to:
+      zones:
+        - code_syntax_primitives
+        - code_language_contracts
+        - code_ast_helpers
+        - code_profiles_and_discovery
+        - code_ast_engine
+        - code_linker
+        - code_store
+        - code_pipeline
+        - code_spectrum
+        - code_reader
+        - code_cli
+      external_symbols: ["rusqlite", "tree_sitter", "std::fs"]
+    message: "Stage 0 code_lint_contract must stay pure, parser-free, SQLite-free, and free of higher stages"
+
+  - id: ARCH-CODE-DAG-SYNTAX-PRIMITIVES
+    invariant: INV-CODE-FOUR-STAGE-PIPELINE
+    severity: error
+    kind: forbid_dependency
+    from:
+      zones: [code_syntax_primitives]
+    to:
+      zones:
+        - code_language_contracts
+        - code_ast_helpers
+        - code_profiles_and_discovery
+        - code_ast_engine
+        - code_linker
+        - code_store
+        - code_pipeline
+        - code_spectrum
+        - code_reader
+        - code_cli
+    message: "Stage 1a code_syntax_primitives must not depend on languages/, ast helpers/engine, or higher stages"
+
+  - id: ARCH-CODE-DAG-LANGUAGE-CONTRACTS
+    invariant: INV-CODE-FOUR-STAGE-PIPELINE
+    severity: error
+    kind: forbid_dependency
+    from:
+      zones: [code_language_contracts]
+    to:
+      zones:
+        - code_ast_helpers
+        - code_ast_engine
+        - code_linker
+        - code_store
+        - code_pipeline
+        - code_spectrum
+        - code_reader
+        - code_cli
+    message: "Stage 1b code_language_contracts (languages/types) must not depend on ast helpers/engine, linker, or higher stages"
+
+  - id: ARCH-CODE-DAG-AST-HELPERS
+    invariant: INV-CODE-FOUR-STAGE-PIPELINE
+    severity: error
+    kind: forbid_dependency
+    from:
+      zones: [code_ast_helpers]
+    to:
+      zones:
+        - code_ast_engine
+        - code_linker
+        - code_store
+        - code_pipeline
+        - code_spectrum
+        - code_reader
+        - code_cli
+    message: "Stage 1c code_ast_helpers must not depend on ast engine, linker, or higher stages"
+
+  - id: ARCH-CODE-DAG-PROFILES-AND-DISCOVERY
+    invariant: INV-CODE-FOUR-STAGE-PIPELINE
+    severity: error
+    kind: forbid_dependency
+    from:
+      zones: [code_profiles_and_discovery]
+    to:
+      zones:
+        - code_ast_engine
+        - code_linker
+        - code_store
+        - code_pipeline
+        - code_spectrum
+        - code_reader
+        - code_cli
+    message: "Stage 2a code_profiles_and_discovery (scanner/docs/languages) must not depend on ast engine, linker, or higher stages"
+
+  - id: ARCH-CODE-DAG-AST-ENGINE
+    invariant: INV-CODE-FOUR-STAGE-PIPELINE
+    severity: error
+    kind: forbid_dependency
+    from:
+      zones: [code_ast_engine]
+    to:
+      zones:
+        - code_linker
+        - code_store
+        - code_pipeline
+        - code_spectrum
+        - code_reader
+        - code_cli
+    message: "Stage 2b code_ast_engine must not depend on linker or higher stages"
+
+  - id: ARCH-CODE-DAG-LINKER
+    invariant: INV-CODE-FOUR-STAGE-PIPELINE
+    severity: error
+    kind: forbid_dependency
+    from:
+      zones: [code_linker]
+    to:
+      zones:
+        - code_store
+        - code_pipeline
+        - code_spectrum
+        - code_reader
+        - code_cli
+    message: "Stage 3 code_linker must not depend on store, pipeline, spectrum, reader, or cli"
+
+  - id: ARCH-CODE-DAG-STORE-LOWER
+    invariant: INV-CODE-FOUR-STAGE-PIPELINE
+    severity: error
+    kind: forbid_dependency
+    from:
+      zones: [code_store]
+    to:
+      zones: [code_pipeline, code_spectrum, code_cli]
+    message: "Stage 4 code_store must not depend on pipeline, spectrum, or cli"
+
+  - id: ARCH-CODE-DAG-STORE-TO-READER-BRIDGE
+    invariant: INV-CODE-FOUR-STAGE-PIPELINE
+    severity: error
+    kind: forbid_dependency
+    from:
+      zones: [code_store]
+      exclude_paths:
+        # Transitional pre-W2 bridge (#4047) retired in W5.
+        - "crates/acdd-code/src/store/lattice/sqlite/analyze.rs"
+    to:
+      zones: [code_reader]
+    message: "No new store -> reader edges permitted; only documented #4047 bridge analyze.rs is excluded until W5"
+
+  - id: ARCH-CODE-DAG-PIPELINE
+    invariant: INV-CODE-FOUR-STAGE-PIPELINE
+    severity: error
+    kind: forbid_dependency
+    from:
+      zones: [code_pipeline]
+    to:
+      zones: [code_spectrum, code_reader, code_cli]
+    message: "Stage 5a code_pipeline must not depend on spectrum, reader, or cli"
+
+  - id: ARCH-CODE-DAG-SPECTRUM
+    invariant: INV-CODE-FOUR-STAGE-PIPELINE
+    severity: error
+    kind: forbid_dependency
+    from:
+      zones: [code_spectrum]
+    to:
+      zones: [code_pipeline, code_cli]
+    message: "Stage 5b code_spectrum must not depend on pipeline or cli"
+
+  - id: ARCH-CODE-DAG-SPECTRUM-READER
+    invariant: INV-CODE-FOUR-STAGE-PIPELINE
+    severity: error
+    kind: forbid_dependency
+    from:
+      zones: [code_spectrum]
+      exclude_paths:
+        # Transitional pre-W2 bridges (#4047/#4070) retired in W5.
+        - "crates/acdd-code/src/spectrum/lint/mod.rs"
+        - "crates/acdd-code/src/spectrum/lint/catalog/rules.rs"
+        - "crates/acdd-code/src/spectrum/lint/runner/mod.rs"
+    to:
+      zones: [code_reader]
+    message: "Stage 5b code_spectrum must not depend on reader"
+
+  - id: ARCH-CODE-DAG-READER
+    invariant: INV-CODE-FOUR-STAGE-PIPELINE
+    severity: error
+    kind: forbid_dependency
+    from:
+      zones: [code_reader]
+    to:
+      zones: [code_cli]
+    message: "Stage 6a code_reader must not depend on cli"
+
+  - id: ARCH-CODE-SPEC-FRONTMATTER-SSOT
+    invariant: INV-CODE-FOUR-STAGE-PIPELINE
+    severity: error
+    kind: ast_pattern
+    from:
+      zones: [index]
+      languages: ["rust"]
+    ast_pattern:
+      any_of:
+        - '$X.strip_prefix("---\n")'
+        - '$X.strip_prefix("---\r\n")'
+        - '$X.split_once("---")'
+    message: "Route all spec/Markdown frontmatter parsing through acdd_core::spec::frontmatter::split_frontmatter"
+    fix: "Use acdd_core::spec::frontmatter::split_frontmatter instead of ad-hoc delimiter splitting."
+    examples:
+      fail:
+        - path: "crates/acdd-code/src/docs/sample.rs"
+          code: 'pub fn parse(s: &str) -> Option<&str> { s.strip_prefix("---\n") }'
+      pass:
+        - path: "crates/acdd-code/src/docs/sample.rs"
+          code: 'pub fn parse(s: &str) -> Option<&str> { acdd_core::spec::frontmatter::split_frontmatter(s).yaml }'

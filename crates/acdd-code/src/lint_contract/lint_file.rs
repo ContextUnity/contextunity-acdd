@@ -4,8 +4,9 @@ use crate::lint_contract::architecture::ArchitectureConfig;
 use crate::lint_contract::positions::{rule_entry_lines, zone_key_lines, RuleLayout, RuleSource};
 use crate::lint_contract::rule::ArchRuleSpec;
 use crate::lint_contract::settings::{
-    parse_settings, removed_key_hint, RuleOverride, RuleSettings,
+    parse_settings, removed_key_hint, BuiltinRuleId, RuleOverride, RuleSettings,
 };
+use acdd_core::config::versions::{SchemaVersionRegistry, SchemaVersionSkew};
 use acdd_core::errors::{AcddError, ErrorCode};
 use serde::Deserialize;
 use serde_yaml::{Mapping, Value};
@@ -14,6 +15,8 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LintFileConfig {
+    #[serde(default)]
+    version: Option<u32>,
     #[serde(default)]
     zones: BTreeMap<String, Vec<String>>,
     #[serde(default)]
@@ -25,7 +28,7 @@ struct LintFileConfig {
 struct ParsedLintFile {
     zones: BTreeMap<String, Vec<String>>,
     rules: Vec<ArchRuleSpec>,
-    settings: BTreeMap<String, RuleOverride>,
+    settings: BTreeMap<BuiltinRuleId, RuleOverride>,
 }
 
 /// Parse one lint file; removed legacy keys fail closed with their `settings:` migration hint.
@@ -58,6 +61,16 @@ fn parse_lint_file(rel_path: &str, yaml: &str) -> Result<ParsedLintFile, AcddErr
             format!("invalid lint file '{rel_path}': {err}"),
         )
     })?;
+    if let Some(version) = raw.version {
+        if version != SchemaVersionRegistry::LINT_ALLOW_SCHEMA_VERSION {
+            return Err(SchemaVersionSkew {
+                artifact: "lint_file_version",
+                found: version.to_string(),
+                expected: "1",
+            }
+            .into_acdd_error());
+        }
+    }
     Ok(ParsedLintFile {
         zones: raw.zones,
         rules: raw.rules,
@@ -105,7 +118,7 @@ fn architecture_from_lint_yaml_inner(
     validate_rule_zones: bool,
 ) -> Result<ArchitectureConfig, AcddError> {
     let mut merged = ArchitectureConfig::default();
-    let mut settings: BTreeMap<String, RuleOverride> = BTreeMap::new();
+    let mut settings: BTreeMap<BuiltinRuleId, RuleOverride> = BTreeMap::new();
     let mut seen_rule_ids = BTreeSet::new();
     for &(rel_path, yaml) in files {
         let parsed = parse_lint_file(rel_path, yaml)?;

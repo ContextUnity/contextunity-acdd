@@ -12,7 +12,7 @@ use super::types::{
     ScopeFacts, SemanticLimits, SemanticResolver, TypeTarget,
 };
 
-use crate::languages::profile::ProfileLinker;
+use crate::linker::profile::ProfileLinker;
 use crate::models::interner::{LinkerInterner, SymbolId};
 use crate::models::{Facts, Node};
 use crate::semantic::types::{

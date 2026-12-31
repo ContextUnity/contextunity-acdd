@@ -2,8 +2,8 @@ use super::context::{
     languages, ArgumentFactories, Context, HashMap, HashSet, HierarchyAuthorities, Imported, Node,
     ReceiverHint, ReceiverTypes, SourcePosition, Symbol, SymbolRole, TypeTarget,
 };
-use crate::languages::profile::ProfileLinker;
 use crate::linker::model::types::LinkerIndex;
+use crate::linker::profile::ProfileLinker;
 
 /// Per-run memo of rule contexts shared by files whose rule sets are identical.
 #[derive(Default)]
@@ -335,7 +335,7 @@ impl<'a> Context<'a> {
         index: LinkerIndex<'a>,
         import_states: HashMap<
             &'static str,
-            &'a (dyn languages::import_context::LanguageImportState + 'a),
+            &'a (dyn crate::linker::profile::import_context::LanguageImportState + 'a),
         >,
         dependencies: &'a languages::dependency_registry::DependencyRegistry,
     ) -> Self {
@@ -371,7 +371,7 @@ impl<'a> Context<'a> {
         };
         context.build_rule_caches_for_paths(all);
         let pending_cross_module = context.populate_file_imports(all);
-        let prep = crate::linker::traits::SemanticContextPrep {
+        let prep = crate::linker::profile::traits::SemanticContextPrep {
             all,
             by_id: index.by_id,
             normalized_imports: index.normalized_imports,

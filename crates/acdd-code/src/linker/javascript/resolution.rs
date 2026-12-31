@@ -1,7 +1,7 @@
 use crate::languages::LanguageProfile;
+use crate::linker::profile::traits::{LanguageLinker, PackageExports};
 #[cfg(feature = "lang-typescript")]
 use crate::linker::resolution::input::ResolutionInput;
-use crate::linker::traits::{LanguageLinker, PackageExports};
 #[cfg(feature = "lang-typescript")]
 use crate::linker::value_flow;
 use crate::models::interner::LinkerInterner;
@@ -164,9 +164,9 @@ fn object_factory_binding_shadowed<'a>(
 
 #[cfg(feature = "lang-typescript")]
 pub(in crate::linker) fn object_factory_this_member<'a>(
-    context: &mut crate::linker::traits::ObjectReference<'a, '_, '_>,
+    context: &mut crate::linker::profile::traits::ObjectReference<'a, '_, '_>,
 ) -> bool {
-    let crate::linker::traits::ObjectReference {
+    let crate::linker::profile::traits::ObjectReference {
         phase,
         aliases,
         ownership: object_ownership,
@@ -384,7 +384,7 @@ pub(crate) fn builtin_origin<'a>(
 }
 
 pub(in crate::linker) fn commonjs_default_callable<'a>(
-    phase: &crate::linker::traits::ReferencePhase<'a, '_>,
+    phase: &crate::linker::profile::traits::ReferencePhase<'a, '_>,
     first: &str,
     facts: &Facts,
     imported: &[&'a Node],

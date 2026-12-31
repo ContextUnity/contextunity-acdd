@@ -394,11 +394,12 @@ fn settings_overrides_and_disabled_repository_rules_reach_lint_catalog_and_eval(
         );
     }
     assert_eq!(
-        setting("", "max_cognitive_complexity"),
+        setting("", "max_cognitive_complexity").map(|(v, s)| (serde_json::to_value(v).unwrap(), s)),
         Some((json!(20), None))
     );
     assert_eq!(
-        setting(&raised, "max_cognitive_complexity"),
+        setting(&raised, "max_cognitive_complexity")
+            .map(|(v, s)| (serde_json::to_value(v).unwrap(), s)),
         Some((json!(40), Some("t.yaml".to_owned())))
     );
 }

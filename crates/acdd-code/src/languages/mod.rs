@@ -2,8 +2,6 @@
 pub mod context;
 /// Workspace dependency discovery and classification.
 pub mod dependency_registry;
-/// Import context and its selection operations shared by language linkers.
-pub mod import_context;
 #[doc(hidden)]
 /// Typed framework manifests consumed by existing language linkers.
 pub mod manifests;
@@ -414,18 +412,18 @@ mod tests {
 
     #[test]
     fn registry_profiles_validate_and_reject_duplicates() {
-        use super::profile::ProfileLinker;
         let all: Vec<_> = profiles().collect();
         validate_profiles(all.iter().copied()).unwrap();
         let mut known = std::collections::BTreeMap::new();
         for profile in &all {
-            let expected = !matches!(
-                profile.id(),
-                "python" | "rust" | "typescript" | "javascript" | "vue"
-            );
             assert_eq!(
-                profile.linker().allows_multi_file_modules(),
-                expected,
+                super::profile::profile_owners(profile.id())
+                    .mutation_shape
+                    .is_some(),
+                matches!(
+                    profile.id(),
+                    "python" | "rust" | "typescript" | "javascript"
+                ),
                 "{}",
                 profile.id()
             );

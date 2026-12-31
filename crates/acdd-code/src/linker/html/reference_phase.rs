@@ -2,8 +2,8 @@ use crate::languages;
 use crate::languages::manifests::syntax::RuleProvenance;
 use crate::linker::{
     html::{reference_state::TemplateReferenceState, scripts, template_roots, templates},
+    profile::traits::{ReferenceExtension, ReferenceExtensionFactory},
     resolution::input::ResolutionInput,
-    traits::{ReferenceExtension, ReferenceExtensionFactory},
 };
 use acdd_core::contracts::facts::UnresolvedReason;
 
@@ -14,7 +14,7 @@ pub(crate) struct WorkspaceReferences<'a> {
 }
 
 impl<'a> WorkspaceReferences<'a> {
-    pub(crate) fn new(input: &crate::linker::traits::ReferenceWorkspace<'a>) -> Self {
+    pub(crate) fn new(input: &crate::linker::profile::traits::ReferenceWorkspace<'a>) -> Self {
         Self {
             templates: templates::TemplateRegistry::build(
                 input.all,

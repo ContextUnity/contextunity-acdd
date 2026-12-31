@@ -2,10 +2,10 @@ use hashbrown::HashMap;
 
 use crate::languages::dependency_registry::DependencyRegistry;
 use crate::languages::manifests::syntax::SyntaxOperation;
-use crate::languages::profile::member_index::LanguageMemberResult;
 use crate::languages::programming::rust::cli_registration::{
     CliDispatchMetadata, CliParserMetadata, CliSubcommandMetadata,
 };
+use crate::linker::profile::member_index::LanguageMemberResult;
 use crate::linker::semantic_context;
 use crate::linker::value_flow::{SemanticResolver, Symbol, SymbolRole, TypeTarget};
 use crate::models::interner::{LinkerInterner, SymbolId};

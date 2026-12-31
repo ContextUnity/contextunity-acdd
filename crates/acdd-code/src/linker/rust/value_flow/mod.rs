@@ -119,15 +119,15 @@ pub(in crate::linker) fn callback_receiver<'a>(
 }
 
 pub(in crate::linker) fn evaluate_language_value<'a>(
-    linker: &dyn crate::languages::profile::LanguageLinker,
-    eval: &crate::languages::profile::value_flow::CallEvalContext<'_, 'a, '_>,
+    linker: &dyn crate::linker::profile::LanguageLinker,
+    eval: &crate::linker::profile::value_flow::CallEvalContext<'_, 'a, '_>,
     expression: &ValueExpr,
     limits: crate::linker::value_flow::SemanticLimits,
     evaluate: &dyn Fn(&ValueExpr) -> TypeTarget<'a>,
     payload: &dyn Fn(&ValueExpr) -> TypeTarget<'a>,
     join: &dyn Fn(Vec<TypeTarget<'a>>) -> TypeTarget<'a>,
 ) -> Option<TypeTarget<'a>> {
-    use crate::languages::profile::value_flow::LanguageValueProjection as Projection;
+    use crate::linker::profile::value_flow::LanguageValueProjection as Projection;
     use crate::semantic::types::model::RustProjection;
 
     let (value, member, operation) = match expression {
@@ -266,8 +266,8 @@ pub(in crate::linker) fn evaluate_language_value<'a>(
 }
 
 fn evaluate_member_call<'a>(
-    linker: &dyn crate::languages::profile::LanguageLinker,
-    eval: &crate::languages::profile::value_flow::CallEvalContext<'_, 'a, '_>,
+    linker: &dyn crate::linker::profile::LanguageLinker,
+    eval: &crate::linker::profile::value_flow::CallEvalContext<'_, 'a, '_>,
     value: &ValueExpr,
     member: &str,
     evaluate: &dyn Fn(&ValueExpr) -> TypeTarget<'a>,

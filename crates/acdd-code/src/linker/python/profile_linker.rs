@@ -2,15 +2,15 @@ use super::package_exports::{
     package_exports, prefer_live_declaration, python_provider_admits, python_required_full_facts,
     resolve_export,
 };
-use crate::languages::profile::{
-    imports::ImportLinker, references::ReferenceLinker, type_resolution::TypeLinker,
-    value_flow::ValueFlowLinker,
-};
 use crate::languages::types::{self as languages};
 use crate::languages::LanguageProfile;
-use crate::linker::traits::{
+use crate::linker::profile::traits::{
     package_export, resolve_default_import, BuiltinPropertyLookup, ImportContext, ImportResolution,
     LanguageLinker,
+};
+use crate::linker::profile::{
+    imports::ImportLinker, references::ReferenceLinker, type_resolution::TypeLinker,
+    value_flow::ValueFlowLinker,
 };
 use crate::linker::value_flow::types::TypeTarget;
 use crate::linker::{indexing::prefer_runtime_module, model::types::NodeBindingIndex};
@@ -84,11 +84,11 @@ fn filter_python_import_root_modules(context: &mut ImportContext<'_, '_, '_>) {
 impl ImportLinker for PythonLinker {
     fn imported_external_member<'a>(
         &self,
-        phase: &crate::linker::traits::ReferencePhase<'a, '_>,
+        phase: &crate::linker::profile::traits::ReferencePhase<'a, '_>,
         module: &'a Node,
         member: &str,
         lookup: &mut String,
-    ) -> Option<crate::linker::traits::ExternalMember<'a>> {
+    ) -> Option<crate::linker::profile::traits::ExternalMember<'a>> {
         let members = crate::linker::semantic_context::LanguageMemberLookup::new(
             phase.input.semantic_context,
         );
@@ -107,7 +107,7 @@ impl ImportLinker for PythonLinker {
     }
     fn import_visible_at(
         &self,
-        context: &crate::linker::traits::ImportVisibility<'_, '_, '_>,
+        context: &crate::linker::profile::traits::ImportVisibility<'_, '_, '_>,
         reference: &crate::models::Reference,
         definition_scope: bool,
     ) -> bool {
@@ -116,7 +116,7 @@ impl ImportLinker for PythonLinker {
 
     fn compose_file_relations<'a>(
         &self,
-        ctx: &mut crate::linker::traits::FileRelationContext<'_, 'a>,
+        ctx: &mut crate::linker::profile::traits::FileRelationContext<'_, 'a>,
     ) {
         crate::linker::python::semantic_relations::compose_symbol_relations(ctx);
     }
@@ -234,10 +234,10 @@ impl ImportLinker for PythonLinker {
         interner: &mut LinkerInterner<'a>,
         node_rebindings: &NodeBindingIndex,
         all: &'a dyn crate::models::FactsLookup,
-        modules_by_namespace: &crate::linker::traits::ModulesByNamespace<'a>,
+        modules_by_namespace: &crate::linker::profile::traits::ModulesByNamespace<'a>,
         by_module: &HashMap<&'a str, Vec<&'a Node>>,
         dependencies: &crate::languages::dependency_registry::DependencyRegistry,
-    ) -> crate::linker::traits::PackageExports<'a> {
+    ) -> crate::linker::profile::traits::PackageExports<'a> {
         package_exports(
             interner,
             node_rebindings,
@@ -270,8 +270,8 @@ impl ImportLinker for PythonLinker {
         interner: &LinkerInterner<'a>,
         module: &'a Node,
         member: &str,
-        index: &crate::linker::LinkerIndex<'a>,
-        exports: &crate::linker::traits::PackageExports<'a>,
+        index: &crate::linker::model::types::LinkerIndex<'a>,
+        exports: &crate::linker::profile::traits::PackageExports<'a>,
         lookup_key: &mut String,
     ) -> Vec<&'a Node> {
         let (by_module, by_qual) = (index.by_module, index.by_qual);
@@ -349,9 +349,9 @@ impl ImportLinker for PythonLinker {
 impl ReferenceLinker for PythonLinker {
     fn structural_contract_prefilter(
         &self,
-    ) -> Option<crate::languages::profile::references::StructuralContractPrefilter> {
+    ) -> Option<crate::linker::profile::references::StructuralContractPrefilter> {
         Some(
-            crate::languages::profile::references::StructuralContractPrefilter {
+            crate::linker::profile::references::StructuralContractPrefilter {
                 node_kinds: &[crate::models::tags::NodeKind::Class],
                 ref_token: Some("Protocol"),
             },
@@ -375,9 +375,9 @@ impl ReferenceLinker for PythonLinker {
     }
     fn computed_receiver<'a, 'b>(
         &self,
-        query: &mut crate::linker::traits::DynamicReceiver<'a, 'b, '_>,
+        query: &mut crate::linker::profile::traits::DynamicReceiver<'a, 'b, '_>,
     ) -> (
-        crate::languages::profile::member_index::LanguageMemberResult<'b>,
+        crate::linker::profile::member_index::LanguageMemberResult<'b>,
         bool,
     )
     where
@@ -407,8 +407,8 @@ impl ReferenceLinker for PythonLinker {
     }
     fn implicit_receiver_member<'a>(
         &self,
-        query: &mut crate::linker::traits::ImplicitReceiver<'a, '_, '_>,
-    ) -> Option<crate::languages::profile::member_index::LanguageMemberResult<'a>> {
+        query: &mut crate::linker::profile::traits::ImplicitReceiver<'a, '_, '_>,
+    ) -> Option<crate::linker::profile::member_index::LanguageMemberResult<'a>> {
         let members = crate::linker::semantic_context::LanguageMemberLookup::new(
             query.phase.input.semantic_context,
         );
@@ -466,9 +466,9 @@ impl ReferenceLinker for PythonLinker {
         module: &'a str,
         line: usize,
         member: &str,
-    ) -> Option<crate::languages::profile::member_index::LanguageMemberResult<'a>> {
+    ) -> Option<crate::linker::profile::member_index::LanguageMemberResult<'a>> {
         use super::semantic_context::ExternalMemberOutcome;
-        use crate::languages::profile::member_index::LanguageMemberResult;
+        use crate::linker::profile::member_index::LanguageMemberResult;
         Some(
             match super::semantic_context::external_member(owner, module, member)? {
                 ExternalMemberOutcome::Supported(origin) => LanguageMemberResult::External {
@@ -704,7 +704,7 @@ impl TypeLinker for PythonLinker {
 impl ValueFlowLinker for PythonLinker {
     fn special_member_call<'a>(
         &self,
-        eval: &crate::languages::profile::value_flow::CallEvalContext<'_, 'a, '_>,
+        eval: &crate::linker::profile::value_flow::CallEvalContext<'_, 'a, '_>,
         receiver: &crate::semantic::types::model::ValueExpr,
         member: &str,
     ) -> Option<crate::linker::value_flow::TypeTarget<'a>> {
@@ -734,7 +734,7 @@ impl ValueFlowLinker for PythonLinker {
     }
     fn indirect_call_result<'a>(
         &self,
-        eval: &crate::languages::profile::value_flow::CallEvalContext<'_, 'a, '_>,
+        eval: &crate::linker::profile::value_flow::CallEvalContext<'_, 'a, '_>,
         callee: &str,
     ) -> Option<crate::linker::value_flow::TypeTarget<'a>> {
         let inner = callee.strip_suffix("()")?;
@@ -787,7 +787,7 @@ impl ValueFlowLinker for PythonLinker {
 
     fn evaluate_dotted_call<'a>(
         &self,
-        eval: &crate::languages::profile::value_flow::CallEvalContext<'_, 'a, '_>,
+        eval: &crate::linker::profile::value_flow::CallEvalContext<'_, 'a, '_>,
         callee: &str,
     ) -> Option<TypeTarget<'a>> {
         crate::linker::python::value_flow::dotted_member_result(
@@ -802,7 +802,7 @@ impl ValueFlowLinker for PythonLinker {
 
     fn evaluate_member_call_fallback<'a>(
         &self,
-        eval: &crate::languages::profile::value_flow::CallEvalContext<'_, 'a, '_>,
+        eval: &crate::linker::profile::value_flow::CallEvalContext<'_, 'a, '_>,
         receiver: &TypeTarget<'a>,
         callee: &str,
     ) -> Option<TypeTarget<'a>> {
@@ -849,7 +849,11 @@ impl ValueFlowLinker for PythonLinker {
     }
 }
 
-impl LanguageLinker for PythonLinker {}
+impl LanguageLinker for PythonLinker {
+    fn matches_profile(&self, id: &str) -> bool {
+        id == "python"
+    }
+}
 
 fn typed_dict_class<'a>(
     node: &'a Node,

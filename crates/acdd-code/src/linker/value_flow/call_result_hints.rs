@@ -3,7 +3,7 @@
 use super::lookup::ValueFlowIndex;
 use super::types::{symbol_type, SemanticLimits, SemanticResolver, SymbolRole, TypeTarget};
 use super::validation::valid_value;
-use crate::languages::profile::ProfileLinker;
+use crate::linker::profile::ProfileLinker;
 use crate::models::{Node, ReceiverHint, Reference};
 use crate::semantic::types::{model::ValueExpr, primitives::SourcePosition};
 use hashbrown::HashMap;
@@ -108,7 +108,7 @@ impl<'a> ValueFlowIndex<'a> {
         if callee.len() > limits.name_bytes || callee.matches('.').count() > limits.alias_depth {
             return TypeTarget::Unknown;
         }
-        let eval = crate::languages::profile::value_flow::CallEvalContext {
+        let eval = crate::linker::profile::value_flow::CallEvalContext {
             index: self,
             owner,
             at,

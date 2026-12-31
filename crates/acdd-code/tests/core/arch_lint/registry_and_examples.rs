@@ -527,7 +527,7 @@ fn repository_lint_files_declare_passing_examples_for_homonym_and_shallow_module
             .unwrap();
         let declared = arch
             .settings
-            .get(rule)
+            .get(&rule.parse().unwrap())
             .and_then(|o| o.examples.as_ref())
             .unwrap();
         assert!(

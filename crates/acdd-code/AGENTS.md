@@ -6,27 +6,28 @@ Read [root instructions](../../AGENTS.md), [source router](../../src/AGENTS.md),
 
 The crate follows an acyclic top-level DAG (`13/15` entries in Wave 0, reserving `main.rs` + `cli/` for Wave 3):
 
-| Stage / Module | Role | Key Ownership & Boundaries |
+| Stage / Zone | Module | Role & Key Ownership Boundaries |
 |---|---|---|
-| `models/` | Pure domain types & interning | Graph types, `SymbolNodeId`, tags, `interner.rs` |
-| `semantic/` | Semantic IR & packed fact store | Relations, builtins, `typed_facts/` |
-| `lint_contract/` | Pure lint contracts (`#![forbid(unsafe_code)]`) | Absorbed from `acdd-lint`: rule/selector/settings/allow/positions; zero SQLite or parser deps |
-| `scanner/` | File discovery & role stamping | `acdd_core::fs::walk` consumer; stamps `FileEntry.role` |
-| `docs/` | Markdown indexing & doc links | Links/slugs reuse `acdd_core::markdown` |
-| `languages/` | Language profiles & framework manifests | Feature-gated `lang-*` / `all-languages`; loads `.acdd/frameworks` via `ConfinedDir` |
-| `ast/` | Tree-sitter extraction & scope analysis | Single-pass extraction, `walk_in_order_with_ancestors` |
-| `linker/` | Cross-file symbol/bond resolution | Language-free universal linker |
-| `pipeline/` | Cold/delta build orchestration | `CodeMapStore`, atomic staging, `effective_file_role_classifier` |
-| `store/` | SQLite Lattice (sole `rusqlite` owner) | `commitments/`, `facade/`, `reader/`, `symbols/`, `writer/`, `schema.rs`, `source.rs`, `cache.rs`, `paging.rs`, `ast_search.rs`, `test_scope.rs`. **Zero upward edges to `reader/`, `spectrum/`, or `pipeline/`.** |
-| `spectrum/` | Read-only Spectrum analysis | `analyze/`, `traversal/` (incl. `test_discovery.rs`), `lint/` evaluators (`#![forbid(unsafe_code)]`) |
-| `reader/` | Spectrometer & Assay Bench (`<= 11/15`) | `codemap/` (`CodeMapReader`, `LockedCodeMapSession`, facade impls), `diagnostics.rs`, `governance.rs`, `edit_pulse/`, `eval.rs`, `shields.rs`, `search.rs`, `hints.rs`, `inline_budget.rs`, `env.rs` |
+| `code_models` | `models/` | Pure domain types & interning (`SymbolNodeId`, tags, `interner.rs`, `details.rs`) |
+| `code_semantic` | `semantic/` | Semantic IR & packed fact store (relations, builtins, `typed_facts/`) |
+| `code_lint_contract` | `lint_contract/` | Pure lint contracts (`#![forbid(unsafe_code)]`): `BuiltinRuleId`, `EffectiveSettingValue`, rule/selector/settings/allow/positions; zero SQLite or parser deps; optional YAML `version: 1` validated via `SchemaVersionRegistry` |
+| `code_syntax_primitives` | `ast/{syntax.rs,walk.rs,scope_analysis.rs}` | Tree-sitter syntax helpers, `walk_in_order_with_ancestors`, and `Box<dyn ScopeVisitor>`-backed `ScopeAnalysis` (zero `languages/` imports) |
+| `code_language_contracts` | `languages/types/` | Split declarative vocabulary contracts (`mod.rs`, `context.rs`, `grammar.rs`, `value_position.rs`, `type_syntax.rs`, etc., each `<= 650` prod LOC) |
+| `code_ast_helpers` | `ast/{bindings,declarations,fingerprints,mutation,places,relations,string_literal}.rs` | Grammar-driven structural helpers |
+| `code_profiles_and_discovery` | `scanner/`, `docs/`, `languages/` (excl. `types/`) | File discovery & role stamping, markdown indexing/doc links, feature-gated `lang-*`/`all-languages` profiles & framework manifests |
+| `code_ast_engine` | `ast/{mod,parse,route_includes,search,visitor}` | Single-pass AST extraction & search |
+| `code_linker` | `linker/` | Cross-file symbol/bond resolution (language-free universal linker) |
+| `code_pipeline` | `pipeline/` | Cold/delta build orchestration (`CodeMapStore`, atomic staging, `effective_file_role_classifier`) |
+| `code_store` | `store/` | SQLite Lattice (sole `rusqlite` owner) via `LatticeView`/`LintLattice`/`AnalyzeLattice` (`SqliteLattice` + `InMemoryLattice`), `commitments/`, `facade/`, `reader/`, `symbols/`, `writer/`, `schema.rs`, `source.rs`, `cache.rs`, `paging.rs`, `ast_search.rs`, `test_scope.rs` |
+| `code_spectrum` | `spectrum/` | Read-only Spectrum analysis (`analyze/`, `traversal/` incl. `test_discovery.rs`, `lint/{runner/,docs/,arch/,catalog/,design_depth/,hygiene/,syntax/,types/}` evaluators with `#![forbid(unsafe_code)]`; zero `rusqlite` imports) |
+| `code_reader` | `reader/` | Spectrometer & Assay Bench (`<= 11/15`): `codemap/` (`CodeMapReader`, `LockedCodeMapSession`, facade impls), `diagnostics.rs`, `governance.rs`, `edit_pulse/`, `eval.rs`, `shields.rs`, `search.rs`, `hints.rs`, `inline_budget.rs`, `env.rs` |
 
 ## Local Rules & Invariants
 
 - Depend only on `acdd-core` within the workspace. Never depend on `acdd-state` or `src/`.
 - Reuse `acdd_core::{config, errors, file_roles, format, fs, git, markdown, path_policy, platform}` (`INV-SINGLE-OWNER`, `INV-GIT-SINGLE-OWNER`).
 - Keep `lint_contract/` and `spectrum/lint/` free of `unsafe` (`#![forbid(unsafe_code)]`).
-- Confine `rusqlite` usage strictly inside `store/`, `spectrum/`, and `reader/codemap/` (never `lint_contract/`, `models/`, `semantic/`, `ast/`, `linker/`).
+- Confine `rusqlite` usage strictly inside `store/` and `reader/codemap/` (never `lint_contract/`, `models/`, `semantic/`, `ast/`, `linker/`, or `spectrum/`).
 - No Cargo `feature = "lint"` inside `acdd-code`; keep `lang-*`, `all-languages`, and `test-support` feature cells green.
 - Confine `rayon` to top-level parallel owners (`PERF-RAYON-CONFINED`); avoid manual `TreeCursor` descent outside `ast/walk.rs` (`PERF-AST-NO-MANUAL-CURSOR-DESCENT`).
 

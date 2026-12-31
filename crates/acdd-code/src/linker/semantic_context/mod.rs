@@ -18,7 +18,7 @@ mod type_resolution;
 
 pub(in crate::linker) use context::{Context, Imported, LanguageMemberLookup, Member};
 
-use crate::languages::profile::ProfileLinker;
+use crate::linker::profile::ProfileLinker;
 
 use context::{languages, HashMap, HashSet, Node, SymbolId, TypeTarget};
 
@@ -231,25 +231,27 @@ impl<'a> Context<'a> {
             .filter(|state| state.handles_receiver(receiver))
         {
             return match state.lookup_local_member(receiver, member, associated, caller) {
-                crate::languages::profile::member_index::LanguageMemberResult::Local(node) => {
+                crate::linker::profile::member_index::LanguageMemberResult::Local(node) => {
                     Member::Local(node)
                 }
-                crate::languages::profile::member_index::LanguageMemberResult::Candidates(
-                    nodes,
-                ) if nodes.len() > 1 => Member::Ambiguous,
-                crate::languages::profile::member_index::LanguageMemberResult::Candidates(
-                    nodes,
-                ) => nodes
-                    .first()
-                    .copied()
-                    .map_or(Member::Unknown, Member::Local),
-                crate::languages::profile::member_index::LanguageMemberResult::External {
+                crate::linker::profile::member_index::LanguageMemberResult::Candidates(nodes)
+                    if nodes.len() > 1 =>
+                {
+                    Member::Ambiguous
+                }
+                crate::linker::profile::member_index::LanguageMemberResult::Candidates(nodes) => {
+                    nodes
+                        .first()
+                        .copied()
+                        .map_or(Member::Unknown, Member::Local)
+                }
+                crate::linker::profile::member_index::LanguageMemberResult::External {
                     module,
                     provider,
                     ..
                 } => Member::External(module, provider),
-                crate::languages::profile::member_index::LanguageMemberResult::Open => Member::Open,
-                crate::languages::profile::member_index::LanguageMemberResult::Ambiguous => {
+                crate::linker::profile::member_index::LanguageMemberResult::Open => Member::Open,
+                crate::linker::profile::member_index::LanguageMemberResult::Ambiguous => {
                     Member::Ambiguous
                 }
                 _ if state.builtin_local_member(receiver, member, associated) => Member::Builtin,
@@ -312,7 +314,7 @@ impl<'a> Context<'a> {
             })
         {
             match outcome {
-                crate::languages::profile::member_index::LanguageMemberResult::External {
+                crate::linker::profile::member_index::LanguageMemberResult::External {
                     provider,
                     ..
                 } => Member::External(module, provider),
@@ -444,7 +446,7 @@ impl<'a> TypeTarget<'a> {
     /// Whether a generic `base` is a sequence whose first argument is its element type.
     fn sequence_base(
         base: &str,
-        linker: Option<&'static dyn crate::linker::traits::LanguageLinker>,
+        linker: Option<&'static dyn crate::linker::profile::traits::LanguageLinker>,
     ) -> bool {
         match base {
             "NodeList" | "HTMLCollection" | "Array" | "List" | "list" => true,

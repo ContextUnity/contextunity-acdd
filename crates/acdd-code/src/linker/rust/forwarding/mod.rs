@@ -1,12 +1,12 @@
 //! Rust forwarding, visibility, and module-namespace indexes decoupled from traits and linkers.
 
 use crate::languages::dependency_registry::DependencyRegistry;
-use crate::languages::import_context::CrateRoot;
 pub(in crate::linker) use crate::languages::programming::rust::visibility::{
     crate_namespace, module_namespace, within, RestrictedExport,
 };
 use crate::languages::types::{self, ImportPath, LanguageFamily};
 use crate::linker::model::types::{insert_package_export, ModulesByNamespace, PackageExports};
+use crate::linker::profile::import_context::CrateRoot;
 use crate::models::interner::LinkerInterner;
 use crate::models::{Facts, Node};
 use hashbrown::{HashMap, HashSet};
@@ -79,7 +79,7 @@ struct SuperGlob<'a> {
     own: HashSet<&'a str>,
 }
 
-impl crate::languages::import_context::LanguageImportState for RustForwarding<'_> {
+impl crate::linker::profile::import_context::LanguageImportState for RustForwarding<'_> {
     fn module_path_visible(&self, namespace: &str, requester: &str) -> bool {
         self.module_visibility.visible(namespace, requester)
     }

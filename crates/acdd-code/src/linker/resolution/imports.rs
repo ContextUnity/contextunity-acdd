@@ -1,12 +1,12 @@
 use super::context::FileResolver;
-use crate::languages::profile::ProfileLinker;
 use crate::languages::types::dotted_any;
 use crate::languages::{LanguageFamily, LanguageProfile};
+use crate::linker::profile::ProfileLinker;
 use crate::linker::{
-    semantic_context,
-    traits::{
+    profile::traits::{
         import_provider_modules, ImportContext, ImportResolution, LanguageLinker, GENERIC_LINKER,
     },
+    semantic_context,
 };
 use crate::models::tags::{CoverageStatus, EdgeKind, NodeKind};
 use crate::models::{Node, ReceiverHint, Reference};
@@ -518,7 +518,7 @@ where
         candidates.sort_by(|a, b| a.id.cmp(&b.id));
         candidates.dedup_by_key(|n| &n.id);
         candidates.retain(|n| n.kind != NodeKind::Impl);
-        crate::linker::traits::filter_stubs_and_overloads(&mut candidates);
+        crate::linker::profile::traits::filter_stubs_and_overloads(&mut candidates);
         let raw_specifier = raw_import_specifier(r);
         let external = if modules.is_empty() && normalized.as_ref().is_some_and(|n| !n.relative) {
             profile.and_then(|p| {

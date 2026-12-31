@@ -1,16 +1,15 @@
 use super::forwarding::{declared_exports, disambiguate_rust_cfg_siblings};
 use crate::languages::{
-    dependency_registry::DependencyRegistry,
-    profile::{
-        imports::ImportLinker, language_profile::LanguageProfile, references::ReferenceLinker,
-        type_resolution::TypeLinker,
-    },
+    dependency_registry::DependencyRegistry, profile::language_profile::LanguageProfile,
     types::ImportPath,
 };
 use crate::linker::model::types::NodeBindingIndex;
-use crate::linker::traits::{
+use crate::linker::profile::traits::{
     ImportContext, ImportNormalizationContext, ImportResolution, LanguageLinker,
     ModulesByNamespace, PackageExports,
+};
+use crate::linker::profile::{
+    imports::ImportLinker, references::ReferenceLinker, type_resolution::TypeLinker,
 };
 use crate::models::interner::LinkerInterner;
 use crate::models::{tags::EdgeKind, Facts, Node};
@@ -28,7 +27,7 @@ use wildcards::{
 impl ImportLinker for RustLinker {
     fn explicit_module_visible(
         &self,
-        query: &crate::linker::traits::ExplicitModuleVisibility<'_, '_>,
+        query: &crate::linker::profile::traits::ExplicitModuleVisibility<'_, '_>,
     ) -> bool {
         query
             .input
@@ -44,7 +43,7 @@ impl ImportLinker for RustLinker {
     }
     fn imported_callable<'a>(
         &self,
-        phase: &crate::linker::traits::ReferencePhase<'a, '_>,
+        phase: &crate::linker::profile::traits::ReferencePhase<'a, '_>,
         targets: &[&'a Node],
         member: &str,
     ) -> Vec<&'a Node> {
@@ -60,7 +59,7 @@ impl ImportLinker for RustLinker {
     }
     fn explicit_reexport_targets<'a>(
         &self,
-        query: crate::linker::traits::ExplicitReexport<'a, '_>,
+        query: crate::linker::profile::traits::ExplicitReexport<'a, '_>,
     ) -> Vec<&'a Node> {
         super::resolution::explicit_reexport_targets(query.input, query.file_module, query.target)
     }
@@ -68,8 +67,8 @@ impl ImportLinker for RustLinker {
     fn explicit_module_target(
         &self,
         profile: &dyn LanguageProfile,
-        phase: &crate::linker::traits::ReferencePhase<'_, '_>,
-    ) -> Option<crate::linker::traits::ExplicitModuleTarget> {
+        phase: &crate::linker::profile::traits::ReferencePhase<'_, '_>,
+    ) -> Option<crate::linker::profile::traits::ExplicitModuleTarget> {
         super::resolution::rust_explicit_module_target(
             phase.input,
             Some(profile),
@@ -174,7 +173,7 @@ impl ImportLinker for RustLinker {
 
     fn apply_wildcard_import<'a, 'file>(
         &self,
-        state: &mut crate::linker::traits::ImportScopeState<'a, '_, 'file>,
+        state: &mut crate::linker::profile::traits::ImportScopeState<'a, '_, 'file>,
         reference: &'a crate::models::Reference,
         profile: Option<&dyn LanguageProfile>,
         scope: &'file str,
@@ -208,7 +207,7 @@ impl ImportLinker for RustLinker {
 
     fn apply_aliased_external_fallback<'a, 'file>(
         &self,
-        state: &mut crate::linker::traits::ImportScopeState<'a, '_, 'file>,
+        state: &mut crate::linker::profile::traits::ImportScopeState<'a, '_, 'file>,
         reference: &'a crate::models::Reference,
         normalized: Option<&ImportPath>,
         scope: &'file str,
@@ -249,7 +248,7 @@ impl ImportLinker for RustLinker {
 
     fn apply_module_star_reexports<'a, 'file>(
         &self,
-        state: &mut crate::linker::traits::ImportScopeState<'a, '_, 'file>,
+        state: &mut crate::linker::profile::traits::ImportScopeState<'a, '_, 'file>,
     ) where
         'a: 'file,
     {
@@ -276,7 +275,10 @@ impl ReferenceLinker for RustLinker {
     fn admits_lexical_candidate(&self, node: &Node) -> bool {
         node.kind != crate::models::tags::NodeKind::Impl
     }
-    fn dynamic_reference(&self, phase: &mut crate::linker::traits::ReferencePhase<'_, '_>) -> bool {
+    fn dynamic_reference(
+        &self,
+        phase: &mut crate::linker::profile::traits::ReferencePhase<'_, '_>,
+    ) -> bool {
         super::receiver_fallback::dynamic_receiver_member(
             phase.input,
             phase.path,
@@ -285,7 +287,10 @@ impl ReferenceLinker for RustLinker {
             phase.graph,
         )
     }
-    fn early_reference(&self, phase: &mut crate::linker::traits::ReferencePhase<'_, '_>) -> bool {
+    fn early_reference(
+        &self,
+        phase: &mut crate::linker::profile::traits::ReferencePhase<'_, '_>,
+    ) -> bool {
         let lookup = crate::linker::semantic_context::LanguageMemberLookup::new(
             phase.input.semantic_context,
         );
@@ -332,7 +337,7 @@ impl ReferenceLinker for RustLinker {
     }
     fn implementation_source(
         &self,
-        input: crate::linker::traits::ImplementationSource<'_, '_>,
+        input: crate::linker::profile::traits::ImplementationSource<'_, '_>,
     ) -> Option<(Option<String>, bool)> {
         let implementation = input.implementation;
         let source = super::resolution::impl_source(
@@ -386,7 +391,10 @@ impl ReferenceLinker for RustLinker {
             )
     }
 
-    fn special_reference(&self, phase: &mut crate::linker::traits::ReferencePhase<'_, '_>) -> bool {
+    fn special_reference(
+        &self,
+        phase: &mut crate::linker::profile::traits::ReferencePhase<'_, '_>,
+    ) -> bool {
         super::trait_object_calls::trait_object_call(
             phase.profile,
             phase.reference,
@@ -442,7 +450,7 @@ impl ReferenceLinker for RustLinker {
 
     fn filter_call_candidates(
         &self,
-        member_state: Option<&dyn crate::languages::profile::member_index::LanguageMemberIndex>,
+        member_state: Option<&dyn crate::linker::profile::member_index::LanguageMemberIndex>,
         edge_kind: &str,
         candidates: &mut Vec<&Node>,
     ) {
@@ -462,7 +470,7 @@ impl ReferenceLinker for RustLinker {
 
     fn admits_dynamic_member(
         &self,
-        member_state: Option<&dyn crate::languages::profile::member_index::LanguageMemberIndex>,
+        member_state: Option<&dyn crate::linker::profile::member_index::LanguageMemberIndex>,
         dynamic: bool,
         node: &Node,
     ) -> bool {
@@ -707,7 +715,7 @@ impl TypeLinker for RustLinker {
     fn prepare_semantic_context<'a>(
         &self,
         context: &mut crate::linker::semantic_context::context::Context<'a>,
-        prep: &crate::linker::traits::SemanticContextPrep<'a>,
+        prep: &crate::linker::profile::traits::SemanticContextPrep<'a>,
     ) {
         #[cfg(feature = "lang-rust")]
         super::import_anchors::import_globs(
@@ -738,4 +746,8 @@ impl TypeLinker for RustLinker {
     }
 }
 
-impl LanguageLinker for RustLinker {}
+impl LanguageLinker for RustLinker {
+    fn matches_profile(&self, id: &str) -> bool {
+        id == "rust"
+    }
+}

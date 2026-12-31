@@ -1,8 +1,8 @@
 use super::input::ResolutionInput;
-use crate::languages::profile::ProfileLinker;
 use crate::languages::{self, LanguageProfile};
+use crate::linker::profile::ProfileLinker;
 use crate::linker::{
-    model::types::qualified, semantic_context, traits::ImportScopeState, value_flow,
+    model::types::qualified, profile::traits::ImportScopeState, semantic_context, value_flow,
 };
 use crate::models::{compact_graph::CompactGraph as Graph, Facts, Node, Reference};
 use acdd_core::contracts::facts::UnresolvedReason;
@@ -292,7 +292,7 @@ pub(super) struct FileResolver<'a, 'file> {
     pub(super) type_only_aliases: HashMap<&'file str, HashSet<&'a str>>,
     lookup_key: String,
     pub(super) reference_extension:
-        Option<Box<dyn crate::linker::traits::ReferenceExtension + 'file>>,
+        Option<Box<dyn crate::linker::profile::traits::ReferenceExtension + 'file>>,
 }
 
 impl<'a, 'file> FileResolver<'a, 'file>
