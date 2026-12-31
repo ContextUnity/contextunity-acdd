@@ -91,9 +91,14 @@ pub struct RouteConfig {
     pub channel: String,
     #[serde(default)]
     pub match_prefix: Option<String>,
-    pub runner: String,
+    #[serde(default)]
+    pub runner: Option<String>,
     #[serde(default)]
     pub tool_packs: Vec<String>,
+    #[serde(default)]
+    pub forward_channel: Option<String>,
+    #[serde(default)]
+    pub forward_chat_id: Option<String>,
 }
 
 fn ensure(ok: bool, msg: impl FnOnce() -> String) -> Result<(), AcddError> {
@@ -158,7 +163,24 @@ impl GwConfig {
         }
         for rt in &self.routes {
             need_key(&self.channels, &rt.channel, "route channel")?;
-            need_key(&self.runners, &rt.runner, "route runner")?;
+            let has_fwd = rt.forward_channel.is_some() || rt.forward_chat_id.is_some();
+            ensure(rt.runner.is_some() ^ has_fwd, || {
+                "route: set runner or forward".into()
+            })?;
+            if let Some(r) = &rt.runner {
+                need_key(&self.runners, r, "route runner")?;
+            } else if let (Some(fc), Some(c)) = (&rt.forward_channel, &rt.forward_chat_id) {
+                need_key(&self.channels, fc, "route forward_channel")?;
+                need_nonempty(c, "route forward_chat_id")?;
+                ensure(rt.tool_packs.is_empty(), || {
+                    "route forward forbids tool_packs".into()
+                })?;
+            } else {
+                return Err(AcddError::new(
+                    SchemaErr,
+                    "route forward needs channel+chat_id",
+                ));
+            }
             for p in &rt.tool_packs {
                 need_key(&self.tool_packs, p, "route tool_pack")?;
             }
