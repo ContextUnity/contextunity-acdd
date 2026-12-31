@@ -35,6 +35,7 @@ pub(crate) use violation::LintViolation;
 #[derive(Clone, Copy)]
 pub(crate) enum ArchSourceProvider<'a> {
     Disk(Option<&'a std::path::Path>),
+    #[cfg(any(test, feature = "test-support"))]
     InMemory(&'a BTreeMap<String, String>),
 }
 
@@ -43,6 +44,7 @@ impl<'a> ArchSourceProvider<'a> {
     pub(crate) fn root(&self) -> Option<&'a std::path::Path> {
         match *self {
             Self::Disk(root) => root,
+            #[cfg(any(test, feature = "test-support"))]
             Self::InMemory(_) => None,
         }
     }
@@ -56,6 +58,7 @@ impl<'a> ArchSourceProvider<'a> {
         path: &str,
     ) -> Result<std::borrow::Cow<'s, str>> {
         match self {
+            #[cfg(any(test, feature = "test-support"))]
             Self::InMemory(map) => Ok(std::borrow::Cow::Borrowed(
                 map.get(path)
                     .map(String::as_str)

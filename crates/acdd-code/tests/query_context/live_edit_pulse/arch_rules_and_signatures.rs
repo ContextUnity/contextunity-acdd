@@ -512,22 +512,25 @@ fn live_edit_pulse_persisted_lint_selector_parity_for_edge_kinds_confidences_and
     )
     .unwrap();
     let page = crate::options(100);
-    let persisted = parity_conn
-        .reader()
-        .run_lint_with_diff(
-            &acdd_code::spectrum::lint::LintRequest {
-                target: None,
-                paths: None,
-                categories: Some(&[acdd_code::lint_contract::LintCategory::Arch]),
-                rule_ids: None,
-                minimum_severity: Some(acdd_code::lint_contract::LintSeverity::Warn),
-                architecture: Some(&parity_arch),
-                workspace_root: Some(parity_ws.root()),
-                page: &page,
-            },
-            None,
-        )
-        .unwrap();
+    let persisted = serde_json::to_value(
+        parity_conn
+            .reader()
+            .run_lint_with_diff(
+                &acdd_code::spectrum::lint::LintRequest {
+                    target: None,
+                    paths: None,
+                    categories: Some(&[acdd_code::lint_contract::LintCategory::Arch]),
+                    rule_ids: None,
+                    minimum_severity: Some(acdd_code::lint_contract::LintSeverity::Warn),
+                    architecture: Some(&parity_arch),
+                    workspace_root: Some(parity_ws.root()),
+                    page: &page,
+                },
+                None,
+            )
+            .unwrap(),
+    )
+    .unwrap();
     let persisted_violations = persisted["items"].as_array().unwrap();
     let persisted_ext: Vec<u64> = persisted_violations
         .iter()
@@ -684,21 +687,24 @@ fn live_edit_pulse_blank_typed_details_are_absent_on_persisted_lint_and_sqlite_l
     drop(raw_conn);
     let raw_reader =
         acdd_code::reader::codemap::CodeMapReader::open_raw_confined_readonly(&raw_db).unwrap();
-    let raw_lint = raw_reader
-        .run_lint_with_diff(
-            &acdd_code::spectrum::lint::LintRequest {
-                target: None,
-                paths: None,
-                categories: Some(&[acdd_code::lint_contract::LintCategory::Arch]),
-                rule_ids: None,
-                minimum_severity: Some(acdd_code::lint_contract::LintSeverity::Warn),
-                architecture: Some(&raw_arch),
-                workspace_root: Some(parity_ws.root()),
-                page: &page,
-            },
-            None,
-        )
-        .unwrap();
+    let raw_lint = serde_json::to_value(
+        raw_reader
+            .run_lint_with_diff(
+                &acdd_code::spectrum::lint::LintRequest {
+                    target: None,
+                    paths: None,
+                    categories: Some(&[acdd_code::lint_contract::LintCategory::Arch]),
+                    rule_ids: None,
+                    minimum_severity: Some(acdd_code::lint_contract::LintSeverity::Warn),
+                    architecture: Some(&raw_arch),
+                    workspace_root: Some(parity_ws.root()),
+                    page: &page,
+                },
+                None,
+            )
+            .unwrap(),
+    )
+    .unwrap();
     let raw_live = evaluate_edit_pulse(
         Some(&raw_reader),
         &EditPulseRequest {
@@ -1355,22 +1361,25 @@ fn live_edit_pulse_perf_no_io_in_loop_matches_persisted_lint_per_language() {
             .collect();
         let page =
             QueryOptions::resolve(&ResponsePolicy::default(), Some(100), 0, None, None).unwrap();
-        let persisted = session
-            .reader()
-            .run_lint_with_diff(
-                &LintRequest {
-                    target: None,
-                    paths: None,
-                    categories: Some(LintCategory::ALL),
-                    rule_ids: Some(&["perf.no_io_in_loop".to_owned()]),
-                    minimum_severity: Some(LintSeverity::Warn),
-                    architecture: None,
-                    workspace_root: Some(ws.root()),
-                    page: &page,
-                },
-                None,
-            )
-            .unwrap();
+        let persisted = serde_json::to_value(
+            session
+                .reader()
+                .run_lint_with_diff(
+                    &LintRequest {
+                        target: None,
+                        paths: None,
+                        categories: Some(LintCategory::ALL),
+                        rule_ids: Some(&["perf.no_io_in_loop".to_owned()]),
+                        minimum_severity: Some(LintSeverity::Warn),
+                        architecture: None,
+                        workspace_root: Some(ws.root()),
+                        page: &page,
+                    },
+                    None,
+                )
+                .unwrap(),
+        )
+        .unwrap();
         let persisted_lines: Vec<usize> = persisted["items"]
             .as_array()
             .into_iter()

@@ -137,6 +137,13 @@ fn call_json(ctx: &CliCodeCtx<'_>, req: &CodeRequest, label: &str) -> Result<Val
             verify_ms,
             publish_ms,
             elapsed_ms,
+            link_ms,
+            extract_ms,
+            staged_disk_bytes,
+            verification_cache,
+            pipeline,
+            framework_rule_diagnostics,
+            cleanup_error,
         } => {
             let mut out = json!({ "output_root": output_root, "files": files, "output": output });
             for (k, v) in [
@@ -148,10 +155,28 @@ fn call_json(ctx: &CliCodeCtx<'_>, req: &CodeRequest, label: &str) -> Result<Val
                 ("verify_ms", verify_ms),
                 ("publish_ms", publish_ms),
                 ("elapsed_ms", elapsed_ms),
+                ("link_ms", link_ms),
+                ("extract_ms", extract_ms),
             ] {
                 if let Some(ms) = v {
                     out[k] = json!(ms);
                 }
+            }
+            if let Some(bytes) = staged_disk_bytes {
+                out["staged_disk_bytes"] = json!(bytes);
+            }
+            if let Some(vc) = verification_cache {
+                out["verification_cache"] = json!(vc);
+            }
+            if let Some(p) = pipeline {
+                out["pipeline"] = serde_json::to_value(p)?;
+            }
+            if !framework_rule_diagnostics.is_empty() {
+                out["framework_rule_diagnostics"] =
+                    serde_json::to_value(framework_rule_diagnostics)?;
+            }
+            if let Some(err) = cleanup_error {
+                out["cleanup_error"] = json!(err);
             }
             out
         }

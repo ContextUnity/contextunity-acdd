@@ -74,6 +74,11 @@ pub(crate) fn coverage(alias: &str, detail: Detail) -> String {
     }
 }
 
+pub(crate) fn parse_json_string_vec(raw: Option<String>) -> Vec<String> {
+    raw.and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+        .unwrap_or_default()
+}
+
 fn columns(alias: &str, detail: Detail, names: &[&str]) -> String {
     if detail == Detail::Full {
         format!("{alias}.*")

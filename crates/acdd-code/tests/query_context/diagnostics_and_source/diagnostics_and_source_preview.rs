@@ -362,6 +362,7 @@ fn source_preview_preserves_utf8_crlf_boundaries_and_line_continuation() {
             Some(&reader),
             None,
         )
+        .map(|content| serde_json::to_value(content).unwrap())
     };
     let mcp_first = read_ws(&workspace, "selected", None, Some(35), 0, None)
         .expect("acdd_read_tool should succeed");
@@ -615,7 +616,7 @@ fn continuation_rejects_a_new_index_generation() {
         },
     )
     .unwrap();
-    let generation = first["nodes"]["generation"].as_str().unwrap().to_owned();
+    let generation = first.nodes.generation.unwrap();
     drop(conn);
     workspace.write(
         "code.py",

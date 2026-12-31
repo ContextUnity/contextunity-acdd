@@ -289,7 +289,9 @@ pub struct LintConfigWarningWire {
     pub rule_id: RuleId,
     pub selectors: Vec<String>,
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line: Option<usize>,
 }
 

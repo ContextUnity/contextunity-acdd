@@ -770,7 +770,7 @@ impl LatticeView for InMemoryLattice {
         _: &str,
         _: Option<&str>,
         _: acdd_core::response::Detail,
-    ) -> Result<Value> {
+    ) -> Result<acdd_core::ports::code_client::common::CodeNodeRefView> {
         bail!("select_detail_with_path is not supported on InMemoryLattice")
     }
     fn directory_path(&self, _: &str) -> Result<Option<String>> {

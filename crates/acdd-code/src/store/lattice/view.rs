@@ -165,7 +165,7 @@ pub trait LatticeView {
         selector: &str,
         path: Option<&str>,
         detail: acdd_core::response::Detail,
-    ) -> Result<serde_json::Value>;
+    ) -> Result<acdd_core::ports::code_client::common::CodeNodeRefView>;
     fn directory_path(&self, selector: &str) -> Result<Option<String>>;
     fn indexed_path_suggestions(&self, selector: &str) -> Result<Vec<String>>;
     fn query_page_str(
@@ -502,7 +502,7 @@ pub trait AnalyzeLattice: LintLattice {
         target: &str,
         include_cycles: Option<bool>,
         options: &QueryOptions,
-    ) -> Result<serde_json::Value>;
+    ) -> Result<acdd_core::ports::code_client::analyze::SummaryAnalyzeView>;
     fn query_overview(
         &self,
         lint: Option<&crate::lint_contract::ArchitectureConfig>,

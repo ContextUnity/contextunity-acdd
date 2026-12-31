@@ -1,5 +1,5 @@
-use super::preview::{with_source, SourcePreviewMode};
-use super::types::{InspectOptions, SymbolExplainOptions};
+use super::preview::{resolve_source_preview, SourcePreviewMode};
+use super::types::{InspectOptions, SymbolExplainOptions, SymbolSnippet};
 use crate::languages::types::path_separators;
 use crate::models::{
     details::NodeDetailKey,
@@ -7,26 +7,26 @@ use crate::models::{
     tags::{EdgeKind, NodeKind},
 };
 use crate::store::paging;
-use crate::store::reader::projection;
 use crate::store::reader::{
-    docs::document_contents_by_ids,
-    inspect as reader_inspect,
-    selectors::select_detail_with_path,
-    sql::{rows, QueryBudget},
+    inspect as reader_inspect, selectors::select_detail_with_path, sql::QueryBudget,
     types as reader_types,
 };
 use acdd_core::contracts::facts;
-use acdd_core::response::{CoverageOptions, Detail, QueryOptions, SourceOptions, MAX_PAGE_SIZE};
-use anyhow::{ensure, Context, Result};
-use rusqlite::Connection;
-use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
-use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
-    path::Path,
+use acdd_core::ports::code_client::common::{
+    AnalysisGapView, CodeNodeRefView, CodePageView, GoverningInvariantsView,
 };
+use acdd_core::ports::code_client::nav::{
+    CallDirectionSummaryView, DocumentedInRowView, ExplainImplementedView, ExplainImplementorView,
+    ExplainResultView, InspectResultView, SymbolCallsSummaryView, SymbolContainerView,
+    SymbolMethodSummaryView, SymbolSummaryView,
+};
+use acdd_core::response::{CoverageOptions, Detail, QueryOptions, SourceOptions};
+use anyhow::{Context, Result};
+use rusqlite::{Connection, Row};
+use std::path::Path;
 
-pub(crate) type GoverningInvariantsFn = dyn Fn(&Connection, &str) -> Result<Value>;
+pub(crate) type GoverningInvariantsFn =
+    dyn Fn(&Connection, &str) -> Result<GoverningInvariantsView>;
 
 /// Inspects a symbol with path scoping and presentation options.
 #[cfg(any(test, feature = "test-support"))]
@@ -36,7 +36,7 @@ pub fn inspect_with_path_options(
     selector: &str,
     path: Option<&str>,
     options: &InspectOptions<'_>,
-) -> Result<Value> {
+) -> Result<InspectResultView> {
     inspect_with_path_options_inner(conn, root, selector, path, options, None)
 }
 
@@ -47,8 +47,8 @@ pub(crate) fn inspect_with_path_options_inner(
     path: Option<&str>,
     options: &InspectOptions<'_>,
     governing_invariants_fn: Option<&GoverningInvariantsFn>,
-) -> Result<Value> {
-    let result = inspect_paged_response_inner(
+) -> Result<InspectResultView> {
+    let mut result = inspect_paged_response_inner(
         conn,
         selector,
         path,
@@ -57,14 +57,17 @@ pub(crate) fn inspect_with_path_options_inner(
         options.coverage,
         governing_invariants_fn,
     )?;
-    with_source(
+    let (source, source_preview) = resolve_source_preview(
         conn,
         root,
-        result,
+        &result.node,
         options.source,
         options.page,
         SourcePreviewMode::Configured,
-    )
+    )?;
+    result.source = source;
+    result.source_preview = source_preview;
+    Ok(result)
 }
 
 /// Pages symbol snippet matches bounded by response byte budget.
@@ -76,7 +79,7 @@ pub fn snippet_paged_with_response_budget(
     source: &SourceOptions,
     options: &QueryOptions,
     response_bytes: usize,
-) -> Result<Value> {
+) -> Result<SymbolSnippet> {
     let mode = SourcePreviewMode::CompleteSymbol { response_bytes };
     snippet_paged_with_mode(conn, root, selector, path, source, options, mode)
 }
@@ -89,17 +92,18 @@ fn snippet_paged_with_mode(
     source: &SourceOptions,
     options: &QueryOptions,
     mode: SourcePreviewMode,
-) -> Result<Value> {
+) -> Result<SymbolSnippet> {
     let generation = paging::generation(conn, options)?;
     let node = select_detail_with_path(conn, selector, path, options.detail)?;
-    with_source(
-        conn,
-        root,
-        json!({"node":node,"generation":generation}),
+    let (source, source_preview) =
+        resolve_source_preview(conn, root, &node, source, options, mode)?;
+    Ok(SymbolSnippet {
+        node,
+        generation,
         source,
-        options,
-        mode,
-    )
+        source_preview,
+        header: None,
+    })
 }
 
 /// Explains incoming/outgoing symbol relations with path scoping.
@@ -109,16 +113,20 @@ pub fn explain_with_path_options(
     selector: &str,
     path: Option<&str>,
     options: &SymbolExplainOptions<'_>,
-) -> Result<Value> {
-    let result = explain_paged_response(conn, selector, path, &options.explain, options.coverage)?;
-    with_source(
+) -> Result<ExplainResultView> {
+    let mut result =
+        explain_paged_response(conn, selector, path, &options.explain, options.coverage)?;
+    let (source, source_preview) = resolve_source_preview(
         conn,
         root,
-        result,
+        &result.node,
         options.source,
         options.explain.page,
         SourcePreviewMode::Configured,
-    )
+    )?;
+    result.source = source;
+    result.source_preview = source_preview;
+    Ok(result)
 }
 
 pub(crate) fn inspect_paged_response(
@@ -128,7 +136,7 @@ pub(crate) fn inspect_paged_response(
     show_doc: bool,
     options: &QueryOptions,
     coverage: CoverageOptions,
-) -> Result<Value> {
+) -> Result<InspectResultView> {
     inspect_paged_response_inner(conn, selector, path, show_doc, options, coverage, None)
 }
 
@@ -140,133 +148,61 @@ pub(crate) fn inspect_paged_response_inner(
     options: &QueryOptions,
     coverage: CoverageOptions,
     governing_invariants_fn: Option<&GoverningInvariantsFn>,
-) -> Result<Value> {
-    let mut result = if coverage.include_coverage {
+) -> Result<InspectResultView> {
+    let base = if coverage.include_coverage {
         reader_inspect::inspect_paged_with_path(conn, selector, path, show_doc, options)?
     } else {
         inspect_without_coverage(conn, selector, path, show_doc, options)?
     };
-    let id = result["node"]["id"]
-        .as_str()
-        .context("invalid selected node id")?
-        .to_owned();
-    result["documented_in"] = paging::query(
+    let documented_in = paging::query_typed_page(
         conn,
         &format!(
             "SELECT d.doc_id,d.path,d.section_title,d.doc_type,n.line doc_line,e.line FROM edges e JOIN nodes n ON n.node_hash=e.dst_hash JOIN doc_sections d ON d.doc_id=n.id WHERE e.kind='{}' AND e.src_hash=?1 ORDER BY d.path,d.doc_id,e.line",
             EdgeKind::ReferencesDoc.as_str(),
         ),
-        &[&stable_hash64(&id)],
+        &[&stable_hash64(&base.node.id)],
         options,
+        |row, start| {
+            Ok(DocumentedInRowView {
+                doc_key: row.get(start)?,
+                path: row.get(start + 1)?,
+                section_title: row.get(start + 2)?,
+                doc_type: row.get(start + 3)?,
+                doc_line: row.get(start + 4)?,
+                line: row.get(start + 5)?,
+            })
+        },
     )?;
-    result["governing_invariants"] = match governing_invariants_fn {
-        Some(f) => f(conn, &id)?,
-        None => serde_json::json!({
-            "direct": [],
-            "omitted_direct": 0,
-            "transitive_ids": [],
-            "omitted_transitive": 0,
-            "omitted_sources": [],
-        }),
+    let governing_invariants = match governing_invariants_fn {
+        Some(f) => f(conn, &base.node.id)?,
+        None => GoverningInvariantsView {
+            direct: Vec::new(),
+            omitted_direct: 0,
+            transitive_ids: Vec::new(),
+            omitted_transitive: 0,
+            omitted_sources: Vec::new(),
+        },
     };
-    let result = with_analysis_gaps(conn, result, options)?;
-    summarize_symbol(conn, result, coverage.include_coverage, options.detail)
-}
-
-#[derive(Deserialize, Serialize)]
-struct DocumentedInItemDto {
-    doc_id: acdd_core::contracts::ids::DocId,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    content: Option<String>,
-    #[serde(flatten)]
-    fields: BTreeMap<String, Value>,
-}
-
-#[derive(Deserialize, Serialize)]
-struct SummarizedSymbolDto {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    coverage: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    summary: Option<Value>,
-    #[serde(flatten)]
-    fields: BTreeMap<String, Value>,
-}
-
-/// Attaches document contents to symbol inspect response.
-pub fn attach_inspect_document_contents(conn: &Connection, result: &mut Value) -> Result<()> {
-    let Some(items) = result
-        .get("documented_in")
-        .and_then(|page| page.get("items"))
-        .and_then(Value::as_array)
-    else {
-        return Ok(());
-    };
-    if items.is_empty() {
-        return Ok(());
-    }
-    ensure!(
-        items.len() <= MAX_PAGE_SIZE,
-        "documented_in page exceeds the response page bound"
-    );
-
-    let doc_ids = items
-        .iter()
-        .map(|item| {
-            item.get("doc_id")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-                .context("documented_in page item is missing doc_id")
-        })
-        .collect::<Result<BTreeSet<_>>>()?;
-    let mut contents = BTreeMap::new();
-    if let Some(documents) = result
-        .get("documents")
-        .and_then(|page| page.get("items"))
-        .and_then(Value::as_array)
-    {
-        for document in documents {
-            let (Some(doc_id), Some(content)) = (
-                document.get("doc_id").and_then(Value::as_str),
-                document.get("content").and_then(Value::as_str),
-            ) else {
-                continue;
-            };
-            contents
-                .entry(doc_id.to_owned())
-                .or_insert_with(|| content.to_owned());
-        }
-    }
-    let available = contents.keys().cloned().collect::<BTreeSet<_>>();
-    let missing = doc_ids
-        .difference(&available)
-        .cloned()
-        .collect::<BTreeSet<_>>();
-    contents.extend(document_contents_by_ids(conn, &missing)?);
-    ensure!(
-        doc_ids.iter().all(|doc_id| contents.contains_key(doc_id)),
-        "documented_in page has no matching document content"
-    );
-
-    let mut attached = HashSet::new();
-    let items = result
-        .get_mut("documented_in")
-        .and_then(|page| page.get_mut("items"))
-        .and_then(Value::as_array_mut)
-        .context("documented_in page items changed during content projection")?;
-    for item in items {
-        let mut dto: DocumentedInItemDto = serde_json::from_value(item.clone())
-            .context("documented_in page item is missing doc_id")?;
-        if attached.insert(dto.doc_id.clone()) {
-            let content = contents
-                .get(dto.doc_id.as_str())
-                .context("documented_in page has no matching document content")?;
-            dto.content = Some(content.clone());
+    let analysis_gaps = query_analysis_gaps(conn, &base.node, options)?;
+    let summary = (options.detail == Detail::Compact)
+        .then(|| compact_summary(conn, &base.node))
+        .transpose()?;
+    Ok(InspectResultView {
+        generation: base.generation,
+        node: base.node,
+        documents: base.documents,
+        documented_in,
+        governing_invariants,
+        analysis_gaps,
+        coverage: if coverage.include_coverage {
+            base.coverage
         } else {
-            dto.content = None;
-        }
-        *item = serde_json::to_value(dto)?;
-    }
-    Ok(())
+            None
+        },
+        summary,
+        source: None,
+        source_preview: None,
+    })
 }
 
 pub(crate) fn explain_paged_response(
@@ -275,33 +211,94 @@ pub(crate) fn explain_paged_response(
     path: Option<&str>,
     explain: &reader_types::ExplainOptions<'_>,
     coverage: CoverageOptions,
-) -> Result<Value> {
-    let result = if coverage.include_coverage {
+) -> Result<ExplainResultView> {
+    let base = if coverage.include_coverage {
         reader_inspect::explain_with_path_options(conn, selector, path, explain)?
     } else {
         explain_without_coverage(conn, selector, path, explain)?
     };
-    let result = with_analysis_gaps(conn, result, explain.page)?;
-    summarize_symbol(conn, result, coverage.include_coverage, explain.page.detail)
+    let node_hash = stable_hash64(&base.node.id);
+    let implementors = query_hierarchy_edges(conn, node_hash, "src_hash", "dst_hash", |row| {
+        Ok(ExplainImplementorView {
+            src_symbol: row.get(0)?,
+            kind: row.get(1)?,
+            path: row.get(2)?,
+            line: row.get(3)?,
+            evidence: row.get(4)?,
+            name: row.get(5)?,
+            node_kind: row.get(6)?,
+        })
+    })?;
+    let implements = query_hierarchy_edges(conn, node_hash, "dst_hash", "src_hash", |row| {
+        Ok(ExplainImplementedView {
+            dst_symbol: row.get(0)?,
+            kind: row.get(1)?,
+            path: row.get(2)?,
+            line: row.get(3)?,
+            evidence: row.get(4)?,
+            name: row.get(5)?,
+            node_kind: row.get(6)?,
+        })
+    })?;
+    let analysis_gaps = query_analysis_gaps(conn, &base.node, explain.page)?;
+    let summary = (explain.page.detail == Detail::Compact)
+        .then(|| compact_summary(conn, &base.node))
+        .transpose()?;
+    Ok(ExplainResultView {
+        generation: base.generation,
+        direction: base.direction,
+        node: base.node,
+        documents: base.documents,
+        incoming: base.incoming,
+        outgoing: base.outgoing,
+        summary,
+        analysis_gaps,
+        coverage: if coverage.include_coverage {
+            base.coverage
+        } else {
+            None
+        },
+        implementors,
+        implements,
+        source: None,
+        source_preview: None,
+        relations: Vec::new(),
+    })
 }
 
-fn with_analysis_gaps(
+fn query_hierarchy_edges<T>(
     conn: &Connection,
-    mut result: Value,
+    node_hash: i64,
+    join_col: &str,
+    filter_col: &str,
+    map_row: impl FnMut(&Row<'_>) -> rusqlite::Result<T>,
+) -> Result<Vec<T>> {
+    paging::query_typed_rows(
+        conn,
+        &format!(
+            "SELECT n.id,e.kind,p.path,e.line,v.evidence,n.name,n.kind AS node_kind \
+             FROM edges e JOIN nodes n ON n.node_hash=e.{join_col} \
+             JOIN path_dictionary p ON p.path_id=e.path_id \
+             JOIN coverage_evidence v ON v.evidence_id=e.evidence_id \
+             WHERE e.{filter_col}=?1 AND e.kind IN('{implements}','{overrides}','{extends}') \
+             ORDER BY p.path,e.line",
+            implements = EdgeKind::Implements.as_str(),
+            overrides = EdgeKind::Overrides.as_str(),
+            extends = EdgeKind::Extends.as_str(),
+        ),
+        &[&node_hash],
+        50,
+        map_row,
+    )
+}
+
+fn query_analysis_gaps(
+    conn: &Connection,
+    node: &CodeNodeRefView,
     options: &QueryOptions,
-) -> Result<Value> {
-    let node = &result["node"];
-    let scope_symbol = node["id"].as_str().context("invalid selected node id")?;
-    let path = node["path"]
-        .as_str()
-        .context("invalid selected node path")?;
-    let start = node["line"]
-        .as_i64()
-        .context("invalid selected start line")?;
-    let end = node["end_line"]
-        .as_i64()
-        .context("invalid selected end line")?;
-    result["analysis_gaps"] = paging::query(
+) -> Result<CodePageView<AnalysisGapView>> {
+    let end = node.end_line.context("invalid selected end line")?;
+    paging::query_typed_page(
         conn,
         &format!(
             "SELECT p.path,c.line,x.expression AS reason,v.evidence,?4 AS scope_symbol \
@@ -316,10 +313,18 @@ fn with_analysis_gaps(
             facts::TRAIT_OBJECT_DISPATCH_MARKER,
             facts::MACRO_EXPANSION_NOT_ANALYZED_MARKER
         ),
-        &[&path, &start, &end, &scope_symbol],
+        &[&node.path, &node.line, &end, &node.id],
         options,
-    )?;
-    Ok(result)
+        |row, start| {
+            Ok(AnalysisGapView {
+                path: row.get(start)?,
+                line: row.get(start + 1)?,
+                reason: row.get(start + 2)?,
+                evidence: row.get(start + 3)?,
+                scope_symbol: row.get(start + 4)?,
+            })
+        },
+    )
 }
 
 fn inspect_without_coverage(
@@ -328,28 +333,16 @@ fn inspect_without_coverage(
     path: Option<&str>,
     show_doc: bool,
     options: &QueryOptions,
-) -> Result<Value> {
+) -> Result<reader_inspect::InspectBase> {
     let generation = paging::generation(conn, options)?;
     let node = select_detail_with_path(conn, selector, path, options.detail)?;
-    let id = node["id"].as_str().context("invalid node id")?;
-    let mut documents = if show_doc {
-        paging::query(
-            conn,
-            &format!(
-                "SELECT {} FROM doc_sections d JOIN nodes dn ON dn.id=d.doc_id JOIN edges e ON e.dst_hash=dn.node_hash WHERE e.src_hash=?1 AND e.kind='{}' ORDER BY d.is_invariant DESC,d.path,d.doc_id",
-                projection::docs("d", options.detail),
-                EdgeKind::ReferencesDoc.as_str(),
-            ),
-            &[&stable_hash64(id)],
-            options,
-        )?
-    } else {
-        paging::value(Vec::new(), 0, options, &generation)
-    };
-    if documents["total"] == 0 {
-        documents = json!({"total": 0});
-    }
-    Ok(json!({"node":node,"documents":documents,"generation":generation}))
+    let documents = reader_inspect::load_inspect_documents(conn, &node.id, show_doc, options)?;
+    Ok(reader_inspect::InspectBase {
+        node,
+        documents,
+        coverage: None,
+        generation,
+    })
 }
 
 fn explain_without_coverage(
@@ -357,50 +350,40 @@ fn explain_without_coverage(
     selector: &str,
     path: Option<&str>,
     explain: &reader_types::ExplainOptions<'_>,
-) -> Result<Value> {
-    let mut result =
-        inspect_without_coverage(conn, selector, path, explain.show_doc, explain.page)?;
-    let id = result["node"]["id"]
-        .as_str()
-        .context("invalid node id")?
-        .to_owned();
-    let node_hash = stable_hash64(&id);
-    reader_inspect::populate_edge_relations(
-        conn,
-        &mut result,
-        node_hash,
-        explain.direction,
-        explain.page,
-    )?;
-    Ok(result)
+) -> Result<reader_inspect::ExplainBase> {
+    let base = inspect_without_coverage(conn, selector, path, explain.show_doc, explain.page)?;
+    let node_hash = stable_hash64(&base.node.id);
+    let (incoming, outgoing) =
+        reader_inspect::load_edge_relations(conn, node_hash, explain.direction, explain.page)?;
+    Ok(reader_inspect::ExplainBase {
+        generation: base.generation,
+        direction: explain.direction.to_wire(),
+        node: base.node,
+        documents: base.documents,
+        incoming,
+        outgoing,
+        coverage: None,
+    })
 }
 
-fn summarize_symbol(
-    conn: &Connection,
-    result: Value,
-    include_coverage: bool,
-    detail: Detail,
-) -> Result<Value> {
-    let mut dto: SummarizedSymbolDto =
-        serde_json::from_value(result).context("invalid symbol result")?;
-    if !include_coverage {
-        dto.coverage = None;
-    }
-    if detail == Detail::Compact {
-        let node = dto.fields.get("node").context("invalid symbol result")?;
-        dto.summary = Some(compact_summary(conn, node)?);
-    }
-    Ok(serde_json::to_value(dto)?)
+fn decode_container_row(row: &Row<'_>) -> rusqlite::Result<SymbolContainerView> {
+    Ok(SymbolContainerView {
+        id: row.get(0)?,
+        kind: row.get(1)?,
+        name: row.get(2)?,
+        qualname: row.get(3)?,
+        path: row.get(4)?,
+        line: row.get(5)?,
+    })
 }
 
 fn resolve_method_receiver_container(
     conn: &Connection,
-    node: &Value,
-    container: &Value,
+    node: &CodeNodeRefView,
+    container: Option<&SymbolContainerView>,
     receiver: &str,
-) -> Result<Option<Value>> {
-    let path = node["path"].as_str().unwrap_or("");
-    let candidates = rows(
+) -> Result<Option<SymbolContainerView>> {
+    let candidates = paging::query_typed_rows(
         conn,
         &format!(
             "SELECT n.id,n.kind,n.name,n.qualname,p.path,n.line FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE p.path=?1 AND n.name=?2 COLLATE NOCASE AND n.name=?2 COLLATE BINARY AND n.kind IN('{}','{}','{}','record','{}','{}','{}') ORDER BY n.line,n.id LIMIT 101",
@@ -411,8 +394,9 @@ fn resolve_method_receiver_container(
             NodeKind::Trait.as_str(),
             NodeKind::Type.as_str(),
         ),
-        &[&path, &receiver],
+        &[&node.path, &receiver],
         101,
+        decode_container_row,
     )?;
     if candidates.len() == 1 {
         return Ok(candidates.into_iter().next());
@@ -420,12 +404,12 @@ fn resolve_method_receiver_container(
     if !(2..=100).contains(&candidates.len()) {
         return Ok(None);
     }
-    let method_qualname = node["qualname"].as_str().unwrap_or("");
-    let module_qualname = container["qualname"].as_str().unwrap_or("");
+    let method_qualname = node.qualname.as_str();
+    let module_qualname = container.and_then(|c| c.qualname.as_deref()).unwrap_or("");
     let mut scoped = candidates
         .into_iter()
         .filter(|candidate| {
-            let qualname = candidate["qualname"].as_str().unwrap_or("");
+            let qualname = candidate.qualname.as_deref().unwrap_or("");
             let impl_owner = !module_qualname.is_empty() && qualname == module_qualname;
             let method_owner = path_separators()
                 .iter()
@@ -437,16 +421,16 @@ fn resolve_method_receiver_container(
         })
         .collect::<Vec<_>>();
     if scoped.len() > 1 {
-        let method_line = node["line"].as_u64().unwrap_or_default();
+        let method_line = u64::try_from(node.line).unwrap_or_default();
         if let Some(nearest_line) = scoped
             .iter()
-            .filter_map(|candidate| candidate["line"].as_u64())
+            .filter_map(|candidate| u64::try_from(candidate.line).ok())
             .map(|line| line.abs_diff(method_line))
             .min()
         {
             scoped.retain(|candidate| {
-                candidate["line"]
-                    .as_u64()
+                u64::try_from(candidate.line)
+                    .ok()
                     .is_some_and(|line| line.abs_diff(method_line) == nearest_line)
             });
         }
@@ -454,9 +438,9 @@ fn resolve_method_receiver_container(
     Ok((scoped.len() == 1).then(|| scoped.remove(0)))
 }
 
-fn compact_summary(conn: &Connection, node: &Value) -> Result<Value> {
+fn compact_summary(conn: &Connection, node: &CodeNodeRefView) -> Result<SymbolSummaryView> {
     const PREVIEW_LIMIT: usize = 5;
-    let id = node["id"].as_str().context("selected node has no id")?;
+    let id = node.id.as_str();
     let (
         signature,
         docstring,
@@ -486,21 +470,21 @@ fn compact_summary(conn: &Connection, node: &Value) -> Result<Value> {
     )?;
     let contains = EdgeKind::Contains.as_str();
     let module = NodeKind::Module.as_str();
-    let mut container = rows(
+    let mut container = paging::query_typed_rows(
         conn,
         &format!(
             "SELECT n.id,n.kind,n.name,n.qualname,p.path,n.line FROM edges e JOIN nodes n ON n.node_hash=e.src_hash JOIN path_dictionary p ON p.path_id=n.path_id WHERE e.dst_hash=?1 AND e.kind='{contains}' ORDER BY CASE WHEN n.kind IN('{module}','file') THEN 1 ELSE 0 END,n.line DESC,n.end_line,n.id LIMIT 1"
         ),
         &[&stable_hash64(id)],
         1,
+        decode_container_row,
     )?
     .into_iter()
-    .next()
-    .unwrap_or(Value::Null);
+    .next();
     let receiver = receiver_type.or(receiver);
-    let is_method = node["kind"] == NodeKind::Method.as_str() || is_method.unwrap_or(false);
+    let is_method = node.kind == NodeKind::Method.as_str() || is_method.unwrap_or(false);
     let is_type_container = matches!(
-        container["kind"].as_str(),
+        container.as_ref().map(|c| c.kind.as_str()),
         Some(kind)
             if kind == NodeKind::Class.as_str()
                 || kind == NodeKind::Enum.as_str()
@@ -510,38 +494,36 @@ fn compact_summary(conn: &Connection, node: &Value) -> Result<Value> {
                 || kind == NodeKind::Trait.as_str()
                 || kind == NodeKind::Type.as_str()
     );
-    if is_method && !is_type_container {
-        if let Some(receiver) = receiver.as_deref() {
-            container = resolve_method_receiver_container(conn, node, &container, receiver)?
-                .unwrap_or_else(|| {
-                    json!({
-                        "kind": "receiver",
-                        "name": receiver,
-                        "path": node["path"],
-                        "line": node["line"]
-                    })
-                });
-        }
+    if let Some(receiver) = receiver
+        .as_deref()
+        .filter(|_| is_method && !is_type_container)
+    {
+        container = Some(
+            resolve_method_receiver_container(conn, node, container.as_ref(), receiver)?
+                .unwrap_or_else(|| SymbolContainerView {
+                    id: None,
+                    kind: "receiver".to_owned(),
+                    name: receiver.to_owned(),
+                    qualname: None,
+                    path: node.path.clone(),
+                    line: node.line,
+                }),
+        );
     }
     let inbound = direct_call_summary(conn, id, true, PREVIEW_LIMIT)?;
     let outbound = direct_call_summary(conn, id, false, PREVIEW_LIMIT)?;
-    let mut summary = json!({
-        "signature": signature,
-        "docstring": docstring,
-        "container": container,
-        "calls": {
-            "inbound": inbound,
-            "outbound": outbound
-        }
+    let method = is_method.then_some(SymbolMethodSummaryView {
+        receiver,
+        receiver_name,
+        is_static,
     });
-    if is_method {
-        summary["method"] = json!({
-            "receiver": receiver,
-            "receiver_name": receiver_name,
-            "is_static": is_static
-        });
-    }
-    Ok(summary)
+    Ok(SymbolSummaryView {
+        signature,
+        docstring,
+        container,
+        calls: SymbolCallsSummaryView { inbound, outbound },
+        method,
+    })
 }
 
 pub(super) fn direct_call_summary(
@@ -549,7 +531,7 @@ pub(super) fn direct_call_summary(
     id: &str,
     inbound: bool,
     preview_limit: usize,
-) -> Result<Value> {
+) -> Result<CallDirectionSummaryView> {
     let calls = EdgeKind::Calls.as_str();
     let (filter_col, join_col) = if inbound {
         ("dst_hash", "src_hash")
@@ -569,17 +551,40 @@ pub(super) fn direct_call_summary(
         );
         let counts = conn
             .query_row(&count_sql, [stable_hash64(id)], |row| {
-                Ok((row.get::<_, usize>(0)?, row.get::<_, usize>(1)?))
+                Ok((row.get::<_, u64>(0)?, row.get::<_, u64>(1)?))
             })
             .map_err(|e| budget.classify_err(e.into()))?;
         budget.check()?;
         counts
     };
-    let preview = rows(
+    let preview = paging::query_typed_rows(
         conn,
         &preview_sql,
         &[&stable_hash64(id), &preview_limit],
         preview_limit,
+        |row| {
+            Ok(CodeNodeRefView {
+                node_id: None,
+                id: row.get(0)?,
+                kind: row.get(1)?,
+                name: row.get(2)?,
+                qualname: row.get(3)?,
+                path_id: None,
+                path: row.get(4)?,
+                line: row.get(5)?,
+                end_line: None,
+                is_test: None,
+                language: None,
+                generated: None,
+                details: None,
+                node_hash: None,
+                owner_path_id: None,
+            })
+        },
     )?;
-    Ok(json!({"count":count,"occurrences":occurrences,"preview":preview}))
+    Ok(CallDirectionSummaryView {
+        count,
+        occurrences,
+        preview,
+    })
 }

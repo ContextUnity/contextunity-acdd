@@ -3,10 +3,68 @@ use super::sql::rows;
 use super::types::{AmbiguousCandidate, SelectorError};
 use crate::models::details::{NodeDetailFlags, NodeDetailKey};
 use crate::models::tags::NodeKind;
+use acdd_core::ports::code_client::common::{CodeNodeRefView, NodeDetailsView};
 use acdd_core::response::Detail;
 use anyhow::{Context, Result};
 use rusqlite::Connection;
 use serde_json::Value;
+
+/// Decodes a `nodes.details` JSON string into the typed [`NodeDetailsView`] projection.
+pub(crate) fn parse_node_details_view(raw: Option<&str>) -> Option<NodeDetailsView> {
+    raw.and_then(|s| {
+        let mut details = serde_json::from_str::<Value>(s).ok()?;
+        // Flatten persisted `{text, expr}` annotations before projecting into `NodeDetailsView`.
+        // `models/types.rs::flatten_type_annotations` stays live until W6 removes the helper.
+        crate::models::types::flatten_type_annotations(&mut details);
+        serde_json::from_value::<NodeDetailsView>(details).ok()
+    })
+}
+
+/// Decodes a SQL row projected with [`projection::nodes`] or [`projection::nodes_with_path`] into [`CodeNodeRefView`].
+pub(crate) fn decode_code_node_ref(
+    row: &rusqlite::Row<'_>,
+    start: usize,
+    detail: Detail,
+) -> rusqlite::Result<CodeNodeRefView> {
+    if detail == Detail::Full {
+        let details_raw: Option<String> = row.get(start + 12)?;
+        Ok(CodeNodeRefView {
+            node_id: row.get(start)?,
+            id: row.get(start + 1)?,
+            kind: row.get(start + 2)?,
+            name: row.get(start + 3)?,
+            qualname: row.get(start + 4)?,
+            path_id: None,
+            path: row.get(start + 6)?,
+            line: row.get(start + 7)?,
+            end_line: row.get(start + 8)?,
+            is_test: row.get(start + 9)?,
+            language: row.get(start + 10)?,
+            generated: row.get(start + 11)?,
+            details: parse_node_details_view(details_raw.as_deref()),
+            node_hash: None,
+            owner_path_id: None,
+        })
+    } else {
+        Ok(CodeNodeRefView {
+            node_id: None,
+            id: row.get(start)?,
+            kind: row.get(start + 1)?,
+            name: row.get(start + 2)?,
+            qualname: row.get(start + 3)?,
+            path_id: None,
+            path: row.get(start + 4)?,
+            line: row.get(start + 5)?,
+            end_line: row.get(start + 6)?,
+            is_test: None,
+            language: row.get(start + 7)?,
+            generated: None,
+            details: None,
+            node_hash: None,
+            owner_path_id: None,
+        })
+    }
+}
 
 /// Strips `file://`, `file:`, and leading `./` prefixes from a code or path selector.
 pub(crate) fn strip_selector_uri_prefix(selector: &str) -> &str {
@@ -207,7 +265,7 @@ pub(crate) fn select_detail_with_path(
     selector: &str,
     path: Option<&str>,
     detail: Detail,
-) -> Result<Value> {
+) -> Result<CodeNodeRefView> {
     let scope = normalize_scope_path(path, selector)?;
     let trimmed = selector.trim();
     if trimmed.is_empty() {
@@ -626,7 +684,7 @@ fn select_line_anchor(
     line: i64,
     scope: &str,
     detail: Detail,
-) -> Result<Value> {
+) -> Result<CodeNodeRefView> {
     let exact_path_match = rows(
         conn,
         "SELECT n.id FROM path_dictionary p JOIN nodes n ON n.path_id=p.path_id WHERE p.path=?1 AND (?3='' OR p.path=?3 OR substr(p.path,1,length(?3)+1)=?3||'/') AND n.line<=?2 AND n.end_line>=?2 ORDER BY CASE WHEN n.kind IN ('module', 'file', 'component') THEN 1 ELSE 0 END ASC, (n.end_line - n.line) ASC, n.id LIMIT 1",
@@ -699,8 +757,8 @@ fn select_line_anchor(
     load_selected_node(conn, &candidates[0], detail)
 }
 
-fn load_selected_node(conn: &Connection, id: &str, detail: Detail) -> Result<Value> {
-    rows(
+fn load_selected_node(conn: &Connection, id: &str, detail: Detail) -> Result<CodeNodeRefView> {
+    crate::store::paging::query_typed_rows(
         conn,
         &format!(
             "SELECT {} FROM nodes n WHERE n.id=?1 LIMIT 1",
@@ -708,6 +766,7 @@ fn load_selected_node(conn: &Connection, id: &str, detail: Detail) -> Result<Val
         ),
         &[&id],
         1,
+        |row| decode_code_node_ref(row, 0, detail),
     )?
     .pop()
     .context("selected node disappeared during selector resolution")

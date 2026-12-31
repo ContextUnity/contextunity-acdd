@@ -50,8 +50,8 @@ fn resolve_graph_counts(
             &page,
         )
         .ok()
-        .filter(|v| v["discovery_method"] == "graph")
-        .and_then(|v| v["nodes"]["total"].as_u64())
+        .filter(|v| v.discovery_method == "graph")
+        .map(|v| v.nodes.total)
         .unwrap_or(0);
     Ok((stats, tests))
 }
@@ -179,7 +179,8 @@ pub(super) struct PreloadedTargets {
     pub(super) gov_paths: Vec<String>,
     pub(super) snippet_ids: Vec<String>,
     pub(super) search_files: BTreeMap<String, Vec<ScopedSearchFile>>,
-    pub(super) snippets: BTreeMap<String, std::result::Result<Value, String>>,
+    pub(super) snippets:
+        BTreeMap<String, std::result::Result<crate::store::symbols::SymbolSnippet, String>>,
 }
 
 pub(super) fn resolve_snippet_entry(
@@ -190,7 +191,7 @@ pub(super) fn resolve_snippet_entry(
     path_filter: Option<&str>,
     page: &super::QueryOptions,
     source: &super::SourceOptions,
-) -> anyhow::Result<Value> {
+) -> anyhow::Result<crate::store::symbols::SymbolSnippet> {
     let opts = crate::store::facade::SnippetReadOptions {
         page,
         source,
@@ -274,18 +275,11 @@ impl PreloadedTargets {
                 }
                 Err(e) => return Err(anyhow::anyhow!(e)),
             };
-            let node = &val["node"];
-            if let Some(id) = node["id"]
-                .as_str()
-                .filter(|id| !self.snippet_ids.iter().any(|s| s == id))
-            {
-                self.snippet_ids.push(id.to_owned());
+            if !val.node.id.is_empty() && !self.snippet_ids.iter().any(|s| s == &val.node.id) {
+                self.snippet_ids.push(val.node.id.clone());
             }
-            if let Some(path) = node["path"]
-                .as_str()
-                .filter(|p| !self.gov_paths.iter().any(|e| e == p))
-            {
-                self.gov_paths.push(path.to_owned());
+            if !val.node.path.is_empty() && !self.gov_paths.iter().any(|e| e == &val.node.path) {
+                self.gov_paths.push(val.node.path.clone());
             }
             self.snippets.insert(key, Ok(val));
         }

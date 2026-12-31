@@ -115,7 +115,7 @@ pub(crate) fn inspect_symbol(
     source: &SourceOptions,
     page: &QueryOptions,
 ) -> anyhow::Result<Value> {
-    symbols::inspect_with_path_options(
+    Ok(serde_json::to_value(symbols::inspect_with_path_options(
         conn,
         root,
         selector,
@@ -126,7 +126,7 @@ pub(crate) fn inspect_symbol(
             coverage,
             page,
         },
-    )
+    )?)?)
 }
 
 #[cfg(feature = "lang-python")]
@@ -181,7 +181,7 @@ pub(crate) fn explain_symbol(
     page: &QueryOptions,
     source: &SourceOptions,
 ) -> anyhow::Result<Value> {
-    symbols::explain_with_path_options(
+    Ok(serde_json::to_value(symbols::explain_with_path_options(
         conn,
         root,
         selector,
@@ -195,7 +195,7 @@ pub(crate) fn explain_symbol(
             source,
             coverage: CoverageOptions::default(),
         },
-    )
+    )?)?)
 }
 
 #[cfg(feature = "lang-python")]

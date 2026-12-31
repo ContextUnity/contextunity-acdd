@@ -5,21 +5,26 @@ use acdd_code::spectrum::analyze::{analyze_with_mode, AnalyzeMode, AnalyzeReques
 fn score_ws(ws: &Workspace) -> Scorecard {
     let c = ws.open();
     serde_json::from_value(
-        analyze_with_mode(
-            &c,
-            &AnalyzeRequest {
-                mode: AnalyzeMode::Score,
-                target: "",
-                to: None,
-                include_cycles: None,
-                page: &options(20),
-                root: Some(ws.root()),
-                base: None,
-                policy: None,
-                lint: None,
-            },
+        serde_json::to_value(
+            analyze_with_mode(
+                &c,
+                &AnalyzeRequest {
+                    mode: AnalyzeMode::Score,
+                    target: "",
+                    to: None,
+                    include_cycles: None,
+                    page: &options(20),
+                    root: Some(ws.root()),
+                    base: None,
+                    policy: None,
+                    lint: None,
+                },
+            )
+            .unwrap()
+            .payload,
         )
-        .unwrap(),
+        .unwrap()["data"]
+            .take(),
     )
     .unwrap()
 }
@@ -80,21 +85,26 @@ fn analyze_score_contract_matrix() {
     empty_w.build();
     let empty_conn = empty_w.open();
     let run_score = |conn: &rusqlite::Connection, limit: usize, root: Option<&std::path::Path>| {
-        analyze_with_mode(
-            conn,
-            &AnalyzeRequest {
-                mode: AnalyzeMode::Score,
-                target: "",
-                to: None,
-                include_cycles: None,
-                page: &options(limit),
-                root,
-                base: None,
-                policy: None,
-                lint: None,
-            },
+        serde_json::to_value(
+            analyze_with_mode(
+                conn,
+                &AnalyzeRequest {
+                    mode: AnalyzeMode::Score,
+                    target: "",
+                    to: None,
+                    include_cycles: None,
+                    page: &options(limit),
+                    root,
+                    base: None,
+                    policy: None,
+                    lint: None,
+                },
+            )
+            .unwrap()
+            .payload,
         )
-        .unwrap()
+        .unwrap()["data"]
+            .take()
     };
     let empty_json = run_score(&empty_conn, 10, None);
     let empty: Scorecard = serde_json::from_value(empty_json).unwrap();
@@ -122,21 +132,26 @@ fn analyze_score_contract_matrix() {
     )])
     .into();
     let dis_card: Scorecard = serde_json::from_value(
-        analyze_with_mode(
-            &empty_conn,
-            &AnalyzeRequest {
-                mode: AnalyzeMode::Score,
-                target: "",
-                to: None,
-                include_cycles: None,
-                page: &options(10),
-                root: None,
-                base: None,
-                policy: None,
-                lint: Some(&dis_lint),
-            },
+        serde_json::to_value(
+            analyze_with_mode(
+                &empty_conn,
+                &AnalyzeRequest {
+                    mode: AnalyzeMode::Score,
+                    target: "",
+                    to: None,
+                    include_cycles: None,
+                    page: &options(10),
+                    root: None,
+                    base: None,
+                    policy: None,
+                    lint: Some(&dis_lint),
+                },
+            )
+            .unwrap()
+            .payload,
         )
-        .unwrap(),
+        .unwrap()["data"]
+            .take(),
     )
     .unwrap();
     assert_perf_unavailable_and_omitted(&dis_card);
@@ -207,6 +222,7 @@ fn analyze_score_contract_matrix() {
                 lint: None,
             },
         )
+        .map(|view| serde_json::to_value(view.payload).unwrap()["data"].take())
     };
 
     let no_root: Scorecard = serde_json::from_value(run_target("", 10, None).unwrap()).unwrap();
@@ -290,21 +306,26 @@ fn analyze_score_contract_matrix() {
         "an unknown axis is a schema error"
     );
     let cls_card: Scorecard = serde_json::from_value(
-        analyze_with_mode(
-            &cls_conn,
-            &AnalyzeRequest {
-                mode: AnalyzeMode::Score,
-                target: "",
-                to: None,
-                include_cycles: None,
-                page: &options(20),
-                root: Some(cls_ws.root()),
-                base: None,
-                policy: None,
-                lint: Some(&cls_lint),
-            },
+        serde_json::to_value(
+            analyze_with_mode(
+                &cls_conn,
+                &AnalyzeRequest {
+                    mode: AnalyzeMode::Score,
+                    target: "",
+                    to: None,
+                    include_cycles: None,
+                    page: &options(20),
+                    root: Some(cls_ws.root()),
+                    base: None,
+                    policy: None,
+                    lint: Some(&cls_lint),
+                },
+            )
+            .unwrap()
+            .payload,
         )
-        .unwrap(),
+        .unwrap()["data"]
+            .take(),
     )
     .unwrap();
     let cls_axis = |id: ScoreAxisId| cls_card.axes.iter().find(|a| a.id == id).unwrap();

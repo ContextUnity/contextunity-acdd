@@ -3,14 +3,19 @@ use crate::spectrum::traversal::cycles;
 use crate::store::commitments::{read_metadata, MetadataKey};
 use crate::store::facade::codemap_handle::IndexError;
 use crate::store::reader::projection;
-use crate::store::reader::selectors::path_bounds;
-use crate::store::reader::sql::{rows, NON_GENERATED_COVERAGE_OWNER_SQL};
+use crate::store::reader::selectors::{decode_code_node_ref, path_bounds};
+use crate::store::reader::sql::NON_GENERATED_COVERAGE_OWNER_SQL;
 use crate::store::{paging, source};
 use acdd_core::contracts::facts::UnresolvedReason;
+use acdd_core::ports::code_client::analyze::{
+    AnalyzeCyclesView, OmittedCyclesView, ParseErrorLanguageView, ResolutionCauseCountView,
+    ResolutionLanguageView, ResolutionStatusCountView, SummaryAnalyzeView,
+    SummaryDocDiagnosticView, SummaryErrorRowView, SummaryResolutionRowView, SummaryTopFileView,
+};
+use acdd_core::ports::code_client::common::CodePageView;
 use acdd_core::response::{Detail, QueryOptions};
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use rusqlite::{Connection, ToSql};
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, path::Path};
 
@@ -105,7 +110,7 @@ fn load_resolution_languages(
     conn: &Connection,
     path: &str,
     params: &[&dyn ToSql],
-) -> Result<Value> {
+) -> Result<BTreeMap<String, ResolutionLanguageView>> {
     let resolved = CoverageStatus::Resolved.as_str();
     let ambiguous = CoverageStatus::Ambiguous.as_str();
     let unresolved = CoverageStatus::Unresolved.as_str();
@@ -119,49 +124,246 @@ fn load_resolution_languages(
         (format!("SELECT c.language,{status_sums} FROM (SELECT path_id FROM path_dictionary WHERE path=?1 OR (path>=?2 AND path<?3)) p JOIN coverage_language_counts c ON c.path_id=p.path_id WHERE {NON_GENERATED_COVERAGE_OWNER_SQL} GROUP BY c.language ORDER BY c.language LIMIT 100"), params)
     };
     let mut resolution_languages = BTreeMap::new();
-    for row in rows(conn, &language_sql, language_params, 100)? {
-        if let Some(language) = row["language"].as_str() {
-            resolution_languages.insert(language.to_owned(), json!({resolved:row[resolved],ambiguous:row[ambiguous],unresolved:row[unresolved],"external_imports":row["external_imports"]}));
+    for (language, stats) in
+        paging::query_typed_rows(conn, &language_sql, language_params, 100, |row| {
+            let language: Option<String> = row.get(0)?;
+            let resolved = row.get::<_, Option<i64>>(1)?.unwrap_or(0);
+            let ambiguous = row.get::<_, Option<i64>>(2)?.unwrap_or(0);
+            let unresolved = row.get::<_, Option<i64>>(3)?.unwrap_or(0);
+            let external_imports = row.get::<_, Option<i64>>(4)?.unwrap_or(0);
+            Ok((
+                language,
+                ResolutionLanguageView {
+                    resolved: u64::try_from(resolved).unwrap_or(0),
+                    ambiguous: u64::try_from(ambiguous).unwrap_or(0),
+                    unresolved: u64::try_from(unresolved).unwrap_or(0),
+                    external_imports: u64::try_from(external_imports).unwrap_or(0),
+                },
+            ))
+        })?
+    {
+        if let Some(language) = language {
+            resolution_languages.insert(language, stats);
         }
     }
-    Ok(serde_json::to_value(resolution_languages)?)
+    Ok(resolution_languages)
 }
 
-fn populate_exact_file_diagnostics(
+fn decode_resolution_row(
+    row: &rusqlite::Row<'_>,
+    start: usize,
+    detail: Detail,
+    has_cause: bool,
+) -> rusqlite::Result<(SummaryResolutionRowView, Option<i64>)> {
+    if detail == Detail::Full {
+        let (cause, reason_id) = if has_cause {
+            (row.get(start + 6)?, row.get(start + 7)?)
+        } else {
+            (None, row.get(start + 6)?)
+        };
+        Ok((
+            SummaryResolutionRowView {
+                path: row.get(start)?,
+                line: row.get(start + 1)?,
+                span: row.get(start + 2)?,
+                expression: row.get::<_, Option<String>>(start + 3)?.unwrap_or_default(),
+                status: row.get(start + 4)?,
+                cause,
+                reason: None,
+                snippet: None,
+                evidence: row.get(start + 5)?,
+            },
+            reason_id,
+        ))
+    } else {
+        let (cause, reason_id) = if has_cause {
+            (row.get(start + 3)?, row.get(start + 4)?)
+        } else {
+            (None, row.get(start + 3)?)
+        };
+        Ok((
+            SummaryResolutionRowView {
+                path: None,
+                line: row.get(start)?,
+                span: None,
+                expression: row.get::<_, Option<String>>(start + 1)?.unwrap_or_default(),
+                status: row.get(start + 2)?,
+                cause,
+                reason: None,
+                snippet: None,
+                evidence: None,
+            },
+            reason_id,
+        ))
+    }
+}
+
+fn line_snippet(source: &str, line: i64) -> Option<String> {
+    let line_num = u64::try_from(line).ok().filter(|&n| n > 0)?;
+    source
+        .split_inclusive('\n')
+        .nth(crate::models::json_usize(line_num - 1))
+        .map(|l| l.trim_end_matches(['\r', '\n']))
+        .map(|l| l[..acdd_core::format::json::utf8_floor_boundary(l, 512)].to_owned())
+}
+
+fn annotate_resolution_page(
+    page: CodePageView<(SummaryResolutionRowView, Option<i64>)>,
+    source: &str,
+) -> CodePageView<SummaryResolutionRowView> {
+    let items = page
+        .items
+        .into_iter()
+        .map(|(mut row, reason_id)| {
+            row.reason = Some(
+                UnresolvedReason::from_id(reason_id.unwrap_or_default())
+                    .as_str()
+                    .to_owned(),
+            );
+            row.snippet = line_snippet(source, row.line);
+            row
+        })
+        .collect();
+    CodePageView {
+        total: page.total,
+        offset: page.offset,
+        limit: page.limit,
+        has_more: page.has_more,
+        next_offset: page.next_offset,
+        items,
+        generation: page.generation,
+    }
+}
+
+struct ExactFileDiagnostics {
+    errors: CodePageView<SummaryErrorRowView>,
+    resolution: CodePageView<SummaryResolutionRowView>,
+    external_imports: CodePageView<SummaryResolutionRowView>,
+}
+
+fn load_exact_file_diagnostics(
     conn: &Connection,
     path: &str,
     options: &QueryOptions,
-    result: &mut Value,
-) -> Result<()> {
+) -> Result<ExactFileDiagnostics> {
     let unresolved = CoverageStatus::Unresolved.as_str();
     let ambiguous = CoverageStatus::Ambiguous.as_str();
     let external = CoverageStatus::External.as_str();
     let error_columns = if options.detail == Detail::Full {
-        "*"
+        "path,line,message,0 AS message_truncated"
     } else {
         "path,line,substr(message,1,512) message,length(message)>512 message_truncated"
     };
-    result["errors"] = paging::query(
+    let errors = paging::query_typed_page(
         conn,
         &format!("SELECT {error_columns} FROM errors WHERE path=?1 ORDER BY line,message,rowid"),
         &[&path],
         options,
+        |row, start| {
+            Ok(SummaryErrorRowView {
+                path: row.get(start)?,
+                line: row.get(start + 1)?,
+                message: row.get(start + 2)?,
+                message_truncated: row.get(start + 3)?,
+            })
+        },
     )?;
     let resolution_sql = if options.detail == Detail::Full {
         format!("SELECT {},{} cause,cov.reason_id AS __reason FROM resolution_coverage cov WHERE cov.status IN('{unresolved}','{ambiguous}') AND cov.path_id=(SELECT path_id FROM path_dictionary WHERE path=?1) ORDER BY cov.line,cov.span,cov.expression_id,cov.status,cov.evidence_id", projection::coverage("cov", Detail::Full), resolution_cause_sql())
     } else {
         format!("SELECT cov.line,(SELECT expression FROM coverage_expressions WHERE expression_id=cov.expression_id) AS expression,cov.status,{} cause,cov.reason_id AS __reason FROM resolution_coverage cov WHERE cov.status IN('{unresolved}','{ambiguous}') AND cov.path_id=(SELECT path_id FROM path_dictionary WHERE path=?1) ORDER BY cov.line,cov.span,cov.expression_id,cov.status,cov.evidence_id", resolution_cause_sql())
     };
-    let mut resolution = paging::query(conn, &resolution_sql, &[&path], options)?;
+    let resolution_raw =
+        paging::query_typed_page(conn, &resolution_sql, &[&path], options, |row, start| {
+            decode_resolution_row(row, start, options.detail, true)
+        })?;
     let external_sql = format!("SELECT {},cov.reason_id AS __reason FROM resolution_coverage cov WHERE cov.status='{external}' AND cov.path_id=(SELECT path_id FROM path_dictionary WHERE path=?1) ORDER BY cov.line,cov.span,cov.expression_id,cov.evidence_id", projection::coverage("cov", options.detail));
-    let mut external_imports = paging::query(conn, &external_sql, &[&path], options)?;
+    let external_raw =
+        paging::query_typed_page(conn, &external_sql, &[&path], options, |row, start| {
+            decode_resolution_row(row, start, options.detail, false)
+        })?;
     let workspace_root = read_metadata(conn, MetadataKey::WorkspaceRoot)?;
     let source = source::verified_source(conn, Path::new(&workspace_root), path)?;
-    annotate_diagnostic_page(&mut resolution, &source);
-    annotate_diagnostic_page(&mut external_imports, &source);
-    result["resolution"] = resolution;
-    result["external_imports"] = external_imports;
-    Ok(())
+    Ok(ExactFileDiagnostics {
+        errors,
+        resolution: annotate_resolution_page(resolution_raw, &source),
+        external_imports: annotate_resolution_page(external_raw, &source),
+    })
+}
+
+struct WorkspaceSummaryTables {
+    top_files: Vec<SummaryTopFileView>,
+    resolution_statuses: Vec<ResolutionStatusCountView>,
+    resolution_causes: Vec<ResolutionCauseCountView>,
+    parse_error_languages: Vec<ParseErrorLanguageView>,
+}
+
+fn load_workspace_summary_tables(
+    conn: &Connection,
+    scope: &str,
+    coverage_scope: &str,
+    params: &[&dyn ToSql],
+) -> Result<WorkspaceSummaryTables> {
+    let unresolved = CoverageStatus::Unresolved.as_str();
+    let ambiguous = CoverageStatus::Ambiguous.as_str();
+    let top_files = paging::query_typed_rows(
+        conn,
+        &format!("SELECT path,sum(parse_errors) parse_errors,sum(unresolved) unresolved FROM (SELECT path,count(*) parse_errors,0 unresolved FROM errors WHERE {scope} GROUP BY path UNION ALL SELECT p.path,0 parse_errors,count(*) unresolved FROM resolution_coverage c JOIN path_dictionary p ON p.path_id=c.path_id WHERE c.status IN('{unresolved}','{ambiguous}') AND {coverage_scope} GROUP BY p.path) GROUP BY path ORDER BY sum(parse_errors)+sum(unresolved) DESC,path LIMIT 5"),
+        params,
+        5,
+        |row| {
+            Ok(SummaryTopFileView {
+                path: row.get(0)?,
+                parse_errors: u64::try_from(row.get::<_, i64>(1)?).unwrap_or(0),
+                unresolved: u64::try_from(row.get::<_, i64>(2)?).unwrap_or(0),
+            })
+        },
+    )?;
+    let resolution_statuses = paging::query_typed_rows(
+        conn,
+        &format!("SELECT c.status,count(*) total FROM resolution_coverage c JOIN path_dictionary p ON p.path_id=c.path_id WHERE {coverage_scope} GROUP BY c.status ORDER BY c.status LIMIT 20"),
+        params,
+        20,
+        |row| {
+            Ok(ResolutionStatusCountView {
+                status: row.get(0)?,
+                total: u64::try_from(row.get::<_, i64>(1)?).unwrap_or(0),
+            })
+        },
+    )?;
+    let resolution_causes = paging::query_typed_rows(
+        conn,
+        &format!("SELECT status,cause,count(*) total,count(DISTINCT path) affected_files FROM (SELECT p.path,cov.status,{} cause FROM resolution_coverage cov JOIN path_dictionary p ON p.path_id=cov.path_id WHERE cov.status IN('{unresolved}','{ambiguous}') AND {coverage_scope}) GROUP BY status,cause ORDER BY total DESC,status,cause", resolution_cause_sql()),
+        params,
+        20,
+        |row| {
+            Ok(ResolutionCauseCountView {
+                status: row.get(0)?,
+                cause: row.get(1)?,
+                total: u64::try_from(row.get::<_, i64>(2)?).unwrap_or(0),
+                affected_files: u64::try_from(row.get::<_, i64>(3)?).unwrap_or(0),
+            })
+        },
+    )?;
+    let parse_error_languages = paging::query_typed_rows(
+        conn,
+        "SELECT f.language,count(*) errors,count(DISTINCT e.path) affected_files FROM errors e JOIN files f ON f.path=e.path WHERE (?1='' OR e.path=?1 OR (e.path>=?2 AND e.path<?3)) GROUP BY f.language ORDER BY errors DESC,f.language",
+        params,
+        100,
+        |row| {
+            Ok(ParseErrorLanguageView {
+                language: row.get::<_, Option<String>>(0)?.unwrap_or_default(),
+                errors: u64::try_from(row.get::<_, i64>(1)?).unwrap_or(0),
+                affected_files: u64::try_from(row.get::<_, i64>(2)?).unwrap_or(0),
+            })
+        },
+    )?;
+    Ok(WorkspaceSummaryTables {
+        top_files,
+        resolution_statuses,
+        resolution_causes,
+        parse_error_languages,
+    })
 }
 
 /// Runs a bounded path or workspace diagnostic summary with generation-aware pagination; never SQL.
@@ -174,7 +376,7 @@ pub(crate) fn analyze_summary_paged(
     target: &str,
     include_cycles: Option<bool>,
     options: &QueryOptions,
-) -> Result<Value> {
+) -> Result<SummaryAnalyzeView> {
     let generation = paging::generation(conn, options)?;
     let path = target.trim_end_matches('/');
     let (prefix, end) = path_bounds(path);
@@ -216,40 +418,95 @@ pub(crate) fn analyze_summary_paged(
         [path],
         |r| r.get(0),
     )?;
-    let mut result = json!({"target":target,"total_errors":total_errors,"total_unresolved":total_unresolved,"total_external_imports":total_external_imports,"scope":if exact_file {"file"} else {"summary"}});
     let public_surface_sql = format!(
         "{} SELECT {} FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE (?1='' OR p.path=?1 OR (p.path>=?2 AND p.path<?3)) AND n.is_test=0 AND n.generated=0 AND {} AND json_extract(n.details,'$.is_public')=1 AND NOT EXISTS(SELECT 1 FROM covered c WHERE c.node_hash=n.node_hash) ORDER BY p.path,n.line,n.id",
         crate::spectrum::traversal::verified_calls_covered_cte(),
         projection::nodes_with_path("n", options.detail, "p.path"),
         crate::store::schema::not_archived_sql("p.path"),
     );
-    result["untested_public_surface"] = paging::query(conn, &public_surface_sql, params, options)?;
-    result["resolution_languages"] = load_resolution_languages(conn, path, params)?;
-    if exact_file {
-        populate_exact_file_diagnostics(conn, path, options, &mut result)?;
+    let untested_public_surface =
+        paging::query_typed_page(conn, &public_surface_sql, params, options, |row, start| {
+            decode_code_node_ref(row, start, options.detail)
+        })?;
+    let resolution_languages = load_resolution_languages(conn, path, params)?;
+    let (exact, summary_tables) = if exact_file {
+        (
+            Some(load_exact_file_diagnostics(conn, path, options)?),
+            None,
+        )
     } else {
-        result["top_files"] = json!(rows(conn, &format!("SELECT path,sum(parse_errors) parse_errors,sum(unresolved) unresolved FROM (SELECT path,count(*) parse_errors,0 unresolved FROM errors WHERE {scope} GROUP BY path UNION ALL SELECT p.path,0 parse_errors,count(*) unresolved FROM resolution_coverage c JOIN path_dictionary p ON p.path_id=c.path_id WHERE c.status IN('{unresolved}','{ambiguous}') AND {coverage_scope} GROUP BY p.path) GROUP BY path ORDER BY sum(parse_errors)+sum(unresolved) DESC,path LIMIT 5"), params, 5)?);
-        result["resolution_statuses"] = json!(rows(conn, &format!("SELECT c.status,count(*) total FROM resolution_coverage c JOIN path_dictionary p ON p.path_id=c.path_id WHERE {coverage_scope} GROUP BY c.status ORDER BY c.status LIMIT 20"), params, 20)?);
-        result["resolution_causes"] = json!(rows(conn, &format!("SELECT status,cause,count(*) total,count(DISTINCT path) affected_files FROM (SELECT p.path,cov.status,{} cause FROM resolution_coverage cov JOIN path_dictionary p ON p.path_id=cov.path_id WHERE cov.status IN('{unresolved}','{ambiguous}') AND {coverage_scope}) GROUP BY status,cause ORDER BY total DESC,status,cause", resolution_cause_sql()), params, 20)?);
-        result["parse_error_languages"] = json!(rows(conn, "SELECT f.language,count(*) errors,count(DISTINCT e.path) affected_files FROM errors e JOIN files f ON f.path=e.path WHERE (?1='' OR e.path=?1 OR (e.path>=?2 AND e.path<?3)) GROUP BY f.language ORDER BY errors DESC,f.language", params, 100)?);
-        result["cause_note"] = json!("Causes classify recorded resolver evidence; inspect an exact file with detail='full' for evidence and parse error messages.");
-        result["continuation_hint"] = json!(
-            "Call code_map_analyze with an exact path from top_files to page its diagnostics."
-        );
-    }
-    // Document diagnostics project the lint document-integrity findings.
-    if exact_file && (path.ends_with(".md") || path.ends_with(".mdx")) {
-        result["doc_diagnostics"] =
-            crate::spectrum::lint::document_diagnostics_paged(conn, path, options, &generation)?;
-    }
-    let compute_cycles = include_cycles.unwrap_or(false);
-    result["cycles"] = if compute_cycles {
-        cycles::summary(conn, (!path.is_empty()).then_some(path))?
-    } else {
-        json!({"omitted": true, "hint": "Pass include_cycles=true to compute cyclic dependencies."})
+        (
+            None,
+            Some(load_workspace_summary_tables(
+                conn,
+                scope,
+                coverage_scope,
+                params,
+            )?),
+        )
     };
-    result["generation"] = json!(generation);
-    Ok(result)
+    // Document diagnostics project the lint document-integrity findings.
+    let doc_diagnostics: Option<CodePageView<SummaryDocDiagnosticView>> = if exact_file
+        && (path.ends_with(".md") || path.ends_with(".mdx"))
+    {
+        let raw =
+            crate::spectrum::lint::document_diagnostics_paged(conn, path, options, &generation)?;
+        Some(serde_json::from_value(raw).context("decode doc_diagnostics page")?)
+    } else {
+        None
+    };
+    let cycles = if include_cycles.unwrap_or(false) {
+        let raw = cycles::summary(conn, (!path.is_empty()).then_some(path))?;
+        AnalyzeCyclesView::Computed(serde_json::from_value(raw).context("decode cycles summary")?)
+    } else {
+        AnalyzeCyclesView::Omitted(OmittedCyclesView {
+            omitted: true,
+            hint: "Pass include_cycles=true to compute cyclic dependencies.".to_owned(),
+        })
+    };
+    let (
+        top_files,
+        resolution_statuses,
+        resolution_causes,
+        parse_error_languages,
+        cause_note,
+        continuation_hint,
+    ) = match summary_tables {
+        Some(t) => (
+            Some(t.top_files),
+            Some(t.resolution_statuses),
+            Some(t.resolution_causes),
+            Some(t.parse_error_languages),
+            Some("Causes classify recorded resolver evidence; inspect an exact file with detail='full' for evidence and parse error messages.".to_owned()),
+            Some("Call code_map_analyze with an exact path from top_files to page its diagnostics.".to_owned()),
+        ),
+        None => (None, None, None, None, None, None),
+    };
+    let (errors, resolution, external_imports) = match exact {
+        Some(e) => (Some(e.errors), Some(e.resolution), Some(e.external_imports)),
+        None => (None, None, None),
+    };
+    Ok(SummaryAnalyzeView {
+        target: target.to_owned(),
+        scope: if exact_file { "file" } else { "summary" }.to_owned(),
+        total_errors: total_errors as u64,
+        total_unresolved: total_unresolved as u64,
+        total_external_imports: total_external_imports as u64,
+        untested_public_surface,
+        resolution_languages,
+        cycles,
+        generation,
+        top_files,
+        resolution_statuses,
+        resolution_causes,
+        parse_error_languages,
+        cause_note,
+        continuation_hint,
+        errors,
+        resolution,
+        external_imports,
+        doc_diagnostics,
+    })
 }
 
 /// SQL expression naming the canonical `UnresolvedReason` of coverage alias `cov` from `reason_id`;
@@ -263,47 +520,4 @@ pub(super) fn resolution_cause_sql() -> String {
         "CASE cov.reason_id{arms} ELSE '{}' END",
         UnresolvedReason::Unclassified.as_str()
     )
-}
-
-#[derive(Deserialize, Serialize)]
-struct AnnotatedDiagnosticRow {
-    #[serde(default, skip_serializing)]
-    __reason: Option<i64>,
-    #[serde(default)]
-    reason: Option<String>,
-    #[serde(default)]
-    snippet: Option<String>,
-    #[serde(flatten)]
-    fields: BTreeMap<String, Value>,
-}
-
-fn annotate_diagnostic_page(page: &mut Value, source: &str) {
-    let Some(items) = page["items"].as_array_mut() else {
-        return;
-    };
-    for item in items {
-        let Ok(mut row) = serde_json::from_value::<AnnotatedDiagnosticRow>(item.clone()) else {
-            continue;
-        };
-        row.reason = Some(
-            UnresolvedReason::from_id(row.__reason.unwrap_or_default())
-                .as_str()
-                .to_owned(),
-        );
-        row.snippet = row
-            .fields
-            .get("line")
-            .and_then(Value::as_u64)
-            .filter(|line| *line > 0)
-            .and_then(|line| {
-                source
-                    .split_inclusive('\n')
-                    .nth(crate::models::json_usize(line - 1))
-            })
-            .map(|line| line.trim_end_matches(['\r', '\n']))
-            .map(|line| line[..acdd_core::format::json::utf8_floor_boundary(line, 512)].to_owned());
-        if let Ok(encoded) = serde_json::to_value(row) {
-            *item = encoded;
-        }
-    }
 }

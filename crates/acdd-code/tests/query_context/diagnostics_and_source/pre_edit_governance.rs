@@ -137,7 +137,11 @@ fn pre_edit_governance_filters_by_source_side_and_bounds_the_shield() {
                 adapter: &adapter,
                 lint,
             };
-            acdd_read_tool(root, config, &request, &page, &source, Some(&reader), None).unwrap()
+            serde_json::to_value(
+                acdd_read_tool(root, config, &request, &page, &source, Some(&reader), None)
+                    .unwrap(),
+            )
+            .unwrap()
         };
         // Sidecar reports and the index with its WAL, shared-memory, and rollback journals, byte for byte: outline
         // reads never evaluate or write lint.

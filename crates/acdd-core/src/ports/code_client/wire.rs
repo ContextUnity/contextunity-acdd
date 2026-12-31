@@ -93,7 +93,7 @@ pub struct AnalyzeSummary {
 }
 
 /// Typed summary payload for `lint` responses.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LintSummary {
     pub generation: String,
@@ -101,7 +101,139 @@ pub struct LintSummary {
     pub errors: usize,
     pub warnings: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suppressed: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suppressed_by_dominance: Option<usize>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub by_category: std::collections::BTreeMap<String, u64>,
+}
+
+/// Typed paginated lint response produced directly by `spectrum::lint` without `serde_json::Value`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LintPageView {
+    pub generation: String,
+    pub summary: LintSummary,
+    pub items: Vec<LintFindingView>,
+    pub total: u64,
+    pub offset: usize,
+    pub limit: usize,
+    pub has_more: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_offset: Option<usize>,
+    #[serde(default)]
+    pub categories: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped_categories: Vec<LintSkippedCategoryView>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped_rules: Vec<LintSkippedRuleView>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub partial_rules: Vec<LintSkippedRuleView>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diff_reuse_hints: Vec<String>,
+}
+
+/// Typed pipeline stage metrics carried by [`BuildReportView`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BuildPipelineMetricsView {
+    pub budget_bytes: u64,
+    pub peak_in_flight_bytes: u64,
+    pub max_item_bytes: u64,
+    pub oversized_admissions: u64,
+    pub extracted_files: u64,
+    pub ingested_files: u64,
+    pub linked_facts_hits: u64,
+    pub local_facts_hits: u64,
+}
+
+/// Typed framework rule identity carried by [`FrameworkRuleDiagnosticView`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum FrameworkRuleIdentityView {
+    ClassHierarchy { bases: Vec<String> },
+    Route { callee: String, method: String },
+    DependencyInjection { callee: String },
+    Semantic { id: String },
+    ExportedEntrypoint { name: String },
+    TestDriver { pattern: String },
+}
+
+/// Typed framework rule coverage diagnostic carried by [`BuildReportView`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FrameworkRuleDiagnosticView {
+    pub framework: String,
+    pub workspace: String,
+    pub language: String,
+    pub rule_domain: String,
+    pub code: String,
+    pub removed_eligible_rule_identities: Vec<FrameworkRuleIdentityView>,
+}
+
+/// Typed cold-build report produced directly by `pipeline::build` without `serde_json::Value`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BuildReportView {
+    pub output_root: String,
+    pub files: u64,
+    pub output: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nodes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_row_count: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_row_insert_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rows_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_wait_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scan_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extract_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extract_wall_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extract_cpu_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub components_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sqlite_ingest_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persist_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publish_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elapsed_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub staged_disk_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linking_facts_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preencoded_facts_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_budget_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scanned_files: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scanned_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification_cache: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pipeline: Option<BuildPipelineMetricsView>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub framework_rule_diagnostics: Vec<FrameworkRuleDiagnosticView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cleanup_error: Option<String>,
 }
 
 /// Closed read mode selector for `CodeRequest::Read`.
@@ -159,19 +291,51 @@ pub struct OverlayMetaView {
     pub manifest_digest: String,
 }
 
+/// Source declaration site for a lint rule finding.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LintRuleSourceView {
+    pub path: String,
+    pub line: usize,
+}
+
 /// Wire view of a single lint violation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LintFindingView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
     pub rule_id: RuleId,
     pub severity: String,
     pub path: String,
     pub line: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub column: Option<usize>,
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invariant: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule_source: Option<LintRuleSourceView>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub symbol: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggestion: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fix: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duplicated_lines: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axis: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_status: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub suppressed_by_dominance: bool,
 }
 
 /// Wire entry for a skipped lint rule (e.g. diff-scoped rule without baseline).
@@ -286,10 +450,14 @@ pub enum DeltaReport {
     },
     IncrementalDelta {
         output_root: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        files: Option<u64>,
         changed_files: u64,
         affected_owners: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reparsed_files: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        loaded_fact_files: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rewritten_files: Option<u64>,
     },
@@ -707,6 +875,20 @@ pub enum CodeResponse {
         publish_ms: Option<f64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         elapsed_ms: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        link_ms: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        extract_ms: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        staged_disk_bytes: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        verification_cache: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pipeline: Option<BuildPipelineMetricsView>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        framework_rule_diagnostics: Vec<FrameworkRuleDiagnosticView>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cleanup_error: Option<String>,
     },
     Overview(OverviewSummary),
     Analyze(AnalyzeSummary),
@@ -740,6 +922,10 @@ pub enum CodeResponse {
         skipped_categories: Vec<LintSkippedCategoryView>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         skipped_rules: Vec<LintSkippedRuleView>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        partial_rules: Vec<LintSkippedRuleView>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        diff_reuse_hints: Vec<String>,
     },
     EditPulse {
         checked_paths: Vec<String>,

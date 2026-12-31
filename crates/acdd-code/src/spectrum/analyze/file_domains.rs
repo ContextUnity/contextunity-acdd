@@ -7,11 +7,14 @@ use super::common::{is_symbol_kind, page_slice, NodeSummary};
 use crate::models::tags::EdgeKind;
 use crate::store::lattice::LatticeView;
 use crate::store::paging;
+use acdd_core::ports::code_client::analyze::{
+    ComplexCallableView, DomainClusterView, FileDomainEntryView, FileDomainsAnalyzeView,
+    FileDomainsSummaryView,
+};
 use acdd_core::response::QueryOptions;
 use anyhow::Result;
 use petgraph::unionfind::UnionFind;
 use serde::Serialize;
-use serde_json::{json, Value};
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -385,13 +388,41 @@ pub(crate) fn classify_files(
         .collect())
 }
 
+impl FileDomainReport {
+    fn to_entry_view(&self) -> FileDomainEntryView {
+        FileDomainEntryView {
+            path: self.path.clone(),
+            classification: self.classification.as_str().to_owned(),
+            prod_lines: self.prod_lines as u64,
+            clusters: self
+                .clusters
+                .iter()
+                .map(|c| DomainClusterView {
+                    lines: c.lines as u64,
+                    symbols: c.symbols.clone(),
+                })
+                .collect(),
+            hubs: self.hubs.clone(),
+            top_callables: self
+                .top_callables
+                .iter()
+                .map(|c| ComplexCallableView {
+                    name: c.name.clone(),
+                    cognitive_complexity: c.cognitive_complexity as u64,
+                })
+                .collect(),
+            split_plan: self.split_plan.clone(),
+        }
+    }
+}
+
 pub(super) fn analyze_file_domains(
     lattice: &dyn LatticeView,
     target: &str,
     options: &QueryOptions,
     budget: &crate::store::lattice::view::BudgetCheck<'_>,
     lint: Option<&crate::lint_contract::ArchitectureConfig>,
-) -> Result<Value> {
+) -> Result<FileDomainsAnalyzeView> {
     budget()?;
     let generation = lattice.generation(options)?;
     let scope = lattice.resolve_scope(target)?;
@@ -400,25 +431,28 @@ pub(super) fn analyze_file_domains(
     let reports = classify_files(lattice, &paths, limit, budget)?;
     let exact_file = paths.len() == 1 && paths[0] == scope;
     let count = |c| reports.values().filter(|r| r.classification == c).count();
-    let summary = json!({
-        "files_analyzed": reports.len(),
-        "multi_domain": count(FileDomainClassification::MultiDomain),
-        "oversized_callables": count(FileDomainClassification::OversizedCallables),
-        "cohesive": count(FileDomainClassification::Cohesive),
-    });
+    let summary = FileDomainsSummaryView {
+        files_analyzed: reports.len() as u64,
+        multi_domain: count(FileDomainClassification::MultiDomain) as u64,
+        oversized_callables: count(FileDomainClassification::OversizedCallables) as u64,
+        cohesive: count(FileDomainClassification::Cohesive) as u64,
+    };
     let mut listed: Vec<&FileDomainReport> = reports
         .values()
         .filter(|r| exact_file || r.classification != FileDomainClassification::Cohesive)
         .collect();
     listed.sort_by(|a, b| (Reverse(a.prod_lines), &a.path).cmp(&(Reverse(b.prod_lines), &b.path)));
-    let items = page_slice(&listed, options)
+    let items: Vec<FileDomainEntryView> = page_slice(&listed, options)
         .iter()
-        .map(|r| serde_json::to_value(r).map_err(anyhow::Error::from))
-        .collect::<Result<Vec<_>>>()?;
+        .map(|r| r.to_entry_view())
+        .collect();
     budget()?;
-    Ok(json!({
-        "mode": "file_domains", "target": scope, "summary": summary,
-        "files": paging::value(items, listed.len(), options, &generation),
-        "generation": generation,
-    }))
+    let files = paging::page_view(items, listed.len(), options, &generation);
+    Ok(FileDomainsAnalyzeView {
+        mode: "file_domains".to_owned(),
+        target: scope,
+        summary,
+        files,
+        generation,
+    })
 }

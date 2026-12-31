@@ -1,10 +1,9 @@
 //! Lint, `edit_pulse`, and `pre_edit_shields` handlers for `acdd-code` RPCs.
 
 use super::codec::{
-    decode_typed, open_reader, open_snapshot_if_present, paged_with_gen, rpc_schema_err,
-    storage_err,
+    open_reader, open_snapshot_if_present, paged_with_gen, rpc_schema_err, storage_err,
 };
-use acdd_code::lint_contract::{LintCategory, LintSeverity};
+use acdd_code::lint_contract::{EffectiveSettingValue, LintCategory, LintSeverity};
 use acdd_code::reader::codemap::evaluate_edit_pulse;
 use acdd_code::reader::edit_pulse::EditPulseRequest;
 use acdd_code::reader::shields;
@@ -14,166 +13,32 @@ use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::path_policy::WorkspacePathPolicy;
 use acdd_core::ports::code_client::{
     CodeLintOp, CodeResponse, DisabledRuleView, EditPulseFindingView, LintAllowEntryView,
-    LintFindingView, LintRuleSettingView, LintRuleView, LintSettingValueView, LintSeverityWire,
-    LintSkippedCategoryView, LintSkippedRuleView, LintSummary,
+    LintPageView, LintRuleSettingView, LintRuleView, LintSettingValueView, LintSeverityWire,
+    LintSkippedCategoryView, LintSummary,
 };
 use acdd_core::subsystems::SubsystemId;
-use serde::Deserialize;
 use std::path::Path;
 
-#[derive(Deserialize)]
-struct RawLintCounts {
-    rules_evaluated: usize,
-    errors: usize,
-    warnings: usize,
-    #[serde(default)]
-    suppressed: Option<usize>,
-}
-
-#[derive(Deserialize)]
-struct RawLintSummaryPage {
-    generation: String,
-    summary: RawLintCounts,
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum RawSkippedRule {
-    Text(String),
-    Obj { rule_id: RuleId, reason: String },
-}
-
-impl RawSkippedRule {
-    fn into_view(self) -> LintSkippedRuleView {
-        match self {
-            Self::Text(s) => LintSkippedRuleView {
-                rule_key: s,
-                reason: String::new(),
-            },
-            Self::Obj { rule_id, reason } => LintSkippedRuleView {
-                rule_key: rule_id.to_string(),
-                reason,
-            },
-        }
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum RawSkippedCategory {
-    Text(String),
-    Obj { category: String, reason: String },
-}
-
-impl RawSkippedCategory {
-    fn into_view(self) -> LintSkippedCategoryView {
-        match self {
-            Self::Text(c) => LintSkippedCategoryView {
-                category: c,
-                reason: String::new(),
-            },
-            Self::Obj { category, reason } => LintSkippedCategoryView { category, reason },
-        }
-    }
-}
-
-#[derive(Deserialize)]
-struct RawLintDetailPage {
-    generation: String,
-    summary: RawLintCounts,
-    items: Vec<RawLintViolation>,
-    #[serde(default)]
-    total: Option<u64>,
-    #[serde(default)]
-    offset: Option<usize>,
-    #[serde(default)]
-    limit: Option<usize>,
-    #[serde(default)]
-    has_more: Option<bool>,
-    #[serde(default)]
-    next_offset: Option<usize>,
-    #[serde(default)]
-    categories: Vec<String>,
-    #[serde(default)]
-    skipped_categories: Vec<RawSkippedCategory>,
-    #[serde(default)]
-    skipped_rules: Vec<RawSkippedRule>,
-}
-
-#[derive(Deserialize)]
-struct RawLintViolation {
-    rule_id: RuleId,
-    severity: String,
-    path: String,
-    #[serde(default)]
-    line: Option<usize>,
-    message: String,
-    #[serde(default)]
-    symbol: Option<String>,
-    #[serde(default)]
-    fix: Option<String>,
-}
-
-pub(super) fn decode_lint_summary(raw: impl serde::Serialize) -> Result<LintSummary, AcddError> {
-    let page: RawLintSummaryPage = decode_typed(raw, "lint summary")?;
-    Ok(LintSummary {
-        generation: page.generation,
-        rules_evaluated: page.summary.rules_evaluated,
-        errors: page.summary.errors,
-        warnings: page.summary.warnings,
-        suppressed: page.summary.suppressed,
-    })
-}
-
-pub(super) fn decode_lint_detail(
-    op: CodeLintOp,
-    raw: impl serde::Serialize,
-) -> Result<CodeResponse, AcddError> {
-    let parsed: RawLintDetailPage = decode_typed(raw, "lint detail")?;
-    let findings = parsed
-        .items
-        .into_iter()
-        .map(|v| LintFindingView {
-            rule_id: v.rule_id,
-            severity: v.severity,
-            path: v.path,
-            line: v.line.unwrap_or(1),
-            message: v.message,
-            symbol: v.symbol,
-            fix: v.fix,
-        })
-        .collect();
-    Ok(CodeResponse::LintDetail {
+fn lint_page_into_detail(op: CodeLintOp, page: LintPageView) -> CodeResponse {
+    CodeResponse::LintDetail {
         lint_op: op,
-        generation: parsed.generation.clone(),
-        summary: LintSummary {
-            generation: parsed.generation,
-            rules_evaluated: parsed.summary.rules_evaluated,
-            errors: parsed.summary.errors,
-            warnings: parsed.summary.warnings,
-            suppressed: parsed.summary.suppressed,
-        },
-        findings,
+        generation: page.generation,
+        summary: page.summary,
+        findings: page.items,
         rules: Vec::new(),
         allow_entries: Vec::new(),
-        total: parsed.total,
-        offset: parsed.offset,
-        limit: parsed.limit,
-        has_more: parsed.has_more,
-        next_offset: parsed.next_offset,
-        categories: parsed.categories,
+        total: Some(page.total),
+        offset: Some(page.offset),
+        limit: Some(page.limit),
+        has_more: Some(page.has_more),
+        next_offset: page.next_offset,
+        categories: page.categories,
         disabled_rules: Vec::new(),
-        skipped_categories: parsed
-            .skipped_categories
-            .into_iter()
-            .map(RawSkippedCategory::into_view)
-            .collect(),
-        skipped_rules: parsed
-            .skipped_rules
-            .into_iter()
-            .map(RawSkippedRule::into_view)
-            .collect(),
-    })
+        skipped_categories: page.skipped_categories,
+        skipped_rules: page.skipped_rules,
+        partial_rules: page.partial_rules,
+        diff_reuse_hints: page.diff_reuse_hints,
+    }
 }
 
 fn parse_lint_categories(categories: &[String]) -> Result<Vec<LintCategory>, AcddError> {
@@ -269,7 +134,7 @@ pub(super) fn handle_lint(
     let (cats, _) = effective_categories(&parsed_cats, None, docs_enabled)?;
     let reader = open_reader(db, root)?;
     let page = paged_with_gen(None, None, None)?;
-    let raw = reader
+    let page_view = reader
         .run_lint_with_diff(
             &LintRequest {
                 target: path,
@@ -284,7 +149,7 @@ pub(super) fn handle_lint(
             None,
         )
         .map_err(storage_err)?;
-    Ok(CodeResponse::Lint(decode_lint_summary(raw)?))
+    Ok(CodeResponse::Lint(page_view.summary))
 }
 
 pub(super) struct LintDetailArgs<'a> {
@@ -343,7 +208,15 @@ fn handle_lint_rules(
     for r in catalog.rules {
         let mut settings = Vec::with_capacity(r.settings.len());
         for s in r.settings {
-            let value: LintSettingValueView = decode_typed(&s.value, "lint setting value")?;
+            let value = match s.value {
+                EffectiveSettingValue::Bool(b) => LintSettingValueView::Bool(b),
+                EffectiveSettingValue::Severity(sev) => {
+                    LintSettingValueView::Str(sev.as_str().to_owned())
+                }
+                EffectiveSettingValue::Str(text) => LintSettingValueView::Str(text),
+                EffectiveSettingValue::Count(n) => LintSettingValueView::Count(n),
+                EffectiveSettingValue::Names(names) => LintSettingValueView::Names(names),
+            };
             settings.push(LintRuleSettingView {
                 name: s.name,
                 value,
@@ -378,7 +251,7 @@ fn handle_lint_rules(
             rules_evaluated: catalog.total,
             errors: 0,
             warnings: 0,
-            suppressed: None,
+            ..LintSummary::default()
         },
         findings: Vec::new(),
         rules,
@@ -392,6 +265,8 @@ fn handle_lint_rules(
         disabled_rules,
         skipped_categories,
         skipped_rules: Vec::new(),
+        partial_rules: Vec::new(),
+        diff_reuse_hints: Vec::new(),
     })
 }
 
@@ -413,7 +288,7 @@ fn handle_lint_allow(
                 rules_evaluated: 0,
                 errors: 0,
                 warnings: 0,
-                suppressed: None,
+                ..LintSummary::default()
             },
             findings: Vec::new(),
             rules: Vec::new(),
@@ -427,6 +302,8 @@ fn handle_lint_allow(
             disabled_rules: Vec::new(),
             skipped_categories,
             skipped_rules: Vec::new(),
+            partial_rules: Vec::new(),
+            diff_reuse_hints: Vec::new(),
         });
     };
     let page = paged_with_gen(args.limit, args.offset, args.generation)?;
@@ -461,10 +338,10 @@ fn handle_lint_allow(
     let yaml = allow_obj.to_yaml()?;
     acdd_core::fs::atomic::atomic_write(&ctx.root.join(&rel_path), yaml.as_bytes(), false)
         .map_err(storage_err)?;
-    let raw = report
+    let page_view = report
         .page(&lint_req, Some(&diff_ctx))
         .map_err(storage_err)?;
-    let mut resp = decode_lint_detail(CodeLintOp::Allow, raw)?;
+    let mut resp = lint_page_into_detail(CodeLintOp::Allow, page_view);
     if let CodeResponse::LintDetail { allow_entries, .. } = &mut resp {
         *allow_entries = map_allow_entries(allow_obj);
     }
@@ -490,7 +367,7 @@ fn handle_lint_report(
                 rules_evaluated: 0,
                 errors: 0,
                 warnings: 0,
-                suppressed: None,
+                ..LintSummary::default()
             },
             findings: Vec::new(),
             rules: Vec::new(),
@@ -504,6 +381,8 @@ fn handle_lint_report(
             disabled_rules: Vec::new(),
             skipped_categories,
             skipped_rules: Vec::new(),
+            partial_rules: Vec::new(),
+            diff_reuse_hints: Vec::new(),
         });
     }
     let fallback_ratchet_paths: Vec<String> =
@@ -546,12 +425,12 @@ fn handle_lint_report(
     } else {
         ReportReuse::Persisted
     };
-    let raw = reader
+    let page_view = reader
         .lint_report(&lint_req, diff_ctx.as_ref(), reuse)
         .map_err(storage_err)?
         .page(&lint_req, diff_ctx.as_ref())
         .map_err(storage_err)?;
-    let mut resp = decode_lint_detail(args.op, raw)?;
+    let mut resp = lint_page_into_detail(args.op, page_view);
     merge_skipped_categories(&mut resp, skipped_categories);
     Ok(resp)
 }
@@ -647,4 +526,53 @@ pub(super) fn handle_pre_edit_shields(
     let reader = open_reader(db, root)?;
     let map = shields::outline_pre_edit_shields(&reader, &lint_cfg, paths, protected);
     Ok(CodeResponse::PreEditShields { shields: map })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use acdd_core::ports::code_client::LintSkippedRuleView;
+
+    #[test]
+    fn lint_page_into_detail_forwards_partial_rules_and_diff_reuse_hints() {
+        let page = LintPageView {
+            generation: "gen-2".to_owned(),
+            summary: LintSummary {
+                generation: "gen-2".to_owned(),
+                rules_evaluated: 2,
+                ..LintSummary::default()
+            },
+            items: Vec::new(),
+            total: 0,
+            offset: 0,
+            limit: 20,
+            has_more: false,
+            next_offset: None,
+            categories: vec!["perf".to_owned()],
+            skipped_categories: Vec::new(),
+            skipped_rules: Vec::new(),
+            partial_rules: vec![LintSkippedRuleView {
+                rule_key: "PERF-NO-IO-IN-LOOP".to_owned(),
+                reason: "partial coverage: 1 site".to_owned(),
+            }],
+            diff_reuse_hints: vec!["reuse existing_helper".to_owned()],
+        };
+        let resp = lint_page_into_detail(CodeLintOp::Report, page);
+        let CodeResponse::LintDetail {
+            partial_rules,
+            diff_reuse_hints,
+            ..
+        } = &resp
+        else {
+            panic!("expected CodeResponse::LintDetail");
+        };
+        assert_eq!(partial_rules.len(), 1);
+        assert_eq!(partial_rules[0].rule_key, "PERF-NO-IO-IN-LOOP");
+        assert_eq!(diff_reuse_hints, &["reuse existing_helper"]);
+        let wire = serde_json::to_value(&resp).unwrap();
+        assert_eq!(wire["partial_rules"].as_array().unwrap().len(), 1);
+        assert_eq!(wire["diff_reuse_hints"][0], "reuse existing_helper");
+        let roundtrip: CodeResponse = serde_json::from_value(wire).unwrap();
+        assert_eq!(roundtrip, resp);
+    }
 }

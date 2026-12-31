@@ -241,6 +241,8 @@ fn decode_lint_detail(resp: CodeResponse) -> Value {
         disabled_rules,
         skipped_categories,
         skipped_rules,
+        partial_rules,
+        diff_reuse_hints,
     } = resp
     else {
         unreachable!("decode_lint_detail called with non-LintDetail response");
@@ -267,6 +269,8 @@ fn decode_lint_detail(resp: CodeResponse) -> Value {
     insert_if_some(&mut obj, "next_offset", next_offset);
     insert_if_non_empty(&mut obj, "skipped_categories", &skipped_categories);
     insert_if_non_empty(&mut obj, "skipped_rules", &skipped_rules);
+    insert_if_non_empty(&mut obj, "partial_rules", &partial_rules);
+    insert_if_non_empty(&mut obj, "diff_reuse_hints", &diff_reuse_hints);
     Value::Object(obj)
 }
 

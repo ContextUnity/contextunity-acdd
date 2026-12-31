@@ -16,6 +16,16 @@ pub enum ScoreGrade {
 }
 
 impl ScoreGrade {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::A => "A",
+            Self::B => "B",
+            Self::C => "C",
+            Self::D => "D",
+            Self::F => "F",
+        }
+    }
+
     pub const fn from_score(score: f64) -> Self {
         if score >= 90.0 {
             Self::A
@@ -38,6 +48,16 @@ pub enum AxisCoverage {
     Full,
     Partial,
     Unavailable,
+}
+
+impl AxisCoverage {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Partial => "partial",
+            Self::Unavailable => "unavailable",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -94,6 +114,66 @@ pub struct Scorecard {
     pub denominators: DenominatorStats,
     pub axes: Vec<AxisScore>,
     pub hotspots: Vec<HotspotItem>,
+}
+
+impl Scorecard {
+    /// Converts this domain scorecard into the typed wire [`acdd_core::ports::code_client::ScorecardView`] without JSON round-tripping.
+    pub fn into_view(self) -> acdd_core::ports::code_client::ScorecardView {
+        use acdd_core::ports::code_client::score::{
+            ScoreAxisView, ScoreDenominatorsView, ScoreHotspotView, ScorecardView,
+        };
+        ScorecardView {
+            mode: self.mode,
+            generation: self.generation,
+            overall_score: self.overall_score,
+            ai_slop_index: self.ai_slop_index,
+            grade: self.grade.as_str().to_owned(),
+            coverage: self.coverage.as_str().to_owned(),
+            partial_reasons: self.partial_reasons,
+            denominators: ScoreDenominatorsView {
+                prod_files: self.denominators.prod_files as u64,
+                prod_loc: self.denominators.prod_loc as u64,
+                prod_symbols: self.denominators.prod_symbols as u64,
+                prod_public_symbols: self.denominators.prod_public_symbols as u64,
+                prod_callables: self.denominators.prod_callables as u64,
+                test_callables: self.denominators.test_callables as u64,
+                doc_files: self.denominators.doc_files as u64,
+                allow_entries: self.denominators.allow_entries as u64,
+                lint_rules_evaluated: self.denominators.lint_rules_evaluated as u64,
+                lint_rules_skipped: self.denominators.lint_rules_skipped as u64,
+            },
+            axes: self
+                .axes
+                .into_iter()
+                .map(|a| ScoreAxisView {
+                    id: a.id,
+                    label: a.label,
+                    score: a.score,
+                    weight: a.weight,
+                    coverage: a.coverage.as_str().to_owned(),
+                    coverage_note: a.coverage_note,
+                    raw_findings: a.raw_findings as u64,
+                    denominator_label: a.denominator_label,
+                    denominator: a.denominator as u64,
+                    density: a.density,
+                    signals: a.signals.into_iter().map(|(k, v)| (k, v as u64)).collect(),
+                })
+                .collect(),
+            hotspots: self
+                .hotspots
+                .into_iter()
+                .map(|h| ScoreHotspotView {
+                    path: h.path,
+                    symbol: h.symbol,
+                    centrality: h.centrality,
+                    finding_count: h.finding_count as u64,
+                    weighted_impact: h.weighted_impact,
+                    axes: h.axes,
+                    top_signals: h.top_signals,
+                })
+                .collect(),
+        }
+    }
 }
 
 pub(super) fn round_to(v: f64, scale: f64) -> f64 {

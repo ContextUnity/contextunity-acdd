@@ -3,9 +3,9 @@
 use crate::models::details::NodeDetailFlags;
 use crate::store::lattice::view::{RawAnalyzeNode, RawGraphEdge};
 use crate::store::lattice::{view::BudgetCheck, AnalyzeLattice};
+use acdd_core::ports::code_client::common::CodeNodeRefView;
 use acdd_core::response::QueryOptions;
 use anyhow::Result;
-use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug)]
@@ -52,19 +52,24 @@ impl NodeSummary {
         usize::try_from(self.end_line.saturating_sub(self.line).saturating_add(1)).unwrap_or(1)
     }
 
-    pub(super) fn to_json(&self) -> Value {
-        json!({
-            "id": self.id, "kind": self.kind, "name": self.name, "qualname": self.qualname,
-            "path": self.path, "line": self.line, "end_line": self.end_line, "language": self.language,
-        })
-    }
-
-    pub(super) fn with_fields(&self, extra: Vec<(&str, Value)>) -> Value {
-        let mut item = self.to_json();
-        if let Some(obj) = item.as_object_mut() {
-            obj.extend(extra.into_iter().map(|(k, v)| (k.to_owned(), v)));
+    pub(super) fn to_node_ref(&self) -> CodeNodeRefView {
+        CodeNodeRefView {
+            node_id: None,
+            id: self.id.clone(),
+            kind: self.kind.clone(),
+            name: self.name.clone(),
+            qualname: self.qualname.clone(),
+            path_id: None,
+            path: self.path.clone(),
+            line: self.line,
+            end_line: Some(self.end_line),
+            is_test: None,
+            language: Some(self.language.clone()),
+            generated: None,
+            details: None,
+            node_hash: None,
+            owner_path_id: None,
         }
-        item
     }
 }
 

@@ -22,7 +22,7 @@ pub(super) struct SearchHit {
 }
 
 /// Strips workspace root prefix from absolute paths, resolving to workspace-relative path.
-pub fn strip_root_path(path: &str, root: &Path) -> Option<String> {
+pub(crate) fn strip_root_path(path: &str, root: &Path) -> Option<String> {
     let p = Path::new(path);
     if !p.is_absolute()
         || p.components()

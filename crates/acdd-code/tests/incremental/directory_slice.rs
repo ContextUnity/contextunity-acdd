@@ -867,21 +867,24 @@ fn linked_worktree_overlay_parity_tombstones_anchor_and_pruning() {
     // Limit must stay within 1..=100 (API contract).
     let page = options(100);
     let query_set = |reader: &CodeMapReader, sql: &str| -> Vec<String> {
-        let out = reader
-            .query_with_path_options(
-                "sql",
-                Some(sql),
-                None,
-                &traversal::GraphQueryOptions {
-                    lint: None,
-                    depth: 1,
-                    direction: traversal::ImpactDirection::Inbound,
-                    coverage: CoverageOptions::default(),
-                    page: &page,
-                },
-            )
-            .unwrap();
-        let rows = out["rows"]["items"]
+        let out = serde_json::to_value(
+            reader
+                .query_with_path_options(
+                    "sql",
+                    Some(sql),
+                    None,
+                    &traversal::GraphQueryOptions {
+                        lint: None,
+                        depth: 1,
+                        direction: traversal::ImpactDirection::Inbound,
+                        coverage: CoverageOptions::default(),
+                        page: &page,
+                    },
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        let rows = out["data"]["rows"]["items"]
             .as_array()
             .unwrap_or_else(|| panic!("unexpected sql response shape: {out}"));
         rows.iter()

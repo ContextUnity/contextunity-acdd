@@ -206,11 +206,13 @@ fn cold_disk_build_sealing_matches_serial_and_preserves_previous_generation() {
         let reads = FTS_READS.lock().unwrap().take().unwrap();
         drop(observation);
 
-        let reported_nodes = report["nodes"].as_u64().unwrap();
-        assert!(reported_nodes >= 8192);
-        let root = report["output_root"].as_str().unwrap().to_owned();
+        let root = report.output_root.clone();
 
         let conn = Connection::open(&db).unwrap();
+        let reported_nodes: u64 = conn
+            .query_row("SELECT COUNT(*) FROM nodes", [], |row| row.get(0))
+            .unwrap();
+        assert!(reported_nodes >= 8192);
         let domain_rows_before = domain_rows(&conn);
         commitments::verify(&conn).expect("each cold database verifies");
         drop(conn);

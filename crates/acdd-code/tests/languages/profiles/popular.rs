@@ -246,18 +246,21 @@ fn popular_languages_preserve_calls_coverage_deltas_and_diagnostics() {
     for &(path, language, source, relations) in FIXTURES {
         let caller =
             reader::inspect_paged_with_path(&conn, "caller", Some(path), true, &page).unwrap();
-        assert_eq!(caller["node"]["language"], language);
-        let line = crate::common::assertions::json_usize(&caller["node"]["line"]);
+        assert_eq!(caller.node.language.as_deref(), Some(language));
+        let line = usize::try_from(caller.node.line)
+            .unwrap_or_else(|_| panic!("expected a usize, got {}", caller.node.line));
         assert!(
             source.lines().nth(line - 1).unwrap().contains("caller"),
-            "{language}: {caller}"
+            "{language}: {caller:?}"
         );
         assert!(
-            caller["node"]["details"]["doc"]
-                .as_str()
-                .unwrap_or("")
-                .contains("caller documentation"),
-            "{language}: {caller}"
+            caller
+                .node
+                .details
+                .as_ref()
+                .and_then(|details| details.doc.as_deref())
+                .is_some_and(|doc| doc.contains("caller documentation")),
+            "{language}: {caller:?}"
         );
         let mut st = conn.prepare("SELECT s.name,d.name FROM edge_occurrences e JOIN nodes s ON s.node_hash=e.src_hash JOIN nodes d ON d.node_hash=e.dst_hash JOIN path_dictionary p ON p.path_id=s.path_id WHERE p.path=?1 AND e.kind='calls' ORDER BY s.name,d.name").unwrap();
         let calls: Vec<(String, String)> = st

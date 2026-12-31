@@ -18,11 +18,14 @@ mod runtime;
 pub mod shared;
 mod staging;
 
-pub use crate::models::SourceSnapshotMismatch;
-pub use cold::{build, build_with_selection_and_guard, validate_code_map_target};
 #[cfg(any(test, feature = "test-support"))]
-pub use delta::delta_with_test_hooks;
-pub use delta::{delta_with_selection, delta_with_selection_and_guard};
+pub use crate::models::SourceSnapshotMismatch;
+pub use cold::build;
+#[cfg(any(test, feature = "test-support"))]
+pub use cold::{build_with_selection_and_guard, validate_code_map_target};
+pub use delta::delta_with_selection;
+#[cfg(any(test, feature = "test-support"))]
+pub use delta::{delta_with_selection_and_guard, delta_with_test_hooks};
 
 /// File-role classifier of the workspace at `root`, configured exactly as an index build configures it.
 pub fn workspace_file_role_classifier(
@@ -52,6 +55,7 @@ pub fn effective_file_role_classifier(
 }
 
 /// Typed facts of one in-memory source, extracted exactly as an index build extracts a file (in-memory rule evals).
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn extract_source_facts(
     file: &crate::models::FileEntry,
     source: &str,
@@ -72,12 +76,6 @@ impl<'a> CodeMapStore<'a> {
     /// Bind a `CodeMapStore` to `worktree` and target `db` path.
     pub fn new(worktree: &'a std::path::Path, db: &'a std::path::Path) -> Self {
         Self { worktree, db }
-    }
-
-    /// Validate that `db` is safely confined inside `worktree`.
-    pub fn validate_target(&self) -> Result<(), crate::store::IndexError> {
-        validate_code_map_target(self.worktree, self.db, None)
-            .map_err(crate::store::IndexError::from_anyhow)
     }
 
     /// Run a full cold build into `db`, optionally using `adapter_path`.

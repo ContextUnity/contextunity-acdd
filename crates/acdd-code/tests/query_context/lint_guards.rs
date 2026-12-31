@@ -19,7 +19,8 @@ fn lint_items(ws: &Workspace, categories: &[LintCategory]) -> Vec<Value> {
         workspace_root: Some(ws.root()),
         page: &options(100),
     };
-    let report = run_lint_with_diff(&ws.open(), &request, None).unwrap();
+    let report =
+        serde_json::to_value(run_lint_with_diff(&ws.open(), &request, None).unwrap()).unwrap();
     report["items"].as_array().unwrap().clone()
 }
 
@@ -373,19 +374,22 @@ fn non_config_data_module_fact_limit_reports_module_value_flow_message() {
         [],
     )
     .unwrap();
-    let report = run_lint_with_diff(
-        &conn,
-        &LintRequest {
-            target: None,
-            paths: None,
-            categories: Some(&[LintCategory::Syntax]),
-            rule_ids: Some(&["syntax.fact_budget_exceeded".to_owned()]),
-            minimum_severity: None,
-            architecture: None,
-            workspace_root: Some(ws.root()),
-            page: &options(50),
-        },
-        None,
+    let report = serde_json::to_value(
+        run_lint_with_diff(
+            &conn,
+            &LintRequest {
+                target: None,
+                paths: None,
+                categories: Some(&[LintCategory::Syntax]),
+                rule_ids: Some(&["syntax.fact_budget_exceeded".to_owned()]),
+                minimum_severity: None,
+                architecture: None,
+                workspace_root: Some(ws.root()),
+                page: &options(50),
+            },
+            None,
+        )
+        .unwrap(),
     )
     .unwrap();
     let msgs: Vec<&str> = report["items"]
@@ -466,19 +470,22 @@ fn production_paths_reverse_bfs_parity_matrix() {
            ({poss_calls_h},'possible_calls',{prod_h},{path_id},8,{possible},{possible},1);"
     ))
     .unwrap();
-    let report = run_lint_with_diff(
-        &conn,
-        &LintRequest {
-            target: None,
-            paths: None,
-            categories: Some(&[LintCategory::Syntax]),
-            rule_ids: Some(&["syntax.test_without_production_path".to_owned()]),
-            minimum_severity: None,
-            architecture: None,
-            workspace_root: Some(ws.root()),
-            page: &options(50),
-        },
-        None,
+    let report = serde_json::to_value(
+        run_lint_with_diff(
+            &conn,
+            &LintRequest {
+                target: None,
+                paths: None,
+                categories: Some(&[LintCategory::Syntax]),
+                rule_ids: Some(&["syntax.test_without_production_path".to_owned()]),
+                minimum_severity: None,
+                architecture: None,
+                workspace_root: Some(ws.root()),
+                page: &options(50),
+            },
+            None,
+        )
+        .unwrap(),
     )
     .unwrap();
     let mut flagged: Vec<&str> = report["items"]
@@ -511,19 +518,22 @@ fn role_filtered_lint_skips_generated_and_doc_sources() {
     ws.write("docs/guide.md", "# Guide\n\nSome prose.\n");
     ws.build();
     let conn = ws.open();
-    let report = run_lint_with_diff(
-        &conn,
-        &LintRequest {
-            target: None,
-            paths: None,
-            categories: Some(&[LintCategory::Syntax]),
-            rule_ids: None,
-            minimum_severity: None,
-            architecture: None,
-            workspace_root: Some(ws.root()),
-            page: &options(50),
-        },
-        None,
+    let report = serde_json::to_value(
+        run_lint_with_diff(
+            &conn,
+            &LintRequest {
+                target: None,
+                paths: None,
+                categories: Some(&[LintCategory::Syntax]),
+                rule_ids: None,
+                minimum_severity: None,
+                architecture: None,
+                workspace_root: Some(ws.root()),
+                page: &options(50),
+            },
+            None,
+        )
+        .unwrap(),
     )
     .unwrap();
     let paths: Vec<&str> = report["items"]

@@ -18,9 +18,9 @@ pub(crate) mod types;
 use crate::lint_contract::LintCategory;
 use crate::store::lattice::LintLattice;
 use anyhow::Result;
-use serde_json::Value;
 
 pub use crate::reader::edit_pulse::EditPulseRequest;
+#[cfg(any(test, feature = "test-support"))]
 pub use crate::reader::eval::{eval_rules, RuleEvalRequest};
 pub use catalog::rules::{
     collect_unmatched_rule_selector_warnings, enforced_invariant_ids, rule_catalog,
@@ -43,7 +43,7 @@ pub fn run_lint_with_diff(
     conn: &dyn LintLattice,
     request: &LintRequest<'_>,
     diff: Option<&LintDiffContext<'_>>,
-) -> Result<Value> {
+) -> Result<acdd_core::ports::code_client::LintPageView> {
     evaluate_lint_uncached(conn, request, diff)?.page(request, diff)
 }
 
@@ -68,8 +68,12 @@ impl LintReport {
         &self,
         request: &LintRequest<'_>,
         diff: Option<&LintDiffContext<'_>>,
-    ) -> Result<Value> {
-        build_lint_response(self, request, &self.partition(request, diff)?)
+    ) -> Result<acdd_core::ports::code_client::LintPageView> {
+        Ok(build_lint_response(
+            self,
+            request,
+            &self.partition(request, diff)?,
+        ))
     }
 
     /// The report split by the suppression pipeline; stale allow entries are only reported on a full run.

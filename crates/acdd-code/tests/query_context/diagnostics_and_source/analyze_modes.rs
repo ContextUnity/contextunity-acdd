@@ -13,7 +13,7 @@ fn analyze_git(
     base: Option<&str>,
     policy: Option<&WorkspacePathPolicy>,
 ) -> anyhow::Result<Value> {
-    analyze_with_mode(
+    let view = analyze_with_mode(
         conn,
         &AnalyzeRequest {
             mode,
@@ -26,7 +26,8 @@ fn analyze_git(
             policy,
             lint: None,
         },
-    )
+    )?;
+    Ok(serde_json::to_value(view.payload)?["data"].take())
 }
 
 /// Shared Git fixture for diff_impact, cochange, sensitive/policy filtering and Markdown formatting.
@@ -321,7 +322,7 @@ fn changed_impact_and_diff_impact_block_excluded_edges_and_fail_closed_on_state_
         &impact_opts,
     )
     .expect("changed_impact_with_path_options");
-    let impact_str = impact_head.to_string();
+    let impact_str = serde_json::to_string(&impact_head).unwrap();
     assert!(
         !impact_str.contains("managed/secret_caller.py") && !impact_str.contains("test_via_secret"),
         "excluded intermediate leaked in changed_impact tests: {impact_str}"
@@ -347,11 +348,12 @@ fn changed_impact_and_diff_impact_block_excluded_edges_and_fail_closed_on_state_
         &impact_opts,
     )
     .expect("direct excluded edge impact");
+    let direct_ex_val = serde_json::to_value(&direct_ex_impact).unwrap();
     assert!(
-        !direct_ex_impact["tests"]
+        !direct_ex_val["data"]["tests"]
             .to_string()
             .contains("test_alpha_verified"),
-        "direct excluded edge must block reaching test in changed_impact: {direct_ex_impact}"
+        "direct excluded edge must block reaching test in changed_impact: {direct_ex_val}"
     );
     let direct_ex_diff = analyze_managed(&mem_ex, AnalyzeMode::DiffImpact, &page, &w)
         .expect("direct excluded edge diff_impact");
@@ -720,21 +722,26 @@ fn analyze_modes_render_compact_markdown_snapshots_across_all_modes() {
             "roots",
         ),
     ] {
-        let val = analyze_with_mode(
-            &conn,
-            &AnalyzeRequest {
-                mode,
-                target,
-                to,
-                include_cycles: None,
-                page: &page,
-                root: None,
-                base: None,
-                policy: None,
-                lint: None,
-            },
+        let val = serde_json::to_value(
+            analyze_with_mode(
+                &conn,
+                &AnalyzeRequest {
+                    mode,
+                    target,
+                    to,
+                    include_cycles: None,
+                    page: &page,
+                    root: None,
+                    base: None,
+                    policy: None,
+                    lint: None,
+                },
+            )
+            .unwrap()
+            .payload,
         )
-        .unwrap();
+        .unwrap()["data"]
+            .take();
         assert_eq!(val["mode"], expected_mode, "{val}");
         let items = val[list_key]
             .get("items")
@@ -748,21 +755,26 @@ fn analyze_modes_render_compact_markdown_snapshots_across_all_modes() {
     }
 
     // Summary mode omits diagnostic mode suffix
-    let summary = analyze_with_mode(
-        &conn,
-        &AnalyzeRequest {
-            mode: AnalyzeMode::Summary,
-            target: "pkg/service.py",
-            to: None,
-            include_cycles: None,
-            page: &page,
-            root: None,
-            base: None,
-            policy: None,
-            lint: None,
-        },
+    let summary = serde_json::to_value(
+        analyze_with_mode(
+            &conn,
+            &AnalyzeRequest {
+                mode: AnalyzeMode::Summary,
+                target: "pkg/service.py",
+                to: None,
+                include_cycles: None,
+                page: &page,
+                root: None,
+                base: None,
+                policy: None,
+                lint: None,
+            },
+        )
+        .unwrap()
+        .payload,
     )
-    .unwrap();
+    .unwrap()["data"]
+        .take();
     assert!(summary.get("mode").is_none(), "{summary}");
     assert!(summary["resolution"].is_object(), "{summary}");
 }
@@ -847,6 +859,7 @@ fn analyze_file_domains_contract_matrix() {
                 lint: None,
             },
         )
+        .map(|view| serde_json::to_value(view.payload).unwrap()["data"].take())
     };
     let page = options(20);
 

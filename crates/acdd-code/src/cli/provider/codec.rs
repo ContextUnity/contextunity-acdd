@@ -1,4 +1,4 @@
-//! Shared paging, error-mapping, snapshot opening, and fail-closed typed JSON decoding helpers.
+//! Shared paging, error-mapping, and snapshot-opening helpers for `acdd-code` RPC handlers.
 
 use acdd_code::reader::codemap::facade::ComposedOverlaySalt;
 use acdd_code::reader::codemap::CodeMapReader;
@@ -10,7 +10,6 @@ use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::path_identity::canonicalize_macos_var;
 use acdd_core::ports::code_client::{AmbiguousCandidateView, CodeResponse, SelectorFailureView};
 use acdd_core::response::{Detail, QueryOptions, ResponsePolicy};
-use serde::de::DeserializeOwned;
 use std::path::{Path, PathBuf};
 
 /// Validated read-only code-map snapshot carrying its generation-fenced overlay salt from the same open reader.
@@ -279,15 +278,4 @@ pub(super) fn storage_err(err: impl std::fmt::Display) -> AcddError {
 
 pub(super) fn rpc_schema_err(msg: impl Into<String>) -> AcddError {
     AcddError::new(ErrorCode::WorkflowSchemaInvalid, msg.into())
-}
-
-/// Re-decodes a canonical `Serialize` payload into a typed wire DTO, failing closed on missing or invalid fields.
-pub(super) fn decode_typed<T: DeserializeOwned>(
-    raw: impl serde::Serialize,
-    label: &str,
-) -> Result<T, AcddError> {
-    let bytes =
-        serde_json::to_vec(&raw).map_err(|e| rpc_schema_err(format!("encode {label}: {e}")))?;
-    serde_json::from_slice(&bytes)
-        .map_err(|e| rpc_schema_err(format!("missing/invalid canonical fields in {label}: {e}")))
 }

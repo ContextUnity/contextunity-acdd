@@ -11,6 +11,7 @@ use crate::store::{
     cache,
     writer::pipeline_session::{self, PipelineDbSession},
 };
+use acdd_core::ports::code_client::DeltaReport;
 use acdd_core::subsystems::SubsystemId;
 use acdd_core::{
     config::{self, checked_child, ENGINE_SCHEMA_VERSION},
@@ -18,7 +19,6 @@ use acdd_core::{
     fs::workspace_paths::canonical_root,
 };
 use anyhow::{bail, Context, Result};
-use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
@@ -31,18 +31,19 @@ pub fn delta_with_selection(
     db: &Path,
     modified: &[PathBuf],
     adapter: Option<&Path>,
-) -> Result<Value> {
+) -> Result<DeltaReport> {
     delta_inner(root, db, modified, adapter, None, None)
 }
 
 /// Applies a delta with an explicit adapter selection and pre-publish daemon guard.
+#[cfg(any(test, feature = "test-support"))]
 pub fn delta_with_selection_and_guard(
     root: &Path,
     db: &Path,
     modified: &[PathBuf],
     adapter: Option<&Path>,
     before_publish: Option<&(dyn Fn() -> Result<()> + Sync)>,
-) -> Result<Value> {
+) -> Result<DeltaReport> {
     delta_inner(root, db, modified, adapter, None, before_publish)
 }
 
@@ -53,7 +54,7 @@ pub fn delta_with_test_hooks(
     db: &Path,
     modified: &[PathBuf],
     hooks: &PipelineTestHooks,
-) -> Result<Value> {
+) -> Result<DeltaReport> {
     crate::linker::ensure_profile_linker_dispatch();
     delta_inner(root, db, modified, None, Some(hooks), None)
 }
@@ -317,7 +318,7 @@ pub(super) fn delta_inner(
     selected_adapter: Option<&Path>,
     test_hooks: Option<&PipelineTestHooks>,
     before_publish: Option<&(dyn Fn() -> Result<()> + Sync)>,
-) -> Result<Value> {
+) -> Result<DeltaReport> {
     crate::linker::ensure_profile_linker_dispatch();
     if let Some(primary_root) = crate::store::facade::overlay::boundary_entry(root, Some(db))? {
         return delta_linked_worktree_overlay(
@@ -336,13 +337,17 @@ pub(super) fn delta_inner(
             if let Some(guard) = before_publish {
                 guard()?;
             }
-            return super::cold::build_with_selection_and_guard(
+            let report = super::cold::build_with_selection_and_guard(
                 root,
                 db,
                 adapter_path.as_deref(),
                 None,
                 before_publish,
-            );
+            )?;
+            return Ok(DeltaReport::Cold {
+                output_root: report.output_root,
+                files: report.files,
+            });
         }
         AdmissionResult::Admitted(admission) => *admission,
     };
@@ -365,7 +370,7 @@ fn delta_linked_worktree_overlay(
     modified: &[PathBuf],
     selected_adapter: Option<&Path>,
     before_publish: Option<&(dyn Fn() -> Result<()> + Sync)>,
-) -> Result<Value> {
+) -> Result<DeltaReport> {
     use crate::store::facade::overlay;
 
     let started = Instant::now();
@@ -461,17 +466,13 @@ fn delta_linked_worktree_overlay(
         if let Some(guard) = before_publish {
             guard()?;
         }
-        let cleared = overlay::remove_overlay_bundle(&overlay_path);
-        return Ok(serde_json::json!({
-            "mode": "overlay",
-            "cleared": cleared,
-            "overlay_path": overlay_path.display().to_string(),
-            "base_tree_oid": base_tree_oid,
-            "modified_files": 0,
-            "affected_files": 0,
-            "rewritten_files": 0,
-            "elapsed_ms": started.elapsed().as_secs_f64() * 1000.,
-        }));
+        let _ = overlay::remove_overlay_bundle(&overlay_path);
+        return Ok(DeltaReport::Overlay {
+            base_tree_anchor: base_tree_oid,
+            modified_files: 0,
+            affected_files: 0,
+            rewritten_files: 0,
+        });
     }
     if manifests_changed || adapter_changed {
         if let Some(guard) = before_publish {
@@ -482,13 +483,17 @@ fn delta_linked_worktree_overlay(
         drop(_idle_readers_guard);
         drop(generation_lock);
         let local_db = config::resolve_code_db_path(&wt_root, None);
-        return super::cold::build_with_selection_and_guard(
+        let report = super::cold::build_with_selection_and_guard(
             &wt_root,
             &local_db,
             wt_adapter_path.as_deref(),
             None,
             before_publish,
-        );
+        )?;
+        return Ok(DeltaReport::Cold {
+            output_root: report.output_root,
+            files: report.files,
+        });
     }
     validate_delta_inventory(
         &wt_root,
@@ -539,16 +544,13 @@ fn delta_linked_worktree_overlay(
         manifest_digest: admission.dependencies.digest(),
         before_publish,
     })?;
-    let elapsed_ms = started.elapsed().as_secs_f64() * 1000.;
-    Ok(serde_json::json!({
-        "mode": "overlay",
-        "overlay_path": overlay_path.display().to_string(),
-        "base_tree_oid": base_tree_oid,
-        "modified_files": admission.modified.len(),
-        "affected_files": hydration.affected.len(),
-        "rewritten_files": hydration.replace_files.len(),
-        "elapsed_ms": elapsed_ms,
-    }))
+    let _ = started;
+    Ok(DeltaReport::Overlay {
+        base_tree_anchor: base_tree_oid,
+        modified_files: admission.modified.len() as u64,
+        affected_files: hydration.affected.len() as u64,
+        rewritten_files: hydration.replace_files.len() as u64,
+    })
 }
 
 fn is_pure_skip_only_delta(admission: &DeltaAdmission) -> bool {

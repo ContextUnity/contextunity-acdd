@@ -1,7 +1,7 @@
 //! `lint.lint` domain check and freshness evaluator inside `acdd-code` (zero `serde_json::Value`).
 
 use super::super::codec::{
-    decode_typed, observe_snapshot_identity_readonly, open_snapshot_if_present, storage_err,
+    observe_snapshot_identity_readonly, open_snapshot_if_present, storage_err,
 };
 use super::helpers::{
     baseline_or_head as effective_baseline_ref, combine_hashes as combine_file_hashes, format_salt,
@@ -16,7 +16,6 @@ use acdd_code::reader::edit_pulse::RatchetKind;
 use acdd_code::scanner::{workspace_files, WalkOptions};
 use acdd_code::spectrum::lint::{EditPulseRequest, LintDiffContext, LintRequest};
 use acdd_core::config::{Adapter, ACDD_CONFIG_FILE};
-use acdd_core::contracts::ids::RuleId;
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::format::hash::sha256_hex;
 use acdd_core::fs::confined_io::checked_child;
@@ -25,35 +24,9 @@ use acdd_core::ports::code_client::{LintCategoryWire, LintCheckParamsWire, LintS
 use acdd_core::ports::{DomainCheckOutcome, DomainCheckReq, FreshnessObservation};
 use acdd_core::response::{Detail, QueryOptions, ResponsePolicy};
 use acdd_core::subsystems::SubsystemId;
-use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
-
-#[derive(Deserialize)]
-struct RawLintSummary {
-    rules_evaluated: u64,
-    errors: u64,
-    warnings: u64,
-}
-
-#[derive(Deserialize)]
-struct RawLintItem {
-    rule_id: RuleId,
-    severity: String,
-    path: String,
-    #[serde(default)]
-    line: Option<u64>,
-    message: String,
-}
-
-#[derive(Deserialize)]
-struct RawLintReport {
-    summary: RawLintSummary,
-    items: Vec<RawLintItem>,
-    #[serde(default)]
-    diff_reuse_hints: Vec<String>,
-}
 
 fn map_category(c: LintCategoryWire) -> LintCategory {
     match c {
@@ -356,12 +329,9 @@ pub(super) fn run_lint_check(
         deferred_public_seams: req.deferred_public_seams.as_slice(),
         ..Default::default()
     });
-    let report: RawLintReport = decode_typed(
-        reader
-            .run_lint_with_diff(&lint_req, diff_ctx.as_ref())
-            .map_err(storage_err)?,
-        "lint.lint report",
-    )?;
+    let report = reader
+        .run_lint_with_diff(&lint_req, diff_ctx.as_ref())
+        .map_err(storage_err)?;
     let ratchets = collect_ratchet_diagnostics(&reader, req, adapter, &lint);
     if report.summary.errors == 0 {
         let mut diagnostics = ratchets;
@@ -390,8 +360,10 @@ pub(super) fn run_lint_check(
         .into_iter()
         .filter(|item| item.severity == "error")
         .map(|item| {
-            let line = item.line.map(|l| format!(":{l}")).unwrap_or_default();
-            format!("[{}] {}{}: {}", item.rule_id, item.path, line, item.message)
+            format!(
+                "[{}] {}:{}: {}",
+                item.rule_id, item.path, item.line, item.message
+            )
         })
         .collect();
     let detail = diagnostics

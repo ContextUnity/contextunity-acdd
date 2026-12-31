@@ -440,14 +440,12 @@ fn unresolved_imports(ws: &Workspace) -> Vec<(String, String)> {
         None,
     )
     .unwrap();
-    let mut found: Vec<_> = result["items"]
-        .as_array()
-        .unwrap()
+    let mut found: Vec<_> = result
+        .items
         .iter()
         .map(|item| {
-            let message = item["message"].as_str().unwrap();
-            let module = message.split('\'').nth(1).unwrap();
-            (item["path"].as_str().unwrap().to_owned(), module.to_owned())
+            let module = item.message.split('\'').nth(1).unwrap();
+            (item.path.clone(), module.to_owned())
         })
         .collect();
     found.sort();
@@ -725,23 +723,18 @@ fn manifest_components_include_root_manifests_and_report_out_of_root_members() {
     let result =
         acdd_code::scanner::discovery::manifest_components(ws.root(), &adapter, &page, "g")
             .unwrap();
-    let names: Vec<_> = result["items"]
-        .as_array()
-        .unwrap()
+    let names: Vec<_> = result
+        .items
         .iter()
-        .map(|item| item["name"].as_str())
+        .map(|item| item.name.as_deref())
         .collect();
-    assert!(names.contains(&Some("rootpkg")), "{result}");
-    let escapes: Vec<_> = result["diagnostics"]
-        .as_array()
-        .unwrap()
+    assert!(names.contains(&Some("rootpkg")), "{result:?}");
+    let escapes: Vec<_> = result
+        .diagnostics
         .iter()
         .map(|d| {
-            assert_eq!(d["code"], "out_of_root_subproject", "{result}");
-            (
-                d["manifest_path"].as_str().unwrap(),
-                d["reason"].as_str().unwrap(),
-            )
+            assert_eq!(d.code, "out_of_root_subproject", "{result:?}");
+            (d.manifest_path.as_str(), d.reason.as_str())
         })
         .collect();
     let mut expected = vec![
@@ -765,7 +758,7 @@ fn manifest_components_include_root_manifests_and_report_out_of_root_members() {
             "workspace member `link/*` leaves the workspace root",
         ),
     ]);
-    assert_eq!(escapes, expected, "{result}");
+    assert_eq!(escapes, expected, "{result:?}");
 }
 
 #[test]

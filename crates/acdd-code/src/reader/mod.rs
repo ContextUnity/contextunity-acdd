@@ -4,6 +4,7 @@ pub mod codemap;
 pub mod diagnostics;
 pub mod edit_pulse;
 pub mod env;
+#[cfg(any(test, feature = "test-support"))]
 pub mod eval;
 pub mod governance;
 mod hints;
@@ -18,7 +19,7 @@ use inline_budget::{
     build_batch_response, inline_budget_cap, json_escaped_len, serialized_pretty_json_len,
     trim_lines_to_inline_cap, READ_INLINE_FRAMING_RESERVE,
 };
-pub use search::strip_root_path;
+pub(crate) use search::strip_root_path;
 use search::{
     check_scope_sensitive, is_directory_or_glob_search, scan_matching_lines,
     search_directory_or_glob, split_linked_workspace, validated_search_bounds, SearchQuery,
@@ -181,6 +182,7 @@ pub struct ReadConfig<'a> {
 }
 
 /// Read a file or symbol using already admitted graph state and optional pre-resolved active-node scope context.
+#[cfg(any(test, feature = "test-support"))]
 pub fn acdd_read_tool(
     root: &Path,
     config: ReadConfig<'_>,
@@ -189,20 +191,8 @@ pub fn acdd_read_tool(
     source: &SourceOptions,
     conn: Option<&CodeMapReader>,
     node_ctx: Option<&ActiveNodeContext>,
-) -> Result<Value> {
-    let mut val = acdd_read_tool_with_digest(root, config, request, page, source, conn, node_ctx)?;
-    if let Some(obj) = val.as_object_mut() {
-        obj.remove("_file_digest");
-        obj.remove("_sections");
-    }
-    if let Some(items) = val.get_mut("batch").and_then(Value::as_array_mut) {
-        for item in items {
-            if let Some(obj) = item.as_object_mut() {
-                obj.remove("_file_digest");
-            }
-        }
-    }
-    Ok(val)
+) -> Result<acdd_core::ports::code_client::ReadContent> {
+    acdd_read_tool_with_digest(root, config, request, page, source, conn, node_ctx)
 }
 
 pub fn acdd_read_tool_with_digest(
@@ -213,7 +203,7 @@ pub fn acdd_read_tool_with_digest(
     source: &SourceOptions,
     conn: Option<&CodeMapReader>,
     node_ctx: Option<&ActiveNodeContext>,
-) -> Result<Value> {
+) -> Result<acdd_core::ports::code_client::ReadContent> {
     let ReadConfig { adapter, lint } = config;
     if request.resolved_mode() == ReadMode::Lines {
         line_coordinates(request.start_line.unwrap_or(1), request.line_count)?;
@@ -274,10 +264,11 @@ pub fn acdd_read_tool_with_digest(
         targets: Some(&targets),
     };
     let cap = inline_budget_cap(adapter, page.detail);
-    match batch_paths.filter(|paths| !paths.is_empty()) {
-        Some(paths) => read_batch(&env, request, page, source, &paths, cap),
-        None => acdd_read_single(&env, request, page, source, cap),
-    }
+    let raw = match batch_paths.filter(|paths| !paths.is_empty()) {
+        Some(paths) => read_batch(&env, request, page, source, &paths, cap)?,
+        None => acdd_read_single(&env, request, page, source, cap)?,
+    };
+    serde_json::from_value(raw).context("decode read content")
 }
 
 /// Reads `paths` in order into one inline-budgeted batch response, truncating at the first item
@@ -445,7 +436,10 @@ fn read_snippet_value(
             .and_then(|p| snippets.get(p))
             .or_else(|| snippets.get(""));
         if let Some(res) = entry {
-            return res.clone().map_err(anyhow::Error::msg);
+            return res
+                .clone()
+                .map_err(anyhow::Error::msg)
+                .and_then(|s| Ok(serde_json::to_value(s)?));
         }
     }
     let selector = request
@@ -457,7 +451,9 @@ fn read_snippet_value(
         .path
         .as_deref()
         .filter(|_| request.selector.is_some());
-    shields::resolve_snippet_entry(root, adapter, conn, selector, path_filter, page, source)
+    let snippet =
+        shields::resolve_snippet_entry(root, adapter, conn, selector, path_filter, page, source)?;
+    Ok(serde_json::to_value(snippet)?)
 }
 
 fn read_outline_content(

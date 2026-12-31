@@ -184,12 +184,15 @@ fn test_mapping_marks_direct_evidence_and_keeps_case_to_target_orientation() {
     let workspace = mapping_fixture();
     let conn = workspace.open();
     let node = |selector: &str| crate::common::select_node(&conn, selector).unwrap();
-    let inbound = acdd_code::spectrum::traversal::tests_paged_with_path(
-        &conn,
-        "target",
-        None,
-        "inbound",
-        &options(10),
+    let inbound = serde_json::to_value(
+        acdd_code::spectrum::traversal::tests_paged_with_path(
+            &conn,
+            "target",
+            None,
+            "inbound",
+            &options(10),
+        )
+        .unwrap(),
     )
     .unwrap();
     let items = inbound["nodes"]["items"].as_array().unwrap();
@@ -209,12 +212,15 @@ fn test_mapping_marks_direct_evidence_and_keeps_case_to_target_orientation() {
         failures.push(format!("verified indirect relation: {indirect}"));
     }
     assert!(indirect["connection"].get("path").is_none());
-    let outbound = acdd_code::spectrum::traversal::tests_paged_with_path(
-        &conn,
-        "test_direct",
-        None,
-        "outbound",
-        &options(10),
+    let outbound = serde_json::to_value(
+        acdd_code::spectrum::traversal::tests_paged_with_path(
+            &conn,
+            "test_direct",
+            None,
+            "outbound",
+            &options(10),
+        )
+        .unwrap(),
     )
     .unwrap();
     let target = outbound["nodes"]["items"]
@@ -226,8 +232,11 @@ fn test_mapping_marks_direct_evidence_and_keeps_case_to_target_orientation() {
     assert_eq!(target["connection"]["relation"], "direct");
     let mut full = options(10);
     full.detail = Detail::Full;
-    let full_inbound = acdd_code::spectrum::traversal::tests_paged_with_path(
-        &conn, "target", None, "inbound", &full,
+    let full_inbound = serde_json::to_value(
+        acdd_code::spectrum::traversal::tests_paged_with_path(
+            &conn, "target", None, "inbound", &full,
+        )
+        .unwrap(),
     )
     .unwrap();
     let direct = full_inbound["nodes"]["items"]
@@ -313,8 +322,11 @@ fn test_mapping_does_not_invent_transitive_paths_and_hydrates_exact_call_paths()
                 ],
             ),
         ] {
-            let found = acdd_code::spectrum::traversal::tests_paged_with_path(
-                &conn, selector, None, "inbound", &query,
+            let found = serde_json::to_value(
+                acdd_code::spectrum::traversal::tests_paged_with_path(
+                    &conn, selector, None, "inbound", &query,
+                )
+                .unwrap(),
             )
             .unwrap();
             let expected = Value::Array(
@@ -452,12 +464,15 @@ fn test_mapping_assigns_test_roles_and_language_profile_call_paths() {
                 .map(|selector| node(selector)["id"].clone())
                 .collect(),
         );
-        let found = acdd_code::spectrum::traversal::tests_paged_with_path(
-            &conn,
-            path.last().unwrap(),
-            None,
-            "inbound",
-            &options(100),
+        let found = serde_json::to_value(
+            acdd_code::spectrum::traversal::tests_paged_with_path(
+                &conn,
+                path.last().unwrap(),
+                None,
+                "inbound",
+                &options(100),
+            )
+            .unwrap(),
         )
         .unwrap();
         let case_id = node(path[0])["id"].clone();
@@ -521,12 +536,15 @@ fn test_mapping_declared_public_surface_and_non_verified_evidence_boundaries() {
         "surface.py:possible_only",
         "surface.py:untouched",
     ] {
-        let found = acdd_code::spectrum::traversal::tests_paged_with_path(
-            &conn,
-            selector,
-            None,
-            "inbound",
-            &options(100),
+        let found = serde_json::to_value(
+            acdd_code::spectrum::traversal::tests_paged_with_path(
+                &conn,
+                selector,
+                None,
+                "inbound",
+                &options(100),
+            )
+            .unwrap(),
         )
         .unwrap();
         if found["nodes"]["items"]
@@ -540,12 +558,15 @@ fn test_mapping_declared_public_surface_and_non_verified_evidence_boundaries() {
             ));
         }
     }
-    let shadowed = acdd_code::spectrum::traversal::tests_paged_with_path(
-        &conn,
-        "src/visibility.ts:false_covered",
-        None,
-        "inbound",
-        &options(100),
+    let shadowed = serde_json::to_value(
+        acdd_code::spectrum::traversal::tests_paged_with_path(
+            &conn,
+            "src/visibility.ts:false_covered",
+            None,
+            "inbound",
+            &options(100),
+        )
+        .unwrap(),
     )
     .unwrap();
     if shadowed["nodes"]["items"]
@@ -643,12 +664,15 @@ fn test_mapping_uses_lexical_fallback_when_no_test_edges_exist() {
     );
     workspace.build();
     let conn = workspace.open();
-    let inbound = acdd_code::spectrum::traversal::tests_paged_with_path(
-        &conn,
-        "ChannelSyncEntry",
-        None,
-        "inbound",
-        &options(10),
+    let inbound = serde_json::to_value(
+        acdd_code::spectrum::traversal::tests_paged_with_path(
+            &conn,
+            "ChannelSyncEntry",
+            None,
+            "inbound",
+            &options(10),
+        )
+        .unwrap(),
     )
     .unwrap();
     assert_eq!(inbound["discovery_method"], "lexical_fallback");
@@ -689,12 +713,15 @@ fn test_mapping_places_direct_evidence_before_earlier_transitive_tests() {
     );
     workspace.build();
     let conn = workspace.open();
-    let first = acdd_code::spectrum::traversal::tests_paged_with_path(
-        &conn,
-        "target",
-        None,
-        "inbound",
-        &options(1),
+    let first = serde_json::to_value(
+        acdd_code::spectrum::traversal::tests_paged_with_path(
+            &conn,
+            "target",
+            None,
+            "inbound",
+            &options(1),
+        )
+        .unwrap(),
     )
     .unwrap();
     assert_eq!(first["nodes"]["items"][0]["name"], "test_direct");
@@ -706,8 +733,11 @@ fn test_mapping_places_direct_evidence_before_earlier_transitive_tests() {
     let mut next = options(1);
     next.offset = 1;
     next.generation = Some(first["nodes"]["generation"].as_str().unwrap().to_owned());
-    let second = acdd_code::spectrum::traversal::tests_paged_with_path(
-        &conn, "target", None, "inbound", &next,
+    let second = serde_json::to_value(
+        acdd_code::spectrum::traversal::tests_paged_with_path(
+            &conn, "target", None, "inbound", &next,
+        )
+        .unwrap(),
     )
     .unwrap();
     assert_eq!(second["nodes"]["items"][0]["name"], "test_indirect");
@@ -817,11 +847,8 @@ fn tests_reports_unresolved_references_in_symbol_scope() {
         &options(10),
     )
     .unwrap();
-    assert!(res["unresolved_references"].as_u64().unwrap() >= 1);
-    assert!(res["scope"]
-        .as_str()
-        .unwrap()
-        .contains("unresolved reference(s)"));
+    assert!(res.unresolved_references >= 1);
+    assert!(res.scope.contains("unresolved reference(s)"));
 }
 
 #[test]
@@ -839,7 +866,7 @@ fn coverage_page_contract_matrix() {
                     &options(10),
                 )
                 .unwrap();
-                let coverage = &inspected["coverage"];
+                let coverage = serde_json::to_value(&inspected.coverage).unwrap();
                 assert!(coverage["total"].as_u64().unwrap() >= 1);
                 let item = &coverage["items"][0];
                 assert_eq!(item["expression"], "unresolved_dependency");
@@ -856,9 +883,10 @@ fn coverage_page_contract_matrix() {
                 let detailed =
                     reader::inspect_paged_with_path(&conn, "target_func", None, false, &full)
                         .unwrap();
-                assert_eq!(detailed["coverage"]["total"], coverage["total"]);
-                assert!(detailed["coverage"]["items"][0]["evidence"].is_string());
-                assert_eq!(detailed["coverage"]["items"][0]["path"], "target.py");
+                let detailed_coverage = serde_json::to_value(&detailed.coverage).unwrap();
+                assert_eq!(detailed_coverage["total"], coverage["total"]);
+                assert!(detailed_coverage["items"][0]["evidence"].is_string());
+                assert_eq!(detailed_coverage["items"][0]["path"], "target.py");
             }
             "seventeen_references" => {
                 let mut query = options(4);
@@ -872,7 +900,7 @@ fn coverage_page_contract_matrix() {
                         &query,
                     )
                     .unwrap();
-                    let coverage = &result["coverage"];
+                    let coverage = serde_json::to_value(&result.coverage).unwrap();
                     assert_eq!(coverage["total"], 17);
                     assert_eq!(
                         coverage["statuses"],
@@ -885,7 +913,7 @@ fn coverage_page_contract_matrix() {
                             .iter()
                             .map(|item| item["expression"].as_str().unwrap().to_owned()),
                     );
-                    if !continue_page(&mut query, coverage) {
+                    if !continue_page(&mut query, &coverage) {
                         break;
                     }
                 }
@@ -961,14 +989,17 @@ fn coverage_is_opt_in_and_snippet_preserves_source_continuation() {
         &options(30),
     )
     .is_err());
-    let snippet = symbols::snippet_paged_with_response_budget(
-        &conn,
-        workspace.root(),
-        "target",
-        None,
-        &SourceOptions::resolve(&policy, Some(true), Some(0), None, 0).unwrap(),
-        &options(30),
-        policy.max_output_bytes,
+    let snippet = serde_json::to_value(
+        symbols::snippet_paged_with_response_budget(
+            &conn,
+            workspace.root(),
+            "target",
+            None,
+            &SourceOptions::resolve(&policy, Some(true), Some(0), None, 0).unwrap(),
+            &options(30),
+            policy.max_output_bytes,
+        )
+        .unwrap(),
     )
     .unwrap();
     assert_eq!(snippet["source"], code);

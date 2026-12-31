@@ -689,11 +689,10 @@ callSub(null as unknown as SubChannel);
         None,
     )
     .expect("dead_tails lint");
-    let unreachable: Vec<&str> = lint["items"]
-        .as_array()
-        .unwrap()
+    let unreachable: Vec<&str> = lint
+        .items
         .iter()
-        .filter_map(|item| item["symbol"].as_str())
+        .filter_map(|item| item.symbol.as_deref())
         .collect();
     assert!(
         !unreachable

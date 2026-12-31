@@ -37,8 +37,12 @@ pub fn governing_invariants_on(
     target: GoverningInvariantTarget<'_>,
     direct_limit: Option<usize>,
     exclude_direct_from_transitive: bool,
-) -> Result<serde_json::Value> {
-    use serde_json::{json, Value};
+) -> Result<acdd_core::ports::code_client::common::GoverningInvariantsView> {
+    use acdd_core::ports::code_client::common::{
+        GoverningInvariantItemView, GoverningInvariantsView, InvariantSourceView,
+        OmittedInvariantSourceView,
+    };
+    use serde_json::Value;
     const TRANSITIVE_LIMIT: usize = 5;
     let (scope_cte, param) = match target {
         GoverningInvariantTarget::NodeId(node_id) => (
@@ -46,13 +50,13 @@ pub fn governing_invariants_on(
             crate::models::stable_hash64(node_id).to_string(),
         ),
         GoverningInvariantTarget::ScopePaths([]) => {
-            return Ok(json!({
-                "direct": [],
-                "omitted_direct": 0,
-                "transitive_ids": [],
-                "omitted_transitive": 0,
-                "omitted_sources": [],
-            }));
+            return Ok(GoverningInvariantsView {
+                direct: Vec::new(),
+                omitted_direct: 0,
+                transitive_ids: Vec::new(),
+                omitted_transitive: 0,
+                omitted_sources: Vec::new(),
+            });
         }
         GoverningInvariantTarget::ScopePaths(scope) => (
             "WITH scope_nodes(hash) AS (SELECT DISTINCT n.node_hash FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE EXISTS(SELECT 1 FROM json_each(?1) s WHERE p.path=trim(s.value,'/') OR substr(p.path,1,length(trim(s.value,'/'))+1)=trim(s.value,'/')||'/'))",
@@ -85,9 +89,16 @@ pub fn governing_invariants_on(
         &[&param],
         direct_fetch,
     )?;
-    let direct: Vec<Value> = direct_rows
+    let direct: Vec<GoverningInvariantItemView> = direct_rows
         .iter()
-        .map(|r| json!({"id": r["id"], "rule": r["rule"], "source": {"path": r["path"], "line": r["line"]}}))
+        .map(|r| GoverningInvariantItemView {
+            id: r["id"].as_str().unwrap_or_default().to_owned(),
+            rule: r.get("rule").and_then(Value::as_str).map(str::to_owned),
+            source: InvariantSourceView {
+                path: r["path"].as_str().unwrap_or_default().to_owned(),
+                line: r["line"].as_i64().unwrap_or(0),
+            },
+        })
         .collect();
     let trans_total = lattice.query_count_str(
         &format!("{scope_cte}, {neighbors_cte}, {direct_cte}, transitive AS (SELECT DISTINCT e.src_hash FROM edges e JOIN neighbors g ON g.hash=e.dst_hash WHERE e.kind='{governs}'{direct_excl}) SELECT count(*) FROM transitive"),
@@ -98,29 +109,33 @@ pub fn governing_invariants_on(
         &[&param],
         TRANSITIVE_LIMIT,
     )?;
-    let transitive_ids: Vec<Value> = trans_rows.iter().map(|r| r["id"].clone()).collect();
-    let omitted_sources: Vec<Value> = trans_rows
+    let transitive_ids: Vec<String> = trans_rows
         .iter()
-        .map(|r| {
-            let mut e = json!({"id": r["id"], "source": {"path": r["path"], "line": r["line"]}});
-            if let Some(s) = r
+        .map(|r| r["id"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    let omitted_sources: Vec<OmittedInvariantSourceView> = trans_rows
+        .iter()
+        .map(|r| OmittedInvariantSourceView {
+            id: r["id"].as_str().unwrap_or_default().to_owned(),
+            source: InvariantSourceView {
+                path: r["path"].as_str().unwrap_or_default().to_owned(),
+                line: r["line"].as_i64().unwrap_or(0),
+            },
+            rule: r
                 .get("rule")
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-            {
-                e["rule"] = json!(s);
-            }
-            e
+                .map(str::to_owned),
         })
         .collect();
-    Ok(json!({
-        "direct": direct,
-        "omitted_direct": direct_total.saturating_sub(direct.len()),
-        "transitive_ids": transitive_ids,
-        "omitted_transitive": trans_total.saturating_sub(trans_rows.len()),
-        "omitted_sources": omitted_sources,
-    }))
+    Ok(GoverningInvariantsView {
+        omitted_direct: direct_total.saturating_sub(direct.len()) as u64,
+        direct,
+        omitted_transitive: trans_total.saturating_sub(trans_rows.len()) as u64,
+        transitive_ids,
+        omitted_sources,
+    })
 }
 
 fn range_has_indexed_symbol(
@@ -873,7 +888,7 @@ impl LatticeView for super::types::SqliteLattice<'_> {
         selector: &str,
         path: Option<&str>,
         detail: acdd_core::response::Detail,
-    ) -> Result<serde_json::Value> {
+    ) -> Result<acdd_core::ports::code_client::common::CodeNodeRefView> {
         crate::store::reader::select_detail_with_path(self.0, selector, path, detail)
     }
     fn directory_path(&self, selector: &str) -> Result<Option<String>> {
@@ -925,7 +940,9 @@ impl LatticeView for super::types::SqliteLattice<'_> {
         query: &str,
         opts: &crate::store::symbols::SearchOptions<'_>,
     ) -> Result<serde_json::Value> {
-        crate::store::symbols::search_with_options(self.0, query, opts)
+        Ok(serde_json::to_value(
+            crate::store::symbols::search_with_options(self.0, query, opts)?,
+        )?)
     }
     fn query_opaque_page(
         &self,

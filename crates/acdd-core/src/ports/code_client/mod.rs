@@ -11,7 +11,7 @@ pub mod score;
 pub mod wire;
 
 pub use analyze::{AnalyzePayload, AnalyzeResultView};
-pub use common::{CodeImpactDirection, NodeDetailsView};
+pub use common::CodeImpactDirection;
 pub use discovery::{FreshnessEvidenceView, ManifestComponentsView, OverviewDiscoveryView};
 pub use domain::{
     BudgetFactsRoundWire, BudgetFactsWireReq, BudgetFactsWireResp, CanonicalOwnerWire,
@@ -28,18 +28,17 @@ pub use nav::{
     FullOverviewView, ImpactResultView, SelectorFailureView,
 };
 pub use read_search::{
-    DocEdgeItemView, DocPageView, DocRefCandidatesView, DocRefSymbolView, DocResultView,
-    DocSectionItemView, ReadContent, SearchBucketHitView, SearchBucketPageView,
-    SearchGraphPulseView, SearchHitView, SearchInspectSelectorView, SearchResultView,
+    DocResultView, ReadContent, SearchBucketHitView, SearchBucketPageView, SearchHitView,
+    SearchResultView,
 };
 pub use score::{RuleSuggestionView, ScoreResultView, ScorecardView};
 pub use wire::{
-    AnalyzeSummary, AstGrepDiagnosticView, AstGrepHitView, AstGrepMatchesPageView,
-    AstGrepResultView, CodeDocDetail, CodeHandshake, CodeLintOp, CodeReadMode, CodeRequest,
-    CodeResponse, CodeSearchScope, DeltaReport, DisabledRuleView, EditPulseFindingView,
-    HookPathSummary, LintAllowEntryView, LintFindingView, LintRuleSettingView, LintRuleView,
-    LintSettingValueView, LintSkippedCategoryView, LintSkippedRuleView, LintSummary,
-    OverlayMetaView, OverviewSummary,
+    AnalyzeSummary, AstGrepResultView, BuildPipelineMetricsView, BuildReportView, CodeDocDetail,
+    CodeHandshake, CodeLintOp, CodeReadMode, CodeRequest, CodeResponse, CodeSearchScope,
+    DeltaReport, DisabledRuleView, EditPulseFindingView, FrameworkRuleDiagnosticView,
+    FrameworkRuleIdentityView, HookPathSummary, LintAllowEntryView, LintFindingView, LintPageView,
+    LintRuleSettingView, LintRuleSourceView, LintRuleView, LintSettingValueView,
+    LintSkippedCategoryView, LintSkippedRuleView, LintSummary, OverlayMetaView, OverviewSummary,
 };
 
 use crate::errors::{AcddError, ErrorCode};
@@ -198,6 +197,8 @@ pub fn read_ndjson_frame<R: BufRead, T: DeserializeOwned>(
 
 #[cfg(test)]
 mod tests {
+    use super::read_search::*;
+    use super::wire::*;
     use super::*;
     use crate::contracts::facts::AnalyzeMode;
     use std::collections::BTreeMap;
@@ -257,7 +258,7 @@ mod tests {
                 rules_evaluated: 10,
                 errors: 0,
                 warnings: 1,
-                suppressed: None,
+                ..LintSummary::default()
             }),
             CodeResponse::Read(ReadContent {
                 path: "src/lib.rs".into(),
@@ -320,7 +321,7 @@ mod tests {
                     rules_evaluated: 1,
                     errors: 0,
                     warnings: 0,
-                    suppressed: None,
+                    ..LintSummary::default()
                 },
                 findings: vec![],
                 rules: vec![LintRuleView {
@@ -344,6 +345,11 @@ mod tests {
                 disabled_rules: vec![],
                 skipped_categories: vec![],
                 skipped_rules: vec![],
+                partial_rules: vec![LintSkippedRuleView {
+                    rule_key: "PERF-NO-IO-IN-LOOP".into(),
+                    reason: "partial coverage".into(),
+                }],
+                diff_reuse_hints: vec!["reuse helper".into()],
             },
             CodeResponse::EditPulse {
                 checked_paths: vec!["src/lib.rs".into()],
@@ -374,9 +380,11 @@ mod tests {
             CodeResponse::Delta {
                 report: DeltaReport::IncrementalDelta {
                     output_root: "root1".into(),
+                    files: None,
                     changed_files: 2,
                     affected_owners: 1,
                     reparsed_files: Some(2),
+                    loaded_fact_files: None,
                     rewritten_files: Some(2),
                 },
             },
@@ -402,6 +410,27 @@ mod tests {
             MAX_CODE_RPC_FRAME_BYTES
         )
         .is_err());
+        // Build framework_rule_diagnostics identity: valid Route/DI decode, malformed Route/extra fail closed
+        for (id_json, expected) in [
+            (r#"{"callee":"app.get","method":"GET"}"#, Some(FrameworkRuleIdentityView::Route { callee: "app.get".into(), method: "GET".into() })),
+            (r#"{"callee":"fixture"}"#, Some(FrameworkRuleIdentityView::DependencyInjection { callee: "fixture".into() })),
+            (r#"{"callee":"fixture","method":7}"#, None),
+            (r#"{"callee":"fixture","extra":1}"#, None),
+        ] {
+            let line = format!(
+                "{{\"kind\":\"build\",\"output_root\":\"r\",\"files\":1,\"output\":\"db\",\"framework_rule_diagnostics\":[{{\"framework\":\"f\",\"workspace\":\"w\",\"language\":\"py\",\"rule_domain\":\"route\",\"code\":\"W1\",\"removed_eligible_rule_identities\":[{id_json}]}}]}}\n"
+            );
+            let res = read_ndjson_frame::<_, CodeResponse>(&mut Cursor::new(line), MAX_CODE_RPC_FRAME_BYTES);
+            match expected {
+                Some(want) => match res.unwrap().unwrap() {
+                    CodeResponse::Build { framework_rule_diagnostics, .. } => {
+                        assert_eq!(framework_rule_diagnostics[0].removed_eligible_rule_identities, vec![want]);
+                    }
+                    other => panic!("unexpected {other:?}"),
+                },
+                None => assert!(res.is_err(), "must reject malformed identity: {id_json}"),
+            }
+        }
         assert_eq!(
             read_ndjson_frame::<_, CodeRequest>(&mut Cursor::new(b""), MAX_CODE_RPC_FRAME_BYTES)
                 .unwrap(),

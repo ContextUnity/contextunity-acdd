@@ -539,7 +539,7 @@ fn analyze_read(
     to: Option<&str>,
     page: &QueryOptions,
 ) -> anyhow::Result<Value> {
-    analyze_with_mode(
+    let view = analyze_with_mode(
         conn,
         &AnalyzeRequest {
             mode,
@@ -552,7 +552,8 @@ fn analyze_read(
             policy: None,
             lint: None,
         },
-    )
+    )?;
+    Ok(serde_json::to_value(view.payload)?["data"].take())
 }
 
 #[test]

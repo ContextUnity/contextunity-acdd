@@ -28,16 +28,10 @@ fn lint_findings(workspace: &Workspace, rule_ids: &[String]) -> BTreeSet<(String
         page: &page,
     };
     let report = run_lint_with_diff(&conn, &request, None).expect("run lint");
-    report["items"]
-        .as_array()
-        .expect("items array")
-        .iter()
-        .map(|v| {
-            (
-                v["rule_id"].as_str().unwrap_or_default().to_owned(),
-                v["symbol"].as_str().unwrap_or_default().to_owned(),
-            )
-        })
+    report
+        .items
+        .into_iter()
+        .map(|v| (v.rule_id.as_str().to_owned(), v.symbol.unwrap_or_default()))
         .collect()
 }
 

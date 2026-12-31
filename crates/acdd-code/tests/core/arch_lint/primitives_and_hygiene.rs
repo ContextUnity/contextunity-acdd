@@ -92,7 +92,7 @@ kind: doc_integrity
     let cold_report = pipeline::build(ws.root(), &cold_db, None).unwrap();
     let cached_report = pipeline::build(ws.root(), &cached_db, None).unwrap();
     assert_eq!(
-        cold_report["output_root"], cached_report["output_root"],
+        cold_report.output_root, cached_report.output_root,
         "cold vs warm-cache Merkle parity"
     );
 
@@ -107,7 +107,10 @@ kind: doc_integrity
     .unwrap();
     let cold_after_report = pipeline::build(ws.root(), &cold_after_db, None).unwrap();
     assert_eq!(
-        cold_after_report["output_root"], delta_report["output_root"],
+        cold_after_report.output_root,
+        serde_json::to_value(&delta_report).unwrap()["output_root"]
+            .as_str()
+            .unwrap(),
         "cold vs delta Merkle parity"
     );
 
@@ -1425,21 +1428,13 @@ fn swallowed_error_callback_anchor_and_suppression_matrix() {
 fn assertion_callee_shapes_and_weakened_baseline_symmetry_matrix() {
     let py = "from app.prod import assert_valid\ndef _assert_ok(): pass\ndef _verify_mock(m): m.assert_called_once_with(1)\ndef make_order(): return 1\ndef test_ok(m):\n    m.assert_called_with(make_order())\n    _verify_mock(m)\ndef test_prod():\n    assert_valid(1)\n    assert_valid(2)\ndef test_empty(): _assert_ok()\n";
     let ts = "import { test } from \"node:test\";\ntest(\"fluent\", () => { expect(1).toBeVisible(); expect(1).not.toBeVisible(); });\ntest(\"bare\", () => { expect(1); });\ntest(\"presence\", () => { expect(1).toBeTruthy(); });\n";
-    let ts_base =
-        "import { test } from \"node:test\";\ntest(\"f\", () => { expect(1).toBeVisible(); });\n";
     let ws = Workspace::with_files(&[
         ("app/prod.py", "def assert_valid(x):\n    return x\n"),
         ("tests/test_shapes.py", py),
         ("tests/shapes.test.ts", ts),
-        (
-            "tests/test_move.py",
-            "def test_old(m):\n    assert 1 == 1\n    m.assert_called_once_with(1)\n",
-        ),
-        (
-            "tests/test_cand_only.py",
-            "def test_gone(m):\n    m.assert_called_once_with(1)\n",
-        ),
-        ("tests/fluent.test.ts", ts_base),
+        ("tests/test_move.py", "def test_old(m):\n    assert 1 == 1\n    m.assert_called_once_with(1)\n"),
+        ("tests/test_cand_only.py", "def test_gone(m):\n    m.assert_called_once_with(1)\n"),
+        ("tests/fluent.test.ts", "import { test } from \"node:test\";\ntest(\"f\", () => { expect(1).toBeVisible(); });\n"),
     ]);
     ws.seed_git().unwrap();
     ws.write(
@@ -1473,21 +1468,21 @@ fn assertion_callee_shapes_and_weakened_baseline_symmetry_matrix() {
         items.sort();
         items
     };
-    let pair = |p: &str, s: &str| (p.to_owned(), s.to_owned());
+    let p = |a: &str, b: &str| (a.to_owned(), b.to_owned());
     let expected = vec![
-        pair("tests/fluent.test.ts", "tests.fluent.test.anonymous@2:11"),
-        pair("tests/shapes.test.ts", "tests.shapes.test.anonymous@3:14"),
-        pair("tests/shapes.test.ts", "tests.shapes.test.anonymous@4:18"),
-        pair("tests/test_shapes.py", "tests.test_shapes.test_empty"),
-        pair("tests/test_shapes.py", "tests.test_shapes.test_prod"),
+        p("tests/fluent.test.ts", "tests.fluent.test.anonymous@2:11"),
+        p("tests/shapes.test.ts", "tests.shapes.test.anonymous@3:14"),
+        p("tests/shapes.test.ts", "tests.shapes.test.anonymous@4:18"),
+        p("tests/test_shapes.py", "tests.test_shapes.test_empty"),
+        p("tests/test_shapes.py", "tests.test_shapes.test_prod"),
     ];
     assert_eq!(run_rule("syntax.test_strength", None), expected);
+    let t = |f: &str| format!("tests/{f}");
     let dp = [
-        "tests/test_move.py",
-        "tests/test_cand_only.py",
-        "tests/fluent.test.ts",
-    ]
-    .map(str::to_owned);
+        t("test_move.py"),
+        t("test_cand_only.py"),
+        t("fluent.test.ts"),
+    ];
     let diff = acdd_code::spectrum::lint::LintDiffContext {
         diff_paths: &dp,
         baseline_ref: Some("HEAD"),

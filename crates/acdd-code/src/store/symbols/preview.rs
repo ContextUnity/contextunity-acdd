@@ -1,25 +1,13 @@
 use crate::models::tags::NodeKind;
 use crate::store::source::verified_source;
+use acdd_core::ports::code_client::common::{CodeNodeRefView, SourcePreviewView};
 use acdd_core::response::{QueryOptions, SourceOptions};
 use anyhow::{Context, Result};
 use rusqlite::Connection;
-use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
 use std::{
-    collections::BTreeMap,
     path::Path,
     sync::{Mutex, OnceLock},
 };
-
-#[derive(Deserialize, Serialize)]
-struct SymbolWithSourceDto {
-    #[serde(default)]
-    source: String,
-    #[serde(default)]
-    source_preview: Value,
-    #[serde(flatten)]
-    fields: BTreeMap<String, Value>,
-}
 
 pub(super) struct IndexedTextMatch {
     pub(super) line: usize,
@@ -241,20 +229,20 @@ pub(super) enum SourcePreviewMode {
     CompleteSymbol { response_bytes: usize },
 }
 
-pub(super) fn with_source(
+pub(crate) fn resolve_source_preview(
     conn: &Connection,
     root: &Path,
-    result: Value,
+    node: &CodeNodeRefView,
     source: &SourceOptions,
     options: &QueryOptions,
     mode: SourcePreviewMode,
-) -> Result<Value> {
+) -> Result<(Option<String>, Option<SourcePreviewView>)> {
     anyhow::ensure!(
         source.offset == 0 || options.generation.is_some(),
         "source continuation requires generation from the previous page; pass the previous page's generation or restart at source_offset=0"
     );
     if !source.enabled {
-        return Ok(result);
+        return Ok((None, None));
     }
     anyhow::ensure!(
         source.leading_lines <= 20 && source.max_body_lines > 0,
@@ -270,14 +258,9 @@ pub(super) fn with_source(
         }
         SourcePreviewMode::CompleteSymbol { response_bytes } => response_bytes,
     };
-    let node = &result["node"];
-    let path = node["path"].as_str().context("invalid node path")?;
-    let text = verified_source(conn, root, path)?;
+    let text = verified_source(conn, root, &node.path)?;
     let (snippet, preview) = source_preview(conn, node, &text, source, source_bytes)?;
-    let mut dto: SymbolWithSourceDto = serde_json::from_value(result)?;
-    dto.source = snippet;
-    dto.source_preview = preview;
-    Ok(serde_json::to_value(dto)?)
+    Ok((Some(snippet), Some(preview)))
 }
 
 fn collect_leading_preview(
@@ -340,20 +323,19 @@ fn emit_preview_body(
 
 pub(crate) fn source_preview(
     conn: &Connection,
-    node: &Value,
+    node: &CodeNodeRefView,
     text: &str,
     options: &SourceOptions,
     source_bytes: usize,
-) -> Result<(String, Value)> {
-    let path = node["path"].as_str().context("invalid node path")?;
-    let start = usize::try_from(node["line"].as_u64().context("invalid start line")?)?;
+) -> Result<(String, SourcePreviewView)> {
+    let start = usize::try_from(node.line).context("invalid start line")?;
     let previous: usize = conn.query_row(
         &format!(
             "SELECT coalesce(max(n.end_line),0) FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE p.path=?1 AND n.end_line<?2 AND n.kind NOT IN('file','{}','{}')",
             NodeKind::Module.as_str(),
             NodeKind::Component.as_str(),
         ),
-        rusqlite::params![path, start],
+        rusqlite::params![&node.path, start],
         |r| r.get(0),
     )?;
     source_preview_with_previous(node, text, options, source_bytes, previous)
@@ -361,15 +343,16 @@ pub(crate) fn source_preview(
 
 /// Pure variant of [`source_preview`] using a caller-preloaded previous sibling `end_line`.
 pub(crate) fn source_preview_with_previous(
-    node: &Value,
+    node: &CodeNodeRefView,
     text: &str,
     options: &SourceOptions,
     source_bytes: usize,
     previous: usize,
-) -> Result<(String, Value)> {
-    let path = node["path"].as_str().context("invalid node path")?;
-    let start = usize::try_from(node["line"].as_u64().context("invalid start line")?)?;
-    let end = usize::try_from(node["end_line"].as_u64().context("invalid end line")?)?;
+) -> Result<(String, SourcePreviewView)> {
+    let path = node.path.as_str();
+    let start = usize::try_from(node.line).context("invalid start line")?;
+    let end =
+        usize::try_from(node.end_line.context("invalid end line")?).context("invalid end line")?;
     let lines: Vec<_> = text.split_inclusive('\n').collect();
     anyhow::ensure!(
         start > 0 && end >= start && end <= lines.len(),
@@ -448,20 +431,20 @@ pub(crate) fn source_preview_with_previous(
         )
     };
     let start_line = (!output.is_empty()).then_some(source_start_line);
-    let preview = json!({
-        "start_line": start_line,
-        "end_line": end_line,
-        "total_body_lines": body.len(),
-        "body_offset": options.offset,
-        "body_lines": emitted,
-        "leading_lines": leading_count,
-        "next_source_offset": has_more.then_some(next),
-        "has_more": has_more,
-        "omitted_leading_lines": available_leading.saturating_sub(leading_count),
-        "omitted_body_lines": body.len().saturating_sub(next),
-        "truncated_line": false,
-        "continuation_hint": hint,
-    });
+    let preview = SourcePreviewView {
+        start_line,
+        end_line,
+        total_body_lines: Some(body.len()),
+        body_offset: Some(options.offset),
+        body_lines: Some(emitted),
+        leading_lines: Some(leading_count),
+        next_source_offset: has_more.then_some(next),
+        has_more,
+        omitted_leading_lines: Some(available_leading.saturating_sub(leading_count)),
+        omitted_body_lines: Some(body.len().saturating_sub(next)),
+        truncated_line: false,
+        continuation_hint: hint,
+    };
     Ok((output, preview))
 }
 
@@ -473,19 +456,19 @@ fn escaped_char_cost(ch: char) -> usize {
     }
 }
 
-fn symbol_range(node: &Value, text: &str) -> Result<Option<std::ops::Range<usize>>> {
-    let kind = node["kind"].as_str().unwrap_or("");
+fn symbol_range(node: &CodeNodeRefView, text: &str) -> Result<Option<std::ops::Range<usize>>> {
+    let kind = node.kind.as_str();
     if kind == "file" || kind == NodeKind::Module.as_str() || kind == NodeKind::Component.as_str() {
         return Ok(None);
     }
-    let path = node["path"].as_str().context("invalid node path")?;
-    let language = node["language"].as_str().context("invalid language")?;
+    let path = node.path.as_str();
+    let language = node.language.as_deref().context("invalid language")?;
     let profile = crate::languages::require(language)?;
-    let start = usize::try_from(node["line"].as_u64().context("invalid start line")?)?;
-    let name = node["name"].as_str().context("invalid node name")?;
+    let start = usize::try_from(node.line).context("invalid start line")?;
+    let name = node.name.as_str();
     let matches = crate::ast::default_extractor()
         .find_symbol_byte_ranges(profile, path, text, kind, start, name)?;
-    let id = node["id"].as_str().context("invalid node id")?;
+    let id = node.id.as_str();
     let selected = match crate::models::NodeId::stored_column(id, path, start, name) {
         None => matches.into_iter().next(),
         Some(column) => matches
@@ -506,6 +489,33 @@ mod tests {
 
     const FOREIGN_FIRST: &str = "mod foreign_first { impl crate::local_second::Store { pub fn foreign(&self) {} } } mod local_second { impl crate::local_second::Store { pub fn local(&self) {} }\n    pub struct Store;\n}\n";
     const LOCAL_FIRST: &str = "mod local_second { impl crate::local_second::Store { pub fn local(&self) {} } pub struct Store; } mod foreign_first { impl crate::local_second::Store { pub fn foreign(&self) {} } }\n";
+
+    fn test_node(
+        id: &str,
+        kind: &str,
+        name: &str,
+        path: &str,
+        end_line: usize,
+        language: &str,
+    ) -> CodeNodeRefView {
+        CodeNodeRefView {
+            node_id: None,
+            id: id.to_owned(),
+            kind: kind.to_owned(),
+            name: name.to_owned(),
+            qualname: name.to_owned(),
+            path_id: None,
+            path: path.to_owned(),
+            line: 1,
+            end_line: Some(i64::try_from(end_line).unwrap()),
+            is_test: None,
+            language: Some(language.to_owned()),
+            generated: None,
+            details: None,
+            node_hash: None,
+            owner_path_id: None,
+        }
+    }
 
     #[test]
     fn test_symbol_boundary_recovery_and_preview_resilience() {
@@ -604,12 +614,19 @@ mod tests {
                 true => "rust",
                 false => "python",
             };
-            let node = json!({"id":id,"kind":kind,"name":name,"path":path,"line":1,"end_line":text.lines().count(),"language":language});
+            let node = test_node(id, kind, name, path, text.lines().count(), language);
             let (source, _) = source_preview(&conn, &node, text, &options, 8192).unwrap();
             assert_eq!(source, expected, "{id}");
         }
         if cfg!(feature = "lang-html") {
-            let node = json!({"id":"template:case.html:1:strategy","kind":"variable","name":"strategy","path":"case.html","line":1,"end_line":1,"language":"html"});
+            let node = test_node(
+                "template:case.html:1:strategy",
+                "variable",
+                "strategy",
+                "case.html",
+                1,
+                "html",
+            );
             let text = "{% set strategy = 'direct' %}\n";
             assert_eq!(
                 source_preview(&conn, &node, text, &options, 8192)
@@ -618,7 +635,14 @@ mod tests {
                 text
             );
         }
-        let unresolved = json!({"id":"py:case.py:1:missing","kind":"function","name":"missing","path":"case.py","line":1,"end_line":1,"language":"python"});
+        let unresolved = test_node(
+            "py:case.py:1:missing",
+            "function",
+            "missing",
+            "case.py",
+            1,
+            "python",
+        );
         assert!(symbol_range(&unresolved, "# no declaration\n").is_err());
     }
 

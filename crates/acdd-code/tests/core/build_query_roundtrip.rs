@@ -30,21 +30,31 @@ See `ServiceClient`.
     let build_wall_start = std::time::Instant::now();
     let report = writer::build(ws.root(), &db_path, None).expect("cold build failed");
     let build_wall_ms = build_wall_start.elapsed().as_secs_f64() * 1000.0;
-    assert!(report["nodes"].as_i64().unwrap_or(0) > 0);
-    assert!(report["files"].as_i64().unwrap_or(0) >= 2);
+    assert!(!report.output_root.is_empty());
+    assert!(report.nodes.unwrap_or(0) > 0);
+    assert!(report.files >= 2);
     assert_eq!(
-        report["node_row_count"].as_u64(),
-        report["nodes"].as_u64(),
+        report.node_row_count, report.nodes,
         "cold build reports the number of node rows inserted"
     );
     assert!(
-        report["node_row_insert_ms"].as_f64().is_some(),
+        report.node_row_insert_ms.is_some(),
         "cold build reports node-row batch insertion time"
     );
-    assert!(report["rows_ms"].as_f64().is_some());
-    assert!(report["persist_ms"].as_f64().is_some());
-    let extract_wall_ms = report["extract_wall_ms"]
-        .as_f64()
+    assert!(report.rows_ms.is_some());
+    assert!(report.link_ms.is_some_and(|ms| ms.is_finite() && ms >= 0.0));
+    assert!(report.scan_ms.is_some());
+    assert!(report
+        .components_ms
+        .is_some_and(|ms| ms.is_finite() && ms >= 0.0));
+    assert_eq!(report.output, db_path.display().to_string());
+    assert!(report.persist_ms.is_some());
+    assert_eq!(report.cleanup_error, None);
+    assert!(report.verify_ms.is_some());
+    assert!(report.publish_ms.is_some());
+    assert!(report.elapsed_ms.unwrap_or(-1.0) >= 0.0);
+    let extract_wall_ms = report
+        .extract_wall_ms
         .expect("cold build reports explicit wall-clock pipeline duration");
     assert!(extract_wall_ms.is_finite() && extract_wall_ms >= 0.0);
     assert!(
@@ -53,13 +63,13 @@ See `ServiceClient`.
     );
     #[cfg(unix)]
     {
-        let extract_cpu_ms = report["extract_cpu_ms"]
-            .as_f64()
+        let extract_cpu_ms = report
+            .extract_cpu_ms
             .expect("cold build reports summed process CPU time during extraction");
         assert!(extract_cpu_ms.is_finite() && extract_cpu_ms >= 0.0);
     }
-    let extract_ms = report["extract_ms"]
-        .as_f64()
+    let extract_ms = report
+        .extract_ms
         .expect("cold build retains extract_ms for compatibility");
     assert!(extract_ms.is_finite() && extract_ms >= 0.0);
 
@@ -87,7 +97,7 @@ See `ServiceClient`.
         },
     )
     .expect("search docs failed");
-    assert!(!docs["sections"]["items"].as_array().unwrap().is_empty());
+    assert!(!docs.sections.items.is_empty());
 
     let sections: Vec<(String, String, String, i64)> = conn
         .prepare(
@@ -128,11 +138,11 @@ See `ServiceClient`.
             writer::build_with_selection_and_guard(ws.root(), &output, None, Some(hooks), None)
                 .unwrap();
         if label == "spill" {
-            assert!(report["staged_disk_bytes"].as_u64().unwrap() > 0);
+            assert!(report.staged_disk_bytes.unwrap() > 0);
         } else if label == "ram" {
-            assert_eq!(report["staged_disk_bytes"].as_u64(), Some(0));
+            assert_eq!(report.staged_disk_bytes, Some(0));
         }
-        roots.push(report["output_root"].clone());
+        roots.push(serde_json::Value::String(report.output_root.clone()));
         let connection = reader::open(&output, ws.root()).unwrap();
         acdd_code::store::commitments::verify(&connection).unwrap();
         let rows = |sql: &str| -> Vec<String> {
@@ -168,8 +178,9 @@ See `ServiceClient`.
         .unwrap();
     let refreshed_path = ws.path(".acdd/refreshed.sqlite");
     let refreshed = writer::build(ws.root(), &refreshed_path, None).unwrap();
+    assert!(refreshed.pipeline.is_some());
     assert_eq!(
-        refreshed["pipeline"].get("extraction_cache_hits"),
+        serde_json::to_value(&refreshed).unwrap()["pipeline"].get("extraction_cache_hits"),
         None,
         "retired extraction_cache_hits report key must not be emitted"
     );
@@ -217,7 +228,10 @@ See `ServiceClient`.
             .unwrap();
     let cold_path = ws.path(".acdd/delta-comparison.sqlite");
     let cold = writer::build(ws.root(), &cold_path, None).unwrap();
-    assert_eq!(delta["output_root"], cold["output_root"]);
+    assert_eq!(
+        serde_json::to_value(&delta).unwrap()["output_root"].as_str(),
+        Some(cold.output_root.as_str())
+    );
     let corrupt_path = ws.path(".acdd/corrupt.sqlite");
     std::fs::copy(&cold_path, &corrupt_path).unwrap();
     use std::io::Write;

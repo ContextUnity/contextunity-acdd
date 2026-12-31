@@ -1075,6 +1075,6 @@ fn sharded_value_flow_seals_the_same_output_root_at_any_thread_count() {
             .unwrap()
         })
     });
-    assert!(serial["edges"].as_u64().unwrap() > 0);
-    assert_eq!(serial["output_root"], sharded["output_root"]);
+    assert!(serial.files > 0);
+    assert_eq!(serial.output_root, sharded.output_root);
 }

@@ -202,9 +202,11 @@ fn type_reference_matrix() {
                 classification: None,
                 page: &page,
             };
-            let result =
+            let result = serde_json::to_value(
                 symbols::search_with_options(&conn, &format!("returns:{parameter}"), &options)
-                    .unwrap();
+                    .unwrap(),
+            )
+            .unwrap();
             assert_eq!(
                 result["nodes"]["items"][0]["details"]["return_type"], parameter,
                 "{path}: {result}"

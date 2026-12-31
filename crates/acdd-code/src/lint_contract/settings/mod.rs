@@ -3,9 +3,9 @@
 mod common;
 mod decl;
 
-#[cfg(test)]
-pub(super) use common::EffectiveSettingValue;
-pub use common::{CommonSettings, EffectiveSetting, ResolvedRule, RuleOverride};
+pub use common::{
+    CommonSettings, EffectiveSetting, EffectiveSettingValue, ResolvedRule, RuleOverride,
+};
 pub use decl::{
     BuiltinRuleId, BuiltinRuleKind, RuleDecl, RuleOption, DUPLICATE_HINT_PERCENT,
     DUPLICATE_MIN_LINES, DUPLICATE_SIMILAR_PERCENT,

@@ -9,10 +9,12 @@ use crate::store::{
 };
 use acdd_core::{
     contracts::limits::{pagerank, QueryBudgetClass},
+    ports::code_client::analyze::{
+        HotspotEntryView, HotspotsAnalyzeView, HotspotsSummaryView, PageRankMetaView,
+    },
     response::QueryOptions,
 };
 use anyhow::{ensure, Context, Result};
-use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, HashMap},
     time::Duration,
@@ -215,7 +217,7 @@ pub(crate) fn analyze_hotspots(
     pr: &PageRankResult,
     options: &QueryOptions,
     budget: &BudgetCheck<'_>,
-) -> Result<Value> {
+) -> Result<HotspotsAnalyzeView> {
     budget()?;
     let generation = conn.generation(options)?;
     let scope = resolve_indexed_scope(conn, target)?;
@@ -281,28 +283,46 @@ pub(crate) fn analyze_hotspots(
     });
     let total = ranked.len();
     let tested = ranked.iter().filter(|e| e.6).count();
-    let items: Vec<Value> = page_slice(&ranked, options)
+    let items: Vec<HotspotEntryView> = page_slice(&ranked, options)
         .iter()
-        .map(|(n, s, p, fi, fo, cx, cov)| {
-            n.with_fields(vec![
-                ("hotspot_score", json!(s)),
-                ("pagerank", json!(p)),
-                ("fan_in", json!(fi)),
-                ("fan_out", json!(fo)),
-                ("loc", json!(n.loc())),
-                ("complexity_proxy", json!(cx)),
-                ("test_covered", json!(cov)),
-                ("test_gap", json!(!cov)),
-            ])
+        .map(|(n, s, p, fi, fo, cx, cov)| HotspotEntryView {
+            id: n.id.clone(),
+            kind: n.kind.clone(),
+            name: n.name.clone(),
+            qualname: n.qualname.clone(),
+            path: n.path.clone(),
+            line: n.line,
+            end_line: Some(n.end_line),
+            language: Some(n.language.clone()),
+            hotspot_score: *s,
+            pagerank: *p,
+            fan_in: *fi as u64,
+            fan_out: *fo as u64,
+            loc: n.loc() as u64,
+            complexity_proxy: *cx as u64,
+            test_covered: *cov,
+            test_gap: !cov,
         })
         .collect();
-    Ok(json!({
-        "mode": "hotspots", "target": scope,
-        "pagerank": { "damping": config.damping, "iterations": pr.iterations, "converged": pr.converged, "graph_nodes": pr.node_count, "graph_edges": pr.edge_count },
-        "summary": { "total_symbols": total, "tested_symbols": tested, "untested_symbols": total.saturating_sub(tested) },
-        "hotspots": paging::value(items, total, options, &generation),
-        "generation": generation,
-    }))
+    let hotspots = paging::page_view(items, total, options, &generation);
+    Ok(HotspotsAnalyzeView {
+        mode: "hotspots".to_owned(),
+        target: scope,
+        pagerank: PageRankMetaView {
+            damping: config.damping,
+            iterations: pr.iterations as u64,
+            converged: pr.converged,
+            graph_nodes: pr.node_count as u64,
+            graph_edges: pr.edge_count as u64,
+        },
+        summary: HotspotsSummaryView {
+            total_symbols: total as u64,
+            tested_symbols: tested as u64,
+            untested_symbols: total.saturating_sub(tested) as u64,
+        },
+        hotspots,
+        generation,
+    })
 }
 
 #[cfg(test)]

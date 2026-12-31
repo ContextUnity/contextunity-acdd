@@ -11,10 +11,10 @@ use crate::store::{
 use acdd_core::{
     config, git,
     path_policy::WorkspacePathPolicy,
+    ports::code_client::analyze::{CochangeAnalyzeView, CochangePairView, CochangeSummaryView},
     response::{QueryOptions, MAX_PAGE_SIZE},
 };
 use anyhow::{bail, ensure, Context, Result};
-use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
@@ -203,7 +203,7 @@ pub(super) fn analyze_cochange(
     policy: Option<&WorkspacePathPolicy>,
     options: &QueryOptions,
     budget: &BudgetCheck<'_>,
-) -> Result<Value> {
+) -> Result<CochangeAnalyzeView> {
     budget()?;
     ensure!(
         (1..=MAX_PAGE_SIZE).contains(&options.limit),
@@ -284,34 +284,33 @@ pub(super) fn analyze_cochange(
         );
     }
     let total = unlinked.len();
-    let items: Vec<Value> = page_slice(&unlinked, options)
+    let items: Vec<CochangePairView> = page_slice(&unlinked, options)
         .iter()
-        .map(|(a, b, count, ca, cb, conf)| {
-            json!({
-                "file_a": a,
-                "file_b": b,
-                "cochange_count": count,
-                "commits_a": ca,
-                "commits_b": cb,
-                "confidence": conf,
-                "static_edge": false,
-            })
+        .map(|(a, b, count, ca, cb, conf)| CochangePairView {
+            file_a: a.clone(),
+            file_b: b.clone(),
+            cochange_count: *count as u64,
+            commits_a: *ca as u64,
+            commits_b: *cb as u64,
+            confidence: *conf,
+            static_edge: false,
         })
         .collect();
+    let pairs = paging::page_view(items, total, options, &fingerprint);
 
-    Ok(json!({
-        "mode": "cochange",
-        "target": scope,
-        "base": base,
-        "summary": {
-            "commits_scanned": scanned_commits,
-            "commits_skipped_large": skipped_large_commits,
-            "max_commits": MAX_COCHANGE_COMMITS,
-            "max_files_per_commit": MAX_COCHANGE_FILES_PER_COMMIT,
-            "unlinked_pairs": total,
+    Ok(CochangeAnalyzeView {
+        mode: "cochange".to_owned(),
+        target: scope,
+        base: base.map(str::to_owned),
+        summary: CochangeSummaryView {
+            commits_scanned: scanned_commits as u64,
+            commits_skipped_large: skipped_large_commits as u64,
+            max_commits: MAX_COCHANGE_COMMITS as u64,
+            max_files_per_commit: MAX_COCHANGE_FILES_PER_COMMIT as u64,
+            unlinked_pairs: total as u64,
         },
-        "pairs": paging::value(items, total, options, &fingerprint),
-        "generation": fingerprint,
-        "graph_generation": graph_generation,
-    }))
+        pairs,
+        generation: fingerprint,
+        graph_generation,
+    })
 }

@@ -61,8 +61,8 @@ fn persisted_config_key_identity() {
         )
         .unwrap();
         assert!(
-            result["source"].as_str().unwrap().contains(snippet),
-            "{case_id}: {result}"
+            result.source.as_deref().unwrap().contains(snippet),
+            "{case_id}: {result:?}"
         );
     }
     let ids = rows(&conn, "SELECT id FROM nodes");

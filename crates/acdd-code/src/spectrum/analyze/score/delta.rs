@@ -1,9 +1,12 @@
 //! Pure per-axis and overall delta between two scorecards.
 
-use super::model::{round_to, ScoreGrade, Scorecard};
+use super::model::ScoreGrade;
+#[cfg(any(test, feature = "test-support"))]
+use super::model::{round_to, Scorecard};
 use acdd_core::contracts::facts::ScoreAxisId;
 use serde::{Deserialize, Serialize};
 
+#[cfg(any(test, feature = "test-support"))]
 const SCORE_DELTA_EPSILON: f64 = 1e-9;
 
 /// Per-axis cleanliness score and finding-count delta between a baseline and candidate scorecard.
@@ -36,6 +39,7 @@ pub struct ScoreDelta {
 }
 
 /// Pure delta calculation comparing two [`Scorecard`] snapshots across all 7 axes.
+#[cfg(any(test, feature = "test-support"))]
 pub fn compute_score_delta(before: &Scorecard, after: &Scorecard) -> ScoreDelta {
     let mut axes = Vec::with_capacity(ScoreAxisId::ALL.len());
     let mut regressed_axes = Vec::new();

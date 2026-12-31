@@ -252,9 +252,16 @@ fn diagnostics_classify_recorded_evidence_and_count_affected_files() {
             None,
         )
         .unwrap_or_else(|error| panic!("v{version} index delta must cleanly rebuild: {error:#}"));
+        assert!(
+            matches!(
+                delta_report,
+                acdd_core::ports::code_client::DeltaReport::Cold { .. }
+            ),
+            "v{version} index delta must fall back to cold rebuild: {delta_report:?}"
+        );
         assert_eq!(
-            delta_report["schema_version"].as_str(),
-            Some(acdd_core::config::ENGINE_SCHEMA_VERSION)
+            serde_json::to_value(&delta_report).unwrap()["build_mode"],
+            "cold"
         );
         let rebuilt_names: Vec<String> = Connection::open(workspace.db())
             .unwrap()

@@ -78,7 +78,7 @@ impl<'a> LintQuery<'a> {
             (None, Some(root)) => Some(acdd_code::scanner::load_workspace(root, None)?.1),
             _ => None,
         };
-        acdd_code::spectrum::lint::run_lint_with_diff(
+        let page = acdd_code::spectrum::lint::run_lint_with_diff(
             self.conn,
             &acdd_code::spectrum::lint::LintRequest {
                 target: self.target,
@@ -91,7 +91,8 @@ impl<'a> LintQuery<'a> {
                 page: self.page,
             },
             diff,
-        )
+        )?;
+        Ok(serde_json::to_value(page)?)
     }
 }
 

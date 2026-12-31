@@ -7,10 +7,13 @@ use crate::store::paging;
 use crate::store::reader::projection;
 use crate::store::reader::selectors::escape_like;
 use acdd_core::contracts::facts::TestRole;
+use acdd_core::ports::code_client::common::{
+    CodePageView, ReachingTestConnectionView, ReachingTestView, VerifiedCallPathNodeView,
+};
+use acdd_core::ports::code_client::graph::TestsQueryView;
 use acdd_core::response::{Detail, QueryOptions};
 use anyhow::{bail, Context, Result};
-use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
 const MAX_CALL_GRAPH_NODES: usize = 20_000;
@@ -226,6 +229,21 @@ fn call_paths(
     Ok((nodes, paths))
 }
 
+fn row_to_reaching_test(row: &Value, connection: ReachingTestConnectionView) -> ReachingTestView {
+    ReachingTestView {
+        id: row["id"].as_str().unwrap_or_default().to_owned(),
+        kind: row["kind"].as_str().unwrap_or_default().to_owned(),
+        name: row["name"].as_str().unwrap_or_default().to_owned(),
+        qualname: row["qualname"].as_str().unwrap_or_default().to_owned(),
+        path: row["path"].as_str().unwrap_or_default().to_owned(),
+        line: row["line"].as_i64().unwrap_or(0),
+        end_line: row["end_line"].as_i64(),
+        language: row["language"].as_str().map(str::to_owned),
+        test_role: row["test_role"].as_str().map(str::to_owned),
+        connection,
+    }
+}
+
 fn page_call_nodes(
     lattice: &dyn LatticeView,
     available_nodes: &HashMap<i64, CallNode>,
@@ -234,7 +252,7 @@ fn page_call_nodes(
     generation: &str,
     selected_path: &str,
     compact: bool,
-) -> Result<Value> {
+) -> Result<CodePageView<ReachingTestView>> {
     let total = candidates.len();
     let page = candidates
         .iter()
@@ -247,8 +265,9 @@ fn page_call_nodes(
     let sql = format!(
         "SELECT {columns},json_extract(n.details,'$.test_role') AS test_role FROM json_each(?1) requested JOIN nodes n ON n.node_hash=CAST(requested.value AS INTEGER) JOIN path_dictionary p ON p.path_id=n.path_id ORDER BY CAST(requested.key AS INTEGER)"
     );
-    let mut items = lattice.query_rows_str(&sql, &[&serialized], options.limit)?;
-    for (item, (_hash, path)) in items.iter_mut().zip(page) {
+    let raw_items = lattice.query_rows_str(&sql, &[&serialized], options.limit)?;
+    let mut items = Vec::with_capacity(raw_items.len());
+    for (item, (_hash, path)) in raw_items.iter().zip(page) {
         let call_path = path
             .nodes
             .iter()
@@ -259,27 +278,19 @@ fn page_call_nodes(
             .iter()
             .zip(&path.nodes)
             .map(|(hash, key)| {
-                let mut node = json!({"id":key.id,"path":key.path,"line":key.line});
-                if let Some(verified) = available_nodes.get(hash) {
-                    node["name"] = json!(verified.name);
-                    if let Some(role) = &verified.test_role {
-                        node["test_role"] = json!(role);
-                    }
+                let verified = available_nodes.get(hash);
+                VerifiedCallPathNodeView {
+                    id: key.id.clone(),
+                    name: verified.map(|v| v.name.clone()),
+                    path: key.path.clone(),
+                    line: key.line,
+                    test_role: verified
+                        .and_then(|v| v.test_role.as_ref())
+                        .map(|r| r.as_str().to_owned()),
                 }
-                node
             })
             .collect::<Vec<_>>();
         let direct = path.hashes.len() == 2;
-        #[derive(Serialize)]
-        struct CallConnectionDto<'a> {
-            relation: &'static str,
-            call_path: Vec<String>,
-            verified_call_path_nodes: Vec<Value>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            edge_kind: Option<&'static str>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            path: Option<&'a str>,
-        }
         let item_path = item["path"].as_str().unwrap_or_default();
         let connection_path = if direct {
             path.edges
@@ -288,19 +299,20 @@ fn page_call_nodes(
                 .filter(|edge_path| {
                     !(compact && (*edge_path == selected_path || *edge_path == item_path))
                 })
+                .map(str::to_owned)
         } else {
             None
         };
-        let connection = CallConnectionDto {
-            relation: if direct { "direct" } else { "transitive" },
-            call_path,
-            verified_call_path_nodes,
-            edge_kind: direct.then_some(EdgeKind::Calls.as_str()),
+        let connection = ReachingTestConnectionView {
+            relation: if direct { "direct" } else { "transitive" }.to_owned(),
+            call_path: Some(call_path),
+            verified_call_path_nodes: Some(verified_call_path_nodes),
+            edge_kind: direct.then(|| EdgeKind::Calls.as_str().to_owned()),
             path: connection_path,
         };
-        item["connection"] = serde_json::to_value(connection)?;
+        items.push(row_to_reaching_test(item, connection));
     }
-    Ok(paging::value(items, total, options, generation))
+    Ok(paging::page_view(items, total, options, generation))
 }
 
 fn admit_test_mapping(lattice: &dyn LatticeView, id: &str, inbound: bool) -> Result<()> {
@@ -376,7 +388,7 @@ fn lexical_test_candidates(
     name: &str,
     id: &str,
     options: &QueryOptions,
-) -> Result<Value> {
+) -> Result<CodePageView<ReachingTestView>> {
     let words = name_words(name);
     let snake = escape_like(&words.join("_"));
     let lexical_query = if words.len() > 1 {
@@ -389,7 +401,7 @@ fn lexical_test_candidates(
     } else {
         format!("\"{name}\"")
     };
-    let mut nodes = lattice.query_page_str(
+    let raw = lattice.query_page_str(
         &format!(
             "SELECT {},json_extract(n.details,'$.test_role') AS test_role FROM node_search JOIN nodes n ON n.node_hash=node_search.rowid JOIN path_dictionary p ON p.path_id=n.path_id JOIN files f ON f.path=p.path WHERE node_search MATCH ?1 AND n.is_test=1 AND json_extract(n.details,'$.test_role')='test_case' AND f.is_test=1 AND n.kind IN('{}','{}','{}','{}') AND n.id!=?2 AND (n.name=?3 COLLATE NOCASE OR n.name=('test_'||?3) COLLATE NOCASE OR n.name LIKE ('%'||?4||'%') ESCAPE '\\' OR f.path LIKE ('%'||?4||'%') ESCAPE '\\') ORDER BY bm25(node_search),p.path,n.line,n.id",
             projection::nodes_with_path("n", options.detail, "p.path"),
@@ -401,12 +413,28 @@ fn lexical_test_candidates(
         &[&lexical_query, id, name, &snake],
         options,
     )?;
-    if let Some(items) = nodes["items"].as_array_mut() {
-        for item in items {
-            item["connection"] = json!({"relation":"lexical_fallback"});
-        }
-    }
-    Ok(nodes)
+    let items = raw["items"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .map(|row| {
+                    row_to_reaching_test(
+                        row,
+                        ReachingTestConnectionView {
+                            relation: "lexical_fallback".to_owned(),
+                            call_path: None,
+                            verified_call_path_nodes: None,
+                            edge_kind: None,
+                            path: None,
+                        },
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let total = usize::try_from(raw["total"].as_u64().unwrap_or(0)).unwrap_or(usize::MAX);
+    let generation = raw["generation"].as_str().unwrap_or_default();
+    Ok(paging::page_view(items, total, options, generation))
 }
 
 /// Discovers test cases covering or covered by symbols matching selector.
@@ -416,7 +444,7 @@ pub fn tests_paged_with_path(
     path: Option<&str>,
     direction: &str,
     options: &QueryOptions,
-) -> Result<Value> {
+) -> Result<TestsQueryView> {
     let inbound = match direction {
         "inbound" => true,
         "outbound" => false,
@@ -424,14 +452,14 @@ pub fn tests_paged_with_path(
     };
     let generation = lattice.generation(options)?;
     let node = lattice.select_detail_with_path(selector, path, options.detail)?;
-    let id = node["id"].as_str().context("invalid node id")?;
+    let id = node.id.as_str();
     let id_hash = stable_hash64(id);
     admit_test_mapping(lattice, id, inbound)?;
-    let path = node["path"].as_str().unwrap_or("");
-    let start_line = node["line"].as_i64().unwrap_or(0);
-    let end_line = node["end_line"].as_i64().unwrap_or(i64::MAX);
+    let node_path = node.path.as_str();
+    let start_line = node.line;
+    let end_line = node.end_line.unwrap_or(i64::MAX);
 
-    let unresolved_count = lattice.unresolved_coverage_count(path, start_line, end_line)?;
+    let unresolved_count = lattice.unresolved_coverage_count(node_path, start_line, end_line)?;
 
     let (available_nodes, paths) = call_paths(lattice, id_hash, inbound)?;
     let mut candidates = paths
@@ -460,18 +488,13 @@ pub fn tests_paged_with_path(
         &candidates,
         options,
         &generation,
-        path,
+        node_path,
         options.detail == Detail::Compact,
     )?;
     let mut discovery_method = "graph";
-    if inbound && nodes["total"].as_u64() == Some(0) {
-        let fallback = lexical_test_candidates(
-            lattice,
-            node["name"].as_str().unwrap_or_default(),
-            id,
-            options,
-        )?;
-        if fallback["total"].as_u64().is_some_and(|total| total > 0) {
+    if inbound && nodes.total == 0 {
+        let fallback = lexical_test_candidates(lattice, &node.name, id, options)?;
+        if fallback.total > 0 {
             discovery_method = "lexical_fallback";
         }
         nodes = fallback;
@@ -483,9 +506,14 @@ pub fn tests_paged_with_path(
     } else {
         "indexed static dependencies; no unresolved references in symbol scope".to_string()
     };
-    Ok(
-        json!({"selector":node,"direction":direction,"nodes":nodes,"discovery_method":discovery_method,"unresolved_references":unresolved_count,"scope":scope_note}),
-    )
+    Ok(TestsQueryView {
+        selector: node,
+        direction: direction.to_owned(),
+        nodes,
+        discovery_method: discovery_method.to_owned(),
+        unresolved_references: unresolved_count as u64,
+        scope: scope_note,
+    })
 }
 
 /// Batches transitive verified `calls` covering `test_case` discovery across multiple file paths in one query.

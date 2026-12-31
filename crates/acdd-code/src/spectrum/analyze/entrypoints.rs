@@ -6,9 +6,11 @@ use crate::store::{
     lattice::{view::BudgetCheck, AnalyzeLattice},
     paging,
 };
+use acdd_core::ports::code_client::analyze::{
+    EntrypointEntryView, EntrypointTargetView, EntrypointsAnalyzeView, EntrypointsSummaryView,
+};
 use acdd_core::response::QueryOptions;
-use anyhow::{bail, Context, Result};
-use serde_json::{json, Value};
+use anyhow::{bail, Result};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 const MAX_ENTRYPOINT_DEPTH: usize = 32;
@@ -30,11 +32,11 @@ fn classify_root(node: &NodeSummary, uncalled: bool) -> Option<(bool, String)> {
 }
 
 fn format_roots_response(
-    target: Value,
+    target: EntrypointTargetView,
     mut roots: Vec<RootEntry>,
     options: &QueryOptions,
     generation: &str,
-) -> Value {
+) -> EntrypointsAnalyzeView {
     roots.sort_by(|a, b| {
         b.1.cmp(&a.1)
             .then_with(|| a.4.len().cmp(&b.4.len()))
@@ -44,7 +46,7 @@ fn format_roots_response(
     });
     let total = roots.len();
     let explicit = roots.iter().filter(|r| r.1).count();
-    let items: Vec<Value> = page_slice(&roots, options)
+    let items: Vec<EntrypointEntryView> = page_slice(&roots, options)
         .iter()
         .map(|(node, is_explicit, category, call_path, edge_kinds)| {
             let root_kind = if *is_explicit {
@@ -52,20 +54,34 @@ fn format_roots_response(
             } else {
                 "uncalled_public_root"
             };
-            node.with_fields(vec![
-                ("root_kind", json!(root_kind)),
-                ("category", json!(category)),
-                ("hops", json!(edge_kinds.len())),
-                ("call_path", json!(call_path)),
-                ("edge_kinds", json!(edge_kinds)),
-            ])
+            EntrypointEntryView {
+                id: node.id.clone(),
+                kind: node.kind.clone(),
+                name: node.name.clone(),
+                qualname: node.qualname.clone(),
+                path: node.path.clone(),
+                line: node.line,
+                end_line: Some(node.end_line),
+                language: Some(node.language.clone()),
+                root_kind: root_kind.to_owned(),
+                category: category.clone(),
+                hops: edge_kinds.len() as u64,
+                call_path: call_path.clone(),
+                edge_kinds: edge_kinds.clone(),
+            }
         })
         .collect();
-    json!({
-        "mode": "entrypoints", "target": target,
-        "summary": { "total_roots": total, "explicit_entrypoints": explicit, "uncalled_public_roots": total.saturating_sub(explicit) },
-        "roots": paging::value(items, total, options, generation), "generation": generation,
-    })
+    EntrypointsAnalyzeView {
+        mode: "entrypoints".to_owned(),
+        target,
+        summary: EntrypointsSummaryView {
+            total_roots: total as u64,
+            explicit_entrypoints: explicit as u64,
+            uncalled_public_roots: total.saturating_sub(explicit) as u64,
+        },
+        roots: paging::page_view(items, total, options, generation),
+        generation: generation.to_owned(),
+    }
 }
 
 fn analyze_global_entrypoints(
@@ -74,7 +90,7 @@ fn analyze_global_entrypoints(
     options: &QueryOptions,
     generation: &str,
     budget: &BudgetCheck<'_>,
-) -> Result<Value> {
+) -> Result<EntrypointsAnalyzeView> {
     let called_targets = conn.analyze_called_targets(calls_kind, budget)?;
     let roots = conn
         .analyze_entrypoint_candidates(budget)?
@@ -87,7 +103,12 @@ fn analyze_global_entrypoints(
             Some((node, is_explicit, category, vec![id], Vec::new()))
         })
         .collect();
-    Ok(format_roots_response(json!(""), roots, options, generation))
+    Ok(format_roots_response(
+        EntrypointTargetView::Scope(String::new()),
+        roots,
+        options,
+        generation,
+    ))
 }
 
 type EntrypointPaths = HashMap<i64, (Vec<i64>, Vec<String>)>;
@@ -137,7 +158,7 @@ pub(super) fn analyze_entrypoints(
     target: &str,
     options: &QueryOptions,
     budget: &BudgetCheck<'_>,
-) -> Result<Value> {
+) -> Result<EntrypointsAnalyzeView> {
     budget()?;
     let generation = conn.generation(options)?;
     let calls_kind = EdgeKind::Calls.as_str();
@@ -147,11 +168,7 @@ pub(super) fn analyze_entrypoints(
     }
 
     let selected = conn.select_detail_with_path(target, None, options.detail)?;
-    let selected_hash = stable_hash64(
-        selected["id"]
-            .as_str()
-            .context("invalid selected node id")?,
-    );
+    let selected_hash = stable_hash64(&selected.id);
     let mut paths: BTreeMap<i64, (Vec<i64>, Vec<String>)> =
         BTreeMap::from([(selected_hash, (vec![selected_hash], Vec::new()))]);
     let (mut expanded, mut has_verified_caller, mut frontier) =
@@ -204,5 +221,10 @@ pub(super) fn analyze_entrypoints(
             Some((node.clone(), is_explicit, category, call_path, edge_kinds))
         })
         .collect();
-    Ok(format_roots_response(selected, roots, options, &generation))
+    Ok(format_roots_response(
+        EntrypointTargetView::Symbol(Box::new(selected)),
+        roots,
+        options,
+        &generation,
+    ))
 }

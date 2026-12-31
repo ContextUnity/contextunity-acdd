@@ -3,6 +3,7 @@ use super::super::commitments::{
     compiled_capability, read_metadata, read_metadata_optional, MetadataKey, MAX_SQLITE_VALUE_BYTES,
 };
 use super::types::IndexRebuildRequired;
+#[cfg(any(test, feature = "test-support"))]
 use acdd_core::errors::{AcddError, ErrorCode};
 use anyhow::{bail, ensure, Context, Result};
 use rusqlite::backup::Backup;
@@ -194,6 +195,7 @@ pub fn open_locked(path: &Path, root: &Path) -> Result<LockedConnection> {
     })
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn sidecar_strictly_absent(db_path: &Path, suffix: &str) -> bool {
     matches!(
         std::fs::symlink_metadata(cache::suffix(db_path, suffix)),
@@ -202,6 +204,7 @@ fn sidecar_strictly_absent(db_path: &Path, suffix: &str) -> bool {
 }
 
 /// Attempts a non-creating, non-blocking shared lock on an existing SQLite generation lock file.
+#[cfg(any(test, feature = "test-support"))]
 fn try_shared_lock_existing(path: &Path) -> Result<acdd_core::platform::lock::FileLockGuard> {
     #[cfg(unix)]
     {
@@ -218,6 +221,7 @@ fn try_shared_lock_existing(path: &Path) -> Result<acdd_core::platform::lock::Fi
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn validate_rollback_header(open_path: &Path) -> Result<()> {
     let header: [u8; 20] = read_confined_regular_header(open_path)?;
     ensure!(
@@ -237,6 +241,7 @@ fn validate_rollback_header(open_path: &Path) -> Result<()> {
 /// verifies rollback-journal header bytes and absent `-wal`/`-shm` sidecars, opens plain
 /// `SQLITE_OPEN_READ_ONLY | SQLITE_OPEN_NOFOLLOW` (never `?immutable=1` or `READ_WRITE`),
 /// validates schema/workspace under `BEGIN DEFERRED`, and checks pre/post `FileIdentity`.
+#[cfg(any(test, feature = "test-support"))]
 pub fn open_strict_readonly_snapshot(
     path: &Path,
     root: &Path,
@@ -416,6 +421,7 @@ fn foreign_workspace_root(conn: &Connection, root: &Path) -> Result<Option<Strin
 ///
 /// Missing, unreadable, or non-openable files and legacy databases without metadata are left to the
 /// normal admission path, which owns their diagnostics (e.g. `TASK_DATABASE_COLLISION`).
+#[cfg(any(test, feature = "test-support"))]
 pub fn ensure_workspace_identity(path: &Path, root: &Path) -> Result<()> {
     let opened = std::fs::symlink_metadata(path)
         .map_err(anyhow::Error::from)

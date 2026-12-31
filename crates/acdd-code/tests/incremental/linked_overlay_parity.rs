@@ -32,21 +32,24 @@ fn query_ids(reader: &CodeMapReader, sql: &str) -> Vec<String> {
         None,
     )
     .unwrap();
-    let out = reader
-        .query_with_path_options(
-            "sql",
-            Some(sql),
-            None,
-            &acdd_code::spectrum::traversal::GraphQueryOptions {
-                lint: None,
-                depth: 1,
-                direction: acdd_code::spectrum::traversal::ImpactDirection::Inbound,
-                coverage: acdd_core::response::CoverageOptions::default(),
-                page: &page,
-            },
-        )
-        .unwrap();
-    out["rows"]["items"]
+    let out = serde_json::to_value(
+        reader
+            .query_with_path_options(
+                "sql",
+                Some(sql),
+                None,
+                &acdd_code::spectrum::traversal::GraphQueryOptions {
+                    lint: None,
+                    depth: 1,
+                    direction: acdd_code::spectrum::traversal::ImpactDirection::Inbound,
+                    coverage: acdd_core::response::CoverageOptions::default(),
+                    page: &page,
+                },
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    out["data"]["rows"]["items"]
         .as_array()
         .unwrap_or_else(|| panic!("unexpected sql response shape: {out}"))
         .iter()

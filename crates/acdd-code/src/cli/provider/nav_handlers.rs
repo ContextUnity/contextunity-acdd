@@ -1,6 +1,7 @@
 //! Direct-decode typed handlers for `inspect`, `explain`, `impact`, `export_map`, and `full_overview`.
 
-use super::codec::{decode_typed, index_err_to_response, open_reader, paged_with_gen, storage_err};
+use super::codec::{index_err_to_response, open_reader, paged_with_gen, storage_err};
+use acdd_code::scanner::discovery::manifest_components;
 use acdd_code::spectrum::map::{ExportFormat, MapOptions};
 use acdd_code::spectrum::traversal::{ImpactDirection, TraversalMode, TraversalOptions};
 use acdd_code::store::reader::{ExplainDirection, ExplainOptions, OverviewOptions};
@@ -8,7 +9,7 @@ use acdd_code::store::symbols::{InspectOptions, SymbolExplainOptions};
 use acdd_core::errors::AcddError;
 use acdd_core::ports::code_client::{
     CodeExplainDirection, CodeExportFormat, CodeImpactDirection, CodeResponse, ExportMapResultView,
-    FullOverviewView, ImpactResultView,
+    FullOverviewView,
 };
 use acdd_core::response::{CoverageOptions, ResponsePolicy, SourceOptions};
 use std::path::Path;
@@ -68,7 +69,7 @@ pub(super) fn handle_inspect(
     let (adapter, _) = acdd_code::scanner::load_workspace(root, None)?;
     let page = resolve_nav_page(&adapter.response, &args)?;
     let source = resolve_nav_source(&adapter.response, &args)?;
-    let raw = match reader.inspect_with_path_options(
+    let view = match reader.inspect_with_path_options(
         root,
         args.selector,
         args.path,
@@ -84,7 +85,7 @@ pub(super) fn handle_inspect(
         Ok(v) => v,
         Err(err) => return index_err_to_response(err),
     };
-    Ok(CodeResponse::Inspect(decode_typed(raw, "inspect")?))
+    Ok(CodeResponse::Inspect(view))
 }
 
 pub(super) fn handle_explain(
@@ -102,7 +103,7 @@ pub(super) fn handle_explain(
         CodeExplainDirection::Incoming => ExplainDirection::Incoming,
         CodeExplainDirection::Outgoing => ExplainDirection::Outgoing,
     };
-    let raw = match reader.explain_with_path_options(
+    let view = match reader.explain_with_path_options(
         root,
         args.selector,
         args.path,
@@ -121,7 +122,7 @@ pub(super) fn handle_explain(
         Ok(v) => v,
         Err(err) => return index_err_to_response(err),
     };
-    Ok(CodeResponse::Explain(decode_typed(raw, "explain")?))
+    Ok(CodeResponse::Explain(view))
 }
 
 pub(super) struct ImpactArgs<'a> {
@@ -146,7 +147,7 @@ pub(super) fn handle_impact(
         CodeImpactDirection::Inbound => ImpactDirection::Inbound,
         CodeImpactDirection::Outbound => ImpactDirection::Outbound,
     };
-    let raw = match reader.impact_with_path_options(
+    let view = match reader.impact_with_path_options(
         root,
         args.selector,
         args.changes,
@@ -161,11 +162,6 @@ pub(super) fn handle_impact(
     ) {
         Ok(v) => v,
         Err(err) => return index_err_to_response(err),
-    };
-    let view = if args.changes.is_some() {
-        ImpactResultView::GitChanges(decode_typed(raw, "impact git_changes")?)
-    } else {
-        ImpactResultView::Symbol(decode_typed(raw, "impact symbol")?)
     };
     Ok(CodeResponse::Impact(view))
 }
@@ -227,21 +223,19 @@ pub(super) fn handle_full_overview(
     let page = paged_with_gen(limit, offset, generation)?;
     let view = match path {
         Some(p) => {
-            let raw = reader
+            let scoped = reader
                 .overview_for_path(p, &page, lint_opt)
                 .map_err(storage_err)?;
-            FullOverviewView::Scoped(Box::new(decode_typed(raw, "scoped overview")?))
+            FullOverviewView::Scoped(Box::new(scoped))
         }
         None => {
-            let raw = reader
+            let mut ws = reader
                 .overview_with_options(&OverviewOptions {
                     aspects: (!aspects.is_empty()).then_some(aspects),
                     lint: lint_opt,
                     page: &page,
                 })
                 .map_err(storage_err)?;
-            let mut ws: acdd_core::ports::code_client::nav::WorkspaceOverviewView =
-                decode_typed(raw, "workspace overview")?;
             if let Some(names) = adapter.modules.compiled_out_names() {
                 ws.compiled_out = Some(names.into_iter().map(str::to_owned).collect());
             }
@@ -251,13 +245,8 @@ pub(super) fn handle_full_overview(
                 Some(aspects)
             });
             if include_discovery {
-                let manifests = match acdd_code::scanner::discovery::manifest_components(
-                    root,
-                    &adapter,
-                    &page,
-                    &ws.generation,
-                ) {
-                    Ok(v) => decode_typed(v, "manifest components")?,
+                let manifests = match manifest_components(root, &adapter, &page, &ws.generation) {
+                    Ok(v) => v,
                     Err(err) => acdd_core::ports::code_client::ManifestComponentsView {
                         availability: "unavailable".to_owned(),
                         cause: Some(err.to_string()),
@@ -265,8 +254,7 @@ pub(super) fn handle_full_overview(
                         ..Default::default()
                     },
                 };
-                let hubs_raw = reader.documentation_hubs(&page).map_err(storage_err)?;
-                let hubs = decode_typed(hubs_raw, "documentation hubs")?;
+                let hubs = reader.documentation_hubs(&page).map_err(storage_err)?;
                 ws.workspace_root = Some(root.display().to_string());
                 ws.discovery = Some(acdd_core::ports::code_client::OverviewDiscoveryView {
                     workspace_root: root.display().to_string(),

@@ -5,8 +5,8 @@ use std::{
     path::PathBuf,
 };
 
+use acdd_core::ports::code_client::discovery::ManifestDiagnosticView;
 use anyhow::{Context, Result};
-use serde_json::{json, Value};
 
 pub(super) struct ManifestLocation {
     pub(super) workspace: String,
@@ -27,27 +27,8 @@ pub(super) struct Component {
     pub(super) workspace_members: Option<Vec<String>>,
 }
 
-impl Component {
-    pub(super) fn into_value(self) -> Value {
-        let mut row = serde_json::Map::new();
-        row.insert("workspace".into(), Value::String(self.workspace));
-        row.insert("name".into(), self.name.map_or(Value::Null, Value::String));
-        row.insert("ecosystem".into(), Value::String(self.ecosystem));
-        row.insert("unit".into(), Value::String(self.unit));
-        row.insert("root".into(), Value::String(self.root));
-        row.insert("manifest_path".into(), Value::String(self.manifest_path));
-        if let Some(description) = self.description {
-            row.insert("description".into(), Value::String(description));
-        }
-        if let Some(workspace_members) = self.workspace_members {
-            row.insert("workspace_members".into(), json!(workspace_members));
-        }
-        Value::Object(row)
-    }
-}
-
 pub(super) fn add_diagnostic(
-    diagnostics: &mut Vec<Value>,
+    diagnostics: &mut Vec<ManifestDiagnosticView>,
     total: &mut usize,
     limit: usize,
     location: &ManifestLocation,
@@ -58,12 +39,12 @@ pub(super) fn add_diagnostic(
         .checked_add(1)
         .context("manifest diagnostic count overflow")?;
     if diagnostics.len() < limit {
-        diagnostics.push(json!({
-            "workspace": location.workspace,
-            "manifest_path": location.manifest_path,
-            "code": code,
-            "reason": reason,
-        }));
+        diagnostics.push(ManifestDiagnosticView {
+            workspace: location.workspace.clone(),
+            manifest_path: location.manifest_path.clone(),
+            code: code.to_owned(),
+            reason: reason.to_owned(),
+        });
     }
     Ok(())
 }

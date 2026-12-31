@@ -55,9 +55,9 @@ fn exact_symbol_search_uses_fts_candidates_and_keeps_scope_and_kind_filters() {
         },
     )
     .unwrap();
-    assert_eq!(exact["nodes"]["total"], 1);
-    assert_eq!(exact["nodes"]["items"][0]["name"], "admit");
-    assert_eq!(exact["nodes"]["items"][0]["path"], "pkg/service.py");
+    assert_eq!(exact.nodes.total, 1);
+    assert_eq!(exact.nodes.items[0].name.as_deref(), Some("admit"));
+    assert_eq!(exact.nodes.items[0].path.as_deref(), Some("pkg/service.py"));
     let qualified_name: String = conn
         .query_row(
             "SELECT n.qualname FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE n.name='admit' AND p.path='pkg/service.py'",
@@ -79,8 +79,8 @@ fn exact_symbol_search_uses_fts_candidates_and_keeps_scope_and_kind_filters() {
         },
     )
     .unwrap();
-    assert_eq!(qualified["nodes"]["total"], 1);
-    assert_eq!(qualified["nodes"]["items"][0]["name"], "admit");
+    assert_eq!(qualified.nodes.total, 1);
+    assert_eq!(qualified.nodes.items[0].name.as_deref(), Some("admit"));
     assert_eq!(
         symbols::search_with_options(
             &conn,
@@ -94,7 +94,9 @@ fn exact_symbol_search_uses_fts_candidates_and_keeps_scope_and_kind_filters() {
                 page: &options(30)
             }
         )
-        .unwrap()["nodes"]["total"],
+        .unwrap()
+        .nodes
+        .total,
         0
     );
     conn.authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
@@ -126,25 +128,28 @@ fn exact_symbol_search_handles_underscore_only_identifiers() {
         )
         .unwrap();
         assert_eq!(
-            found["nodes"]["total"],
+            found.nodes.total,
             if name == "_" { 2 } else { 1 },
-            "{name}: {found}"
+            "{name}: {found:?}"
         );
-        assert_eq!(found["nodes"]["items"][0]["name"], name);
+        assert_eq!(found.nodes.items[0].name.as_deref(), Some(name));
     }
 
     let mut query = options(1);
-    let first = symbols::search_with_options(
-        &conn,
-        "_",
-        &symbols::SearchOptions {
-            kind: Some("function"),
-            path: None,
-            include_docs: false,
-            exact: true,
-            classification: None,
-            page: &query,
-        },
+    let first = serde_json::to_value(
+        symbols::search_with_options(
+            &conn,
+            "_",
+            &symbols::SearchOptions {
+                kind: Some("function"),
+                path: None,
+                include_docs: false,
+                exact: true,
+                classification: None,
+                page: &query,
+            },
+        )
+        .unwrap(),
     )
     .unwrap();
     assert_eq!(first["nodes"]["total"], 2);
@@ -152,17 +157,20 @@ fn exact_symbol_search_handles_underscore_only_identifiers() {
     assert!(first["nodes"]["has_more"].as_bool().unwrap());
     assert!(continue_page(&mut query, &first["nodes"]));
 
-    let second = symbols::search_with_options(
-        &conn,
-        "_",
-        &symbols::SearchOptions {
-            kind: Some("function"),
-            path: None,
-            include_docs: false,
-            exact: true,
-            classification: None,
-            page: &query,
-        },
+    let second = serde_json::to_value(
+        symbols::search_with_options(
+            &conn,
+            "_",
+            &symbols::SearchOptions {
+                kind: Some("function"),
+                path: None,
+                include_docs: false,
+                exact: true,
+                classification: None,
+                page: &query,
+            },
+        )
+        .unwrap(),
     )
     .unwrap();
     assert_eq!(second["nodes"]["total"], 2);
@@ -183,8 +191,8 @@ fn exact_symbol_search_handles_underscore_only_identifiers() {
         },
     )
     .unwrap();
-    assert_eq!(file["nodes"]["total"], 1);
-    assert_eq!(file["nodes"]["items"][0]["path"], "symbols.py");
+    assert_eq!(file.nodes.total, 1);
+    assert_eq!(file.nodes.items[0].path.as_deref(), Some("symbols.py"));
 
     let symbols_without_docs = symbols::search_with_options(
         &conn,
@@ -199,12 +207,12 @@ fn exact_symbol_search_handles_underscore_only_identifiers() {
         },
     )
     .unwrap();
-    assert_eq!(symbols_without_docs["nodes"]["total"], 2);
-    assert!(!symbols_without_docs["nodes"]["items"]
-        .as_array()
-        .unwrap()
+    assert_eq!(symbols_without_docs.nodes.total, 2);
+    assert!(!symbols_without_docs
+        .nodes
+        .items
         .iter()
-        .any(|item| item["path"] == "README.md"));
+        .any(|item| item.path.as_deref() == Some("README.md")));
 
     let functions_with_docs = symbols::search_with_options(
         &conn,
@@ -219,12 +227,12 @@ fn exact_symbol_search_handles_underscore_only_identifiers() {
         },
     )
     .unwrap();
-    assert_eq!(functions_with_docs["nodes"]["total"], 2);
-    assert!(!functions_with_docs["nodes"]["items"]
-        .as_array()
-        .unwrap()
+    assert_eq!(functions_with_docs.nodes.total, 2);
+    assert!(!functions_with_docs
+        .nodes
+        .items
         .iter()
-        .any(|item| item["path"] == "README.md"));
+        .any(|item| item.path.as_deref() == Some("README.md")));
 
     let docs = symbols::search_with_options(
         &conn,
@@ -239,12 +247,12 @@ fn exact_symbol_search_handles_underscore_only_identifiers() {
         },
     )
     .unwrap();
-    assert_eq!(docs["nodes"]["total"], 3);
-    assert!(docs["nodes"]["items"]
-        .as_array()
-        .unwrap()
+    assert_eq!(docs.nodes.total, 3);
+    assert!(docs
+        .nodes
+        .items
         .iter()
-        .any(|item| item["path"] == "README.md"));
+        .any(|item| item.path.as_deref() == Some("README.md")));
 }
 
 #[cfg(feature = "lang-rust")]
@@ -276,8 +284,8 @@ fn prefix_search_finds_namespaced_rust_methods_using_fts_candidates() {
         },
     )
     .unwrap();
-    assert_eq!(found["nodes"]["total"], 1);
-    assert_eq!(found["nodes"]["items"][0]["name"], "Server::admit");
+    assert_eq!(found.nodes.total, 1);
+    assert_eq!(found.nodes.items[0].name.as_deref(), Some("Server::admit"));
     let plan = reader::rows(&conn,
         "EXPLAIN QUERY PLAN SELECT n.id FROM node_search JOIN nodes n ON n.node_id=node_search.rowid WHERE node_search MATCH ?1 AND (n.name LIKE ?2 ESCAPE '\\' OR n.qualname LIKE ?2 ESCAPE '\\' OR n.qualname LIKE '%::' || ?2 ESCAPE '\\' OR n.qualname LIKE '%.' || ?2 ESCAPE '\\')",
         &[&"\"admit\"*", &"admit%"], 30).unwrap();
@@ -307,17 +315,20 @@ fn persisted_search_and_traversal_pages_have_exact_totals_without_gaps() {
     let mut query = options(11);
     let mut names = Vec::new();
     loop {
-        let value = symbols::search_with_options(
-            &conn,
-            "leaf_*",
-            &symbols::SearchOptions {
-                kind: Some("function"),
-                path: None,
-                include_docs: false,
-                exact: false,
-                classification: None,
-                page: &query,
-            },
+        let value = serde_json::to_value(
+            symbols::search_with_options(
+                &conn,
+                "leaf_*",
+                &symbols::SearchOptions {
+                    kind: Some("function"),
+                    path: None,
+                    include_docs: false,
+                    exact: false,
+                    classification: None,
+                    page: &query,
+                },
+            )
+            .unwrap(),
         )
         .unwrap();
         let page = &value["nodes"];
@@ -473,17 +484,20 @@ fn compact_queries_never_read_heavy_columns_and_full_detail_is_explicit() {
         } => Authorization::Deny,
         _ => Authorization::Allow,
     }));
-    let compact = symbols::search_with_options(
-        &conn,
-        "target",
-        &symbols::SearchOptions {
-            kind: None,
-            path: None,
-            include_docs: false,
-            exact: false,
-            classification: None,
-            page: &options(30),
-        },
+    let compact = serde_json::to_value(
+        symbols::search_with_options(
+            &conn,
+            "target",
+            &symbols::SearchOptions {
+                kind: None,
+                path: None,
+                include_docs: false,
+                exact: false,
+                classification: None,
+                page: &options(30),
+            },
+        )
+        .unwrap(),
     )
     .unwrap();
     assert_eq!(compact["nodes"]["total"], 1);
@@ -501,11 +515,16 @@ fn compact_queries_never_read_heavy_columns_and_full_detail_is_explicit() {
                 page: &options(30)
             }
         )
-        .unwrap()["nodes"]["total"],
+        .unwrap()
+        .nodes
+        .total,
         1
     );
     reader::inspect_paged_with_path(&conn, "target", None, false, &options(30)).unwrap();
-    let docs = reader::get_doc_paged(&conn, "README.md", None, false, &options(30)).unwrap();
+    let docs = serde_json::to_value(
+        reader::get_doc_paged(&conn, "README.md", None, false, &options(30)).unwrap(),
+    )
+    .unwrap();
     assert!(docs["sections"]["items"][0].get("content").is_none());
     reader::search_docs_with_options(
         &conn,
@@ -536,7 +555,7 @@ fn compact_queries_never_read_heavy_columns_and_full_detail_is_explicit() {
     assert!(reader::get_doc_paged(&conn, "README.md", None, false, &full).is_err());
     conn.authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
     let full_node = reader::inspect_paged_with_path(&conn, "target", None, false, &full).unwrap();
-    assert!(full_node["node"]["details"].is_object());
+    assert!(serde_json::to_value(&full_node.node).unwrap()["details"].is_object());
 }
 
 #[test]
@@ -565,8 +584,11 @@ fn natural_symbol_queries_use_bm25_and_skip_markdown_by_default() {
         },
     )
     .unwrap();
-    assert_eq!(natural["nodes"]["total"], 2);
-    assert_eq!(natural["nodes"]["items"][0]["name"], "publish_request");
+    assert_eq!(natural.nodes.total, 2);
+    assert_eq!(
+        natural.nodes.items[0].name.as_deref(),
+        Some("publish_request")
+    );
 
     let hidden_docs = symbols::search_with_options(
         &conn,
@@ -581,7 +603,7 @@ fn natural_symbol_queries_use_bm25_and_skip_markdown_by_default() {
         },
     )
     .unwrap();
-    assert_eq!(hidden_docs["nodes"]["total"], 0);
+    assert_eq!(hidden_docs.nodes.total, 0);
     let visible_docs = symbols::search_with_options(
         &conn,
         "Architecture",
@@ -595,8 +617,11 @@ fn natural_symbol_queries_use_bm25_and_skip_markdown_by_default() {
         },
     )
     .unwrap();
-    assert_eq!(visible_docs["nodes"]["total"], 1);
-    assert_eq!(visible_docs["nodes"]["items"][0]["language"], "markdown");
+    assert_eq!(visible_docs.nodes.total, 1);
+    assert_eq!(
+        visible_docs.nodes.items[0].language.as_deref(),
+        Some("markdown")
+    );
 }
 
 struct DuplicatesCase {

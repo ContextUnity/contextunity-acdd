@@ -91,3 +91,23 @@ pub struct SymbolExplainOptions<'a> {
     /// Optional resolution coverage.
     pub coverage: CoverageOptions,
 }
+
+/// Typed symbol snippet payload returned by `snippet_paged_with_response_budget` and `load_snippets_batch`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SymbolSnippet {
+    pub node: acdd_core::ports::code_client::common::CodeNodeRefView,
+    pub generation: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_preview: Option<acdd_core::ports::code_client::common::SourcePreviewView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header: Option<String>,
+}
+
+/// Typed symbol search result envelope returned by `search_with_options` and `search_code_with_navigation`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchNodesResult {
+    pub pattern: String,
+    pub nodes: acdd_core::ports::code_client::read_search::SearchBucketPageView,
+}

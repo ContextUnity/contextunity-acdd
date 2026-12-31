@@ -33,7 +33,6 @@ use acdd_core::path_policy::WorkspacePathPolicy;
 use acdd_core::platform::lock::FileLockGuard;
 use acdd_core::response::{QueryOptions, SourceOptions};
 use rusqlite::{params, params_from_iter, types::Value as SqlValue, Connection, OptionalExtension};
-use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -105,6 +104,7 @@ pub struct DocEdgeEndpointRow {
 
 impl LockedCodeMapSession {
     /// Open a non-mutating, non-blocking generation-locked read-only snapshot.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn open_strict_readonly_snapshot(
         path: &Path,
         root: &Path,
@@ -139,13 +139,6 @@ impl CodeMapReader {
 
     pub(crate) fn conn(&self) -> &Connection {
         &self.conn
-    }
-
-    /// Roll back any open read transaction on this connection.
-    pub fn rollback(&self) -> Result<(), IndexError> {
-        self.conn
-            .execute_batch("ROLLBACK")
-            .map_err(|err| IndexError::from_anyhow(err.into()))
     }
 
     /// Read a required string value from the `metadata` table by `key`.
@@ -366,7 +359,7 @@ impl CodeMapReader {
         &self,
         req: &LintRequest<'_>,
         diff: Option<&LintDiffContext<'_>>,
-    ) -> Result<Value, IndexError> {
+    ) -> Result<acdd_core::ports::code_client::LintPageView, IndexError> {
         run_lint_with_diff(self.conn(), req, diff).map_err(IndexError::from_anyhow)
     }
 
@@ -400,7 +393,7 @@ impl CodeMapReader {
         path: Option<&str>,
         dir: &str,
         page: &QueryOptions,
-    ) -> Result<Value, IndexError> {
+    ) -> Result<acdd_core::ports::code_client::graph::TestsQueryView, IndexError> {
         crate::spectrum::traversal::tests_paged_with_path(self.conn(), selector, path, dir, page)
             .map_err(IndexError::from_anyhow)
     }
@@ -461,7 +454,7 @@ impl CodeMapReader {
         path: Option<&str>,
         include_doc: bool,
         page: &QueryOptions,
-    ) -> Result<Value, IndexError> {
+    ) -> Result<crate::store::reader::inspect::InspectBase, IndexError> {
         reader::inspect_paged_with_path(self.conn(), selector, path, include_doc, page)
             .map_err(IndexError::from_anyhow)
     }
@@ -475,7 +468,7 @@ impl CodeMapReader {
         source: &SourceOptions,
         page: &QueryOptions,
         max_output_bytes: usize,
-    ) -> Result<Value, IndexError> {
+    ) -> Result<crate::store::symbols::SymbolSnippet, IndexError> {
         symbols::snippet_paged_with_response_budget(
             self.conn(),
             root,
@@ -633,7 +626,10 @@ impl CodeMapReader {
     }
 
     /// Resolve governing invariants for `scope`.
-    pub fn governing_invariants_for_scope(&self, scope: &[String]) -> Result<Value, IndexError> {
+    pub fn governing_invariants_for_scope(
+        &self,
+        scope: &[String],
+    ) -> Result<acdd_core::ports::code_client::common::GoverningInvariantsView, IndexError> {
         crate::reader::governance::governing_invariants_for_scope(self.conn(), scope)
             .map_err(IndexError::from_anyhow)
     }
@@ -730,19 +726,40 @@ impl CodeMapReader {
         scoped: &str,
         page: &QueryOptions,
         lint: Option<&crate::lint_contract::ArchitectureConfig>,
-    ) -> Result<Value, IndexError> {
-        crate::reader::codemap::search::overview_for_path(self.conn(), scoped, page, lint)
-            .map_err(IndexError::from_anyhow)
+    ) -> Result<acdd_core::ports::code_client::nav::ScopedOverviewView, IndexError> {
+        let raw =
+            crate::reader::codemap::search::overview_for_path(self.conn(), scoped, page, lint)
+                .map_err(IndexError::from_anyhow)?;
+        serde_json::from_value(raw).map_err(|err| {
+            IndexError::from_anyhow(anyhow::anyhow!("decode scoped overview: {err}"))
+        })
     }
     /// Query workspace overview metrics with aspect filtering.
-    pub fn overview_with_options(&self, opts: &OverviewOptions<'_>) -> Result<Value, IndexError> {
-        crate::reader::codemap::search::overview_with_options(self.conn(), opts)
-            .map_err(IndexError::from_anyhow)
+    pub fn overview_with_options(
+        &self,
+        opts: &OverviewOptions<'_>,
+    ) -> Result<acdd_core::ports::code_client::nav::WorkspaceOverviewView, IndexError> {
+        let raw = crate::reader::codemap::search::overview_with_options(self.conn(), opts)
+            .map_err(IndexError::from_anyhow)?;
+        serde_json::from_value(raw).map_err(|err| {
+            IndexError::from_anyhow(anyhow::anyhow!("decode workspace overview: {err}"))
+        })
     }
     /// Query indexed documentation hubs.
-    pub fn documentation_hubs(&self, page: &QueryOptions) -> Result<Value, IndexError> {
-        crate::reader::codemap::search::documentation_hubs(self.conn(), page)
-            .map_err(IndexError::from_anyhow)
+    pub fn documentation_hubs(
+        &self,
+        page: &QueryOptions,
+    ) -> Result<
+        acdd_core::ports::code_client::common::CodePageView<
+            acdd_core::ports::code_client::discovery::DocHubItemView,
+        >,
+        IndexError,
+    > {
+        let raw = crate::reader::codemap::search::documentation_hubs(self.conn(), page)
+            .map_err(IndexError::from_anyhow)?;
+        serde_json::from_value(raw).map_err(|err| {
+            IndexError::from_anyhow(anyhow::anyhow!("decode documentation hubs: {err}"))
+        })
     }
     /// Classify free text with SQLite's parser (the single owner of "is this SQL?").
     pub fn classify_sql(&self, text: &str) -> crate::reader::diagnostics::SqlStatementClass {
@@ -750,7 +767,10 @@ impl CodeMapReader {
             .unwrap_or(crate::reader::diagnostics::SqlStatementClass::NotSql)
     }
     /// Execute `code_map_analyze` / `acdd query analyze` with the requested mode.
-    pub fn analyze_with_mode(&self, req: &AnalyzeRequest<'_>) -> Result<Value, IndexError> {
+    pub fn analyze_with_mode(
+        &self,
+        req: &AnalyzeRequest<'_>,
+    ) -> Result<acdd_core::ports::code_client::AnalyzeResultView, IndexError> {
         if req.mode == crate::spectrum::analyze::AnalyzeMode::Score {
             return crate::spectrum::analyze::analyze_with_mode_and_cache(
                 self.conn(),
@@ -781,8 +801,14 @@ impl CodeMapReader {
         crate::spectrum::map::export_architecture_map(&map, format).map_err(IndexError::from_anyhow)
     }
     /// Query stored syntax diagnostics paged by `page`.
-    pub fn syntax_paged(&self, target: &str, page: &QueryOptions) -> Result<Value, IndexError> {
-        syntax_paged(self.conn(), target, page).map_err(IndexError::from_anyhow)
+    pub fn syntax_paged(
+        &self,
+        target: &str,
+        page: &QueryOptions,
+    ) -> Result<acdd_core::ports::code_client::graph::SyntaxQueryView, IndexError> {
+        let raw = syntax_paged(self.conn(), target, page).map_err(IndexError::from_anyhow)?;
+        serde_json::from_value(raw)
+            .map_err(|err| IndexError::from_anyhow(anyhow::anyhow!("decode syntax_paged: {err}")))
     }
     /// Inspect a symbol or path with `InspectOptions`.
     pub fn inspect_with_path_options(
@@ -791,7 +817,7 @@ impl CodeMapReader {
         selector: &str,
         path: Option<&str>,
         opts: &InspectOptions<'_>,
-    ) -> Result<Value, IndexError> {
+    ) -> Result<acdd_core::ports::code_client::nav::InspectResultView, IndexError> {
         symbols::inspect_with_path_options_inner(
             self.conn(),
             root,
@@ -809,18 +835,14 @@ impl CodeMapReader {
         )
         .map_err(IndexError::from_anyhow)
     }
-    /// Attach document section contents onto an inspect result payload.
-    pub fn attach_inspect_document_contents(&self, result: &mut Value) -> Result<(), IndexError> {
-        symbols::attach_inspect_document_contents(self.conn(), result)
-            .map_err(IndexError::from_anyhow)
-    }
     /// Search indexed documentation sections.
     pub fn search_docs_with_options(
         &self,
         pattern: &str,
         opts: &DocSearchOptions<'_>,
-    ) -> Result<Value, IndexError> {
+    ) -> Result<acdd_core::ports::code_client::SearchBucketPageView, IndexError> {
         reader::search_docs_with_options(self.conn(), pattern, opts)
+            .map(|res| res.sections)
             .map_err(IndexError::from_anyhow)
     }
     /// Federated symbol/rule/config search.
@@ -830,11 +852,12 @@ impl CodeMapReader {
         query: &str,
         opts: &SearchOptions<'_>,
         federated: &FederatedSearch<'_>,
-    ) -> Result<Value, IndexError> {
+    ) -> Result<super::search::FederatedSearchResult, IndexError> {
         super::search::search_federated(self.conn(), root, query, opts, federated)
             .map_err(IndexError::from_anyhow)
     }
     /// Symbol search with navigation metadata.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn search_results_with_navigation(
         &self,
         root: &Path,
@@ -842,7 +865,7 @@ impl CodeMapReader {
         opts: &SearchOptions<'_>,
         include_preview: bool,
         include_pulse: bool,
-    ) -> Result<Value, IndexError> {
+    ) -> Result<crate::store::symbols::SearchNodesResult, IndexError> {
         symbols::search_results_with_navigation(
             self.conn(),
             root,
@@ -861,7 +884,7 @@ impl CodeMapReader {
         changes: Option<&str>,
         path: Option<&str>,
         opts: &TraversalOptions<'_>,
-    ) -> Result<Value, IndexError> {
+    ) -> Result<acdd_core::ports::code_client::ImpactResultView, IndexError> {
         traversal::impact_with_path_options(self.conn(), root, selector, changes, path, opts)
             .map_err(IndexError::from_anyhow)
     }
@@ -872,30 +895,8 @@ impl CodeMapReader {
         selector: &str,
         path: Option<&str>,
         opts: &SymbolExplainOptions<'_>,
-    ) -> Result<Value, IndexError> {
+    ) -> Result<acdd_core::ports::code_client::nav::ExplainResultView, IndexError> {
         symbols::explain_with_path_options(self.conn(), root, selector, path, opts)
-            .map_err(IndexError::from_anyhow)
-    }
-    /// Query removal safety / callers for `selector`.
-    pub fn removal_paged_with_path(
-        &self,
-        selector: &str,
-        path: Option<&str>,
-        page: &QueryOptions,
-    ) -> Result<Value, IndexError> {
-        traversal::removal_paged_with_path(self.conn(), selector, path, page)
-            .map_err(IndexError::from_anyhow)
-    }
-    /// Query symbol/block duplicates paged by `options`.
-    pub fn duplicates_paged(
-        &self,
-        target: Option<&str>,
-        path: Option<&str>,
-        level: Option<&str>,
-        min_lines: Option<usize>,
-        options: &QueryOptions,
-    ) -> Result<Value, IndexError> {
-        traversal::duplicates_paged(self.conn(), target, path, level, min_lines, options)
             .map_err(IndexError::from_anyhow)
     }
     /// Execute a read-only SQL or graph query with `GraphQueryOptions`.
@@ -905,9 +906,46 @@ impl CodeMapReader {
         selector: Option<&str>,
         path: Option<&str>,
         opts: &GraphQueryOptions<'_>,
-    ) -> Result<Value, IndexError> {
-        traversal::query_with_path_options(self.conn(), sql, selector, path, opts)
-            .map_err(IndexError::from_anyhow)
+    ) -> Result<acdd_core::ports::code_client::GraphQueryPayload, IndexError> {
+        use acdd_core::ports::code_client::GraphQueryPayload;
+        let raw = traversal::query_with_path_options(self.conn(), sql, selector, path, opts)
+            .map_err(IndexError::from_anyhow)?;
+        let decode_err = |label: &str, err: serde_json::Error| {
+            IndexError::from_anyhow(anyhow::anyhow!("decode graph {label}: {err}"))
+        };
+        let payload = match sql.trim().to_ascii_lowercase().as_str() {
+            "untested" => GraphQueryPayload::Untested(
+                serde_json::from_value(raw).map_err(|e| decode_err("untested", e))?,
+            ),
+            "implementations" => GraphQueryPayload::Implementations(
+                serde_json::from_value(raw).map_err(|e| decode_err("implementations", e))?,
+            ),
+            "slice" => GraphQueryPayload::Slice(Box::new(
+                serde_json::from_value(raw).map_err(|e| decode_err("slice", e))?,
+            )),
+            "unwired" => GraphQueryPayload::Unwired(
+                serde_json::from_value(raw).map_err(|e| decode_err("unwired", e))?,
+            ),
+            "duplicates" => GraphQueryPayload::Duplicates(
+                serde_json::from_value(raw).map_err(|e| decode_err("duplicates", e))?,
+            ),
+            "dead_tails" => GraphQueryPayload::DeadTails(
+                serde_json::from_value(raw).map_err(|e| decode_err("dead_tails", e))?,
+            ),
+            "tests" => GraphQueryPayload::Tests(
+                serde_json::from_value(raw).map_err(|e| decode_err("tests", e))?,
+            ),
+            "prove_removal" => GraphQueryPayload::ProveRemoval(
+                serde_json::from_value(raw).map_err(|e| decode_err("prove_removal", e))?,
+            ),
+            "syntax" => GraphQueryPayload::Syntax(
+                serde_json::from_value(raw).map_err(|e| decode_err("syntax", e))?,
+            ),
+            _ => GraphQueryPayload::Sql(
+                serde_json::from_value(raw).map_err(|e| decode_err("sql_query", e))?,
+            ),
+        };
+        Ok(payload)
     }
     /// Fetch paged documentation sections for `path_or_id`.
     pub fn get_doc_paged(
@@ -916,7 +954,7 @@ impl CodeMapReader {
         section: Option<&str>,
         include_candidates: bool,
         page: &QueryOptions,
-    ) -> Result<Value, IndexError> {
+    ) -> Result<acdd_core::ports::code_client::DocResultView, IndexError> {
         reader::get_doc_paged(self.conn(), path_or_id, section, include_candidates, page)
             .map_err(IndexError::from_anyhow)
     }
@@ -948,7 +986,7 @@ impl CodeMapReader {
         languages: &[&str],
         path: Option<&str>,
         page: &QueryOptions,
-    ) -> Result<Value, IndexError> {
+    ) -> Result<acdd_core::ports::code_client::AstGrepResultView, IndexError> {
         crate::store::ast_search::search_paged_languages_with_adapter(
             self.conn(),
             root,
@@ -957,27 +995,6 @@ impl CodeMapReader {
             languages,
             path,
             page,
-        )
-        .map_err(IndexError::from_anyhow)
-    }
-    /// Execute AST grep with an explicit item limit across `languages`.
-    pub fn search_languages_with_adapter(
-        &self,
-        root: &Path,
-        adapter: &Adapter,
-        pattern: &str,
-        languages: &[&str],
-        path: Option<&str>,
-        limit: usize,
-    ) -> Result<Value, IndexError> {
-        crate::store::ast_search::search_languages_with_adapter(
-            self.conn(),
-            root,
-            adapter,
-            pattern,
-            languages,
-            path,
-            limit,
         )
         .map_err(IndexError::from_anyhow)
     }
@@ -1078,20 +1095,6 @@ impl CodeMapReader {
         crate::store::facade::overlay::open_composed_readonly_locked(primary_db, overlay_path)
             .map(Self::from_connection)
             .map_err(IndexError::from_anyhow)
-    }
-}
-
-impl LockedCodeMapSession {
-    /// Opens a generation-locked read-only session composing `primary_db ∪ overlay_path − tombstones`.
-    pub fn open_with_overlay(
-        primary_db: &Path,
-        overlay_path: &Path,
-    ) -> std::result::Result<Self, IndexError> {
-        let lock = crate::store::cache::shared_lock(primary_db).map_err(IndexError::from_anyhow)?;
-        let conn =
-            crate::store::facade::overlay::open_composed_readonly_locked(primary_db, overlay_path)
-                .map_err(IndexError::from_anyhow)?;
-        Ok(Self::from_parts(conn, lock))
     }
 }
 

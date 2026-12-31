@@ -2,8 +2,8 @@ mod snapshot;
 
 use super::types::{
     decode_edge_descriptor, edge_endpoints, predecessor_endpoints, resolve_traversal_kinds,
-    reverse_predecessor_union, ImpactDirection, ReachedNodeDto, TraversalMode, TraversalOptions,
-    ViaPredecessorDto, MAX_DEEP_TRAVERSAL_FRONTIER,
+    reverse_predecessor_union, ImpactDirection, TraversalMode, TraversalOptions, ViaPredecessorDto,
+    MAX_DEEP_TRAVERSAL_FRONTIER,
 };
 use crate::models::{
     details::NodeDetailKey,
@@ -18,6 +18,16 @@ use crate::store::{
 };
 use acdd_core::{
     path_policy::WorkspacePathPolicy,
+    ports::code_client::{
+        analyze::DiffImpactAnalyzeView,
+        common::{
+            ChangedFileView, ChangedSymbolView, CodeImpactDirection, CodePageView, DiffChangesView,
+            DiffReachingTestConnectionView, DiffReachingTestView, DirectedEdgeView,
+            GovernedAffectedDocView, ImpactChangesView, LineRangeView, ReachedNodeView,
+            UnmappedChangeView, VerifiedCallPathNodeView, ViaPredecessorView,
+        },
+        nav::{GitChangesImpactView, GitChangesSelectorView},
+    },
     response::{Detail, QueryOptions},
 };
 use anyhow::{bail, Context, Result};
@@ -55,7 +65,24 @@ struct ChangedSeed {
     id: String,
     hash: i64,
     is_test: bool,
-    record: Value,
+    record: ChangedSymbolView,
+}
+
+fn changed_symbol_from_row(row: &Value) -> Result<ChangedSymbolView> {
+    Ok(ChangedSymbolView {
+        id: row["id"]
+            .as_str()
+            .context("changed symbol has no public id")?
+            .to_owned(),
+        kind: row["kind"].as_str().unwrap_or_default().to_owned(),
+        name: row["name"].as_str().unwrap_or_default().to_owned(),
+        qualname: row["qualname"].as_str().unwrap_or_default().to_owned(),
+        path: row["path"].as_str().unwrap_or_default().to_owned(),
+        line: row["line"].as_i64().unwrap_or(0),
+        end_line: row["end_line"].as_i64(),
+        language: row["language"].as_str().map(str::to_owned),
+        signature_touched: row["signature_touched"].as_i64() == Some(1),
+    })
 }
 
 fn changed_symbols_page(
@@ -63,7 +90,7 @@ fn changed_symbols_page(
     ranges: &[ChangedRange],
     options: &QueryOptions,
     generation: &str,
-) -> Result<(Value, Vec<ChangedSeed>)> {
+) -> Result<(CodePageView<ChangedSymbolView>, Vec<ChangedSeed>)> {
     let ranges_json = change_ranges_json(ranges)?;
     let from = changed_range_from_sql();
     let total = lattice.query_count_str(
@@ -72,19 +99,19 @@ fn changed_symbols_page(
     )?;
     let limit = options.limit.to_string();
     let offset = options.offset.to_string();
-    let columns = projection::nodes_with_path("n", options.detail, "p.path");
+    let columns = projection::nodes_with_path("n", Detail::Compact, "p.path");
     let sig_expr = "MAX(CASE WHEN n.line>=CAST(json_extract(r.value,'$.start') AS INTEGER) AND n.line<=CAST(json_extract(r.value,'$.end') AS INTEGER) THEN 1 ELSE 0 END) AS signature_touched";
-    let mut page = lattice.query_rows_str(
+    let page_rows = lattice.query_rows_str(
         &format!(
             "SELECT {columns},{sig_expr} FROM {from} GROUP BY n.node_hash ORDER BY p.path,n.line,n.id LIMIT CAST(?2 AS INTEGER) OFFSET CAST(?3 AS INTEGER)"
         ),
         &[&ranges_json, &limit, &offset],
         options.limit,
     )?;
-    for row in &mut page {
-        let touched = row["signature_touched"].as_i64() == Some(1);
-        row["signature_touched"] = json!(touched);
-    }
+    let page = page_rows
+        .iter()
+        .map(changed_symbol_from_row)
+        .collect::<Result<Vec<_>>>()?;
     let seed_limit = MAX_CHANGE_SEEDS.saturating_add(1).to_string();
     let seed_rows = lattice.query_rows_str(
         &format!(
@@ -95,25 +122,17 @@ fn changed_symbols_page(
         MAX_CHANGE_SEEDS.saturating_add(1),
     )?;
     let mut seeds = Vec::with_capacity(seed_rows.len());
-    for mut seed in seed_rows {
-        let id = seed["id"]
-            .as_str()
-            .context("changed symbol has no public id")?
-            .to_owned();
+    for seed in &seed_rows {
         let is_test = seed["is_test"].as_i64() == Some(1);
-        let touched = seed["signature_touched"].as_i64() == Some(1);
-        seed["signature_touched"] = json!(touched);
-        if let Some(obj) = seed.as_object_mut() {
-            obj.remove("is_test");
-        }
+        let record = changed_symbol_from_row(seed)?;
         seeds.push(ChangedSeed {
-            hash: stable_hash64(&id),
-            id,
+            hash: stable_hash64(&record.id),
+            id: record.id.clone(),
             is_test,
-            record: seed,
+            record,
         });
     }
-    Ok((paging::value(page, total, options, generation), seeds))
+    Ok((paging::page_view(page, total, options, generation), seeds))
 }
 
 fn changed_first_frontier(
@@ -177,6 +196,57 @@ fn changed_dependency_steps(
     }
 }
 
+fn decode_reached_node(raw: &Value, seed_ids: &[String]) -> Result<ReachedNodeView> {
+    let id = raw["id"]
+        .as_str()
+        .context("change impact node has no id")?
+        .to_owned();
+    let distance = raw["distance"].as_u64();
+    let is_seed = seed_ids.iter().any(|seed| seed == &id);
+    let edge_val = decode_edge_descriptor(raw["__edge"].clone())?;
+    let (edge, via) = if !is_seed && !edge_val.is_null() {
+        (
+            Some(
+                serde_json::from_value::<DirectedEdgeView>(edge_val)
+                    .context("decode change impact edge")?,
+            ),
+            None,
+        )
+    } else if !is_seed {
+        if distance == Some(1) {
+            bail!("depth-one change impact node has no persisted edge evidence");
+        }
+        let via_raw = raw["__via"]
+            .as_str()
+            .context("reached change impact node has no predecessor")?;
+        let pred = ViaPredecessorDto::decode(via_raw)?;
+        (
+            None,
+            Some(ViaPredecessorView {
+                id: pred.id,
+                name: pred.name,
+                kind: pred.kind,
+            }),
+        )
+    } else {
+        (None, None)
+    };
+    Ok(ReachedNodeView {
+        id,
+        kind: raw["kind"].as_str().unwrap_or_default().to_owned(),
+        name: raw["name"].as_str().unwrap_or_default().to_owned(),
+        qualname: raw["qualname"].as_str().unwrap_or_default().to_owned(),
+        path: raw["path"].as_str().unwrap_or_default().to_owned(),
+        line: raw["line"].as_i64().unwrap_or(0),
+        end_line: raw["end_line"].as_i64(),
+        language: raw["language"].as_str().map(str::to_owned),
+        distance,
+        is_seed: Some(is_seed),
+        edge,
+        via,
+    })
+}
+
 fn changed_nodes_page(
     lattice: &dyn LatticeView,
     seed_ids: &[String],
@@ -184,9 +254,9 @@ fn changed_nodes_page(
     request: &TraversalOptions<'_>,
     generation: &str,
     excluded_csv: Option<&str>,
-) -> Result<Value> {
+) -> Result<CodePageView<ReachedNodeView>> {
     if seed_hashes.is_empty() {
-        return Ok(paging::value(Vec::new(), 0, request.page, generation));
+        return Ok(paging::page_view(Vec::new(), 0, request.page, generation));
     }
     let depth = request.depth;
     let direction = request.direction;
@@ -226,7 +296,7 @@ fn changed_nodes_page(
     let options = request.page;
     let limit = i64::try_from(options.limit)?;
     let offset = i64::try_from(options.offset)?;
-    let columns = projection::nodes("n", options.detail);
+    let columns = projection::nodes("n", Detail::Compact);
     let (from, to) = edge_endpoints(direction);
     let reverse_edge = if reverse.is_empty() {
         String::new()
@@ -263,30 +333,11 @@ fn changed_nodes_page(
         &[&seed_json, &depth_s, &limit_s, &offset_s],
         options.limit,
     )?;
-    let mut items = Vec::with_capacity(raw_items.len());
-    for raw in raw_items {
-        let mut row: ReachedNodeDto = serde_json::from_value(raw)?;
-        let id = row
-            .fields
-            .get("id")
-            .and_then(Value::as_str)
-            .context("change impact node has no id")?;
-        let is_seed = seed_ids.iter().any(|seed| seed == id);
-        let edge = decode_edge_descriptor(row.__edge.take().unwrap_or(Value::Null))?;
-        let via = row.__via.take();
-        row.is_seed = Some(is_seed);
-        if !is_seed && !edge.is_null() {
-            row.edge = Some(edge);
-        } else if !is_seed {
-            if row.distance == Some(1) {
-                bail!("depth-one change impact node has no persisted edge evidence");
-            }
-            let via = via.context("reached change impact node has no predecessor")?;
-            row.via = Some(ViaPredecessorDto::decode(&via)?);
-        }
-        items.push(serde_json::to_value(row)?);
-    }
-    Ok(paging::value(items, total, options, generation))
+    let items = raw_items
+        .iter()
+        .map(|raw| decode_reached_node(raw, seed_ids))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(paging::page_view(items, total, options, generation))
 }
 
 fn resolve_call_path_nodes(
@@ -306,16 +357,16 @@ fn resolve_call_path_nodes(
     lattice.node_locations(&unique)
 }
 
-pub(super) fn verified_reaching_tests_page(
+pub(super) fn verified_reaching_tests_page_typed(
     lattice: &dyn LatticeView,
     seed_hashes: &[i64],
     depth: u32,
     options: &QueryOptions,
     generation: &str,
     excluded_csv: Option<&str>,
-) -> Result<Value> {
+) -> Result<CodePageView<DiffReachingTestView>> {
     if seed_hashes.is_empty() {
-        return Ok(paging::value(Vec::new(), 0, options, generation));
+        return Ok(paging::page_view(Vec::new(), 0, options, generation));
     }
     let seed_json = serde_json::to_string(seed_hashes)?;
     let calls = EdgeKind::Calls.as_str();
@@ -360,12 +411,12 @@ pub(super) fn verified_reaching_tests_page(
     if total > MAX_CHANGE_RESULT_NODES {
         bail!("Git change test mapping exceeds the {MAX_CHANGE_RESULT_NODES}-test work budget");
     }
-    let cols = projection::nodes_with_path("n", options.detail, "p.path");
+    let cols = projection::nodes_with_path("n", Detail::Compact, "p.path");
     let limit = i64::try_from(options.limit)?;
     let offset = i64::try_from(options.offset)?;
     let limit_s = limit.to_string();
     let offset_s = offset.to_string();
-    let mut items = lattice.query_rows_str(
+    let raw_items = lattice.query_rows_str(
         &format!(
             "{cte} SELECT {cols},json_extract(n.details,'$.test_role') AS test_role,r.hops,\
              (SELECT w.chain FROM walk w WHERE w.id=r.id AND w.depth=r.hops ORDER BY w.chain LIMIT 1) AS __chain \
@@ -374,7 +425,7 @@ pub(super) fn verified_reaching_tests_page(
         &[&seed_json, &depth_s, &limit_s, &offset_s],
         options.limit,
     )?;
-    let chains: Vec<Vec<i64>> = items
+    let chains: Vec<Vec<i64>> = raw_items
         .iter()
         .map(|item| {
             item["__chain"]
@@ -386,32 +437,48 @@ pub(super) fn verified_reaching_tests_page(
         })
         .collect();
     let node_info = resolve_call_path_nodes(lattice, &chains)?;
-    for (item, chain) in items.iter_mut().zip(chains) {
-        if let Some(obj) = item.as_object_mut() {
-            obj.remove("__chain");
-            let call_path: Vec<Value> = chain
+    let items: Vec<DiffReachingTestView> = raw_items
+        .iter()
+        .zip(chains)
+        .map(|(item, chain)| {
+            let call_path: Vec<String> = chain
                 .iter()
-                .filter_map(|h| node_info.get(h).map(|(id, _, _)| json!(id)))
+                .filter_map(|h| node_info.get(h).map(|(id, _, _)| id.clone()))
                 .collect();
-            let path_nodes: Vec<Value> = chain
+            let path_nodes: Vec<VerifiedCallPathNodeView> = chain
                 .iter()
                 .filter_map(|h| {
                     node_info
                         .get(h)
-                        .map(|(id, path, line)| json!({"id": id, "path": path, "line": line}))
+                        .map(|(id, path, line)| VerifiedCallPathNodeView {
+                            id: id.clone(),
+                            name: None,
+                            path: path.clone(),
+                            line: *line,
+                            test_role: None,
+                        })
                 })
                 .collect();
-            obj.insert(
-                "connection".to_owned(),
-                json!({
-                    "kind": calls,
-                    "call_path": call_path,
-                    "verified_call_path_nodes": path_nodes,
-                }),
-            );
-        }
-    }
-    Ok(paging::value(items, total, options, generation))
+            DiffReachingTestView {
+                id: item["id"].as_str().unwrap_or_default().to_owned(),
+                kind: item["kind"].as_str().unwrap_or_default().to_owned(),
+                name: item["name"].as_str().unwrap_or_default().to_owned(),
+                qualname: item["qualname"].as_str().unwrap_or_default().to_owned(),
+                path: item["path"].as_str().unwrap_or_default().to_owned(),
+                line: item["line"].as_i64().unwrap_or(0),
+                end_line: item["end_line"].as_i64(),
+                language: item["language"].as_str().map(str::to_owned),
+                test_role: item["test_role"].as_str().map(str::to_owned),
+                hops: item["hops"].as_u64().unwrap_or(0),
+                connection: DiffReachingTestConnectionView {
+                    kind: calls.to_owned(),
+                    call_path,
+                    verified_call_path_nodes: path_nodes,
+                },
+            }
+        })
+        .collect();
+    Ok(paging::page_view(items, total, options, generation))
 }
 
 fn governed_affected_docs_page(
@@ -420,9 +487,9 @@ fn governed_affected_docs_page(
     options: &QueryOptions,
     generation: &str,
     excluded_csv: Option<&str>,
-) -> Result<Value> {
+) -> Result<CodePageView<GovernedAffectedDocView>> {
     if seed_hashes.is_empty() {
-        return Ok(paging::value(Vec::new(), 0, options, generation));
+        return Ok(paging::page_view(Vec::new(), 0, options, generation));
     }
     let seed_json = serde_json::to_string(seed_hashes)?;
     let governs = EdgeKind::Governs.as_str();
@@ -465,14 +532,27 @@ fn governed_affected_docs_page(
         lattice.query_count_str(&format!("SELECT count(*) FROM ({body})"), &[&seed_json])?;
     let limit_s = options.limit.to_string();
     let offset_s = options.offset.to_string();
-    let items = lattice.query_rows_str(
+    let raw_items = lattice.query_rows_str(
         &format!(
             "SELECT * FROM ({body}) ORDER BY path,line,doc_id,invariant_id LIMIT CAST(?2 AS INTEGER) OFFSET CAST(?3 AS INTEGER)"
         ),
         &[&seed_json, &limit_s, &offset_s],
         options.limit,
     )?;
-    Ok(paging::value(items, total, options, generation))
+    let items: Vec<GovernedAffectedDocView> = raw_items
+        .iter()
+        .map(|row| GovernedAffectedDocView {
+            doc_key: row["doc_id"].as_str().unwrap_or_default().to_owned(),
+            path: row["path"].as_str().unwrap_or_default().to_owned(),
+            section_title: row["section_title"].as_str().unwrap_or_default().to_owned(),
+            doc_type: row["doc_type"].as_str().unwrap_or_default().to_owned(),
+            invariant_key: row["invariant_id"].as_str().unwrap_or_default().to_owned(),
+            rule: row["rule"].as_str().map(str::to_owned),
+            line: row["line"].as_i64(),
+            target_symbol: row["target_symbol"].as_str().unwrap_or_default().to_owned(),
+        })
+        .collect();
+    Ok(paging::page_view(items, total, options, generation))
 }
 
 fn uncovered_symbols_page(
@@ -480,15 +560,15 @@ fn uncovered_symbols_page(
     seeds: &[ChangedSeed],
     options: &QueryOptions,
     generation: &str,
-) -> Result<Value> {
+) -> Result<CodePageView<ChangedSymbolView>> {
     let prod_seeds: Vec<&ChangedSeed> = seeds.iter().filter(|s| !s.is_test).collect();
     if prod_seeds.is_empty() {
-        return Ok(paging::value(Vec::new(), 0, options, generation));
+        return Ok(paging::page_view(Vec::new(), 0, options, generation));
     }
     let prod_hashes: Vec<i64> = prod_seeds.iter().map(|s| s.hash).collect();
     let covered: HashSet<i64> =
         crate::spectrum::traversal::verified_calls_covered_hashes(lattice, Some(&prod_hashes))?;
-    let uncovered: Vec<Value> = prod_seeds
+    let uncovered: Vec<ChangedSymbolView> = prod_seeds
         .into_iter()
         .filter(|s| !covered.contains(&s.hash))
         .map(|s| s.record.clone())
@@ -499,24 +579,25 @@ fn uncovered_symbols_page(
         .skip(options.offset)
         .take(options.limit)
         .collect();
-    Ok(paging::value(items, total, options, generation))
+    Ok(paging::page_view(items, total, options, generation))
 }
 
-fn snapshot_file_values(snapshot: &ChangeSnapshot) -> Vec<Value> {
+fn snapshot_file_views(snapshot: &ChangeSnapshot) -> Vec<ChangedFileView> {
     snapshot
         .files
         .iter()
-        .map(|file| {
-            let ranges = file
+        .map(|file| ChangedFileView {
+            path: file.path.clone(),
+            status: file.status.clone(),
+            old_path: file.old_path.clone(),
+            ranges: file
                 .ranges
                 .iter()
-                .map(|range| json!({"start":range.start,"end":range.end}))
-                .collect::<Vec<_>>();
-            let mut value = json!({"path":file.path,"status":file.status,"ranges":ranges});
-            if let Some(old_path) = &file.old_path {
-                value["old_path"] = json!(old_path);
-            }
-            value
+                .map(|range| LineRangeView {
+                    start: range.start as u64,
+                    end: range.end as u64,
+                })
+                .collect(),
         })
         .collect()
 }
@@ -549,11 +630,11 @@ struct CoreChangeImpact {
     snapshot: ChangeSnapshot,
     excluded_csv: Option<String>,
     graph_generation: String,
-    changed_symbols: Value,
+    changed_symbols: CodePageView<ChangedSymbolView>,
     seeds: Vec<ChangedSeed>,
     seed_hashes: Vec<i64>,
-    nodes: Value,
-    unmapped_changes: Value,
+    nodes: CodePageView<ReachedNodeView>,
+    unmapped_changes: CodePageView<UnmappedChangeView>,
     complete: bool,
 }
 
@@ -580,9 +661,27 @@ fn compute_core_change_impact(
     seeds.truncate(MAX_CHANGE_SEEDS);
     let seed_ids: Vec<String> = seeds.iter().map(|s| s.id.clone()).collect();
     let seed_hashes: Vec<i64> = seeds.iter().map(|s| s.hash).collect();
-    let mut unmapped = snapshot.unmapped.clone();
+    let mut unmapped: Vec<UnmappedChangeView> = snapshot
+        .unmapped
+        .iter()
+        .map(|item| UnmappedChangeView {
+            path: item["path"].as_str().unwrap_or_default().to_owned(),
+            reason: item["reason"].as_str().unwrap_or_default().to_owned(),
+            old_path: item["old_path"].as_str().map(str::to_owned),
+            start: item["start"].as_u64(),
+            end: item["end"].as_u64(),
+            limit: item["limit"].as_u64(),
+        })
+        .collect();
     if seed_overflow {
-        unmapped.push(json!({"path":"*","reason":"seed_budget_exceeded","limit":MAX_CHANGE_SEEDS}));
+        unmapped.push(UnmappedChangeView {
+            path: "*".to_owned(),
+            reason: "seed_budget_exceeded".to_owned(),
+            old_path: None,
+            start: None,
+            end: None,
+            limit: Some(MAX_CHANGE_SEEDS as u64),
+        });
     }
     let nodes = changed_nodes_page(
         lattice,
@@ -599,7 +698,7 @@ fn compute_core_change_impact(
         .take(request.page.limit)
         .collect();
     let complete = unmapped_total == 0;
-    let unmapped_changes = paging::value(
+    let unmapped_changes = paging::page_view(
         unmapped_items,
         unmapped_total,
         request.page,
@@ -717,7 +816,7 @@ pub(crate) fn diff_impact_with_options(
     policy: Option<&WorkspacePathPolicy>,
     options: &QueryOptions,
     budget: &crate::store::lattice::view::BudgetCheck<'_>,
-) -> Result<Value> {
+) -> Result<DiffImpactAnalyzeView> {
     budget()?;
     let trimmed = strip_selector_uri_prefix(target.trim()).trim_end_matches('/');
     let path_scope = (!trimmed.is_empty() && trimmed != ".").then_some(trimmed);
@@ -733,27 +832,32 @@ pub(crate) fn diff_impact_with_options(
     let fp = &core.snapshot.fingerprint;
     let ex = core.excluded_csv.as_deref();
     budget()?;
-    let tests = verified_reaching_tests_page(lattice, &core.seed_hashes, 12, options, fp, ex)?;
+    let tests =
+        verified_reaching_tests_page_typed(lattice, &core.seed_hashes, 12, options, fp, ex)?;
     budget()?;
     let uncovered_symbols = uncovered_symbols_page(lattice, &core.seeds, options, fp)?;
     budget()?;
     let affected_docs = governed_affected_docs_page(lattice, &core.seed_hashes, options, fp, ex)?;
     ensure_snapshot_stable(lattice, root, "head", path_scope, base, policy, fp)?;
-    Ok(json!({
-        "mode": "diff_impact",
-        "target": path_scope.unwrap_or(""),
-        "base": base,
-        "generation": fp,
-        "graph_generation": core.graph_generation,
-        "changes": {"mode": core.snapshot.mode, "base": base, "files": snapshot_file_values(&core.snapshot)},
-        "changed_symbols": core.changed_symbols,
-        "nodes": core.nodes,
-        "tests": tests,
-        "uncovered_symbols": uncovered_symbols,
-        "affected_docs": affected_docs,
-        "unmapped_changes": core.unmapped_changes,
-        "complete": core.complete,
-    }))
+    Ok(DiffImpactAnalyzeView {
+        mode: "diff_impact".to_owned(),
+        target: path_scope.unwrap_or("").to_owned(),
+        base: base.map(str::to_owned),
+        generation: fp.clone(),
+        graph_generation: core.graph_generation,
+        changes: DiffChangesView {
+            mode: core.snapshot.mode.clone(),
+            base: base.map(str::to_owned),
+            files: snapshot_file_views(&core.snapshot),
+        },
+        changed_symbols: core.changed_symbols,
+        nodes: core.nodes,
+        tests,
+        uncovered_symbols,
+        affected_docs,
+        unmapped_changes: core.unmapped_changes,
+        complete: core.complete,
+    })
 }
 
 pub(super) fn changed_impact_with_path_options(
@@ -762,14 +866,14 @@ pub(super) fn changed_impact_with_path_options(
     mode: &str,
     path_scope: Option<&str>,
     request: &TraversalOptions<'_>,
-) -> Result<Value> {
+) -> Result<GitChangesImpactView> {
     if request.depth > 16 {
         bail!("depth must be <=16");
     }
     let core = compute_core_change_impact(lattice, root, mode, path_scope, None, None, request)?;
     let fp = &core.snapshot.fingerprint;
     let ex = core.excluded_csv.as_deref();
-    let tests = verified_reaching_tests_page(
+    let tests = verified_reaching_tests_page_typed(
         lattice,
         &core.seed_hashes,
         request.depth.max(12),
@@ -778,20 +882,30 @@ pub(super) fn changed_impact_with_path_options(
         ex,
     )?;
     ensure_snapshot_stable(lattice, root, mode, path_scope, None, None, fp)?;
-    Ok(json!({
-        "selector":{"kind":"git_changes","mode":core.snapshot.mode},
-        "direction":request.direction.as_str(),
-        "depth":request.depth,
-        "mode":request.mode.as_str(),
-        "generation":fp,
-        "graph_generation":core.graph_generation,
-        "changes":{"mode":core.snapshot.mode,"files":snapshot_file_values(&core.snapshot)},
-        "changed_symbols":core.changed_symbols,
-        "nodes":core.nodes,
-        "tests":tests,
-        "unmapped_changes":core.unmapped_changes,
-        "complete":core.complete
-    }))
+    let direction = match request.direction {
+        ImpactDirection::Inbound => CodeImpactDirection::Inbound,
+        ImpactDirection::Outbound => CodeImpactDirection::Outbound,
+    };
+    Ok(GitChangesImpactView {
+        selector: GitChangesSelectorView {
+            kind: "git_changes".to_owned(),
+            mode: core.snapshot.mode.clone(),
+        },
+        direction,
+        depth: request.depth,
+        mode: request.mode.as_str().to_owned(),
+        generation: fp.clone(),
+        graph_generation: core.graph_generation,
+        changes: ImpactChangesView {
+            mode: core.snapshot.mode.clone(),
+            files: snapshot_file_views(&core.snapshot),
+        },
+        changed_symbols: core.changed_symbols,
+        nodes: core.nodes,
+        tests,
+        unmapped_changes: core.unmapped_changes,
+        complete: core.complete,
+    })
 }
 
 #[cfg(test)]

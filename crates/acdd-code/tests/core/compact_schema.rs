@@ -281,17 +281,21 @@ fn cold_build_populates_node_owner_paths() -> Result<()> {
     };
     let takes_hits = acdd_code::store::symbols::search_with_options(&conn, "takes:i32", &opts)?;
     assert!(
-        takes_hits["nodes"]["items"]
-            .as_array()
-            .is_some_and(|items| items.iter().any(|item| item["name"] == "exported")),
-        "takes:i32 must match compact param_types: {takes_hits}"
+        takes_hits
+            .nodes
+            .items
+            .iter()
+            .any(|item| item.name.as_deref() == Some("exported")),
+        "takes:i32 must match compact param_types: {takes_hits:?}"
     );
     let returns_hits = acdd_code::store::symbols::search_with_options(&conn, "returns:i32", &opts)?;
     assert!(
-        returns_hits["nodes"]["items"]
-            .as_array()
-            .is_some_and(|items| items.iter().any(|item| item["name"] == "exported")),
-        "returns:i32 must match compact return_type: {returns_hits}"
+        returns_hits
+            .nodes
+            .items
+            .iter()
+            .any(|item| item.name.as_deref() == Some("exported")),
+        "returns:i32 must match compact return_type: {returns_hits:?}"
     );
     #[cfg(feature = "lang-python")]
     {
@@ -395,7 +399,10 @@ fn cold_build_populates_node_owner_paths() -> Result<()> {
         );
         let delta = writer::delta_with_selection(&source, &db, &["models.py".into()], None)?;
         let fresh = writer::build(&source, &workspace.path("fresh.sqlite"), None)?;
-        assert_eq!(delta["output_root"], fresh["output_root"]);
+        assert_eq!(
+            serde_json::to_value(&delta)?["output_root"].as_str(),
+            Some(fresh.output_root.as_str())
+        );
     }
     commitments::verify(&conn)?;
     Ok(())

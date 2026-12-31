@@ -74,7 +74,7 @@ fn database_publication_recovery_matrix() {
                     let conn = acdd_code::store::reader::open(&db, ws.root()).unwrap();
                     acdd_code::store::commitments::verify(&conn).unwrap();
                     drop(conn);
-                    let seal = old["output_root"].as_str().unwrap();
+                    let seal = old.output_root.as_str();
                     assert!(cache::publish_verified(&db, ws.root(), seal).unwrap());
                     assert!(cache::matches_with_reason(
                         &db,
@@ -115,13 +115,15 @@ fn database_publication_recovery_matrix() {
                         let (stage, displaced) = recorded.lock().unwrap().take().unwrap();
                         if published {
                             let report = result.unwrap();
-                            let cleanup = report["cleanup_error"]
-                                .as_str()
+                            let cleanup = report
+                                .cleanup_error
+                                .as_deref()
                                 .expect("cleanup error must be reported");
                             assert!(cleanup.contains(&stage.display().to_string()), "{cleanup}");
-                            assert_ne!(report["output_root"], old["output_root"]);
-                            assert_eq!(report["verification_cache"], true);
-                            let seal = report["output_root"].as_str().unwrap();
+                            assert_ne!(report.output_root, old.output_root);
+                            assert_eq!(report.verification_cache, Some(true));
+                            assert_eq!(report.output, db.display().to_string());
+                            let seal = report.output_root.as_str();
                             assert!(cache::matches_with_reason(
                                 &db,
                                 ws.root(),
@@ -166,7 +168,7 @@ fn database_publication_recovery_matrix() {
                     assert!(cache::matches_with_reason(
                         &db,
                         ws.root(),
-                        recovered["output_root"].as_str().unwrap(),
+                        recovered.output_root.as_str(),
                         &cache::identity(&db).unwrap()
                     )
                     .is_ok());
@@ -284,7 +286,7 @@ fn database_publication_recovery_matrix() {
                         build_with_selection_and_guard(ws.root(), &db, None, Some(hooks), None)
                             .unwrap();
                     let stage = stage_path.lock().unwrap().take().unwrap();
-                    let error = report["cleanup_error"].as_str().unwrap();
+                    let error = report.cleanup_error.as_deref().unwrap();
                     for suffix in ["-wal", "-shm"] {
                         assert!(
                             error.contains(
@@ -356,7 +358,7 @@ fn database_publication_recovery_matrix() {
                         .unwrap();
                     let conn = rusqlite::Connection::open(&target).unwrap();
                     acdd_code::store::commitments::verify(&conn).unwrap();
-                    report["output_root"].as_str().unwrap().to_owned()
+                    report.output_root.clone()
                 });
                 assert_eq!(roots[0], roots[1]);
             }

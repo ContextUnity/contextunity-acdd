@@ -207,7 +207,6 @@ pub(super) fn export_map(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use acdd_core::contracts::facts::AnalyzeMode as M;
     use acdd_core::ports::code_client::CodeHandshake;
     use std::io::Cursor;
 
@@ -273,65 +272,44 @@ mod tests {
         assert!(matches!(lines[2], CodeResponse::Error { .. }));
         assert!(matches!(lines[3], CodeResponse::OverlayMeta { .. }));
 
-        // Fail-closed canonical lint decoders reject missing summary or items fields
-        assert!(lint_handlers::decode_lint_summary(serde_json::json!({"generation":"g"})).is_err());
-        assert!(lint_handlers::decode_lint_detail(
-            acdd_core::ports::code_client::CodeLintOp::Report,
-            serde_json::json!({"generation":"g","summary":{"rules_evaluated":1,"errors":0,"warnings":0}}),
-        )
-        .is_err());
-        // Strict discriminated DeltaReport decoder matrix
+        // Closed typed wire DTO discrimination & fail-closed deserialization
+        use acdd_core::ports::code_client::{DeltaReport, LintSummary};
+        assert!(
+            serde_json::from_value::<LintSummary>(serde_json::json!({"generation": "g"})).is_err()
+        );
+        let ls: LintSummary = serde_json::from_value(serde_json::json!({
+            "generation": "g", "rules_evaluated": 192, "errors": 1, "warnings": 2
+        }))
+        .expect("valid typed lint summary");
+        assert_eq!((ls.rules_evaluated, ls.errors, ls.warnings), (192, 1, 2));
+        assert_eq!(ls.generation, "g");
         assert!(matches!(
-            handlers::decode_delta(
-                serde_json::json!({"build_mode":"Cold","output_root":"r","files":2})
+            serde_json::from_value::<DeltaReport>(
+                serde_json::json!({"build_mode":"cold","output_root":"r","files":2})
             )
             .unwrap(),
-            acdd_core::ports::code_client::DeltaReport::Cold { files: 2, .. }
+            DeltaReport::Cold { files: 2, .. }
         ));
         assert!(matches!(
-            handlers::decode_delta(serde_json::json!({"build_mode":"IncrementalDelta","output_root":"r","files":2,"changed_files":1,"affected_owners":1})).unwrap(),
-            acdd_core::ports::code_client::DeltaReport::IncrementalDelta { changed_files: 1, affected_owners: 1, .. }
+            serde_json::from_value::<DeltaReport>(serde_json::json!({"build_mode":"incremental_delta","output_root":"r","changed_files":1,"affected_owners":1})).unwrap(),
+            DeltaReport::IncrementalDelta { changed_files: 1, affected_owners: 1, .. }
         ));
         assert!(matches!(
-            handlers::decode_delta(serde_json::json!({"mode":"overlay","base_tree_oid":"abc","modified_files":1,"affected_files":2,"rewritten_files":1})).unwrap(),
-            acdd_core::ports::code_client::DeltaReport::Overlay { modified_files: 1, affected_files: 2, rewritten_files: 1, .. }
+            serde_json::from_value::<DeltaReport>(serde_json::json!({"build_mode":"overlay","base_tree_anchor":"abc","modified_files":1,"affected_files":2,"rewritten_files":1})).unwrap(),
+            DeltaReport::Overlay { modified_files: 1, affected_files: 2, rewritten_files: 1, .. }
         ));
-        assert!(handlers::decode_delta(
-            serde_json::json!({"build_mode":"IncrementalDelta","output_root":"r","files":2})
+        assert!(serde_json::from_value::<DeltaReport>(
+            serde_json::json!({"build_mode":"incremental_delta","output_root":"r"})
         )
         .is_err());
-        assert!(handlers::decode_delta(
+        assert!(serde_json::from_value::<DeltaReport>(
             serde_json::json!({"build_mode":"Unknown","output_root":"r","files":0})
         )
         .is_err());
-        let ls = lint_handlers::decode_lint_summary(
-            serde_json::json!({"generation":"g","summary":{"rules_evaluated":192,"errors":1,"warnings":2}}),
-        )
-        .expect("valid lint summary");
-        assert_eq!((ls.rules_evaluated, ls.errors, ls.warnings), (192, 1, 2));
-        // #4094: all 10 analyze modes + missing required field fails closed
-        for (mode, payload, exp) in [
-            (M::Hotspots, serde_json::json!({"hotspots":{"total":1}}), 1),
-            (
-                M::Boundary,
-                serde_json::json!({"summary":{"scoped_symbols":2}}),
-                2,
-            ),
-            (M::Entrypoints, serde_json::json!({"roots":{"total":3}}), 3),
-            (M::FileDomains, serde_json::json!({"files":{"total":4}}), 4),
-            (M::Cochange, serde_json::json!({"pairs":{"total":5}}), 5),
-            (M::Summary, serde_json::json!({"total_unresolved":6}), 6),
-            (M::DiffImpact, serde_json::json!({"nodes":{"total":7}}), 7),
-            (
-                M::WorktreeDiff,
-                serde_json::json!({"summary":{"changed_files":8}}),
-                8,
-            ),
-            (M::Score, serde_json::json!({"axes":[1,2,3]}), 3),
-            (M::Path, serde_json::json!({"total_paths":9}), 9),
-        ] {
-            assert_eq!(handlers::extract_analyze_items(mode, payload).unwrap(), exp);
-        }
-        assert!(handlers::extract_analyze_items(M::Summary, serde_json::json!({})).is_err());
+        let ls_val = serde_json::to_value(&ls).expect("serialize lint summary");
+        assert_eq!(ls_val["rules_evaluated"], 192);
+        assert_eq!(ls_val["errors"], 1);
+        assert_eq!(ls_val["warnings"], 2);
+        assert!(ls_val.is_object());
     }
 }

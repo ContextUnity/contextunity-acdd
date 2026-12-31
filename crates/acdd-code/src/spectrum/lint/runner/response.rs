@@ -6,10 +6,9 @@ use crate::spectrum::lint::types::{
     LintDiffContext, LintReport, LintRequest, LintScope, LintViolation,
 };
 use crate::store::lattice::LintLattice;
-use crate::store::paging;
 use acdd_core::format::hash::sha256_serde_json_hex;
 use anyhow::Result;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
 pub(super) struct KeyBasis {
@@ -112,7 +111,11 @@ pub(crate) fn build_lint_response(
     report: &LintReport,
     request: &LintRequest<'_>,
     partitioned: &allow::Partitioned,
-) -> Result<Value> {
+) -> acdd_core::ports::code_client::LintPageView {
+    use crate::lint_contract::AllowStatus;
+    use acdd_core::ports::code_client::{
+        LintFindingView, LintPageView, LintRuleSourceView, LintSummary,
+    };
     let violations = partitioned.visible.as_slice();
     let LintReport {
         categories,
@@ -123,70 +126,96 @@ pub(crate) fn build_lint_response(
         generation,
         ..
     } = report;
-    let minimum_severity = request.minimum_severity.unwrap_or(LintSeverity::Warn);
     let mut errors = 0usize;
     let mut warnings = 0usize;
-    let mut by_category = Map::new();
+    let mut by_category = std::collections::BTreeMap::new();
     for cat in categories {
-        by_category.insert(cat.as_str().to_owned(), json!(0));
+        by_category.insert(cat.as_str().to_owned(), 0u64);
     }
     for v in violations {
         match v.severity {
             LintSeverity::Error => errors += 1,
             LintSeverity::Warn => warnings += 1,
         }
-        let key = v.category.as_str();
-        let next = by_category.get(key).and_then(Value::as_u64).unwrap_or(0) + 1;
-        by_category.insert(key.to_owned(), json!(next));
+        *by_category
+            .entry(v.category.as_str().to_owned())
+            .or_insert(0) += 1;
     }
 
     let total = violations.len();
     let start = request.page.offset.min(total);
     let end = start.saturating_add(request.page.limit).min(total);
-    let paged_items: Vec<Value> = violations[start..end]
+    let paged_items: Vec<LintFindingView> = violations[start..end]
         .iter()
-        .map(serde_json::to_value)
-        .collect::<std::result::Result<Vec<_>, _>>()?;
-    let page = paging::value(paged_items, total, request.page, generation);
+        .map(|v| LintFindingView {
+            category: Some(v.category.as_str().to_owned()),
+            rule_id: v.rule_id.clone(),
+            severity: v.severity.as_str().to_owned(),
+            path: v.path.clone(),
+            line: v.line.unwrap_or(1),
+            column: v.column,
+            message: v.message.clone(),
+            invariant: v.invariant.clone(),
+            rule_source: v.rule_source.as_ref().map(|s| LintRuleSourceView {
+                path: s.path.clone(),
+                line: s.line,
+            }),
+            symbol: v.symbol.clone(),
+            target: v.target.clone(),
+            suggestion: v.suggestion.clone(),
+            fix: v.fix.clone(),
+            duplicated_lines: v.duplicated_lines,
+            caller: v.caller.clone(),
+            via: v.via.clone(),
+            axis: v.axis.map(|a| a.as_str().to_owned()),
+            allow_status: v.allow_status.map(|status| match status {
+                AllowStatus::SuppressedDocumented => "suppressed_documented".to_owned(),
+                AllowStatus::SuppressedLegacy => "suppressed_legacy".to_owned(),
+            }),
+            suppressed_by_dominance: v.suppressed_by_dominance,
+        })
+        .collect();
+    let next = request.page.offset.saturating_add(paged_items.len());
+    let has_more = next < total;
+    let suppressed = (!partitioned.suppressed.is_empty()).then_some(partitioned.suppressed.len());
+    let suppressed_by_dominance = (partitioned.dominated > 0).then_some(partitioned.dominated);
 
-    let mut response = json!({
-        "mode": "lint",
-        "target": request.target.unwrap_or(""),
-        "categories": categories.iter().map(|c| c.as_str()).collect::<Vec<_>>(),
-        "minimum_severity": minimum_severity.as_str(),
-        "summary": {
-            "total": total,
-            "errors": errors,
-            "warnings": warnings,
-            "rules_evaluated": rules_evaluated,
-            "by_category": Value::Object(by_category),
+    LintPageView {
+        generation: generation.clone(),
+        summary: LintSummary {
+            generation: generation.clone(),
+            rules_evaluated: *rules_evaluated,
+            errors,
+            warnings,
+            total: Some(total),
+            suppressed,
+            suppressed_by_dominance,
+            by_category,
         },
-        "items": page["items"],
-        "total": page["total"],
-        "offset": page["offset"],
-        "limit": page["limit"],
-        "has_more": page["has_more"],
-        "next_offset": page["next_offset"],
-        "generation": page["generation"],
-    });
-    for (key, count) in [
-        ("suppressed", partitioned.suppressed.len()),
-        ("suppressed_by_dominance", partitioned.dominated),
-    ] {
-        if count > 0 {
-            response["summary"][key] = json!(count);
-        }
+        items: paged_items,
+        total: total as u64,
+        offset: request.page.offset,
+        limit: request.page.limit,
+        has_more,
+        next_offset: has_more.then_some(next),
+        categories: categories.iter().map(|c| c.as_str().to_owned()).collect(),
+        skipped_categories: Vec::new(),
+        skipped_rules: map_skipped_rules(skipped_rules),
+        partial_rules: map_skipped_rules(partial_rules),
+        diff_reuse_hints: diff_reuse_hints.clone(),
     }
-    if !skipped_rules.is_empty() {
-        response["skipped_rules"] = json!(skipped_rules);
-    }
-    if !partial_rules.is_empty() {
-        response["partial_rules"] = json!(partial_rules);
-    }
-    if !diff_reuse_hints.is_empty() {
-        response["diff_reuse_hints"] = json!(diff_reuse_hints);
-    }
-    Ok(response)
+}
+
+fn map_skipped_rules(
+    rules: &[crate::spectrum::lint::types::SkippedRule],
+) -> Vec<acdd_core::ports::code_client::LintSkippedRuleView> {
+    rules
+        .iter()
+        .map(|r| acdd_core::ports::code_client::LintSkippedRuleView {
+            rule_key: r.rule_id.to_string(),
+            reason: r.reason.clone(),
+        })
+        .collect()
 }
 
 pub(crate) fn resolve_categories(requested: Option<&[LintCategory]>) -> Vec<LintCategory> {
@@ -234,6 +263,54 @@ mod tests {
         )
         .unwrap();
         conn
+    }
+
+    #[test]
+    fn build_lint_response_preserves_partial_rules_and_diff_reuse_hints() {
+        let report = LintReport {
+            categories: vec![LintCategory::Arch],
+            rules_evaluated: 1,
+            violations: Vec::new(),
+            evaluated_axes: Vec::new(),
+            reuse_hints: vec!["reuse helper_fn in src/util.rs".to_owned()],
+            skipped_rules: Vec::new(),
+            partial_rules: vec![SkippedRule {
+                rule_id: "PERF-NO-IO-IN-LOOP".parse().unwrap(),
+                reason: "partial coverage: 1 call site unknown".to_owned(),
+            }],
+            generation: "gen-1".to_owned(),
+        };
+        let page = QueryOptions::resolve(
+            &acdd_core::response::ResponsePolicy::default(),
+            Some(10),
+            0,
+            None,
+            None,
+        )
+        .unwrap();
+        let req = LintRequest {
+            target: None,
+            paths: None,
+            categories: Some(&[LintCategory::Arch]),
+            rule_ids: None,
+            minimum_severity: None,
+            architecture: None,
+            workspace_root: None,
+            page: &page,
+        };
+        let partitioned = allow::Partitioned {
+            visible: Vec::new(),
+            suppressed: Vec::new(),
+            dominated: 0,
+        };
+        let view = build_lint_response(&report, &req, &partitioned);
+        assert_eq!(view.partial_rules.len(), 1);
+        assert_eq!(view.partial_rules[0].rule_key, "PERF-NO-IO-IN-LOOP");
+        assert!(view.partial_rules[0].reason.contains("partial coverage"));
+        assert_eq!(
+            view.diff_reuse_hints,
+            vec!["reuse helper_fn in src/util.rs"]
+        );
     }
 
     #[test]

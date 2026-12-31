@@ -16,6 +16,27 @@ pub struct CodePageView<T> {
     pub generation: String,
 }
 
+/// Extended typed fields of `nodes.details` (boxed inside [`NodeDetailsView`] to keep wire enums compact).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+pub struct NodeDetailsExtendedView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_public: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test_role: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub return_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub param_types: Option<std::collections::BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receiver_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub impl_trait: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias_target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vals_key_count: Option<u64>,
+}
+
 /// Typed subset of `nodes.details` projected on `inspect` / `explain` / `search` nodes.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 pub struct NodeDetailsView {
@@ -33,6 +54,8 @@ pub struct NodeDetailsView {
     pub is_async: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
+    #[serde(flatten, default)]
+    pub extended: Box<NodeDetailsExtendedView>,
 }
 
 /// Canonical compact node projection matching `store/reader/projection.rs::nodes_with_path`.

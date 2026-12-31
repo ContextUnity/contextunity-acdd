@@ -1,6 +1,6 @@
 //! Core read/overview/analyze/build/delta/overlay RPC handlers and dispatch.
 
-use super::codec::{decode_typed, open_reader, paged_with_gen, rpc_schema_err, storage_err};
+use super::codec::{open_reader, paged_with_gen, storage_err};
 use super::{
     analyze_handlers, domain, graph_handlers, lint_handlers, nav_handlers, read_handlers,
     search_handlers,
@@ -15,165 +15,24 @@ use acdd_core::config::resolve_code_db_path;
 use acdd_core::contracts::facts::AnalyzeMode;
 use acdd_core::errors::AcddError;
 use acdd_core::ports::code_client::{
-    AnalyzeSummary, CodeHandshake, CodeRequest, CodeResponse, DeltaReport, HookPathSummary,
-    OverlayMetaView, OverviewSummary,
+    AnalyzeSummary, CodeHandshake, CodeRequest, CodeResponse, OverlayMetaView, OverviewSummary,
 };
-use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
-#[derive(Deserialize)]
-struct RawBuild {
-    output_root: String,
-    files: u64,
-    #[serde(default)]
-    link_wait_ms: Option<f64>,
-    #[serde(default)]
-    scan_ms: Option<f64>,
-    #[serde(default)]
-    extract_wall_ms: Option<f64>,
-    #[serde(default)]
-    components_ms: Option<f64>,
-    #[serde(default)]
-    persist_ms: Option<f64>,
-    #[serde(default)]
-    verify_ms: Option<f64>,
-    #[serde(default)]
-    publish_ms: Option<f64>,
-    #[serde(default)]
-    elapsed_ms: Option<f64>,
-}
-
-#[derive(Deserialize)]
-struct RawOverviewCounts {
-    files: u64,
-    nodes: u64,
-    edges: u64,
-    doc_sections: u64,
-}
-
-#[derive(Deserialize)]
-struct RawOverview {
-    generation: String,
-    counts: RawOverviewCounts,
-}
-
-#[derive(Deserialize)]
-struct RawOverlayDelta {
-    #[serde(rename = "base_tree_oid")]
-    base_tree_anchor: String,
-    modified_files: u64,
-    affected_files: u64,
-    rewritten_files: u64,
-}
-
-#[derive(Deserialize)]
-struct RawStandaloneDelta {
-    build_mode: String,
-    output_root: String,
-    files: u64,
-    #[serde(default)]
-    changed_files: Option<u64>,
-    #[serde(default)]
-    affected_owners: Option<u64>,
-    #[serde(default)]
-    reparsed_files: Option<u64>,
-    #[serde(default)]
-    rewritten_files: Option<u64>,
-}
-
-/// Strict zero-default discriminated decoder for `pipeline::delta_with_selection` outputs.
-pub(super) fn decode_delta(raw: impl serde::Serialize) -> Result<DeltaReport, AcddError> {
-    #[derive(Deserialize)]
-    struct TagProbe {
-        #[serde(default)]
-        mode: Option<String>,
+fn analyze_payload_items(payload: &acdd_core::ports::code_client::AnalyzePayload) -> u64 {
+    use acdd_core::ports::code_client::AnalyzePayload;
+    match payload {
+        AnalyzePayload::Hotspots(v) => v.hotspots.total,
+        AnalyzePayload::Boundary(v) => v.summary.scoped_symbols,
+        AnalyzePayload::Entrypoints(v) => v.roots.total,
+        AnalyzePayload::FileDomains(v) => v.files.total,
+        AnalyzePayload::Cochange(v) => v.pairs.total,
+        AnalyzePayload::Summary(v) => v.total_unresolved,
+        AnalyzePayload::DiffImpact(v) => v.nodes.total,
+        AnalyzePayload::WorktreeDiff(v) => v.summary.changed_files,
+        AnalyzePayload::Score(v) => v.axes.len() as u64,
+        AnalyzePayload::Path(v) => v.total_paths,
     }
-    let tag: TagProbe = decode_typed(&raw, "delta tag")?;
-    if tag.mode.as_deref() == Some("overlay") {
-        let ov: RawOverlayDelta = decode_typed(raw, "delta overlay")?;
-        return Ok(DeltaReport::Overlay {
-            base_tree_anchor: ov.base_tree_anchor,
-            modified_files: ov.modified_files,
-            affected_files: ov.affected_files,
-            rewritten_files: ov.rewritten_files,
-        });
-    }
-    let st: RawStandaloneDelta = decode_typed(raw, "delta standalone")?;
-    match st.build_mode.as_str() {
-        "Cold" => Ok(DeltaReport::Cold {
-            output_root: st.output_root,
-            files: st.files,
-        }),
-        "IncrementalDelta" => Ok(DeltaReport::IncrementalDelta {
-            output_root: st.output_root,
-            changed_files: st
-                .changed_files
-                .ok_or_else(|| rpc_schema_err("delta missing changed_files"))?,
-            affected_owners: st
-                .affected_owners
-                .ok_or_else(|| rpc_schema_err("delta missing affected_owners"))?,
-            reparsed_files: st.reparsed_files,
-            rewritten_files: st.rewritten_files,
-        }),
-        other => Err(rpc_schema_err(format!(
-            "unexpected delta build_mode '{other}'"
-        ))),
-    }
-}
-
-#[derive(Deserialize)]
-struct RawAnalyze {
-    #[serde(default)]
-    generation: String,
-    hotspots: Option<RawTotal>,
-    summary: Option<RawAnalyzeSummary>,
-    roots: Option<RawTotal>,
-    files: Option<RawTotal>,
-    pairs: Option<RawTotal>,
-    nodes: Option<RawTotal>,
-    total_unresolved: Option<u64>,
-    total_paths: Option<u64>,
-    axes: Option<Vec<serde::de::IgnoredAny>>,
-}
-
-#[derive(Deserialize)]
-struct RawTotal {
-    total: u64,
-}
-
-#[derive(Deserialize)]
-struct RawAnalyzeSummary {
-    scoped_symbols: Option<u64>,
-    changed_files: Option<u64>,
-}
-
-#[cfg(test)]
-pub(super) fn extract_analyze_items(
-    mode: AnalyzeMode,
-    raw: impl serde::Serialize,
-) -> Result<u64, AcddError> {
-    let a: RawAnalyze = decode_typed(raw, "analyze summary")?;
-    extract_analyze_items_from_raw(mode, &a)
-}
-
-fn extract_analyze_items_from_raw(mode: AnalyzeMode, a: &RawAnalyze) -> Result<u64, AcddError> {
-    let found = match mode {
-        AnalyzeMode::Hotspots => a.hotspots.as_ref().map(|t| t.total),
-        AnalyzeMode::Boundary => a.summary.as_ref().and_then(|s| s.scoped_symbols),
-        AnalyzeMode::Entrypoints => a.roots.as_ref().map(|t| t.total),
-        AnalyzeMode::FileDomains => a.files.as_ref().map(|t| t.total),
-        AnalyzeMode::Cochange => a.pairs.as_ref().map(|t| t.total),
-        AnalyzeMode::Summary => a.total_unresolved,
-        AnalyzeMode::DiffImpact => a.nodes.as_ref().map(|t| t.total),
-        AnalyzeMode::WorktreeDiff => a.summary.as_ref().and_then(|s| s.changed_files),
-        AnalyzeMode::Score => a.axes.as_ref().map(|x| x.len() as u64),
-        AnalyzeMode::Path => a.total_paths,
-    };
-    found.ok_or_else(|| {
-        rpc_schema_err(format!(
-            "missing canonical count field for analyze mode '{mode}'"
-        ))
-    })
 }
 
 pub(super) fn handle_request(
@@ -195,11 +54,8 @@ pub(super) fn handle_request(
                 .as_deref()
                 .map(Path::new)
                 .map_or_else(|| db.to_path_buf(), |p| resolve_code_db_path(root, Some(p)));
-            let report: RawBuild = decode_typed(
-                pipeline::build(root, &target, adapter_path.as_deref().map(Path::new))
-                    .map_err(storage_err)?,
-                "build",
-            )?;
+            let report = pipeline::build(root, &target, adapter_path.as_deref().map(Path::new))
+                .map_err(storage_err)?;
             Ok(CodeResponse::Build {
                 output_root: report.output_root,
                 files: report.files,
@@ -212,30 +68,20 @@ pub(super) fn handle_request(
                 verify_ms: report.verify_ms,
                 publish_ms: report.publish_ms,
                 elapsed_ms: report.elapsed_ms,
+                link_ms: report.link_ms,
+                extract_ms: report.extract_ms,
+                staged_disk_bytes: report.staged_disk_bytes,
+                verification_cache: report.verification_cache,
+                pipeline: report.pipeline,
+                framework_rule_diagnostics: report.framework_rule_diagnostics,
+                cleanup_error: report.cleanup_error,
             })
         }
         CodeRequest::HookProbe { paths, searches } => {
             let reader = open_reader(db, root)?;
-            let facts = reader.hook_facts(paths, searches).map_err(storage_err)?;
-            let mapped = facts
-                .paths
-                .into_iter()
-                .map(|(k, v)| {
-                    (
-                        k,
-                        HookPathSummary {
-                            is_file: v.is_file,
-                            is_doc: v.is_doc,
-                            lines: v.lines,
-                            is_dir: v.is_dir,
-                        },
-                    )
-                })
-                .collect();
-            Ok(CodeResponse::HookProbe {
-                paths: mapped,
-                symbols: facts.symbols.into_iter().collect(),
-            })
+            let paths = reader.hook_path_facts(paths).map_err(storage_err)?;
+            let symbols = reader.hook_symbol_matches(searches).map_err(storage_err)?;
+            Ok(CodeResponse::HookProbe { paths, symbols })
         }
         CodeRequest::Overview { path } => handle_overview(root, db, path.as_deref()),
         CodeRequest::Analyze { mode, target, to } => {
@@ -436,12 +282,10 @@ pub(super) fn handle_request(
         CodeRequest::OverlayMeta {} => handle_overlay_meta(root, db),
         CodeRequest::Delta { modified, adapter } => {
             let paths: Vec<PathBuf> = modified.iter().map(PathBuf::from).collect();
-            let raw =
+            let report =
                 pipeline::delta_with_selection(root, db, &paths, adapter.as_deref().map(Path::new))
                     .map_err(storage_err)?;
-            Ok(CodeResponse::Delta {
-                report: decode_delta(raw)?,
-            })
+            Ok(CodeResponse::Delta { report })
         }
         CodeRequest::GraphQuery {
             query_op,
@@ -636,23 +480,41 @@ pub(super) fn handle_request(
 fn handle_overview(root: &Path, db: &Path, path: Option<&str>) -> Result<CodeResponse, AcddError> {
     let reader = open_reader(db, root)?;
     let page = paged_with_gen(None, None, None)?;
-    let raw = match path {
-        Some(p) => reader.overview_for_path(p, &page, None),
-        None => reader.overview_with_options(&OverviewOptions {
-            aspects: None,
-            lint: None,
-            page: &page,
-        }),
-    }
-    .map_err(storage_err)?;
-    let o: RawOverview = decode_typed(raw, "overview")?;
-    Ok(CodeResponse::Overview(OverviewSummary {
-        generation: o.generation,
-        files: o.counts.files,
-        nodes: o.counts.nodes,
-        edges: o.counts.edges,
-        doc_sections: o.counts.doc_sections,
-    }))
+    let summary = match path {
+        Some(p) => {
+            let o = reader
+                .overview_for_path(p, &page, None)
+                .map_err(storage_err)?;
+            OverviewSummary {
+                generation: o.generation,
+                files: o.counts.files,
+                nodes: o.counts.nodes,
+                edges: o.counts.edges,
+                doc_sections: o.counts.doc_sections,
+            }
+        }
+        None => {
+            let o = reader
+                .overview_with_options(&OverviewOptions {
+                    aspects: None,
+                    lint: None,
+                    page: &page,
+                })
+                .map_err(storage_err)?;
+            let (files, nodes, edges, doc_sections) = o
+                .counts
+                .map(|c| (c.files, c.nodes, c.edges, c.doc_sections))
+                .unwrap_or_default();
+            OverviewSummary {
+                generation: o.generation,
+                files,
+                nodes,
+                edges,
+                doc_sections,
+            }
+        }
+    };
+    Ok(CodeResponse::Overview(summary))
 }
 
 fn handle_analyze(
@@ -664,7 +526,7 @@ fn handle_analyze(
 ) -> Result<CodeResponse, AcddError> {
     let reader = open_reader(db, root)?;
     let page = paged_with_gen(None, None, None)?;
-    let raw = reader
+    let result = reader
         .analyze_with_mode(&AnalyzeRequest {
             mode,
             target,
@@ -677,12 +539,11 @@ fn handle_analyze(
             lint: None,
         })
         .map_err(storage_err)?;
-    let a: RawAnalyze = decode_typed(raw, "analyze")?;
-    let items = extract_analyze_items_from_raw(mode, &a)?;
+    let items = analyze_payload_items(&result.payload);
     Ok(CodeResponse::Analyze(AnalyzeSummary {
         mode,
         target: target.to_owned(),
-        generation: a.generation,
+        generation: result.generation,
         items,
     }))
 }

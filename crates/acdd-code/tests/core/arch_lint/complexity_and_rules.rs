@@ -128,10 +128,12 @@ fn complexity_limits_file_prod_lines_contract_matrix() {
             },
         )
         .unwrap();
-        assert_eq!(
-            analyzed["files"]["items"][0]["classification"], class,
-            "{path}"
-        );
+        let acdd_core::ports::code_client::analyze::AnalyzePayload::FileDomains(fd) =
+            analyzed.payload
+        else {
+            panic!("expected FileDomains payload for {path}");
+        };
+        assert_eq!(fd.files.items[0].classification, class, "{path}");
     }
 }
 
@@ -329,9 +331,10 @@ rules:
         1,
         "expected only TEST-UNMATCHED: {warnings:?}"
     );
-    assert_eq!(warnings[0]["code"], "UNMATCHED_RULE_SELECTOR");
-    assert_eq!(warnings[0]["rule_id"], "TEST-UNMATCHED");
-    assert!(warnings[0].get("path").is_none() && warnings[0].get("line").is_none());
+    let warning = serde_json::to_value(&warnings[0]).unwrap();
+    assert_eq!(warning["code"], "UNMATCHED_RULE_SELECTOR");
+    assert_eq!(warning["rule_id"], "TEST-UNMATCHED");
+    assert!(warning.get("path").is_none() && warning.get("line").is_none());
 }
 
 #[test]
@@ -425,13 +428,13 @@ fn lint_file_rule_and_zone_sources_reach_violations_warnings_and_catalog() {
             .unwrap();
     let located: Vec<_> = warnings
         .iter()
-        .map(|w| (w["rule_id"].clone(), w["path"].clone(), w["line"].clone()))
+        .map(|w| (w.rule_id.as_str(), w.path.as_deref(), w.line))
         .collect();
     assert_eq!(
         located,
         [
-            (json!("LINT-B"), json!(".acdd/lint/rules.yaml"), json!(11)),
-            (json!("LINT-F"), json!(".acdd/lint/flow.yaml"), json!(6)),
+            ("LINT-B", Some(".acdd/lint/rules.yaml"), Some(11)),
+            ("LINT-F", Some(".acdd/lint/flow.yaml"), Some(6)),
         ],
         "{warnings:?}"
     );
@@ -828,12 +831,15 @@ fn lint_report_cache_superset_persisted_parity_and_invalidation_matrix() {
         .join(".acdd/code-map.sqlite.lint-report-superset.json");
 
     let run_pair = |r: &CodeMapReader, req: &LintRequest<'_>, reuse| {
-        let cached = r
-            .lint_report(req, None, reuse)
-            .unwrap()
-            .page(req, None)
-            .unwrap();
-        let direct = run_lint_with_diff(&direct_conn, req, None).unwrap();
+        let cached = serde_json::to_value(
+            r.lint_report(req, None, reuse)
+                .unwrap()
+                .page(req, None)
+                .unwrap(),
+        )
+        .unwrap();
+        let direct =
+            serde_json::to_value(run_lint_with_diff(&direct_conn, req, None).unwrap()).unwrap();
         (cached, direct)
     };
     let opts = page(1, 0, None);
@@ -856,7 +862,7 @@ fn lint_report_cache_superset_persisted_parity_and_invalidation_matrix() {
     );
 
     let first_page = first.page(&full_req, None).unwrap();
-    let gen_str = first_page["generation"].as_str().unwrap();
+    let gen_str = first_page.generation.as_str();
     let rule_ids = ["ARCH-SUPERSET-TEST".to_owned()];
     let (syntax, arch) = ([LintCategory::Syntax], [LintCategory::Arch]);
     let page_1 = page(1, 1, Some(gen_str));

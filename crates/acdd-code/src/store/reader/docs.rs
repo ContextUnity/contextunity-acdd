@@ -1,76 +1,44 @@
 use super::super::commitments::{read_metadata_optional, MetadataKey};
 use super::super::paging;
-use super::projection;
+use super::projection::{self, parse_json_string_vec};
 use super::selectors::path_bounds;
-use super::sql::rows;
 use super::types::DocSearchOptions;
 use crate::models::tags::EdgeKind;
-use acdd_core::response::{Detail, QueryOptions, MAX_PAGE_SIZE};
-use anyhow::{bail, ensure, Context, Result};
+use acdd_core::ports::code_client::read_search::{
+    DocEdgeItemView, DocPageView, DocRefCandidateSourceView, DocRefCandidateTargetView,
+    DocRefCandidateView, DocRefCandidatesView, DocRefSymbolView, DocResultView, DocSectionItemView,
+    SearchBucketHitView, SearchBucketPageView,
+};
+use acdd_core::response::{Detail, QueryOptions};
+use anyhow::{bail, Result};
 use rusqlite::{Connection, ToSql};
-use serde_json::{json, Value};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Fetches document contents by their document identifiers.
-pub(crate) fn document_contents_by_ids(
-    conn: &Connection,
-    doc_ids: &BTreeSet<String>,
-) -> Result<BTreeMap<String, String>> {
-    if doc_ids.is_empty() {
-        return Ok(BTreeMap::new());
-    }
-    ensure!(
-        doc_ids.len() <= MAX_PAGE_SIZE,
-        "document content lookup exceeds the inspected page bound"
-    );
-    let placeholders = (1..=doc_ids.len())
-        .map(|index| format!("?{index}"))
-        .collect::<Vec<_>>()
-        .join(",");
-    let sql = format!(
-        "SELECT doc_id,content FROM doc_sections WHERE doc_id IN ({placeholders}) ORDER BY doc_id"
-    );
-    let params = doc_ids
-        .iter()
-        .map(|doc_id| doc_id as &dyn ToSql)
-        .collect::<Vec<_>>();
-    let rows = rows(conn, &sql, &params, doc_ids.len())?;
-    let mut contents = BTreeMap::new();
-    for row in rows {
-        let doc_id = row
-            .get("doc_id")
-            .and_then(Value::as_str)
-            .context("document content lookup returned a row without doc_id")?;
-        let content = row
-            .get("content")
-            .and_then(Value::as_str)
-            .context("document content lookup returned a row without content")?;
-        contents.insert(doc_id.to_owned(), content.to_owned());
-    }
-    ensure!(
-        contents.len() == doc_ids.len(),
-        "document content lookup could not resolve every inspected section"
-    );
-    Ok(contents)
+/// Typed paginated documentation section search payload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocSearchResult {
+    pub sections: SearchBucketPageView,
+}
+
+#[derive(Deserialize)]
+struct AdapterOwnerMetadata {
+    #[serde(default)]
+    owners: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    aliases: BTreeMap<String, String>,
 }
 
 fn resolve_adapter_owner_prefix(conn: &Connection, comp: &str) -> Option<String> {
     let raw = read_metadata_optional(conn, MetadataKey::Adapter) // allow-discard: optional adapter metadata fallback
         .ok()
         .flatten()?;
-    let val: Value = serde_json::from_str(&raw).ok()?;
-    let owners_map = val.get("owners")?.as_object()?;
-    let target_owner = val
-        .get("aliases")
-        .and_then(Value::as_object)
-        .and_then(|a| a.get(comp))
-        .and_then(Value::as_str)
-        .unwrap_or(comp);
+    let meta: AdapterOwnerMetadata = serde_json::from_str(&raw).ok()?;
+    let owners_map = meta.owners?;
+    let target_owner = meta.aliases.get(comp).map(String::as_str).unwrap_or(comp);
 
-    for (owner_path, owner_name) in owners_map {
-        if owner_name.as_str().is_some_and(|name| {
-            name.eq_ignore_ascii_case(target_owner) || name.eq_ignore_ascii_case(comp)
-        }) {
+    for (owner_path, owner_name) in &owners_map {
+        if owner_name.eq_ignore_ascii_case(target_owner) || owner_name.eq_ignore_ascii_case(comp) {
             return Some(owner_path.trim_end_matches('/').to_string());
         }
     }
@@ -130,7 +98,7 @@ pub fn search_docs_with_options(
     conn: &Connection,
     query: &str,
     request: &DocSearchOptions<'_>,
-) -> Result<Value> {
+) -> Result<DocSearchResult> {
     search_docs_inner(conn, query, request, true)
 }
 
@@ -139,7 +107,7 @@ pub(crate) fn search_docs_with_literal_path(
     conn: &Connection,
     query: &str,
     request: &DocSearchOptions<'_>,
-) -> Result<Value> {
+) -> Result<DocSearchResult> {
     search_docs_inner(conn, query, request, false)
 }
 
@@ -148,7 +116,7 @@ fn search_docs_inner(
     query: &str,
     request: &DocSearchOptions<'_>,
     resolve_alias: bool,
-) -> Result<Value> {
+) -> Result<DocSearchResult> {
     let doc_type = request.doc_type;
     let component = request.component;
     let include_excerpt = request.include_excerpt;
@@ -167,11 +135,18 @@ fn search_docs_inner(
         .map(|term| format!("\"{term}\""))
         .collect::<Vec<_>>();
     if terms.is_empty() {
-        let sql = format!(
-            "SELECT {} FROM doc_sections d WHERE 0",
-            projection::docs("d", options.detail)
-        );
-        return Ok(json!({"sections":paging::query(conn, &sql, &[], options)?}));
+        let generation = paging::generation(conn, options)?;
+        return Ok(DocSearchResult {
+            sections: SearchBucketPageView {
+                total: 0,
+                offset: options.offset,
+                limit: options.limit,
+                has_more: false,
+                next_offset: None,
+                generation: Some(generation),
+                items: Vec::new(),
+            },
+        });
     }
     let query = terms.join(" OR ");
     let kind = doc_type.unwrap_or("");
@@ -206,15 +181,40 @@ fn search_docs_inner(
     } else {
         ("", "rank,d.path,d.doc_id")
     };
+    let detail = options.detail;
     let sql = format!(
         "{cte}SELECT {},bm25(doc_search,3.0,1.0,1.0) rank{excerpt} FROM doc_search JOIN doc_sections d ON d.rowid=doc_search.rowid WHERE doc_search MATCH ?1 AND (?2='' OR d.doc_type=?2) AND (?3='' OR d.path=?3 OR (d.path>=?4 AND d.path<?5)){archive_filter} ORDER BY {order}",
-        projection::docs("d", options.detail)
+        projection::docs("d", detail)
     );
     let mut params: Vec<&dyn ToSql> = vec![&query, &kind, &component, &prefix, &end];
     if terms.len() > 1 {
         params.push(&and_query);
     }
-    Ok(json!({"sections":paging::query(conn, &sql, &params, options)?}))
+    let page = paging::query_typed_doc_page(conn, &sql, &params, options, |row, _start| {
+        Ok(SearchBucketHitView {
+            doc_key: Some(row.get("doc_id")?),
+            path: Some(row.get("path")?),
+            section_title: Some(row.get("section_title")?),
+            doc_type: Some(row.get("doc_type")?),
+            excerpt: if include_excerpt {
+                row.get("excerpt")?
+            } else {
+                None
+            },
+            ..SearchBucketHitView::default()
+        })
+    })?;
+    Ok(DocSearchResult {
+        sections: SearchBucketPageView {
+            total: page.total,
+            offset: page.offset,
+            limit: page.limit,
+            has_more: page.has_more,
+            next_offset: page.next_offset,
+            generation: page.generation,
+            items: page.items,
+        },
+    })
 }
 
 const DOC_SEARCH_ENGLISH_STOP_WORDS: &[&str] = &[
@@ -344,19 +344,54 @@ ORDER BY winner.source_path,winner.source_line,winner.source_doc_id,winner.claim
          winner.target_path,winner.target_line,winner.target_id
 "#;
 
-fn collect_section_reference_claims(
-    section: &Value,
-    claims: &mut Vec<Value>,
+#[derive(Deserialize)]
+struct DetailedSymbolClaim {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    line: Option<u64>,
+    #[serde(default)]
+    explicit_path: Option<bool>,
+    #[serde(default)]
+    target_path: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct DocNodeDetailsClaims {
+    #[serde(default)]
+    symbol_claims: Vec<DetailedSymbolClaim>,
+}
+
+struct SelectedDocSection {
+    doc_key: String,
+    path: String,
+    details_raw: Option<String>,
+    node_line: Option<u64>,
+    referenced_symbols_raw: Option<String>,
+}
+
+#[derive(Serialize)]
+struct SourceClaimParam<'a> {
+    #[serde(rename = "doc_id")]
+    doc_key: &'a str,
+    source_path: &'a str,
+    name: String,
+    normalized_name: String,
+    line: u64,
+    explicit_path: bool,
+    target_path: Option<String>,
+    suffix_indexed: bool,
+}
+
+fn collect_section_reference_claims<'a>(
+    section: &'a SelectedDocSection,
+    claims: &mut Vec<SourceClaimParam<'a>>,
     fts_terms: &mut BTreeSet<String>,
     has_tokenless_claim: &mut bool,
 ) {
-    let (Some(doc_id), Some(source_path)) = (section["doc_id"].as_str(), section["path"].as_str())
-    else {
-        return;
-    };
-    let source_line = section["node_line"].as_u64().unwrap_or(1);
+    let source_line = section.node_line.unwrap_or(1);
     let mut append_claim =
-        |name: &str, line: u64, explicit_path: bool, target_path: Option<&str>| {
+        |name: String, line: u64, explicit_path: bool, target_path: Option<String>| {
             let normalized_name = name.replace("::", ".");
             let suffix_indexed = normalized_name.chars().any(char::is_alphanumeric);
             if suffix_indexed {
@@ -364,33 +399,40 @@ fn collect_section_reference_claims(
             } else {
                 *has_tokenless_claim = true;
             }
-            claims.push(json!({
-                "doc_id":doc_id,
-                "source_path":source_path,
-                "name":name,
-                "normalized_name":normalized_name,
-                "line":line,
-                "explicit_path":explicit_path,
-                "target_path":target_path,
-                "suffix_indexed":suffix_indexed,
-            }));
+            claims.push(SourceClaimParam {
+                doc_key: &section.doc_key,
+                source_path: &section.path,
+                name,
+                normalized_name,
+                line,
+                explicit_path,
+                target_path,
+                suffix_indexed,
+            });
         };
-    if let Some(detailed_claims) = section["details"]["symbol_claims"]
-        .as_array()
-        .filter(|claims| !claims.is_empty())
-    {
+    let detailed_claims = section
+        .details_raw
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<DocNodeDetailsClaims>(raw).ok())
+        .map(|details| details.symbol_claims)
+        .filter(|claims| !claims.is_empty());
+    if let Some(detailed_claims) = detailed_claims {
         for claim in detailed_claims {
-            if let Some(name) = claim["name"].as_str() {
+            if let Some(name) = claim.name {
                 append_claim(
                     name,
-                    claim["line"].as_u64().unwrap_or(source_line),
-                    claim["explicit_path"].as_bool().unwrap_or(false),
-                    claim["target_path"].as_str(),
+                    claim.line.unwrap_or(source_line),
+                    claim.explicit_path.unwrap_or(false),
+                    claim.target_path,
                 );
             }
         }
-    } else if let Some(fallback_claims) = section["referenced_symbols"].as_array() {
-        for name in fallback_claims.iter().filter_map(Value::as_str) {
+    } else if let Some(fallback_claims) = section
+        .referenced_symbols_raw
+        .as_deref()
+        .and_then(|raw_refs| serde_json::from_str::<Vec<String>>(raw_refs).ok())
+    {
+        for name in fallback_claims {
             append_claim(name, source_line, false, None);
         }
     }
@@ -398,10 +440,10 @@ fn collect_section_reference_claims(
 
 fn document_reference_candidate_page(
     conn: &Connection,
-    selected_sections: &[Value],
+    selected_sections: &[SelectedDocSection],
     source_workspace: &str,
     options: &QueryOptions,
-) -> Result<Value> {
+) -> Result<DocPageView<DocRefCandidateView>> {
     let mut claims = Vec::new();
     let mut fts_terms = BTreeSet::new();
     let mut has_tokenless_claim = false;
@@ -416,7 +458,7 @@ fn document_reference_candidate_page(
 
     if claims.is_empty() {
         let generation = paging::generation(conn, options)?;
-        return Ok(paging::value(Vec::new(), 0, options, &generation));
+        return Ok(paging::doc_page_view(Vec::new(), 0, options, &generation));
     }
     let claims_json = serde_json::to_string(&claims)?;
     let fts_query = if fts_terms.is_empty() {
@@ -435,37 +477,82 @@ fn document_reference_candidate_page(
     };
     let sql = DOCUMENT_REFERENCE_CANDIDATES_SQL
         .replace("/*TOKENLESS_SUFFIX_FALLBACK*/", tokenless_fallback);
-    let mut page = paging::query(
+    paging::query_typed_doc_page(
         conn,
         &sql,
         &[&claims_json, &fts_query, &source_workspace],
         options,
-    )?;
-    let items = page["items"].as_array().cloned().unwrap_or_default();
-    page["items"] = Value::Array(
-        items
-            .into_iter()
-            .map(|item| {
-                json!({
-                    "source":{
-                        "doc_id":item["source_doc_id"],
-                        "path":item["source_path"],
-                        "name":item["claim_name"],
-                        "line":item["source_line"],
-                    },
-                    "target":{
-                        "id":item["target_id"],
-                        "name":item["target_name"],
-                        "qualname":item["target_qualname"],
-                        "kind":item["target_kind"],
-                        "path":item["target_path"],
-                        "line":item["target_line"],
-                    },
-                })
+        |row, start| {
+            Ok(DocRefCandidateView {
+                source: DocRefCandidateSourceView {
+                    doc_key: row.get(start)?,
+                    path: row.get(start + 1)?,
+                    name: row.get(start + 2)?,
+                    line: row.get(start + 3)?,
+                },
+                target: DocRefCandidateTargetView {
+                    id: row.get(start + 4)?,
+                    name: row.get(start + 5)?,
+                    qualname: row.get(start + 6)?,
+                    kind: row.get(start + 7)?,
+                    path: row.get(start + 8)?,
+                    line: row.get(start + 9)?,
+                },
             })
-            .collect(),
-    );
-    Ok(page)
+        },
+    )
+}
+
+fn decode_doc_section_item(
+    row: &rusqlite::Row<'_>,
+    start: usize,
+    detail: Detail,
+) -> rusqlite::Result<DocSectionItemView> {
+    if detail == Detail::Full {
+        Ok(DocSectionItemView {
+            doc_key: row.get(start)?,
+            path: row.get(start + 1)?,
+            section_title: row.get(start + 2)?,
+            doc_type: row.get(start + 3)?,
+            body: None,
+            content: row.get(start + 4)?,
+            excerpt: None,
+            invariants: parse_json_string_vec(row.get(start + 5)?),
+            referenced_symbols: parse_json_string_vec(row.get(start + 6)?),
+            mtime: row.get(start + 7)?,
+            size: row.get(start + 8)?,
+            is_invariant: row.get(start + 9)?,
+            line: row
+                .get::<_, Option<i64>>(start + 10)?
+                .and_then(|v| usize::try_from(v).ok()),
+            end_line: row
+                .get::<_, Option<i64>>(start + 11)?
+                .and_then(|v| usize::try_from(v).ok()),
+            status: row.get(start + 12)?,
+        })
+    } else {
+        Ok(DocSectionItemView {
+            doc_key: row.get(start)?,
+            path: row.get(start + 1)?,
+            section_title: row.get(start + 2)?,
+            doc_type: row.get(start + 3)?,
+            body: None,
+            content: None,
+            excerpt: None,
+            invariants: Vec::new(),
+            referenced_symbols: Vec::new(),
+            mtime: None,
+            size: row.get(start + 4)?,
+            is_invariant: row.get(start + 5)?,
+            line: row
+                .get::<_, Option<i64>>(start + 6)?
+                .and_then(|v| usize::try_from(v).ok()),
+            end_line: row
+                .get::<_, Option<i64>>(start + 7)?
+                .and_then(|v| usize::try_from(v).ok()),
+            status: None,
+        })
+    }
 }
 
 /// Returns the doc paged.
@@ -475,65 +562,100 @@ pub fn get_doc_paged(
     section: Option<&str>,
     include_candidates: bool,
     options: &QueryOptions,
-) -> Result<Value> {
+) -> Result<DocResultView> {
     let section = section.unwrap_or("");
-    let status_projection = if options.detail == Detail::Full {
+    let detail = options.detail;
+    let status_projection = if detail == Detail::Full {
         ",json_extract(n.details,'$.status') AS status"
     } else {
         ""
     };
-    let sections = paging::query(
+    let sections = paging::query_typed_doc_page(
         conn,
         &format!(
             "SELECT {},n.line,n.end_line{status_projection} FROM doc_sections d LEFT JOIN nodes n ON n.id=d.doc_id WHERE (d.doc_id=?1 OR d.path=?1) AND (?2='' OR d.section_title=?2) ORDER BY d.path,d.rowid",
-            projection::docs("d", options.detail)
+            projection::docs("d", detail)
         ),
         &[&path, &section],
         options,
+        |row, start| decode_doc_section_item(row, start, detail),
     )?;
-    if sections["total"] == 0 {
+    if sections.total == 0 {
         bail!("document or section not found");
     }
     const MAX_RELATION_SCOPE_SECTIONS: usize = 1000;
     let relation_scope_limit = MAX_RELATION_SCOPE_SECTIONS + 1;
-    let relation_scope_sql = if include_candidates {
-        "SELECT d.doc_id,d.path,n.details,n.line AS node_line,d.referenced_symbols FROM doc_sections d JOIN nodes n ON n.id=d.doc_id WHERE (d.doc_id=?1 OR d.path=?1) AND (?2='' OR d.section_title=?2) ORDER BY d.path,d.rowid LIMIT ?3"
+    let selected_sections = if include_candidates {
+        paging::query_typed_rows(
+            conn,
+            "SELECT d.doc_id,d.path,n.details,n.line AS node_line,d.referenced_symbols FROM doc_sections d JOIN nodes n ON n.id=d.doc_id WHERE (d.doc_id=?1 OR d.path=?1) AND (?2='' OR d.section_title=?2) ORDER BY d.path,d.rowid LIMIT ?3",
+            &[&path, &section, &relation_scope_limit],
+            MAX_RELATION_SCOPE_SECTIONS + 1,
+            |row| {
+                Ok(SelectedDocSection {
+                    doc_key: row.get(0)?,
+                    path: row.get(1)?,
+                    details_raw: row.get(2)?,
+                    node_line: row
+                        .get::<_, Option<i64>>(3)?
+                        .and_then(|v| u64::try_from(v).ok()),
+                    referenced_symbols_raw: row.get(4)?,
+                })
+            },
+        )?
     } else {
-        "SELECT d.doc_id,d.path FROM doc_sections d WHERE (d.doc_id=?1 OR d.path=?1) AND (?2='' OR d.section_title=?2) ORDER BY d.path,d.rowid LIMIT ?3"
+        paging::query_typed_rows(
+            conn,
+            "SELECT d.doc_id,d.path FROM doc_sections d WHERE (d.doc_id=?1 OR d.path=?1) AND (?2='' OR d.section_title=?2) ORDER BY d.path,d.rowid LIMIT ?3",
+            &[&path, &section, &relation_scope_limit],
+            MAX_RELATION_SCOPE_SECTIONS + 1,
+            |row| {
+                Ok(SelectedDocSection {
+                    doc_key: row.get(0)?,
+                    path: row.get(1)?,
+                    details_raw: None,
+                    node_line: None,
+                    referenced_symbols_raw: None,
+                })
+            },
+        )?
     };
-    let selected_sections = rows(
-        conn,
-        relation_scope_sql,
-        &[&path, &section, &relation_scope_limit],
-        MAX_RELATION_SCOPE_SECTIONS + 1,
-    )?;
     if selected_sections.len() > MAX_RELATION_SCOPE_SECTIONS {
         bail!("document relation scope exceeds 1000 sections; narrow the section selector");
     }
     let hashes = selected_sections
         .iter()
-        .filter_map(|item| item["doc_id"].as_str())
-        .map(crate::models::stable_hash64)
+        .map(|item| crate::models::stable_hash64(&item.doc_key))
         .collect::<Vec<_>>();
     let source_workspace = selected_sections
         .first()
-        .and_then(|item| item["path"].as_str())
-        .map(|path| acdd_core::config::workspace_path(path).0.to_owned())
+        .map(|item| acdd_core::config::workspace_path(&item.path).0.to_owned())
         .unwrap_or_default();
     let encoded_hashes = serde_json::to_string(&hashes)?;
     let doc_edge_query = |kind: &str| {
-        paging::query(
+        paging::query_typed_doc_page(
             conn,
             &format!(
                 "SELECT d.doc_id,d.path,d.section_title,d.doc_type,e.line FROM edges e JOIN nodes n ON n.node_hash=e.dst_hash JOIN doc_sections d ON d.doc_id=n.id WHERE e.kind='{kind}' AND e.src_hash IN(SELECT CAST(value AS INTEGER) FROM json_each(?1)) ORDER BY d.path,d.doc_id,e.line"
             ),
             &[&encoded_hashes],
             options,
+            |row, start| {
+                Ok(DocEdgeItemView {
+                    doc_key: row.get(start)?,
+                    path: row.get(start + 1)?,
+                    section_title: row.get(start + 2)?,
+                    doc_type: row.get(start + 3)?,
+                    line: row
+                        .get::<_, Option<i64>>(start + 4)?
+                        .and_then(|v| usize::try_from(v).ok()),
+                })
+            },
         )
     };
     let cites_doc = doc_edge_query("cites_doc")?;
     let cited_by_doc = doc_edge_query("cited_by_doc")?;
-    let referenced_symbols = paging::query(
+    let referenced_symbols = paging::query_typed_doc_page(
         conn,
         &format!(
             "SELECT source.id AS doc_id,symbol.id,symbol.name,symbol.kind,symbol.path_id,(SELECT path FROM path_dictionary p WHERE p.path_id=symbol.path_id) AS path,symbol.line,e.line AS citation_line FROM edges e JOIN nodes source ON source.node_hash=e.src_hash JOIN doc_sections d ON d.doc_id=source.id JOIN nodes symbol ON symbol.node_hash=e.dst_hash WHERE e.kind='{}' AND e.src_hash IN(SELECT CAST(value AS INTEGER) FROM json_each(?1)) ORDER BY d.path,d.doc_id,e.line,symbol.path_id,symbol.line,symbol.id",
@@ -541,13 +663,55 @@ pub fn get_doc_paged(
         ),
         &[&encoded_hashes],
         options,
+        |row, start| {
+            Ok(DocRefSymbolView {
+                doc_key: row.get(start)?,
+                id: row.get(start + 1)?,
+                name: row.get(start + 2)?,
+                kind: row.get(start + 3)?,
+                path_id: None,
+                path: row.get(start + 5)?,
+                line: row
+                    .get::<_, Option<i64>>(start + 6)?
+                    .and_then(|v| usize::try_from(v).ok()),
+                citation_line: row
+                    .get::<_, Option<i64>>(start + 7)?
+                    .and_then(|v| usize::try_from(v).ok()),
+            })
+        },
     )?;
     let referenced_symbol_candidates = if include_candidates {
-        document_reference_candidate_page(conn, &selected_sections, &source_workspace, options)?
+        DocRefCandidatesView::Page(document_reference_candidate_page(
+            conn,
+            &selected_sections,
+            &source_workspace,
+            options,
+        )?)
     } else {
-        json!({"omitted":true,"hint":"Request include_candidates=true for documentary reference candidates"})
+        DocRefCandidatesView::Omitted {
+            omitted: true,
+            hint: "Request include_candidates=true for documentary reference candidates".to_owned(),
+        }
     };
-    Ok(
-        json!({"sections":sections,"cites_doc":cites_doc,"cited_by_doc":cited_by_doc,"referenced_symbols":referenced_symbols,"referenced_symbol_candidates":referenced_symbol_candidates}),
-    )
+    let first = sections.items.first();
+    let resolved_path = first
+        .and_then(|s| s.path.as_deref())
+        .filter(|p| !p.is_empty())
+        .unwrap_or(path)
+        .to_owned();
+    let title = first
+        .and_then(|s| s.section_title.clone())
+        .unwrap_or_default();
+    let truncated = sections.has_more;
+    Ok(DocResultView {
+        path: resolved_path,
+        title,
+        content: String::new(),
+        truncated,
+        sections: Some(sections),
+        cites_doc: Some(cites_doc),
+        cited_by_doc: Some(cited_by_doc),
+        referenced_symbols: Some(referenced_symbols),
+        referenced_symbol_candidates: Some(referenced_symbol_candidates),
+    })
 }

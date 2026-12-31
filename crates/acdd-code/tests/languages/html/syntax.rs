@@ -1,6 +1,15 @@
 use super::*;
 use crate::languages::harness::ExtractorHarness;
 
+fn inspect_base_json(base: reader::InspectBase) -> serde_json::Value {
+    serde_json::json!({
+        "node": base.node,
+        "documents": base.documents,
+        "coverage": base.coverage,
+        "generation": base.generation,
+    })
+}
+
 #[test]
 fn htmx_request_identity_and_bounds() {
     type RequestExpectation = (
@@ -130,9 +139,10 @@ fn htmx_request_identity_and_bounds() {
                 None,
             )
             .unwrap();
-            let inspected =
+            let inspected = inspect_base_json(
                 reader::inspect_paged_with_path(&persisted_conn, &get.id, None, false, &options)
-                    .unwrap();
+                    .unwrap(),
+            );
             assert_eq!(inspected["node"]["name"], "GET /orders?state=open");
             assert_eq!(inspected["node"]["details"]["vals_key_count"], 1);
             let inspect_bytes = serde_json::to_vec(&inspected).unwrap().len();
@@ -151,8 +161,8 @@ fn htmx_request_identity_and_bounds() {
                 },
             )
             .unwrap();
-            assert_eq!(searched["nodes"]["total"], 3);
-            assert_eq!(searched["nodes"]["items"][0]["path"], "page.html");
+            assert_eq!(searched.nodes.total, 3);
+            assert_eq!(searched.nodes.items[0].path.as_deref(), Some("page.html"));
             let edges: i64 = persisted_conn
                 .query_row(
                     "SELECT count(*) FROM edges WHERE (SELECT id FROM nodes WHERE node_hash=src_hash)='module:page.html' AND kind='imports'",
@@ -242,10 +252,10 @@ fn htmx_requests_remain_complete_after_delta_and_cold_build() {
         },
     )
     .unwrap();
-    assert_eq!(first["nodes"]["total"], 70);
-    assert_eq!(first["nodes"]["items"].as_array().unwrap().len(), 10);
-    assert_eq!(first["nodes"]["next_offset"], 10);
-    let generation = first["nodes"]["generation"].as_str().unwrap().to_owned();
+    assert_eq!(first.nodes.total, 70);
+    assert_eq!(first.nodes.items.len(), 10);
+    assert_eq!(first.nodes.next_offset, Some(10));
+    let generation = first.nodes.generation.clone().unwrap();
     let second_options = QueryOptions::resolve(
         &ResponsePolicy::default(),
         Some(10),
@@ -267,12 +277,9 @@ fn htmx_requests_remain_complete_after_delta_and_cold_build() {
         },
     )
     .unwrap();
-    assert_eq!(second["nodes"]["total"], 70);
-    assert_eq!(second["nodes"]["items"].as_array().unwrap().len(), 10);
-    assert_ne!(
-        first["nodes"]["items"][0]["id"],
-        second["nodes"]["items"][0]["id"]
-    );
+    assert_eq!(second.nodes.total, 70);
+    assert_eq!(second.nodes.items.len(), 10);
+    assert_ne!(first.nodes.items[0].id, second.nodes.items[0].id);
     let full_options = QueryOptions::resolve(
         &ResponsePolicy::default(),
         Some(10),
@@ -281,9 +288,10 @@ fn htmx_requests_remain_complete_after_delta_and_cold_build() {
         None,
     )
     .unwrap();
-    let inspected =
+    let inspected = inspect_base_json(
         reader::inspect_paged_with_path(&delta, &requests[69].0, None, false, &full_options)
-            .unwrap();
+            .unwrap(),
+    );
     let inspect_bytes = serde_json::to_vec(&inspected).unwrap().len();
     assert!(inspect_bytes < 64 * 1024, "{inspect_bytes} bytes");
     println!("HTMX 71 requests retained; page 10/70; full inspect={inspect_bytes} bytes");

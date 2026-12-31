@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use acdd_core::ports::code_client::discovery::ManifestDiagnosticView;
 use anyhow::Result;
 use serde_json::Value;
 
@@ -11,7 +12,7 @@ pub(super) fn parse_cargo(
     content: &str,
     location: &ManifestLocation,
     components: &mut BTreeMap<(String, String, String), Component>,
-    diagnostics: &mut Vec<Value>,
+    diagnostics: &mut Vec<ManifestDiagnosticView>,
     diagnostic_total: &mut usize,
     diagnostic_limit: usize,
 ) -> Result<()> {
@@ -150,7 +151,7 @@ pub(super) fn parse_python(
     content: &str,
     location: &ManifestLocation,
     components: &mut BTreeMap<(String, String, String), Component>,
-    diagnostics: &mut Vec<Value>,
+    diagnostics: &mut Vec<ManifestDiagnosticView>,
     diagnostic_total: &mut usize,
     diagnostic_limit: usize,
 ) -> Result<()> {
@@ -273,7 +274,7 @@ pub(super) fn parse_npm(
     content: &str,
     location: &ManifestLocation,
     components: &mut BTreeMap<(String, String, String), Component>,
-    diagnostics: &mut Vec<Value>,
+    diagnostics: &mut Vec<ManifestDiagnosticView>,
     diagnostic_total: &mut usize,
     diagnostic_limit: usize,
 ) -> Result<()> {
@@ -399,7 +400,7 @@ pub(super) fn parse_npm(
 fn parse_json_string_array(
     values: &[Value],
     location: &ManifestLocation,
-    diagnostics: &mut Vec<Value>,
+    diagnostics: &mut Vec<ManifestDiagnosticView>,
     diagnostic_total: &mut usize,
     diagnostic_limit: usize,
 ) -> Result<Vec<String>> {
@@ -425,7 +426,7 @@ pub(super) fn parse_pnpm_workspace(
     content: &str,
     location: &ManifestLocation,
     components: &mut BTreeMap<(String, String, String), Component>,
-    diagnostics: &mut Vec<Value>,
+    diagnostics: &mut Vec<ManifestDiagnosticView>,
     diagnostic_total: &mut usize,
     diagnostic_limit: usize,
 ) -> Result<()> {
@@ -494,7 +495,7 @@ pub(super) fn parse_go(
     content: &str,
     location: &ManifestLocation,
     components: &mut BTreeMap<(String, String, String), Component>,
-    diagnostics: &mut Vec<Value>,
+    diagnostics: &mut Vec<ManifestDiagnosticView>,
     diagnostic_total: &mut usize,
     diagnostic_limit: usize,
 ) -> Result<()> {

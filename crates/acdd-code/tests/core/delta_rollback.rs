@@ -76,7 +76,7 @@ fn delta_rollback_receipt_verification_matrix() {
     let conn = Connection::open(&base_database).unwrap();
     conn.execute_batch("CREATE TRIGGER reject_file_delete BEFORE DELETE ON files BEGIN SELECT RAISE(ABORT, 'forced delta rollback'); END;").unwrap();
     drop(conn);
-    let root = first["output_root"].as_str().unwrap();
+    let root = first.output_root.as_str();
     assert!(acdd_code::store::cache::publish_verified(&base_database, base.path(), root).unwrap());
     fs::write(base.path().join("main.rs"), "pub fn after_() {}\n").unwrap();
     let seed = fs::read(&base_database).unwrap();
@@ -306,7 +306,12 @@ fn delta_rollback_receipt_verification_matrix() {
             let retried =
                 delta_with_selection(base.path(), &database, &[PathBuf::from("main.rs")], None)
                     .unwrap();
-            assert_ne!(retried["output_root"].as_str().unwrap(), root);
+            assert_ne!(
+                serde_json::to_value(&retried).unwrap()["output_root"]
+                    .as_str()
+                    .unwrap(),
+                root
+            );
             let conn = Connection::open(&database).unwrap();
             let name: String = conn
                 .query_row("SELECT name FROM nodes WHERE name='after_'", [], |row| {
@@ -357,8 +362,13 @@ fn repeat_cold_build_reuses_only_this_executables_local_facts() {
     );
     let database = source.path().join(".acdd/code-map.sqlite");
     let first = build(source.path(), &database, None).unwrap();
-    assert_eq!(first["pipeline"]["local_facts_hits"], 0);
-    let files = first["pipeline"]["extracted_files"].as_u64().unwrap();
+    assert_eq!(first.cleanup_error, None);
+    let first_pipeline = first
+        .pipeline
+        .as_ref()
+        .expect("cold build pipeline metrics");
+    assert_eq!(first_pipeline.local_facts_hits, 0);
+    let files = first_pipeline.extracted_files;
 
     let stamp = |value: &str| {
         Connection::open(&database)
@@ -371,10 +381,19 @@ fn repeat_cold_build_reuses_only_this_executables_local_facts() {
     };
     let rebuild = |name: &str, hits: u64| {
         let report = build(source.path(), &database, None).unwrap();
-        assert_eq!(report["pipeline"]["local_facts_hits"], hits, "{name}");
+        assert_eq!(
+            report
+                .pipeline
+                .as_ref()
+                .expect("pipeline metrics")
+                .local_facts_hits,
+            hits,
+            "{name}"
+        );
         let fresh = source.path().join(format!(".acdd/fresh-{name}.sqlite"));
         let expected = build(source.path(), &fresh, None).unwrap();
-        assert_eq!(report["output_root"], expected["output_root"], "{name}");
+        assert_eq!(report.output_root, expected.output_root, "{name}");
+        assert_eq!(report.files, expected.files, "{name}");
         fs::remove_file(fresh).unwrap();
     };
     rebuild("unchanged", files);

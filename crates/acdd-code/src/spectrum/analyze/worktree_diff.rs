@@ -17,10 +17,14 @@ use acdd_core::{
         workspace_paths::canonical_root,
     },
     git::{list_owned_worktrees_info, primary_worktree_root, OwnedWorktreeInfo},
+    ports::code_client::analyze::{
+        WorktreeChangedFileView, WorktreeDiagnosticView, WorktreeDiffAnalyzeView,
+        WorktreeDiffSummaryView, WorktreeImpactedCallerView, WorktreeModifiedSymbolView,
+        WorktreeOverlapFileView, WorktreeOverlapSymbolView, WorktreeSliceView,
+    },
     response::QueryOptions,
 };
 use anyhow::Result;
-use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
@@ -165,8 +169,12 @@ fn diff_file_symbols(
     Ok(changed)
 }
 
-fn diag(code: &str, worktree: &str, message: String) -> Value {
-    json!({ "code": code, "worktree": worktree, "message": message })
+fn diag(code: &str, worktree: &str, message: String) -> WorktreeDiagnosticView {
+    WorktreeDiagnosticView {
+        code: code.to_owned(),
+        worktree: worktree.to_owned(),
+        message,
+    }
 }
 
 fn read_overlay_slice(
@@ -177,7 +185,7 @@ fn read_overlay_slice(
     wt_path: &Path,
     scope: &str,
     slice: &mut WorktreeSlice,
-) -> Result<Option<Value>> {
+) -> Result<Option<WorktreeDiagnosticView>> {
     let wt_label = slice.worktree_path.as_str();
     let Some(base_tree_oid) = overlay_conn.analyze_overlay_meta("base_tree_oid")? else {
         anyhow::bail!("overlay_meta.base_tree_oid is missing");
@@ -237,7 +245,7 @@ fn scan_linked_worktree(
     primary_output_root: Option<&str>,
     info: &OwnedWorktreeInfo,
     scope: &str,
-    diagnostics: &mut Vec<Value>,
+    diagnostics: &mut Vec<WorktreeDiagnosticView>,
 ) -> Result<WorktreeSlice> {
     let wt_label = info.path.to_string_lossy().into_owned();
     let overlay_path = overlay_path_for_worktree(primary_canon, &info.path)?;
@@ -285,7 +293,7 @@ fn build_impacted_callers(
     slices: &[WorktreeSlice],
     page: &QueryOptions,
     budget: &BudgetCheck<'_>,
-) -> Result<(Vec<Value>, usize)> {
+) -> Result<(Vec<WorktreeImpactedCallerView>, usize)> {
     let mut hash_to_info: BTreeMap<i64, (String, BTreeSet<String>)> = BTreeMap::new();
     for s in slices {
         for m in &s.modified_symbols {
@@ -323,25 +331,22 @@ fn build_impacted_callers(
             e.2.extend(wts.iter().cloned());
         }
     }
-    let mut items: Vec<Value> = grouped
+    let mut items: Vec<WorktreeImpactedCallerView> = grouped
         .into_values()
-        .map(|(c, targets, wts)| {
-            c.with_fields(vec![
-                ("target_symbols", json!(targets)),
-                ("worktrees", json!(wts)),
-            ])
+        .map(|(c, targets, wts)| WorktreeImpactedCallerView {
+            id: c.id.clone(),
+            kind: c.kind.clone(),
+            name: c.name.clone(),
+            qualname: c.qualname.clone(),
+            path: c.path.clone(),
+            line: c.line,
+            end_line: c.end_line,
+            language: c.language.clone(),
+            target_symbols: targets.into_iter().collect(),
+            worktrees: wts.into_iter().collect(),
         })
         .collect();
-    items.sort_by(|a, b| {
-        fn caller_sort_key(v: &Value) -> (&str, i64, &str) {
-            (
-                v["path"].as_str().unwrap_or(""),
-                v["line"].as_i64().unwrap_or(0),
-                v["id"].as_str().unwrap_or(""),
-            )
-        }
-        caller_sort_key(a).cmp(&caller_sort_key(b))
-    });
+    items.sort_by(|a, b| (&a.path, a.line, &a.id).cmp(&(&b.path, b.line, &b.id)));
     let total = items.len();
     Ok((page_slice(&items, page).to_vec(), total))
 }
@@ -351,10 +356,10 @@ fn slice_payload(
     primary_root: Option<&Path>,
     base_tree_oid: Option<&str>,
     slices: &[WorktreeSlice],
-    overlapping: (Vec<Value>, Vec<Value>),
-    callers: (Vec<Value>, usize),
-    diagnostics: Vec<Value>,
-) -> Value {
+    overlapping: (Vec<WorktreeOverlapFileView>, Vec<WorktreeOverlapSymbolView>),
+    callers: (Vec<WorktreeImpactedCallerView>, usize),
+    diagnostics: Vec<WorktreeDiagnosticView>,
+) -> WorktreeDiffAnalyzeView {
     let mut files = BTreeSet::new();
     let mut syms = BTreeSet::new();
     for s in slices {
@@ -366,36 +371,59 @@ fn slice_payload(
         .iter()
         .filter(|s| matches!(s.overlay_status, "stale_anchor" | "stale_schema"))
         .count();
-    let worktrees: Vec<Value> = slices
+    let worktrees: Vec<WorktreeSliceView> = slices
         .iter()
-        .map(|s| {
-            json!({
-                "path": s.worktree_path, "branch": s.branch, "head": s.head,
-                "overlay_status": s.overlay_status,
-                "base_tree_oid": s.base_tree_oid.as_ref().map(OverlayAnchor::as_str),
-                "changed_files": s.changed_files.iter().map(|(p, st)| json!({ "path": p, "status": st })).collect::<Vec<_>>(),
-                "affected_owners": s.affected_owners,
-                "modified_symbols": s.modified_symbols.iter().map(|m| json!({
-                    "id": m.id, "kind": m.kind, "name": m.name, "path": m.path, "change": m.change,
-                })).collect::<Vec<_>>(),
-            })
+        .map(|s| WorktreeSliceView {
+            path: s.worktree_path.clone(),
+            branch: s.branch.clone(),
+            head: s.head.clone(),
+            overlay_status: s.overlay_status.to_owned(),
+            base_tree_anchor: s.base_tree_oid.as_ref().map(|a| a.as_str().to_owned()),
+            changed_files: s
+                .changed_files
+                .iter()
+                .map(|(p, st)| WorktreeChangedFileView {
+                    path: p.clone(),
+                    status: st.clone(),
+                })
+                .collect(),
+            affected_owners: s.affected_owners.iter().cloned().collect(),
+            modified_symbols: s
+                .modified_symbols
+                .iter()
+                .map(|m| WorktreeModifiedSymbolView {
+                    id: m.id.clone(),
+                    kind: m.kind.clone(),
+                    name: m.name.clone(),
+                    path: m.path.clone(),
+                    change: m.change.to_owned(),
+                })
+                .collect(),
         })
         .collect();
-    json!({
-        "mode": "worktree_diff", "target": scope, "read_only": true,
-        "primary_root": primary_root.map(|p| p.to_string_lossy().into_owned()),
-        "base_tree_oid": base_tree_oid,
-        "summary": {
-            "active_worktrees": slices.len(), "overlays_scanned": overlays_scanned,
-            "stale_overlays": stale_overlays, "changed_files": files.len(),
-            "modified_symbols": syms.len(), "overlapping_files": overlapping.0.len(),
-            "overlapping_symbols": overlapping.1.len(), "impacted_callers": callers.1,
-            "diagnostics": diagnostics.len(),
+    WorktreeDiffAnalyzeView {
+        mode: "worktree_diff".to_owned(),
+        target: scope.to_owned(),
+        read_only: true,
+        primary_root: primary_root.map(|p| p.to_string_lossy().into_owned()),
+        base_tree_anchor: base_tree_oid.map(str::to_owned),
+        summary: WorktreeDiffSummaryView {
+            active_worktrees: slices.len() as u64,
+            overlays_scanned: overlays_scanned as u64,
+            stale_overlays: stale_overlays as u64,
+            changed_files: files.len() as u64,
+            modified_symbols: syms.len() as u64,
+            overlapping_files: overlapping.0.len() as u64,
+            overlapping_symbols: overlapping.1.len() as u64,
+            impacted_callers: callers.1 as u64,
+            diagnostics: diagnostics.len() as u64,
         },
-        "worktrees": worktrees, "overlapping_files": overlapping.0,
-        "overlapping_symbols": overlapping.1, "impacted_callers": callers.0,
-        "diagnostics": diagnostics,
-    })
+        worktrees,
+        overlapping_files: overlapping.0,
+        overlapping_symbols: overlapping.1,
+        impacted_callers: callers.0,
+        diagnostics,
+    }
 }
 
 /// Computes a strictly read-only cross-worktree overlap and conflict slice over active Git worktrees.
@@ -405,7 +433,7 @@ pub(super) fn analyze_worktree_diff(
     target: &str,
     page: &QueryOptions,
     budget: &BudgetCheck<'_>,
-) -> Result<Value> {
+) -> Result<WorktreeDiffAnalyzeView> {
     budget()?;
     let scope = strip_selector_uri_prefix(target.trim()).trim_end_matches('/');
     let Some(primary_raw) = primary_worktree_root(root) else {
@@ -463,15 +491,25 @@ pub(super) fn analyze_worktree_diff(
                 .insert(s.worktree_path.clone());
         }
     }
-    let overlapping_files = file_owners
+    let overlapping_files: Vec<WorktreeOverlapFileView> = file_owners
         .into_iter()
         .filter(|(_, wts)| wts.len() >= 2)
-        .map(|(path, statuses)| json!({ "path": path, "worktrees": statuses.keys().collect::<Vec<_>>(), "statuses": statuses }))
+        .map(|(path, statuses)| WorktreeOverlapFileView {
+            path,
+            worktrees: statuses.keys().cloned().collect(),
+            statuses,
+        })
         .collect();
-    let overlapping_symbols = symbol_owners
+    let overlapping_symbols: Vec<WorktreeOverlapSymbolView> = symbol_owners
         .into_values()
         .filter(|(_, wts)| wts.len() >= 2)
-        .map(|(m, wts)| json!({ "id": m.id, "kind": m.kind, "name": m.name, "path": m.path, "worktrees": wts }))
+        .map(|(m, wts)| WorktreeOverlapSymbolView {
+            id: m.id.clone(),
+            kind: m.kind.clone(),
+            name: m.name.clone(),
+            path: m.path.clone(),
+            worktrees: wts.into_iter().collect(),
+        })
         .collect();
     let callers = build_impacted_callers(primary_conn, &slices, page, budget)?;
     budget()?;

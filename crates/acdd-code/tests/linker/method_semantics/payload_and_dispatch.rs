@@ -80,17 +80,11 @@ fn rust_and_python_methods_are_classified_persisted_and_searchable() {
         )
         .unwrap();
         assert!(
-            found["nodes"]["items"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|node| {
-                    node["kind"] == "method"
-                        && node["name"]
-                            .as_str()
-                            .is_some_and(|name| name == pattern.trim_end_matches('*'))
-                }),
-            "method search missed {pattern}: {found}"
+            found.nodes.items.iter().any(|node| {
+                node.kind.as_deref() == Some("method")
+                    && node.name.as_deref() == Some(pattern.trim_end_matches('*'))
+            }),
+            "method search missed {pattern}: {found:?}"
         );
     }
 }

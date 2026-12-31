@@ -1,10 +1,12 @@
 //! Constructors of embedded rule pack entries and their example fixtures.
 
 use crate::lint_contract::{
-    ArchRuleKind, ArchRuleSpec, ArchitectureConfig, BuiltinRuleId, CommonSettings, RuleExampleFile,
-    RuleExampleFixture,
+    ArchRuleKind, ArchRuleSpec, ArchitectureConfig, BuiltinRuleId, CommonSettings,
 };
+#[cfg(any(test, feature = "test-support"))]
+use crate::lint_contract::{RuleExampleFile, RuleExampleFixture};
 
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn fixture_file(path: &str, code: &str) -> RuleExampleFile {
     RuleExampleFile {
         path: path.to_owned(),
@@ -12,6 +14,7 @@ pub(crate) fn fixture_file(path: &str, code: &str) -> RuleExampleFile {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn multi_fixture(name: &str, files: Vec<RuleExampleFile>) -> RuleExampleFixture {
     RuleExampleFixture {
         name: Some(name.to_owned()),
@@ -20,6 +23,7 @@ pub(crate) fn multi_fixture(name: &str, files: Vec<RuleExampleFile>) -> RuleExam
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn single_fixture(name: &str, path: &str, code: &str) -> RuleExampleFixture {
     RuleExampleFixture {
         name: Some(name.to_owned()),

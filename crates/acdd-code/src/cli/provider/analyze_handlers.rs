@@ -1,14 +1,16 @@
 //! Direct-decode handlers for all 10 `AnalyzeMode` payloads, `WorktreeDiff` fencing, and `Score`.
 
-use super::codec::{decode_typed, open_reader, paged_with_gen, storage_err};
-use acdd_code::spectrum::analyze::{score_suggest, AnalyzeRequest};
+use super::codec::{open_reader, paged_with_gen, storage_err};
+use acdd_code::spectrum::analyze::{
+    score_suggest::{self, RuleSuggestion},
+    AnalyzeRequest,
+};
 use acdd_core::contracts::facts::AnalyzeMode;
 use acdd_core::errors::AcddError;
 use acdd_core::format::hash::sha256_serde_json_hex;
 use acdd_core::ports::code_client::analyze::WorktreeDiffAnalyzeView;
 use acdd_core::ports::code_client::{
     AnalyzePayload, AnalyzeResultView, CodeResponse, RuleSuggestionView, ScoreResultView,
-    ScorecardView,
 };
 use acdd_core::response::{Detail, QueryOptions, ResponsePolicy};
 use serde::Serialize;
@@ -101,8 +103,10 @@ pub(super) fn handle_analyze_detail(
             policy: None,
             lint: None,
         };
-        let raw = reader.analyze_with_mode(&req).map_err(storage_err)?;
-        let view: WorktreeDiffAnalyzeView = decode_typed(raw, "analyze worktree_diff")?;
+        let result = reader.analyze_with_mode(&req).map_err(storage_err)?;
+        let AnalyzePayload::WorktreeDiff(view) = result.payload else {
+            return Err(storage_err("unexpected non-worktree_diff analyze payload"));
+        };
         let fingerprint = worktree_diff_fingerprint(&reader_gen, &view)?;
         if let Some(prev) = args.generation {
             if !(prev.len() >= 8 && fingerprint.starts_with(prev)) {
@@ -153,61 +157,14 @@ pub(super) fn handle_analyze_detail(
         lint: lint_opt,
     };
     if args.mode == AnalyzeMode::Score {
-        let card = reader.analyze_score(&req).map_err(storage_err)?;
-        let scorecard: ScorecardView = decode_typed(&card, "scorecard")?;
+        let scorecard = reader.analyze_score(&req).map_err(storage_err)?.into_view();
         return Ok(CodeResponse::AnalyzeDetail(AnalyzeResultView {
             generation: scorecard.generation.clone(),
             payload: AnalyzePayload::Score(scorecard),
         }));
     }
-    let raw = reader.analyze_with_mode(&req).map_err(storage_err)?;
-    let (generation, payload) = match args.mode {
-        AnalyzeMode::Hotspots => {
-            let v: acdd_core::ports::code_client::analyze::HotspotsAnalyzeView =
-                decode_typed(raw, "analyze hotspots")?;
-            (v.generation.clone(), AnalyzePayload::Hotspots(v))
-        }
-        AnalyzeMode::Boundary => {
-            let v: acdd_core::ports::code_client::analyze::BoundaryAnalyzeView =
-                decode_typed(raw, "analyze boundary")?;
-            (v.generation.clone(), AnalyzePayload::Boundary(v))
-        }
-        AnalyzeMode::Entrypoints => {
-            let v: acdd_core::ports::code_client::analyze::EntrypointsAnalyzeView =
-                decode_typed(raw, "analyze entrypoints")?;
-            (v.generation.clone(), AnalyzePayload::Entrypoints(v))
-        }
-        AnalyzeMode::FileDomains => {
-            let v: acdd_core::ports::code_client::analyze::FileDomainsAnalyzeView =
-                decode_typed(raw, "analyze file_domains")?;
-            (v.generation.clone(), AnalyzePayload::FileDomains(v))
-        }
-        AnalyzeMode::Cochange => {
-            let v: acdd_core::ports::code_client::analyze::CochangeAnalyzeView =
-                decode_typed(raw, "analyze cochange")?;
-            (v.generation.clone(), AnalyzePayload::Cochange(v))
-        }
-        AnalyzeMode::Summary => {
-            let v: acdd_core::ports::code_client::analyze::SummaryAnalyzeView =
-                decode_typed(raw, "analyze summary")?;
-            (v.generation.clone(), AnalyzePayload::Summary(v))
-        }
-        AnalyzeMode::DiffImpact => {
-            let v: acdd_core::ports::code_client::analyze::DiffImpactAnalyzeView =
-                decode_typed(raw, "analyze diff_impact")?;
-            (v.generation.clone(), AnalyzePayload::DiffImpact(v))
-        }
-        AnalyzeMode::Path => {
-            let v: acdd_core::ports::code_client::analyze::PathAnalyzeView =
-                decode_typed(raw, "analyze path")?;
-            (v.generation.clone(), AnalyzePayload::Path(v))
-        }
-        AnalyzeMode::WorktreeDiff | AnalyzeMode::Score => unreachable!("handled above"),
-    };
-    Ok(CodeResponse::AnalyzeDetail(AnalyzeResultView {
-        generation,
-        payload,
-    }))
+    let result = reader.analyze_with_mode(&req).map_err(storage_err)?;
+    Ok(CodeResponse::AnalyzeDetail(result))
 }
 
 pub(super) fn handle_score(
@@ -233,12 +190,15 @@ pub(super) fn handle_score(
     };
     let card = reader.analyze_score(&req).map_err(storage_err)?;
     let suggestions: Vec<RuleSuggestionView> = if include_suggestions {
-        let raw = score_suggest::suggest_rules(&card).map_err(storage_err)?;
-        decode_typed(raw, "score suggestions")?
+        score_suggest::suggest_rules(&card)
+            .map_err(storage_err)?
+            .into_iter()
+            .map(RuleSuggestion::into_view)
+            .collect()
     } else {
         Vec::new()
     };
-    let mut scorecard: ScorecardView = decode_typed(&card, "scorecard")?;
+    let mut scorecard = card.into_view();
     if omit_hotspots {
         scorecard.hotspots.clear();
     }

@@ -1,8 +1,6 @@
 //! Typed `CodeRequest::Read` RPC handler delegating directly to `acdd_code::reader::acdd_read_tool`.
 
-use super::codec::{
-    decode_typed, index_err_to_response, open_snapshot_if_present, rpc_schema_err, storage_err,
-};
+use super::codec::{index_err_to_response, open_snapshot_if_present, rpc_schema_err, storage_err};
 use acdd_code::reader::codemap::CodeMapReader;
 use acdd_code::reader::env::ActiveNodeContext;
 use acdd_code::reader::{acdd_read_tool_with_digest, ReadConfig, ReadRequest};
@@ -13,7 +11,7 @@ use acdd_core::contracts::ids::{NodeCursor, RunId};
 use acdd_core::contracts::model::ReadMode;
 use acdd_core::errors::AcddError;
 use acdd_core::path_policy::WorkspacePathPolicy;
-use acdd_core::ports::code_client::{CodeReadMode, CodeResponse, ReadContent};
+use acdd_core::ports::code_client::{CodeReadMode, CodeResponse};
 use acdd_core::response::{CoverageOptions, Detail, QueryOptions, SourceOptions};
 use std::path::Path;
 
@@ -126,8 +124,8 @@ fn map_read_error(
     if err.downcast_ref::<SelectorError>().is_some() {
         return index_err_to_response(IndexError::Storage(err));
     }
-    // Single-snippet reads go through `snippets_batch`, which returns `Result<Value, String>` and
-    // erases the typed `SelectorError`. On failure, resolve the exact selector through the typed
+    // Single-snippet reads go through `snippets_batch`, which returns `Result<ReadContent, String>`
+    // and erases the typed `SelectorError`. On failure, resolve the exact selector through the typed
     // reader seam so `SelectorError::Ambiguous` / `NotFound` / `InvalidSyntax` stay structured.
     if rreq.resolved_mode() == ReadMode::Snippet && rreq.paths.as_ref().is_none_or(Vec::is_empty) {
         if let (Some(db), Some(sel)) = (reader, rreq.selector.as_deref().or(rreq.path.as_deref())) {
@@ -203,7 +201,7 @@ pub(super) fn handle_read(
     };
     let node_ctx = build_active_node_context(&args);
     let fallback_path = rreq.path.clone().unwrap_or_default();
-    let raw = match acdd_read_tool_with_digest(
+    let mut content = match acdd_read_tool_with_digest(
         root,
         ReadConfig {
             adapter: &adapter,
@@ -218,7 +216,6 @@ pub(super) fn handle_read(
         Ok(val) => val,
         Err(err) => return map_read_error(err, root, &rreq, &page, &source, reader.as_ref()),
     };
-    let mut content: ReadContent = decode_typed(raw, "read")?;
     if content.path.is_empty() && content.batches.is_empty() {
         content.path = content
             .node

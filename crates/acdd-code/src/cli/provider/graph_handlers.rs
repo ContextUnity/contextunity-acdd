@@ -1,6 +1,6 @@
 //! Direct-decode typed handlers for all 10 `CodeGraphOp` queries over `CodeMapReader`.
 
-use super::codec::{decode_typed, index_err_to_response, open_reader, rpc_schema_err};
+use super::codec::{index_err_to_response, open_reader, rpc_schema_err};
 use acdd_code::reader::diagnostics::SqlStatementClass;
 use acdd_code::spectrum::traversal::{GraphQueryOptions, ImpactDirection};
 use acdd_core::errors::AcddError;
@@ -57,14 +57,17 @@ pub(super) fn handle_graph_query(
             SqlStatementClass::NotSql => {}
         }
     }
-    let raw = if args.op == CodeGraphOp::Syntax {
-        reader.syntax_paged(args.path.or(args.selector).unwrap_or(""), &page)
+    let payload = if args.op == CodeGraphOp::Syntax {
+        match reader.syntax_paged(args.path.or(args.selector).unwrap_or(""), &page) {
+            Ok(v) => GraphQueryPayload::Syntax(v),
+            Err(err) => return index_err_to_response(err),
+        }
     } else {
         let dir = match args.direction.unwrap_or(CodeImpactDirection::Inbound) {
             CodeImpactDirection::Inbound => ImpactDirection::Inbound,
             CodeImpactDirection::Outbound => ImpactDirection::Outbound,
         };
-        reader.query_with_path_options(
+        match reader.query_with_path_options(
             args.op.as_str(),
             args.selector,
             args.path,
@@ -77,31 +80,10 @@ pub(super) fn handle_graph_query(
                 page: &page,
                 lint: None,
             },
-        )
-    };
-    let raw = match raw {
-        Ok(v) => v,
-        Err(err) => return index_err_to_response(err),
-    };
-    let payload = match args.op {
-        CodeGraphOp::Sql => GraphQueryPayload::Sql(decode_typed(raw, "graph sql")?),
-        CodeGraphOp::Untested => GraphQueryPayload::Untested(decode_typed(raw, "graph untested")?),
-        CodeGraphOp::Implementations => {
-            GraphQueryPayload::Implementations(decode_typed(raw, "graph implementations")?)
+        ) {
+            Ok(v) => v,
+            Err(err) => return index_err_to_response(err),
         }
-        CodeGraphOp::Slice => GraphQueryPayload::Slice(Box::new(decode_typed(raw, "graph slice")?)),
-        CodeGraphOp::Unwired => GraphQueryPayload::Unwired(decode_typed(raw, "graph unwired")?),
-        CodeGraphOp::Duplicates => {
-            GraphQueryPayload::Duplicates(decode_typed(raw, "graph duplicates")?)
-        }
-        CodeGraphOp::DeadTails => {
-            GraphQueryPayload::DeadTails(decode_typed(raw, "graph dead_tails")?)
-        }
-        CodeGraphOp::Tests => GraphQueryPayload::Tests(decode_typed(raw, "graph tests")?),
-        CodeGraphOp::ProveRemoval => {
-            GraphQueryPayload::ProveRemoval(decode_typed(raw, "graph prove_removal")?)
-        }
-        CodeGraphOp::Syntax => GraphQueryPayload::Syntax(decode_typed(raw, "graph syntax")?),
     };
     Ok(CodeResponse::GraphQuery(payload))
 }

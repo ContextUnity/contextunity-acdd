@@ -11,7 +11,10 @@ fn compact_inspect_and_explain_omit_repeated_empty_data_without_losing_edges() {
     let conn = workspace.open();
     let compact =
         reader::inspect_paged_with_path(&conn, "target", None, false, &options(10)).unwrap();
-    assert_eq!(compact["documents"], serde_json::json!({"total": 0}));
+    assert_eq!(
+        serde_json::to_value(&compact.documents).unwrap(),
+        serde_json::json!({"total": 0})
+    );
     let source = SourceOptions {
         enabled: false,
         leading_lines: 0,
@@ -87,24 +90,30 @@ fn compact_symbol_summary_and_coverage_are_bounded_and_opt_in() {
 
     let mut full_doc_options = options(20);
     full_doc_options.detail = Detail::Full;
-    let default_full_document = reader::get_doc_paged(
-        &conn,
-        "docs/reference/mcp-tools.md",
-        None,
-        false,
-        &full_doc_options,
+    let default_full_document = serde_json::to_value(
+        reader::get_doc_paged(
+            &conn,
+            "docs/reference/mcp-tools.md",
+            None,
+            false,
+            &full_doc_options,
+        )
+        .unwrap(),
     )
     .unwrap();
     assert_eq!(
         default_full_document["referenced_symbol_candidates"]["omitted"],
         true
     );
-    let document = reader::get_doc_paged(
-        &conn,
-        "docs/reference/mcp-tools.md",
-        None,
-        true,
-        &full_doc_options,
+    let document = serde_json::to_value(
+        reader::get_doc_paged(
+            &conn,
+            "docs/reference/mcp-tools.md",
+            None,
+            true,
+            &full_doc_options,
+        )
+        .unwrap(),
     )
     .unwrap();
     let references = document["referenced_symbols"]["items"]
@@ -142,12 +151,15 @@ fn compact_symbol_summary_and_coverage_are_bounded_and_opt_in() {
             [&ambiguous_doc_id],
         )
         .unwrap();
-    let fallback_document = reader::get_doc_paged(
-        &fallback_conn,
-        "docs/reference/mcp-tools.md",
-        None,
-        true,
-        &full_doc_options,
+    let fallback_document = serde_json::to_value(
+        reader::get_doc_paged(
+            &fallback_conn,
+            "docs/reference/mcp-tools.md",
+            None,
+            true,
+            &full_doc_options,
+        )
+        .unwrap(),
     )
     .unwrap();
     assert_eq!(
@@ -198,12 +210,15 @@ fn compact_symbol_summary_and_coverage_are_bounded_and_opt_in() {
     );
     let mut compact_doc_options = options(20);
     compact_doc_options.detail = Detail::Compact;
-    let compact_document = reader::get_doc_paged(
-        &conn,
-        "docs/reference/mcp-tools.md",
-        None,
-        false,
-        &compact_doc_options,
+    let compact_document = serde_json::to_value(
+        reader::get_doc_paged(
+            &conn,
+            "docs/reference/mcp-tools.md",
+            None,
+            false,
+            &compact_doc_options,
+        )
+        .unwrap(),
     )
     .unwrap();
     let compact_references = compact_document["referenced_symbols"]["items"]
@@ -222,12 +237,15 @@ fn compact_symbol_summary_and_coverage_are_bounded_and_opt_in() {
     let mut citation_page_options = options(1);
     let mut paged_citations = Vec::new();
     loop {
-        let page = reader::get_doc_paged(
-            &conn,
-            "docs/reference/mcp-tools.md",
-            None,
-            false,
-            &citation_page_options,
+        let page = serde_json::to_value(
+            reader::get_doc_paged(
+                &conn,
+                "docs/reference/mcp-tools.md",
+                None,
+                false,
+                &citation_page_options,
+            )
+            .unwrap(),
         )
         .unwrap();
         paged_citations.extend(
@@ -314,37 +332,41 @@ fn compact_symbol_summary_and_coverage_are_bounded_and_opt_in() {
 
     for operation in ["code_map_inspect", "code_map_query"] {
         let mut page = options(1);
-        let inspect = |page: &QueryOptions| match operation {
-            "code_map_inspect" => symbols::inspect_with_path_options(
-                &conn,
-                workspace.root(),
-                "target",
-                None,
-                &symbols::InspectOptions {
-                    show_doc: true,
-                    source: &source,
-                    coverage: CoverageOptions {
-                        include_coverage: true,
+        let inspect = |page: &QueryOptions| -> anyhow::Result<Value> {
+            match operation {
+                "code_map_inspect" => {
+                    Ok(serde_json::to_value(symbols::inspect_with_path_options(
+                        &conn,
+                        workspace.root(),
+                        "target",
+                        None,
+                        &symbols::InspectOptions {
+                            show_doc: true,
+                            source: &source,
+                            coverage: CoverageOptions {
+                                include_coverage: true,
+                            },
+                            page,
+                        },
+                    )?)?)
+                }
+                "code_map_query" => traversal::query_with_path_options(
+                    &conn,
+                    "inspect",
+                    Some("target"),
+                    None,
+                    &traversal::GraphQueryOptions {
+                        lint: None,
+                        depth: 1,
+                        direction: traversal::ImpactDirection::Inbound,
+                        coverage: CoverageOptions {
+                            include_coverage: true,
+                        },
+                        page,
                     },
-                    page,
-                },
-            ),
-            "code_map_query" => traversal::query_with_path_options(
-                &conn,
-                "inspect",
-                Some("target"),
-                None,
-                &traversal::GraphQueryOptions {
-                    lint: None,
-                    depth: 1,
-                    direction: traversal::ImpactDirection::Inbound,
-                    coverage: CoverageOptions {
-                        include_coverage: true,
-                    },
-                    page,
-                },
-            ),
-            _ => unreachable!(),
+                ),
+                _ => unreachable!(),
+            }
         };
         let first = inspect(&page).unwrap();
         assert_eq!(first["documents"]["total"], 2, "{operation} JSON page");
@@ -642,27 +664,33 @@ fn document_excerpt_contract_matrix() {
         match case {
             "indexed_body" => {
                 let conn = &indexed_conn;
-                let basic = reader::search_docs_with_options(
-                    conn,
-                    "needle",
-                    &reader::DocSearchOptions {
-                        doc_type: None,
-                        component: None,
-                        include_excerpt: false,
-                        page: &options(10),
-                    },
+                let basic = serde_json::to_value(
+                    reader::search_docs_with_options(
+                        conn,
+                        "needle",
+                        &reader::DocSearchOptions {
+                            doc_type: None,
+                            component: None,
+                            include_excerpt: false,
+                            page: &options(10),
+                        },
+                    )
+                    .unwrap(),
                 )
                 .unwrap();
                 assert!(basic["sections"]["items"][0].get("excerpt").is_none());
-                let with_excerpt = reader::search_docs_with_options(
-                    conn,
-                    "needle",
-                    &reader::DocSearchOptions {
-                        doc_type: None,
-                        component: None,
-                        include_excerpt: true,
-                        page: &options(10),
-                    },
+                let with_excerpt = serde_json::to_value(
+                    reader::search_docs_with_options(
+                        conn,
+                        "needle",
+                        &reader::DocSearchOptions {
+                            doc_type: None,
+                            component: None,
+                            include_excerpt: true,
+                            page: &options(10),
+                        },
+                    )
+                    .unwrap(),
                 )
                 .unwrap();
                 let excerpt = with_excerpt["sections"]["items"][0]["excerpt"]
@@ -693,8 +721,8 @@ fn document_excerpt_contract_matrix() {
                         },
                     )
                     .unwrap();
-                    assert_eq!(result["sections"]["total"], 1);
-                    let excerpt = result["sections"]["items"][0]["excerpt"].as_str().unwrap();
+                    assert_eq!(result.sections.total, 1);
+                    let excerpt = result.sections.items[0].excerpt.as_deref().unwrap();
                     assert!(
                         excerpt.contains(&format!("[{query}]")),
                         "{query}: {excerpt}"
@@ -723,7 +751,7 @@ fn search_path_scopes_file_and_descendants_without_changing_page_contract() {
         },
     )
     .unwrap();
-    assert_eq!(all["nodes"]["total"], 3);
+    assert_eq!(all.nodes.total, 3);
     let directory = symbols::search_with_options(
         &conn,
         "lookup",
@@ -737,9 +765,9 @@ fn search_path_scopes_file_and_descendants_without_changing_page_contract() {
         },
     )
     .unwrap();
-    assert_eq!(directory["nodes"]["total"], 2);
-    assert_eq!(directory["nodes"]["items"][0]["path"], "pkg/a.py");
-    assert!(directory["nodes"]["has_more"].as_bool().unwrap());
+    assert_eq!(directory.nodes.total, 2);
+    assert_eq!(directory.nodes.items[0].path.as_deref(), Some("pkg/a.py"));
+    assert!(directory.nodes.has_more);
     let file = symbols::search_with_options(
         &conn,
         "lookup",
@@ -753,8 +781,8 @@ fn search_path_scopes_file_and_descendants_without_changing_page_contract() {
         },
     )
     .unwrap();
-    assert_eq!(file["nodes"]["total"], 1);
-    assert_eq!(file["nodes"]["items"][0]["path"], "pkg/sub/b.py");
+    assert_eq!(file.nodes.total, 1);
+    assert_eq!(file.nodes.items[0].path.as_deref(), Some("pkg/sub/b.py"));
     for invalid in ["", "../other.py", "/tmp/other.py", "pkg//sub", "pkg\\sub"] {
         assert!(
             symbols::search_with_options(

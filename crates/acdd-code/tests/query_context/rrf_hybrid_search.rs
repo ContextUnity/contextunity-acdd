@@ -70,17 +70,20 @@ fn rrf_multi_signal_ranking_paging_and_pattern_contract() {
     //    dispatch_hub (4 callers) > dispatch_leaf (1 caller) > dispatch_isolated (0 callers) > indexed_text noise.
     let mut full = options(10);
     full.detail = Detail::Full;
-    let ranked = symbols::search_with_options(
-        &conn,
-        "dispatch",
-        &symbols::SearchOptions {
-            kind: Some("function"),
-            path: Some("pkg"),
-            include_docs: false,
-            exact: false,
-            classification: None,
-            page: &full,
-        },
+    let ranked = serde_json::to_value(
+        symbols::search_with_options(
+            &conn,
+            "dispatch",
+            &symbols::SearchOptions {
+                kind: Some("function"),
+                path: Some("pkg"),
+                include_docs: false,
+                exact: false,
+                classification: None,
+                page: &full,
+            },
+        )
+        .unwrap(),
     )
     .unwrap();
     assert_eq!(ranked["pattern"], "dispatch");
@@ -121,17 +124,20 @@ fn rrf_multi_signal_ranking_paging_and_pattern_contract() {
     let mut paged_names = Vec::new();
     let mut seen_generation = None;
     loop {
-        let res = symbols::search_with_options(
-            &conn,
-            "dispatch",
-            &symbols::SearchOptions {
-                kind: Some("function"),
-                path: Some("pkg"),
-                include_docs: false,
-                exact: false,
-                classification: None,
-                page: &paged,
-            },
+        let res = serde_json::to_value(
+            symbols::search_with_options(
+                &conn,
+                "dispatch",
+                &symbols::SearchOptions {
+                    kind: Some("function"),
+                    path: Some("pkg"),
+                    include_docs: false,
+                    exact: false,
+                    classification: None,
+                    page: &paged,
+                },
+            )
+            .unwrap(),
         )
         .unwrap();
         assert_eq!(res["pattern"], "dispatch");
@@ -165,8 +171,11 @@ fn rrf_multi_signal_ranking_paging_and_pattern_contract() {
         },
     )
     .unwrap();
-    assert_eq!(natural["pattern"], "dispatch queue worker");
-    assert_eq!(natural["nodes"]["items"][0]["name"], "queue_worker_all");
+    assert_eq!(natural.pattern, "dispatch queue worker");
+    assert_eq!(
+        natural.nodes.items[0].name.as_deref(),
+        Some("queue_worker_all")
+    );
 
     // 4. Pattern metadata is populated consistently across every search branch.
     let branch_cases = [
@@ -191,12 +200,12 @@ fn rrf_multi_signal_ranking_paging_and_pattern_contract() {
         )
         .unwrap();
         assert_eq!(
-            res["pattern"], expected_pattern,
-            "pattern metadata mismatch for raw={raw_pattern:?} exact={exact}: {res}"
+            res.pattern, expected_pattern,
+            "pattern metadata mismatch for raw={raw_pattern:?} exact={exact}: {res:?}"
         );
         assert!(
-            res["nodes"]["total"].as_u64().unwrap_or(0) >= 1,
-            "expected hits for raw={raw_pattern:?}: {res}"
+            res.nodes.total >= 1,
+            "expected hits for raw={raw_pattern:?}: {res:?}"
         );
     }
 }
@@ -260,39 +269,39 @@ fn module_indexed_text_and_snippetless_hits_are_deprioritized() {
             .unwrap()
     };
     let full = search("pkg", 10, 0, None);
-    assert_eq!(full["pattern"], pattern);
-    let nav_items = full["nodes"]["items"].as_array().unwrap();
+    assert_eq!(full.pattern, pattern);
+    let nav_items = &full.nodes.items;
     let concrete = nav_items
         .iter()
-        .position(|item| item["name"] == "concrete_consumer")
+        .position(|item| item.name.as_deref() == Some("concrete_consumer"))
         .unwrap();
     assert!(
-        nav_items[concrete]["match_snippet"].as_str().is_some(),
-        "concrete hit must carry resolved match_snippet: {full}"
+        nav_items[concrete].match_snippet.is_some(),
+        "concrete hit must carry resolved match_snippet: {full:?}"
     );
     let module = nav_items
         .iter()
         .position(|item| {
-            item["kind"] == "module" && item["path"] == "pkg/quartztoken_azuretoken_dir/holder.py"
+            item.kind.as_deref() == Some("module")
+                && item.path.as_deref() == Some("pkg/quartztoken_azuretoken_dir/holder.py")
         })
-        .unwrap_or_else(|| panic!("expected the indexed-text module hit: {full}"));
+        .unwrap_or_else(|| panic!("expected the indexed-text module hit: {full:?}"));
     assert!(
         concrete < module,
-        "concrete hit must outrank the module: {full}"
+        "concrete hit must outrank the module: {full:?}"
     );
     assert!(
-        nav_items[module].get("match_snippet").is_none(),
-        "module hit has no matching source line snippet: {full}"
+        nav_items[module].match_snippet.is_none(),
+        "module hit has no matching source line snippet: {full:?}"
     );
     let mut offset = 0usize;
     let mut generation: Option<String> = None;
     for expected in nav_items {
         let page = search("pkg", 1, offset, generation);
-        assert_eq!(page["nodes"]["items"][0]["id"], expected["id"], "{page}");
-        assert_eq!(page["nodes"]["total"], full["nodes"]["total"]);
-        offset =
-            usize::try_from(page["nodes"]["next_offset"].as_u64().unwrap_or_default()).unwrap();
-        generation = page["nodes"]["generation"].as_str().map(str::to_owned);
+        assert_eq!(page.nodes.items[0].id, expected.id, "{page:?}");
+        assert_eq!(page.nodes.total, full.nodes.total);
+        offset = page.nodes.next_offset.unwrap_or_default();
+        generation = page.nodes.generation.clone();
     }
     assert_eq!(offset, 0, "last page must terminate");
 
@@ -303,25 +312,25 @@ fn module_indexed_text_and_snippetless_hits_are_deprioritized() {
         // Reach the cutoff with two-hit pages at offsets 496 and 498.
         let limit = if offset < 496 { 31 } else { 2 };
         let page = search("cutoff", limit, offset, generation);
-        let nodes = &page["nodes"];
-        let items = nodes["items"].as_array().unwrap();
-        assert_eq!(nodes["total"], 501, "offset {offset}");
+        let nodes = &page.nodes;
+        let items = &nodes.items;
+        assert_eq!(nodes.total, 501, "offset {offset}");
         if offset == 0 {
-            assert_eq!(items[0]["name"], "concrete_consumer");
-            assert_eq!(items[0]["path"], "cutoff/concrete.py");
+            assert_eq!(items[0].name.as_deref(), Some("concrete_consumer"));
+            assert_eq!(items[0].path.as_deref(), Some("cutoff/concrete.py"));
         }
         for item in items {
             assert!(
-                seen.insert(item["path"].as_str().unwrap().to_owned()),
-                "repeated hit at offset {offset}: {item}"
+                seen.insert(item.path.clone().unwrap()),
+                "repeated hit at offset {offset}: {item:?}"
             );
         }
-        let Some(next_offset) = nodes["next_offset"].as_u64() else {
+        let Some(next_offset) = nodes.next_offset else {
             break;
         };
-        assert_eq!(usize::try_from(next_offset).unwrap(), offset + items.len());
-        offset = usize::try_from(next_offset).unwrap();
-        generation = nodes["generation"].as_str().map(str::to_owned);
+        assert_eq!(next_offset, offset + items.len());
+        offset = next_offset;
+        generation = nodes.generation.clone();
     }
     assert_eq!(seen.len(), 501, "paging must reach every matching path");
 }
@@ -362,10 +371,10 @@ fn exact_search_retains_the_matching_symbol_without_reading_graph_tables() {
                 include_pulse.unwrap_or(!exact),
             )
             .unwrap();
-        assert_eq!(result["pattern"], pattern);
-        let first = &result["nodes"]["items"][0];
-        assert_eq!(first["name"], "dispatch_hub");
-        assert_eq!(first.get("graph_pulse").is_some(), expect_pulse);
+        assert_eq!(result.pattern, pattern);
+        let first = &result.nodes.items[0];
+        assert_eq!(first.name.as_deref(), Some("dispatch_hub"));
+        assert_eq!(first.graph_pulse.is_some(), expect_pulse);
         assert_eq!(
             attempts.swap(0, Ordering::Relaxed) > 0,
             expect_pulse,

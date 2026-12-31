@@ -429,11 +429,11 @@ fn inline_rust_mod_exports_forward_from_crate_root_without_unused_public_api_reg
         None,
     )
     .unwrap();
-    let items = lint["items"].as_array().unwrap();
+    let items = &lint.items;
     assert!(
         !items.iter().any(|v| {
             matches!(
-                v["symbol"].as_str().and_then(|s| s.rsplit('.').next()),
+                v.symbol.as_deref().and_then(|s| s.rsplit('.').next()),
                 Some("pub_inline" | "priv_inline" | "isolated_inline" | "Alpha" | "beta")
             )
         }),
@@ -441,7 +441,7 @@ fn inline_rust_mod_exports_forward_from_crate_root_without_unused_public_api_reg
     );
     assert!(
         items.iter().any(|v| {
-            v["symbol"].as_str().and_then(|s| s.rsplit('.').next()) == Some("orphan_unused")
+            v.symbol.as_deref().and_then(|s| s.rsplit('.').next()) == Some("orphan_unused")
         }),
         "unused_public_api must still detect truly unused public items: {items:?}"
     );

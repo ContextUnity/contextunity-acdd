@@ -181,8 +181,9 @@ impl Workspace {
 
     /// Builds an index with the supplied adapter path.
     pub fn build_with_adapter(&self, database: impl AsRef<Path>, adapter: Option<&Path>) -> Value {
-        pipeline::build(self.root(), database.as_ref(), adapter)
-            .unwrap_or_else(|error| panic!("could not build test workspace index: {error:#}"))
+        let report = pipeline::build(self.root(), database.as_ref(), adapter)
+            .unwrap_or_else(|error| panic!("could not build test workspace index: {error:#}"));
+        serde_json::to_value(report).expect("serialize BuildReportView")
     }
 
     /// Applies a production delta to the default index for the changed paths.
@@ -191,8 +192,9 @@ impl Workspace {
             .iter()
             .map(|path| path.as_ref().to_path_buf())
             .collect::<Vec<_>>();
-        pipeline::delta_with_selection(self.root(), &self.db(), &modified, None)
-            .unwrap_or_else(|error| panic!("could not update test workspace index: {error:#}"))
+        let report = pipeline::delta_with_selection(self.root(), &self.db(), &modified, None)
+            .unwrap_or_else(|error| panic!("could not update test workspace index: {error:#}"));
+        serde_json::to_value(report).expect("serialize DeltaReport")
     }
 
     /// Writes each relative path, creating parent directories as needed.

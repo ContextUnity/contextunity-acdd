@@ -5,10 +5,10 @@ use crate::store::reader::sql::capped_groups;
 use acdd_core::path_policy::CompiledGlobSet;
 use acdd_core::path_policy::WorkspacePathPolicy;
 
+use acdd_core::ports::code_client::common::GoverningInvariantsView;
 use anyhow::Result;
 use rusqlite::{Connection, ToSql};
 use serde::Serialize;
-use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 const DIRECT_INVARIANT_LIMIT: usize = 5;
@@ -47,7 +47,10 @@ fn direct_invariants_for_groups(
 }
 
 /// Returns all direct and bounded transitive governing rules for every indexed symbol in a task scope.
-pub fn governing_invariants_for_scope(conn: &Connection, scope: &[String]) -> Result<Value> {
+pub fn governing_invariants_for_scope(
+    conn: &Connection,
+    scope: &[String],
+) -> Result<GoverningInvariantsView> {
     crate::store::lattice::governing_invariants_on(
         conn,
         crate::store::lattice::GoverningInvariantTarget::ScopePaths(scope),
@@ -495,16 +498,14 @@ mod tests {
         )
         .unwrap();
         let scoped = governing_invariants_for_scope(&conn, &["src/lib.rs".to_owned()]).unwrap();
-        assert_eq!(scoped["direct"].as_array().unwrap().len(), 8);
-        assert_eq!(scoped["omitted_direct"], 0);
-        let omitted_sources = scoped["omitted_sources"].as_array().unwrap();
-        assert_eq!(omitted_sources.len(), 1);
-        assert_eq!(omitted_sources[0]["rule"], "Transitive rule 0");
-        assert!(!scoped["transitive_ids"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|v| v == "INV-DUAL"));
+        assert_eq!(scoped.direct.len(), 8);
+        assert_eq!(scoped.omitted_direct, 0);
+        assert_eq!(scoped.omitted_sources.len(), 1);
+        assert_eq!(
+            scoped.omitted_sources[0].rule.as_deref(),
+            Some("Transitive rule 0")
+        );
+        assert!(!scoped.transitive_ids.iter().any(|v| v == "INV-DUAL"));
 
         let per_symbol = crate::store::lattice::governing_invariants_on(
             &conn,
@@ -513,12 +514,8 @@ mod tests {
             false,
         )
         .unwrap();
-        assert_eq!(per_symbol["direct"].as_array().unwrap().len(), 5);
-        assert_eq!(per_symbol["omitted_direct"], 3);
-        assert!(per_symbol["transitive_ids"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|v| v == "INV-DUAL"));
+        assert_eq!(per_symbol.direct.len(), 5);
+        assert_eq!(per_symbol.omitted_direct, 3);
+        assert!(per_symbol.transitive_ids.iter().any(|v| v == "INV-DUAL"));
     }
 }

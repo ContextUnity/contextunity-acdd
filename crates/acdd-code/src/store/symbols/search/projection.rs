@@ -1,17 +1,18 @@
 use crate::models::details::NodeDetailKey;
 use crate::store::paging;
+use crate::store::reader::selectors::parse_node_details_view;
 use crate::store::reader::sql::QueryBudget;
+use acdd_core::ports::code_client::common::NodeDetailsView;
+use acdd_core::ports::code_client::read_search::{SearchBucketHitView, SearchBucketPageView};
 use acdd_core::response::{Detail, QueryOptions};
 use anyhow::{ensure, Context, Result};
 use rusqlite::{Connection, Row, ToSql};
-use serde::Serialize;
-use serde_json::{json, Value};
 use std::collections::HashMap;
 
 const TYPED_COMPACT_COLUMNS: &str =
     "n.id,n.kind,n.name,n.qualname,pd.path,n.line,n.end_line,n.language";
 const TYPED_FULL_COLUMNS: &str =
-    "n.id,n.kind,n.name,n.qualname,pd.path,n.line,n.end_line,n.language,n.node_id,n.is_test,n.generated,n.details";
+    "n.id,n.kind,n.name,n.qualname,pd.path,n.line,n.end_line,n.language,n.is_test,n.details";
 
 pub(super) fn typed_search_columns(detail: Detail) -> &'static str {
     if detail == Detail::Full {
@@ -29,9 +30,7 @@ pub(super) enum SearchRowTrailer {
 }
 
 pub(super) struct TypedSearchFullFields {
-    pub(super) node_id: i64,
     pub(super) is_test: i64,
-    pub(super) generated: i64,
     pub(super) details_raw: String,
 }
 
@@ -68,13 +67,6 @@ pub struct SearchSignatureHit {
     pub signature: String,
     /// Distinct indexed `calls` callers.
     pub callers: u64,
-}
-
-pub(super) fn parse_details_json(raw: &str) -> Value {
-    let mut details =
-        serde_json::from_str::<Value>(raw).unwrap_or_else(|_| Value::String(raw.to_owned()));
-    crate::models::types::flatten_type_annotations(&mut details);
-    details
 }
 
 fn normalize_match_reason(
@@ -116,12 +108,10 @@ fn decode_typed_search_hit(
     let (full, next_col) = if detail == Detail::Full {
         (
             Some(TypedSearchFullFields {
-                node_id: row.get(col_offset + 8)?,
-                is_test: row.get(col_offset + 9)?,
-                generated: row.get(col_offset + 10)?,
-                details_raw: row.get(col_offset + 11)?,
+                is_test: row.get(col_offset + 8)?,
+                details_raw: row.get(col_offset + 9)?,
             }),
-            col_offset + 12,
+            col_offset + 10,
         )
     } else {
         (None, col_offset + 8)
@@ -154,57 +144,42 @@ fn decode_typed_search_hit(
     ))
 }
 
-#[derive(Serialize)]
-struct SearchHitWire<'a> {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    node_id: Option<i64>,
-    id: &'a str,
-    kind: &'a str,
-    name: &'a str,
-    qualname: &'a str,
-    path: &'a str,
-    line: u64,
-    end_line: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    is_test: Option<i64>,
-    language: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    generated: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    details: Option<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    match_reason: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    inbound_callers: Option<u64>,
-}
-
 impl TypedSearchHit {
-    pub(super) fn to_wire_json(&self, inbound_callers: Option<u64>) -> Result<Value> {
-        let (node_id, is_test, generated, details) = match &self.full {
-            Some(full) => (
-                Some(full.node_id),
-                Some(full.is_test),
-                Some(full.generated),
-                Some(parse_details_json(&full.details_raw)),
+    pub(super) fn into_bucket_hit(
+        self,
+        detail: Detail,
+        inbound_callers: Option<u64>,
+    ) -> SearchBucketHitView {
+        let (is_test, details) = match self.full {
+            Some(full) => {
+                let parsed = parse_node_details_view(Some(full.details_raw.as_str()));
+                let details = if detail == Detail::Full {
+                    Some(parsed.unwrap_or_default())
+                } else {
+                    parsed
+                };
+                (Some(full.is_test != 0), details)
+            }
+            None => (
+                None,
+                (detail == Detail::Full).then(NodeDetailsView::default),
             ),
-            None => (None, None, None, None),
         };
-        Ok(serde_json::to_value(SearchHitWire {
-            node_id,
-            id: &self.id,
-            kind: &self.kind,
-            name: &self.name,
-            qualname: &self.qualname,
-            path: &self.path,
-            line: self.line,
-            end_line: self.end_line,
+        SearchBucketHitView {
+            id: Some(self.id),
+            kind: Some(self.kind),
+            name: Some(self.name),
+            qualname: Some(self.qualname),
+            path: Some(self.path),
+            line: usize::try_from(self.line).ok(),
+            end_line: usize::try_from(self.end_line).ok(),
             is_test,
-            language: &self.language,
-            generated,
+            language: Some(self.language),
             details,
-            match_reason: self.match_reason.as_deref(),
+            match_reason: self.match_reason,
             inbound_callers,
-        })?)
+            ..SearchBucketHitView::default()
+        }
     }
 }
 
@@ -247,16 +222,16 @@ pub(super) fn batched_inbound_caller_counts(
 }
 
 impl TypedSearchPage {
-    pub(super) fn into_page_json(self, items: Vec<Value>) -> Value {
-        json!({
-            "total": self.total,
-            "offset": self.offset,
-            "limit": self.limit,
-            "has_more": self.has_more,
-            "next_offset": self.next_offset,
-            "items": items,
-            "generation": self.generation
-        })
+    pub(super) fn into_bucket_page(self, items: Vec<SearchBucketHitView>) -> SearchBucketPageView {
+        SearchBucketPageView {
+            total: self.total.unwrap_or(0),
+            offset: self.offset,
+            limit: self.limit,
+            has_more: self.has_more,
+            next_offset: self.next_offset,
+            generation: Some(self.generation),
+            items,
+        }
     }
 }
 

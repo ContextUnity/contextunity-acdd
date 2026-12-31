@@ -34,12 +34,13 @@ pub use load::load_architecture;
 pub use metadata::{DominanceRank, ScoreAxisId};
 pub use positions::RuleSource;
 pub use rule::{ArchRuleKind, ArchRuleSpec};
+#[cfg(any(test, feature = "test-support"))]
 pub use rule_examples::{RuleExampleFile, RuleExampleFixture, RuleExamples};
 pub use selector::{TypePatterns, ZoneSelector};
 pub use settings::{
-    BuiltinRuleId, BuiltinRuleKind, CommonSettings, EffectiveSetting, OptionValue, ResolvedRule,
-    RuleDecl, RuleOption, RuleOverride, RuleSettings, DUPLICATE_HINT_PERCENT, DUPLICATE_MIN_LINES,
-    DUPLICATE_SIMILAR_PERCENT,
+    BuiltinRuleId, BuiltinRuleKind, CommonSettings, EffectiveSetting, EffectiveSettingValue,
+    OptionValue, ResolvedRule, RuleDecl, RuleOption, RuleOverride, RuleSettings,
+    DUPLICATE_HINT_PERCENT, DUPLICATE_MIN_LINES, DUPLICATE_SIMILAR_PERCENT,
 };
 
 #[cfg(test)]

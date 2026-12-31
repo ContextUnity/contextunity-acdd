@@ -340,8 +340,8 @@ fn html_files_are_indexed_and_snippets_preserve_markup_after_delta() {
         ResponsePolicy::default().max_output_bytes,
     )
     .unwrap();
-    assert_eq!(snippet["node"]["language"], "html");
-    assert_eq!(snippet["source"], source);
+    assert_eq!(snippet.node.language.as_deref(), Some("html"));
+    assert_eq!(snippet.source.as_deref(), Some(source));
     assert_eq!(
         query_scalar::<i64>(
             &conn,
@@ -365,7 +365,7 @@ fn html_files_are_indexed_and_snippets_preserve_markup_after_delta() {
         ResponsePolicy::default().max_output_bytes,
     )
     .unwrap();
-    assert_eq!(snippet["source"], updated);
+    assert_eq!(snippet.source.as_deref(), Some(updated));
     let rebuilt = crate::languages::support::fresh_cold(&workspace);
     let graph = |conn: &rusqlite::Connection| {
         conn.prepare("SELECT id, details FROM nodes ORDER BY id")

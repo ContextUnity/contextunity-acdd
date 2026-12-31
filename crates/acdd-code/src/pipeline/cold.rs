@@ -91,7 +91,7 @@ fn publish_staged_generation(
     adapter_path: Option<&Path>,
     before_publish: Option<&(dyn Fn() -> Result<()> + Sync)>,
     started: Instant,
-    report: &mut Value,
+    report: &mut acdd_core::ports::code_client::BuildReportView,
 ) -> Result<()> {
     let _generation_lock = cache::exclusive_lock(output)?;
     let _idle_readers_guard = crate::store::reader::idle::release_idle_readers(output)?;
@@ -108,10 +108,18 @@ fn publish_staged_generation(
     }
     manage_publication_sidecars(output, SidecarDisposition::Reject)?;
     fs::rename(temporary, output)?;
-    report["elapsed_ms"] = json!(started.elapsed().as_secs_f64() * 1000.0);
-    if let Err(err) =
-        crate::store::metrics::emit_metrics_from_report(root, BuildMode::Cold.as_str(), report)
-    {
+    let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+    report.elapsed_ms = Some(elapsed_ms);
+    let metrics_report = json!({
+        "output_root": report.output_root,
+        "files": report.files,
+        "elapsed_ms": elapsed_ms,
+    });
+    if let Err(err) = crate::store::metrics::emit_metrics_from_report(
+        root,
+        BuildMode::Cold.as_str(),
+        &metrics_report,
+    ) {
         eprintln!(
             "codemap metrics publication failed for {}: {err:#}",
             root.display()
@@ -120,14 +128,8 @@ fn publish_staged_generation(
     if let Err(err) = crate::store::facade::overlay::prune_stale_overlays_locked(root) {
         eprintln!("stale overlay pruning skipped after primary build: {err:#}");
     }
-    let receipt = cache::publish_verified(
-        output,
-        root,
-        report["output_root"]
-            .as_str()
-            .context("missing output root")?,
-    );
-    report["verification_cache"] = json!(match receipt {
+    let receipt = cache::publish_verified(output, root, &report.output_root);
+    report.verification_cache = Some(match receipt {
         Ok(true) => true,
         Ok(false) => {
             eprintln!(
@@ -184,7 +186,7 @@ fn atomic_build(
     test_hooks: Option<Arc<PipelineTestHooks>>,
     before_publish: Option<&(dyn Fn() -> Result<()> + Sync)>,
     started: Instant,
-) -> Result<Value> {
+) -> Result<acdd_core::ports::code_client::BuildReportView> {
     let scanning = Instant::now();
     let scanner::ColdScanResult {
         candidates,
@@ -205,7 +207,7 @@ fn atomic_build(
     let (output, stage) = prepare_stage_dir(root, output, adapter.adapter_path.as_deref())?;
     let temporary = stage.join("generation.sqlite");
     let payload_spool_path = stage.join("payloads.bin");
-    let result: Result<Value> = (|| {
+    let result: Result<acdd_core::ports::code_client::BuildReportView> = (|| {
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
@@ -266,6 +268,16 @@ fn atomic_build(
         let extract_cpu_ms = extract_cpu_start
             .zip(acdd_core::platform::sys::process_cpu_time_ms())
             .map(|(start, end)| (end - start).max(0.0));
+        let framework_rule_diagnostics = dependencies
+            .framework_rule_diagnostics(
+                streamed
+                    .entries
+                    .iter()
+                    .map(|file| (file.path.as_str(), file.language.as_str())),
+            )
+            .into_iter()
+            .map(map_framework_rule_diagnostic)
+            .collect();
         let classifier = super::shared::file_role_classifier(adapter, &dependencies);
         let mut merged_skipped = skipped;
         for skip in &mut merged_skipped {
@@ -296,7 +308,7 @@ fn atomic_build(
 
         let staged_disk_bytes = fs::metadata(&payload_spool_path)?.len();
         let mut link_ms = 0.0;
-        let mut report = pipeline_facade::populate_owned_session(
+        let raw_report = pipeline_facade::populate_owned_session(
             &mut streamed.session,
             db_writer::PopulateOwnedParams {
                 root,
@@ -326,37 +338,54 @@ fn atomic_build(
                 graph
             },
         )?;
-        report["link_ms"] = json!(link_ms);
-        report["staged_disk_bytes"] = json!(staged_disk_bytes);
-        report["linking_facts_mode"] = json!("symbol-catalog");
-        report["preencoded_facts_ms"] = json!(0.0);
-        report["memory_budget_bytes"] = json!(memory_budget);
-        report["scanned_files"] = json!(pipeline_metrics.scanned_files);
-        report["scanned_bytes"] = json!(pipeline_metrics.scanned_bytes);
-        report["scan_ms"] = json!(pipeline_metrics.scan_ms);
-        report["extract_ms"] = json!(pipeline_metrics.extraction_ms);
-        report["extract_wall_ms"] = json!(extract_wall_ms);
-        if let Some(cpu_ms) = extract_cpu_ms {
-            report["extract_cpu_ms"] = json!(cpu_ms);
-        }
-        report["components_ms"] = json!(components_ms);
-        report["pipeline"] = json!({
-            "budget_bytes": pipeline_metrics.budget_bytes,
-            "peak_in_flight_bytes": pipeline_metrics.peak_in_flight_bytes,
-            "max_item_bytes": pipeline_metrics.max_item_bytes,
-            "oversized_admissions": pipeline_metrics.oversized_admissions,
-            "extracted_files": pipeline_metrics.extracted_files,
-            "ingested_files": pipeline_metrics.ingested_files,
-            "linked_facts_hits": pipeline_metrics.linked_facts_hits,
-            "local_facts_hits": local_facts_hits,
-        });
-        report["sqlite_ingest_ms"] = json!(pipeline_metrics.sqlite_ingest_ms);
-        report["framework_rule_diagnostics"] = json!(dependencies.framework_rule_diagnostics(
-            streamed
-                .entries
-                .iter()
-                .map(|file| (file.path.as_str(), file.language.as_str()))
-        ));
+        let mut report = acdd_core::ports::code_client::BuildReportView {
+            output_root: raw_report
+                .get("output_root")
+                .and_then(Value::as_str)
+                .context("missing output root")?
+                .to_owned(),
+            files: raw_report
+                .get("files")
+                .and_then(Value::as_u64)
+                .context("missing files count")?,
+            output: output.display().to_string(),
+            build_mode: Some(BuildMode::Cold.as_str().to_owned()),
+            nodes: raw_report.get("nodes").and_then(Value::as_u64),
+            node_row_count: raw_report.get("node_row_count").and_then(Value::as_u64),
+            node_row_insert_ms: raw_report.get("node_row_insert_ms").and_then(Value::as_f64),
+            rows_ms: raw_report.get("rows_ms").and_then(Value::as_f64),
+            link_ms: Some(link_ms),
+            link_wait_ms: raw_report.get("link_wait_ms").and_then(Value::as_f64),
+            scan_ms: Some(pipeline_metrics.scan_ms),
+            extract_ms: Some(pipeline_metrics.extraction_ms),
+            extract_wall_ms: Some(extract_wall_ms),
+            extract_cpu_ms,
+            components_ms: Some(components_ms),
+            sqlite_ingest_ms: Some(pipeline_metrics.sqlite_ingest_ms),
+            persist_ms: raw_report.get("persist_ms").and_then(Value::as_f64),
+            verify_ms: None,
+            publish_ms: None,
+            elapsed_ms: None,
+            staged_disk_bytes: Some(staged_disk_bytes),
+            linking_facts_mode: Some("symbol-catalog".to_owned()),
+            preencoded_facts_ms: Some(0.0),
+            memory_budget_bytes: Some(memory_budget),
+            scanned_files: Some(pipeline_metrics.scanned_files as u64),
+            scanned_bytes: Some(pipeline_metrics.scanned_bytes),
+            verification_cache: None,
+            pipeline: Some(acdd_core::ports::code_client::BuildPipelineMetricsView {
+                budget_bytes: pipeline_metrics.budget_bytes,
+                peak_in_flight_bytes: pipeline_metrics.peak_in_flight_bytes,
+                max_item_bytes: pipeline_metrics.max_item_bytes,
+                oversized_admissions: pipeline_metrics.oversized_admissions,
+                extracted_files: pipeline_metrics.extracted_files as u64,
+                ingested_files: pipeline_metrics.ingested_files as u64,
+                linked_facts_hits: pipeline_metrics.linked_facts_hits as u64,
+                local_facts_hits: local_facts_hits as u64,
+            }),
+            framework_rule_diagnostics,
+            cleanup_error: None,
+        };
         streamed.session.finalize_and_close()?;
         if let Some(action) = test_hooks
             .as_ref()
@@ -366,7 +395,7 @@ fn atomic_build(
         }
         let verifying = Instant::now();
         pipeline_session::verify_candidate_database(&temporary)?;
-        report["verify_ms"] = json!(verifying.elapsed().as_secs_f64() * 1000.);
+        report.verify_ms = Some(verifying.elapsed().as_secs_f64() * 1000.);
         if let Some(action) = test_hooks
             .as_ref()
             .and_then(|hooks| hooks.before_generation_lock.as_ref())
@@ -383,7 +412,7 @@ fn atomic_build(
             started,
             &mut report,
         )?;
-        report["publish_ms"] = json!(publishing.elapsed().as_secs_f64() * 1000.);
+        report.publish_ms = Some(publishing.elapsed().as_secs_f64() * 1000.);
         Ok(report)
     })();
     let cleanup = cleanup_stage_dir(&stage, test_hooks.as_deref());
@@ -394,19 +423,19 @@ fn atomic_build(
         (Err(err), Ok(())) => Err(err),
         (Ok(mut report), Err(err)) => {
             eprintln!("database published; stage cleanup failed: {err:#}");
-            report["cleanup_error"] = json!(format!("{err:#}"));
-            report["build_mode"] = json!(BuildMode::Cold.as_str());
+            report.cleanup_error = Some(format!("{err:#}"));
             Ok(report)
         }
-        (Ok(mut report), Ok(())) => {
-            report["build_mode"] = json!(BuildMode::Cold.as_str());
-            Ok(report)
-        }
+        (Ok(report), Ok(())) => Ok(report),
     }
 }
 
 /// Builds and publishes a sealed index for the workspace.
-pub fn build(root: &Path, output: &Path, adapter_path: Option<&Path>) -> Result<Value> {
+pub fn build(
+    root: &Path,
+    output: &Path,
+    adapter_path: Option<&Path>,
+) -> Result<acdd_core::ports::code_client::BuildReportView> {
     build_inner_with_options(root, output, adapter_path, None, None)
 }
 
@@ -417,7 +446,7 @@ pub fn build_with_selection_and_guard(
     adapter_path: Option<&Path>,
     test_hooks: Option<Arc<PipelineTestHooks>>,
     before_publish: Option<&(dyn Fn() -> Result<()> + Sync)>,
-) -> Result<Value> {
+) -> Result<acdd_core::ports::code_client::BuildReportView> {
     build_inner_with_options(root, output, adapter_path, test_hooks, before_publish)
 }
 
@@ -427,7 +456,7 @@ fn build_inner_with_options(
     adapter_path: Option<&Path>,
     test_hooks: Option<Arc<PipelineTestHooks>>,
     before_publish: Option<&(dyn Fn() -> Result<()> + Sync)>,
-) -> Result<Value> {
+) -> Result<acdd_core::ports::code_client::BuildReportView> {
     let resolved_output = if output.as_os_str().is_empty() {
         resolve_code_db_path(root, None)
     } else {
@@ -449,9 +478,55 @@ fn build_inner_with_options(
     }
     config::check_root_scope(&root, adapter.limits.allow_broad_root)?;
     let mut report = atomic_build(&root, output, &adapter, test_hooks, before_publish, started)?;
-    report["elapsed_ms"] = json!(started.elapsed().as_secs_f64() * 1000.0);
-    report["output"] = json!(output);
+    report.output = output.display().to_string();
+    report.elapsed_ms = Some(started.elapsed().as_secs_f64() * 1000.0);
     Ok(report)
+}
+
+fn map_framework_rule_diagnostic(
+    diag: crate::languages::manifests::RuleCoverageDiagnostic,
+) -> acdd_core::ports::code_client::FrameworkRuleDiagnosticView {
+    use crate::languages::manifests::{RuleCoverageCode, RuleDomain, RuleIdentity};
+    use acdd_core::ports::code_client::{FrameworkRuleDiagnosticView, FrameworkRuleIdentityView};
+    let rule_domain = match diag.rule_domain {
+        RuleDomain::ClassHierarchyReceivers => "class_hierarchy_receivers",
+        RuleDomain::DiCalls => "di_calls",
+        RuleDomain::RouteCalls => "route_calls",
+        RuleDomain::RouteDecorators => "route_decorators",
+        RuleDomain::SemanticRules => "semantic_rules",
+    };
+    let code = match diag.code {
+        RuleCoverageCode::EligibleRuleIdentityRemoved => "eligible_rule_identity_removed",
+    };
+    FrameworkRuleDiagnosticView {
+        framework: diag.framework,
+        workspace: diag.workspace,
+        language: diag.language,
+        rule_domain: rule_domain.to_owned(),
+        code: code.to_owned(),
+        removed_eligible_rule_identities: diag
+            .removed_eligible_rule_identities
+            .into_iter()
+            .map(|id| match id {
+                RuleIdentity::ClassHierarchy { bases } => {
+                    FrameworkRuleIdentityView::ClassHierarchy { bases }
+                }
+                RuleIdentity::Route { callee, method } => {
+                    FrameworkRuleIdentityView::Route { callee, method }
+                }
+                RuleIdentity::DependencyInjection { callee } => {
+                    FrameworkRuleIdentityView::DependencyInjection { callee }
+                }
+                RuleIdentity::Semantic { id } => FrameworkRuleIdentityView::Semantic { id },
+                RuleIdentity::ExportedEntrypoint { name } => {
+                    FrameworkRuleIdentityView::ExportedEntrypoint { name }
+                }
+                RuleIdentity::TestDriver { pattern } => {
+                    FrameworkRuleIdentityView::TestDriver { pattern }
+                }
+            })
+            .collect(),
+    }
 }
 
 fn check_configured_state_db_collision(

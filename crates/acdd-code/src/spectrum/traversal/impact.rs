@@ -103,7 +103,7 @@ pub(super) fn custom_dependency_steps(
 
 #[derive(Serialize)]
 struct TraversalResponseDto<'a> {
-    selector: Value,
+    selector: acdd_core::ports::code_client::common::CodeNodeRefView,
     direction: &'static str,
     depth: u32,
     mode: &'static str,
@@ -111,13 +111,13 @@ struct TraversalResponseDto<'a> {
     edge_types: Option<&'a [String]>,
     nodes: Value,
     #[serde(skip_serializing_if = "Option::is_none")]
-    governing_invariants: Option<Value>,
+    governing_invariants: Option<acdd_core::ports::code_client::common::GoverningInvariantsView>,
     #[serde(skip_serializing_if = "Option::is_none")]
     affected_docs: Option<Value>,
 }
 
 fn build_traversal_response(
-    selector: Value,
+    selector: acdd_core::ports::code_client::common::CodeNodeRefView,
     direction: ImpactDirection,
     depth: u32,
     mode: TraversalMode,
@@ -231,14 +231,14 @@ fn traverse_with_path_options_dto<'a>(
     }
     let generation = lattice.generation(options)?;
     let node = lattice.select_detail_with_path(selector, path, options.detail)?;
-    let id = node["id"].as_str().context("selected node has no id")?;
+    let id = node.id.as_str();
     let id_hash = stable_hash64(id);
     let immediate = admit_traversal(lattice, id, depth, direction)?;
     let (forward, reverse) = resolve_traversal_kinds(mode, edge_types, true);
 
     if depth == 0 || (depth > 1 && immediate == 0) {
         let items = if options.offset == 0 {
-            let mut seed: ReachedNodeDto = serde_json::from_value(node.clone())?;
+            let mut seed: ReachedNodeDto = serde_json::from_value(serde_json::to_value(&node)?)?;
             seed.distance = Some(0);
             seed.is_seed = Some(true);
             vec![serde_json::to_value(seed)?]
@@ -349,7 +349,7 @@ pub fn impact_with_path_options(
     changes: Option<&str>,
     path: Option<&str>,
     request: &TraversalOptions<'_>,
-) -> Result<Value> {
+) -> Result<acdd_core::ports::code_client::ImpactResultView> {
     let empty_selector = selector.is_some_and(|value| value.trim().is_empty());
     match (
         selector.filter(|value| !value.trim().is_empty()),
@@ -357,16 +357,16 @@ pub fn impact_with_path_options(
     ) {
         (Some(selector), None) => {
             let mut result = traverse_with_path_options_dto(lattice, selector, path, request)?;
-            let selected_id = result.selector["id"]
-                .as_str()
-                .or_else(|| result.selector["node"]["id"].as_str())
-                .unwrap_or(selector)
-                .to_owned();
-            let selected_path = result.selector["path"]
-                .as_str()
-                .or_else(|| result.selector["node"]["path"].as_str())
-                .unwrap_or(selector)
-                .to_owned();
+            let selected_id = if result.selector.id.is_empty() {
+                selector.to_owned()
+            } else {
+                result.selector.id.clone()
+            };
+            let selected_path = if result.selector.path.is_empty() {
+                selector.to_owned()
+            } else {
+                result.selector.path.clone()
+            };
             result.governing_invariants = Some(crate::store::lattice::governing_invariants_on(
                 lattice,
                 crate::store::lattice::GoverningInvariantTarget::NodeId(&selected_id),
@@ -394,16 +394,25 @@ pub fn impact_with_path_options(
                     request.page,
                 )?
             });
-            Ok(serde_json::to_value(result)?)
+            Ok(acdd_core::ports::code_client::ImpactResultView::Symbol(
+                serde_json::from_value(serde_json::to_value(result)?)?,
+            ))
         }
-        (None, Some(mode)) => changed_impact_with_path_options(lattice, root, mode, path, request),
+        (None, Some(mode)) => Ok(acdd_core::ports::code_client::ImpactResultView::GitChanges(
+            changed_impact_with_path_options(lattice, root, mode, path, request)?,
+        )),
         (Some(_), Some(_)) => bail!("provide exactly one of selector or changes"),
-        (None, None) if empty_selector => traverse_with_path_options(
-            lattice,
-            selector.context("empty selector was unexpectedly absent")?,
-            path,
-            request,
-        ),
+        (None, None) if empty_selector => {
+            let raw = traverse_with_path_options(
+                lattice,
+                selector.context("empty selector was unexpectedly absent")?,
+                path,
+                request,
+            )?;
+            Ok(acdd_core::ports::code_client::ImpactResultView::Symbol(
+                serde_json::from_value(raw)?,
+            ))
+        }
         (None, None) => bail!("provide exactly one of selector or changes"),
     }
 }
@@ -483,7 +492,7 @@ pub fn removal_paged_with_path(
     } else {
         (
             "SELECT node_hash FROM nodes WHERE id=?1",
-            selected_node["id"].as_str().unwrap_or("").to_owned(),
+            selected_node.id.clone(),
         )
     };
     if file_count > 10000 {
@@ -576,10 +585,8 @@ pub(super) fn implementations_paged(
     options: &QueryOptions,
 ) -> Result<Value> {
     let selected = lattice.select_detail_with_path(selector, path, options.detail)?;
-    let id = selected["id"].as_str().context("selected node has no id")?;
-    let kind = selected["kind"]
-        .as_str()
-        .context("selected node has no kind")?;
+    let id = selected.id.as_str();
+    let kind = selected.kind.as_str();
     let is_type = kind == "record"
         || matches!(
             NodeKind::parse(kind),

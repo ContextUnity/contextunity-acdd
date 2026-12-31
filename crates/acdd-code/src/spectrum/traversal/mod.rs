@@ -20,9 +20,16 @@ use serde_json::{json, Value};
 
 pub use change_impact::collect_changed_symbol_seeds;
 pub(crate) use dead_tails::dead_tails_paged;
+#[cfg(any(test, feature = "test-support"))]
 pub use duplicates::duplicates_paged;
+#[cfg(not(any(test, feature = "test-support")))]
+pub(crate) use duplicates::duplicates_paged;
+pub use impact::impact_with_path_options;
+#[cfg(any(test, feature = "test-support"))]
+pub use impact::removal_paged_with_path;
+#[cfg(not(any(test, feature = "test-support")))]
+pub(crate) use impact::removal_paged_with_path;
 use impact::traverse_with_path_options;
-pub use impact::{impact_with_path_options, removal_paged_with_path};
 pub use seam::{
     evaluate_seam_reachability, hydrate_modified_db_targets, DbSeamEdge, SeamIndex,
     SeamReachabilityOutcome, SeamReachabilityRequest, MAX_SEAM_CONTEXT_FILES, MAX_SEAM_HOPS,
@@ -120,13 +127,15 @@ pub fn query_with_path_options(
             )
         }
         GraphQueryOp::DeadTails => dead_tails_paged(conn, selector, path, options),
-        GraphQueryOp::Tests => test_discovery::tests_paged_with_path(
-            conn,
-            selector.unwrap_or(""),
-            path,
-            direction.as_str(),
-            options,
-        ),
+        GraphQueryOp::Tests => Ok(serde_json::to_value(
+            test_discovery::tests_paged_with_path(
+                conn,
+                selector.unwrap_or(""),
+                path,
+                direction.as_str(),
+                options,
+            )?,
+        )?),
         GraphQueryOp::ProveRemoval => {
             removal_paged_with_path(conn, selector.unwrap_or(""), path, options)
         }
@@ -219,12 +228,17 @@ mod traversal_seam_tests {
         }
         sql.push(';');
         conn.execute_batch(&sql).unwrap();
-        let reached =
-            change_impact::verified_reaching_tests_page(&conn, &[1], 12, &options, "gen", None)
-                .unwrap();
+        let reached = change_impact::verified_reaching_tests_page_typed(
+            &conn,
+            &[1],
+            12,
+            &options,
+            "gen",
+            None,
+        )
+        .unwrap();
         assert_eq!(
-            reached["total"].as_u64(),
-            Some(0),
+            reached.total, 0,
             "test at 14 hops must not be reached when depth bound is 12"
         );
     }

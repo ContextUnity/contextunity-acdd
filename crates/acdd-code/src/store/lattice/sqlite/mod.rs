@@ -68,7 +68,7 @@ fwd_lattice! {
     fn metadata_optional(&self, key: crate::store::commitments::MetadataKey) -> Result<Option<String>>;
     fn file_roles(&self) -> Result<FileRoles>;
     fn test_line_spans(&self) -> Result<acdd_core::file_roles::TestLineSpans>;
-    fn select_detail_with_path(&self, selector: &str, path: Option<&str>, detail: acdd_core::response::Detail) -> Result<serde_json::Value>;
+    fn select_detail_with_path(&self, selector: &str, path: Option<&str>, detail: acdd_core::response::Detail) -> Result<acdd_core::ports::code_client::common::CodeNodeRefView>;
     fn directory_path(&self, selector: &str) -> Result<Option<String>>;
     fn indexed_path_suggestions(&self, selector: &str) -> Result<Vec<String>>;
     fn query_page_str(&self, sql: &str, params: &[&str], options: &QueryOptions) -> Result<serde_json::Value>;
@@ -272,6 +272,6 @@ mod tests {
             &|| Ok(()),
         )
         .unwrap();
-        assert_eq!(res["summary"]["total_symbols"], 0);
+        assert_eq!(res.summary.total_symbols, 0);
     }
 }

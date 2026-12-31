@@ -86,7 +86,11 @@ fn custom_adapter_exclusion_survives_delta_and_linked_configs_remain_sources() {
         None,
     )
     .unwrap();
-    assert_eq!(delta["changed_files"], 1, "{delta}");
+    assert_eq!(
+        serde_json::to_value(&delta).unwrap()["changed_files"],
+        1,
+        "{delta:?}"
+    );
     let cold_path = workspace.path(".acdd/cold.sqlite");
     writer::build(workspace.root(), &cold_path, Some(&config)).unwrap();
     let incremental = reader::open(&database, workspace.root()).unwrap();
@@ -194,7 +198,7 @@ fn delta_framework_manifest_parse_error_fails_closed_before_publication() {
     let error = match result {
         Err(error) => error,
         Ok(summary) => panic!(
-            "delta published a changed source despite malformed .acdd/frameworks/acme.toml: {summary}"
+            "delta published a changed source despite malformed .acdd/frameworks/acme.toml: {summary:?}"
         ),
     };
     let error_text = format!("{error:#}");

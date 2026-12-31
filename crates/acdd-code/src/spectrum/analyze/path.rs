@@ -3,9 +3,12 @@
 use super::common::{GraphEdge, NodeSummary};
 use crate::models::stable_hash64;
 use crate::store::lattice::{view::BudgetCheck, AnalyzeLattice};
+use acdd_core::ports::code_client::{
+    analyze::{PathAnalyzeView, PathChainView, PathEdgeView},
+    common::CodeNodeRefView,
+};
 use acdd_core::response::QueryOptions;
 use anyhow::{bail, Context, Result};
-use serde_json::{json, Value};
 use std::cmp::Reverse;
 use std::collections::{hash_map::Entry, BTreeMap, BTreeSet, BinaryHeap, HashMap, VecDeque};
 
@@ -14,12 +17,23 @@ const MAX_TOP_K_PATHS: usize = 5;
 const MAX_BFS_NODES: usize = 20_000;
 const MAX_PATH_STATES: usize = 20_000;
 
-fn path_response(from: Value, to: Value, paths: Vec<Value>, generation: &str) -> Value {
-    json!({
-        "mode": "path", "from": from, "to": to, "reachable": !paths.is_empty(),
-        "shortest_hops": paths.first().and_then(|p| p["hops"].as_u64()),
-        "max_depth": MAX_PATH_DEPTH, "total_paths": paths.len(), "paths": paths, "generation": generation,
-    })
+fn path_response(
+    from: CodeNodeRefView,
+    to: CodeNodeRefView,
+    paths: Vec<PathChainView>,
+    generation: &str,
+) -> PathAnalyzeView {
+    PathAnalyzeView {
+        mode: "path".to_owned(),
+        from,
+        to,
+        reachable: !paths.is_empty(),
+        shortest_hops: paths.first().map(|p| p.hops),
+        max_depth: MAX_PATH_DEPTH as u64,
+        total_paths: paths.len() as u64,
+        paths,
+        generation: generation.to_owned(),
+    }
 }
 
 struct ForwardBfs {
@@ -87,7 +101,7 @@ pub(super) fn analyze_path(
     to: Option<&str>,
     options: &QueryOptions,
     budget: &BudgetCheck<'_>,
-) -> Result<Value> {
+) -> Result<PathAnalyzeView> {
     budget()?;
     let generation = conn.generation(options)?;
     let from_sel = target.trim();
@@ -100,14 +114,14 @@ pub(super) fn analyze_path(
         .context("path mode requires a destination selector in 'to'")?;
     let from_node = conn.select_detail_with_path(from_sel, None, options.detail)?;
     let to_node = conn.select_detail_with_path(to_sel, None, options.detail)?;
-    let from_hash = stable_hash64(from_node["id"].as_str().context("invalid source node id")?);
-    let to_hash = stable_hash64(
-        to_node["id"]
-            .as_str()
-            .context("invalid destination node id")?,
-    );
+    let from_hash = stable_hash64(&from_node.id);
+    let to_hash = stable_hash64(&to_node.id);
     if from_hash == to_hash {
-        let single = json!({"hops": 0, "nodes": [from_node], "edges": []});
+        let single = PathChainView {
+            hops: 0,
+            nodes: vec![from_node.clone()],
+            edges: Vec::new(),
+        };
         return Ok(path_response(from_node, to_node, vec![single], &generation));
     }
 
@@ -156,17 +170,32 @@ pub(super) fn analyze_path(
         .into_iter()
         .collect();
     let node_map = NodeSummary::load_by_hashes(conn, &unique, budget)?;
-    let paths_json: Vec<Value> = found
+    let paths_view: Vec<PathChainView> = found
         .into_iter()
-        .map(|(nodes, edges)| {
-            json!({
-                "hops": edges.len(),
-                "nodes": nodes.iter().filter_map(|h| node_map.get(h).map(NodeSummary::to_json)).collect::<Vec<_>>(),
-                "edges": edges.iter().map(|e| json!({"src": node_map.get(&e.src).map_or("", |n| n.id.as_str()), "dst": node_map.get(&e.dst).map_or("", |n| n.id.as_str()), "kind": e.kind, "path": e.path, "line": e.line, "occurrence_count": e.occurrence_count})).collect::<Vec<_>>(),
-            })
+        .map(|(nodes, edges)| PathChainView {
+            hops: edges.len() as u64,
+            nodes: nodes
+                .iter()
+                .filter_map(|h| node_map.get(h).map(NodeSummary::to_node_ref))
+                .collect(),
+            edges: edges
+                .into_iter()
+                .map(|e| PathEdgeView {
+                    src: node_map
+                        .get(&e.src)
+                        .map_or_else(String::new, |n| n.id.clone()),
+                    dst: node_map
+                        .get(&e.dst)
+                        .map_or_else(String::new, |n| n.id.clone()),
+                    kind: e.kind,
+                    path: e.path,
+                    line: e.line,
+                    occurrence_count: u64::try_from(e.occurrence_count).unwrap_or(0),
+                })
+                .collect(),
         })
         .collect();
-    Ok(path_response(from_node, to_node, paths_json, &generation))
+    Ok(path_response(from_node, to_node, paths_view, &generation))
 }
 
 type PathChain = (Vec<i64>, Vec<GraphEdge>);

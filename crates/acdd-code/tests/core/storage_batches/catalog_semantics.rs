@@ -159,7 +159,7 @@ fn lean_symbol_catalog_retains_no_full_facts_in_memory() -> anyhow::Result<()> {
 
     let expected_graph = serde_json::to_value((&expected.edges, &expected.coverage))?;
     let actual_graph = serde_json::to_value((&actual.edges, &actual.coverage))?;
-    let linking_facts_mode = report["linking_facts_mode"].clone();
+    let linking_facts_mode = serde_json::json!(report.linking_facts_mode);
 
     let service = full["src/provider.py"]
         .nodes
@@ -421,7 +421,10 @@ fn storage_lock_and_confined_wal_seam_matrix() -> anyhow::Result<()> {
         &[std::path::PathBuf::from("src/service.py")],
         None,
     )?;
-    assert_eq!(cold_report["output_root"], delta_report["output_root"]);
+    assert_eq!(
+        Some(cold_report.output_root.as_str()),
+        serde_json::to_value(&delta_report)?["output_root"].as_str()
+    );
     let dump_rows = |db_path: &std::path::Path| -> anyhow::Result<(Vec<String>, Vec<String>)> {
         let conn = reader::open_raw_confined_readonly(db_path)?;
         let mut nodes_stmt =

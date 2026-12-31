@@ -1,4 +1,4 @@
-use super::super::codec::{decode_typed, open_snapshot_if_present, storage_err};
+use super::super::codec::{open_snapshot_if_present, storage_err};
 use super::helpers::{
     combine_hashes as combine_file_hashes, format_salt, reader_generation,
     scoped_worktree_files as collect_scoped_worktree_files,
@@ -14,7 +14,6 @@ use acdd_core::errors::AcddError;
 use acdd_core::path_policy::{expand_glob_braces, normalize_rel_path, WorkspacePathPolicy};
 use acdd_core::ports::{DomainCheckReq, FreshnessObservation};
 use acdd_core::response::{Detail, QueryOptions};
-use serde::Deserialize;
 use std::path::Path;
 
 const MAX_SEAM_HYDRATION_ROUNDS: usize = 3;
@@ -326,34 +325,18 @@ fn collect_matching_test_nodes(facts: &Facts, selector: &SymbolSelector, matched
     }
 }
 
-#[derive(Deserialize)]
-struct RawNodeItem {
-    path: String,
-    qualname: String,
-}
-
-#[derive(Deserialize)]
-struct RawNodeList {
-    items: Vec<RawNodeItem>,
-}
-
-#[derive(Deserialize)]
-struct RawSearchNodesPage {
-    nodes: RawNodeList,
-}
-
 fn append_db_test_starts_from_result(
-    res: Result<impl serde::Serialize, acdd_code::store::IndexError>,
+    res: Result<
+        acdd_code::store::reader::batch::InboundTestsBatchPage,
+        acdd_code::store::IndexError,
+    >,
     overlay: &mut LiveSourceOverlay,
     starts: &mut Vec<Node>,
 ) {
-    let Ok(res) = res else {
+    let Ok(page) = res else {
         return;
     };
-    let Ok(page): Result<RawSearchNodesPage, _> = decode_typed(res, "seam test search") else {
-        return;
-    };
-    for item in page.nodes.items {
+    for item in page.items {
         if let Some(facts) = overlay.load(&item.path) {
             starts.extend(
                 facts

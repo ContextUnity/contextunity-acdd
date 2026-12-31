@@ -3,66 +3,13 @@ use crate::{
     languages, scanner,
     store::{paging, reader},
 };
-use acdd_core::response::{Detail, QueryOptions, ResponsePolicy};
-use anyhow::{bail, Context, Result};
-use serde_json::{json, Value};
+use acdd_core::ports::code_client::wire::{
+    AstGrepDiagnosticView, AstGrepHitView, AstGrepMatchesPageView, AstGrepResultView,
+    AstGrepSpanView,
+};
+use acdd_core::response::QueryOptions;
+use anyhow::{bail, Result};
 use std::path::Path;
-
-/// Executes an unpaged structural AST pattern search across `languages` under `root`.
-pub(crate) fn search_languages_with_adapter(
-    conn: &rusqlite::Connection,
-    root: &Path,
-    adapter: &scanner::Adapter,
-    pattern: &str,
-    languages: &[&str],
-    path: Option<&str>,
-    limit: usize,
-) -> Result<Value> {
-    if limit == 0 || limit > 10000 {
-        bail!("limit must be 1..=10000");
-    }
-    let mut matches = Vec::new();
-    let mut offset = 0;
-    let mut generation = None;
-    let mut truncated = false;
-    while matches.len() < limit {
-        let page_limit = (limit - matches.len()).min(100);
-        let options = QueryOptions::resolve(
-            &ResponsePolicy::default(),
-            Some(page_limit),
-            offset,
-            Some(Detail::Compact),
-            generation.clone(),
-        )?;
-        let page = search_paged_languages_with_adapter(
-            conn, root, adapter, pattern, languages, path, &options,
-        )?;
-        if page.get("diagnostic").is_some() {
-            return Ok(page);
-        }
-        let payload = &page["matches"];
-        if let Some(items) = payload["items"].as_array() {
-            matches.extend(items.iter().cloned());
-        }
-        if payload["computation_truncated"] == true {
-            truncated = true;
-            break;
-        }
-        if payload["has_more"] != true {
-            break;
-        }
-        if matches.len() >= limit {
-            truncated = true;
-            break;
-        }
-        generation = payload["generation"].as_str().map(str::to_owned);
-        offset = payload["next_offset"]
-            .as_u64()
-            .and_then(|value| usize::try_from(value).ok())
-            .context("AST continuation offset is missing")?;
-    }
-    Ok(json!({"matches": matches, "limit": limit, "truncated": truncated}))
-}
 
 fn normalize_ast_scope(path: Option<&str>) -> Option<&str> {
     let mut trimmed = path?.trim();
@@ -75,11 +22,45 @@ fn normalize_ast_scope(path: Option<&str>) -> Option<&str> {
     (!matches!(trimmed, "" | ".")).then_some(trimmed)
 }
 
-fn try_pattern_diagnostic(error: anyhow::Error) -> Result<Value> {
+fn try_pattern_diagnostic(error: anyhow::Error) -> Result<AstGrepResultView> {
     if let Some(diagnostic) = error.downcast_ref::<PatternSearchDiagnostic>() {
-        return Ok(json!({"diagnostic": diagnostic}));
+        return Ok(AstGrepResultView {
+            language: diagnostic.language.clone(),
+            generation: String::new(),
+            matches: None,
+            diagnostic: Some(AstGrepDiagnosticView {
+                code: diagnostic.code.to_owned(),
+                language: diagnostic.language.clone(),
+                span: AstGrepSpanView {
+                    start_byte: diagnostic.span.start_byte,
+                    end_byte: diagnostic.span.end_byte,
+                    start_line: diagnostic.span.start_line,
+                    start_column: diagnostic.span.start_column,
+                    end_line: diagnostic.span.end_line,
+                    end_column: diagnostic.span.end_column,
+                },
+                hint: diagnostic.hint.to_owned(),
+                examples: diagnostic
+                    .examples
+                    .iter()
+                    .map(|s| (*s).to_owned())
+                    .collect(),
+            }),
+        });
     }
     Err(error)
+}
+
+fn line_offsets(source: &str) -> Vec<usize> {
+    source
+        .bytes()
+        .enumerate()
+        .filter_map(|(idx, byte)| (byte == b'\n').then_some(idx))
+        .collect()
+}
+
+fn line_for_byte(newlines: &[usize], byte: usize) -> usize {
+    newlines.partition_point(|&nl| nl < byte) + 1
 }
 
 fn is_config_data_language(language: &str) -> bool {
@@ -95,15 +76,16 @@ fn infer_directory_ast_languages(
     scope: &str,
 ) -> Result<Option<Vec<String>>> {
     let (path_start, path_end) = reader::path_bounds(scope);
-    let rows = reader::rows(
+    let rows = paging::query_typed_rows(
         conn,
         "SELECT DISTINCT language FROM files WHERE status='indexed' AND (?1='' OR path=?1 OR (path>=?2 AND path<?3)) ORDER BY language",
         &[&scope, &path_start, &path_end],
         1000,
+        |row| row.get::<_, Option<String>>(0),
     )?;
     let detected: std::collections::BTreeSet<String> = rows
         .into_iter()
-        .filter_map(|row| row["language"].as_str().map(str::to_owned))
+        .flatten()
         .filter(|lang| languages::require(lang).is_ok())
         .collect();
     if detected.is_empty() {
@@ -186,7 +168,7 @@ fn compiled_languages_summary() -> String {
 }
 
 enum PreparedAstSearch<'a> {
-    Diagnostic(Value),
+    Diagnostic(Box<AstGrepResultView>),
     Ready {
         files: Vec<(String, String, &'a str)>,
         matchers: std::collections::HashMap<&'a str, ast::search::PreparedAstMatcher>,
@@ -216,37 +198,37 @@ fn prepare_ast_search_targets<'a>(
             Err(error) => {
                 let diag = try_pattern_diagnostic(error)?;
                 if single_language {
-                    return Ok(PreparedAstSearch::Diagnostic(diag));
+                    return Ok(PreparedAstSearch::Diagnostic(Box::new(diag)));
                 }
                 continue;
             }
         };
         let mut lang_files = match declaration.as_deref() {
-            Some(name) => reader::rows(
+            Some(name) => paging::query_typed_rows(
                 conn,
                 "SELECT DISTINCT f.path,f.digest FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id JOIN files f ON f.path=p.path WHERE n.name=?1 COLLATE NOCASE AND f.status='indexed' AND f.language=?2 AND (?3='' OR f.path=?3 OR (f.path>=?4 AND f.path<?5)) ORDER BY f.path",
                 &[&name, &language, &path, &path_start, &path_end],
                 500000,
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
             )?,
             None => Vec::new(),
         };
         if lang_files.is_empty() {
             // Local syntax can bind a name without creating an indexed symbol.
-            lang_files = reader::rows(
+            lang_files = paging::query_typed_rows(
                 conn,
                 "SELECT path,digest FROM files WHERE status='indexed' AND language=?1 AND (?2='' OR path=?2 OR (path>=?3 AND path<?4)) ORDER BY path",
                 &[&language, &path, &path_start, &path_end],
                 500000,
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
             )?;
         }
         matchers.insert(language, matcher);
-        files.extend(lang_files.into_iter().filter_map(|row| {
-            Some((
-                row["path"].as_str()?.to_owned(),
-                row["digest"].as_str()?.to_owned(),
-                language,
-            ))
-        }));
+        files.extend(
+            lang_files
+                .into_iter()
+                .map(|(file_path, digest)| (file_path, digest, language)),
+        );
     }
     if !single_language {
         files.sort_by(|left, right| left.0.cmp(&right.0));
@@ -255,9 +237,9 @@ fn prepare_ast_search_targets<'a>(
 }
 
 enum AstScanOutcome {
-    Diagnostic(Value),
+    Diagnostic(Box<AstGrepResultView>),
     Completed {
-        items: Vec<Value>,
+        items: Vec<AstGrepHitView>,
         matched: usize,
         complete: bool,
         work_limited: bool,
@@ -314,7 +296,23 @@ fn scan_ast_search_files(
             }
         };
         matched += page.matched;
-        items.extend(page.items);
+        if !page.ast_matches.is_empty() {
+            let newlines = line_offsets(&source);
+            for ast_match in page.ast_matches {
+                let start = ast_match.span.start.min(source.len());
+                let end = ast_match.span.end.min(source.len()).max(start);
+                let line = line_for_byte(&newlines, start);
+                let end_line = line_for_byte(&newlines, end);
+                let text = source.get(start..end).unwrap_or("").to_owned();
+                items.push(AstGrepHitView {
+                    path: file_path.clone(),
+                    line,
+                    end_line: Some(end_line),
+                    text,
+                    captures: ast_match.bindings,
+                });
+            }
+        }
         if !page.complete {
             complete = false;
             work_limited = page.work_limited;
@@ -322,7 +320,7 @@ fn scan_ast_search_files(
         }
     }
     if let Some(diagnostic) = deferred_diagnostic.filter(|_| !seen_compatible_file) {
-        return Ok(AstScanOutcome::Diagnostic(diagnostic));
+        return Ok(AstScanOutcome::Diagnostic(Box::new(diagnostic)));
     }
     Ok(AstScanOutcome::Completed {
         items,
@@ -341,7 +339,7 @@ pub fn search_paged_languages_with_adapter(
     languages: &[&str],
     path: Option<&str>,
     options: &QueryOptions,
-) -> Result<Value> {
+) -> Result<AstGrepResultView> {
     anyhow::ensure!(
         !languages.is_empty(),
         "at least one AST language is required"
@@ -371,7 +369,7 @@ pub fn search_paged_languages_with_adapter(
     let (path_start, path_end) = reader::path_bounds(path);
     let (files, mut matchers) =
         match prepare_ast_search_targets(conn, pattern, languages, path, &path_start, &path_end)? {
-            PreparedAstSearch::Diagnostic(diag) => return Ok(diag),
+            PreparedAstSearch::Diagnostic(diag) => return Ok(*diag),
             PreparedAstSearch::Ready { files, matchers } => (files, matchers),
         };
     let (items, matched, complete, mut work_limited) = match scan_ast_search_files(
@@ -383,7 +381,7 @@ pub fn search_paged_languages_with_adapter(
         options.offset,
         limit,
     )? {
-        AstScanOutcome::Diagnostic(diag) => return Ok(diag),
+        AstScanOutcome::Diagnostic(diag) => return Ok(*diag),
         AstScanOutcome::Completed {
             items,
             matched,
@@ -395,12 +393,26 @@ pub fn search_paged_languages_with_adapter(
     let has_more = !complete;
     work_limited |= has_more && next >= ast::SEARCH_MATCH_HORIZON;
     let can_continue = has_more && !work_limited;
-    let hint = work_limited.then_some(
-        "AST computation limit reached; narrow path or pattern. Totals are unavailable and continuation cannot advance beyond this work horizon.",
-    );
-    Ok(
-        json!({"matches":{"total":if complete {Some(matched)} else {None},"total_status":if complete {"exact"} else {"unavailable"},"offset":options.offset,"limit":limit,"items":items,"has_more":has_more,"next_offset":if can_continue {Some(next)} else {None},"generation":generation,"computation_truncated":work_limited,"continuation_hint":hint},"generation":generation}),
-    )
+    let hint = work_limited.then(|| {
+        "AST computation limit reached; narrow path or pattern. Totals are unavailable and continuation cannot advance beyond this work horizon.".to_owned()
+    });
+    Ok(AstGrepResultView {
+        language: languages.join(", "),
+        generation: generation.clone(),
+        matches: Some(AstGrepMatchesPageView {
+            total: complete.then_some(matched as u64),
+            total_status: Some(if complete { "exact" } else { "unavailable" }.to_owned()),
+            offset: options.offset,
+            limit,
+            has_more,
+            next_offset: can_continue.then_some(next),
+            computation_truncated: Some(work_limited),
+            continuation_hint: hint,
+            generation,
+            items,
+        }),
+        diagnostic: None,
+    })
 }
 
 fn read_indexed_source(

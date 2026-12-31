@@ -20,12 +20,11 @@ fn dead_tail_symbols(workspace: &Workspace) -> BTreeSet<String> {
         page: &page,
     };
     let report = run_lint_with_diff(&conn, &request, None).expect("run dead_tails lint");
-    report["items"]
-        .as_array()
-        .expect("items array")
-        .iter()
-        .filter(|v| v["category"].as_str() == Some("dead_tails"))
-        .filter_map(|v| v["symbol"].as_str().map(str::to_owned))
+    report
+        .items
+        .into_iter()
+        .filter(|v| v.rule_id.as_str().starts_with("dead_tails."))
+        .filter_map(|v| v.symbol)
         .collect()
 }
 
@@ -587,18 +586,18 @@ fn convention_rules_and_public_surface_matrix() {
     };
     let report =
         run_lint_with_diff(&conn, &request, None).expect("full lint with public_surface_roots");
-    let items = report["items"].as_array().expect("items");
-    let by_rule = |rule: &str| -> Vec<&serde_json::Value> {
+    let items = &report.items;
+    let by_rule = |rule: &str| -> Vec<&acdd_core::ports::code_client::LintFindingView> {
         items
             .iter()
-            .filter(|v| v["rule_id"].as_str() == Some(rule))
+            .filter(|v| v.rule_id.as_str() == rule)
             .collect()
     };
 
     // public_surface_roots
     let unreachable: Vec<&str> = by_rule("dead_tails.unreachable")
         .into_iter()
-        .filter_map(|v| v["symbol"].as_str())
+        .filter_map(|v| v.symbol.as_deref())
         .collect();
     assert!(
         !unreachable.iter().any(|s| s.ends_with("public_api")),
@@ -649,7 +648,7 @@ fn convention_rules_and_public_surface_matrix() {
     // field_leak: intermediate abstract models and import-proven @attrs.define give 0;
     // PlainBox and unimported local @define FakeLocalAttrs give 2.
     let leaks = by_rule("arch.design_depth.field_leak");
-    let leak_msgs: Vec<&str> = leaks.iter().filter_map(|v| v["message"].as_str()).collect();
+    let leak_msgs: Vec<&str> = leaks.iter().map(|v| v.message.as_str()).collect();
     assert_eq!(
         leaks.len(),
         2,
@@ -667,30 +666,29 @@ fn convention_rules_and_public_surface_matrix() {
     // intra_crate_type_homonym: proven Migration & BaseCommand Command skipped, unproven Command reported
     let homonyms = by_rule("syntax.intra_crate_type_homonym");
     assert!(
-        !homonyms
-            .iter()
-            .any(|v| v["message"].as_str().unwrap_or("").contains("'Migration'")),
+        !homonyms.iter().any(|v| v.message.contains("'Migration'")),
         "proven Django Migration must not be reported as homonym: {homonyms:?}"
     );
-    let cmd_homonyms: Vec<&&serde_json::Value> = homonyms
+    let cmd_homonyms: Vec<_> = homonyms
         .iter()
-        .filter(|v| v["message"].as_str().unwrap_or("").contains("'Command'"))
+        .filter(|v| v.message.contains("'Command'"))
         .collect();
     assert!(
         !cmd_homonyms.is_empty(),
         "unproven local Command classes must still be reported: {homonyms:?}"
     );
     assert!(
-        !cmd_homonyms
-            .iter()
-            .any(|v| v.to_string().contains("app/cmd1.py") || v.to_string().contains("app/cmd2.py")),
+        !cmd_homonyms.iter().any(|v| {
+            let debug = format!("{v:?}");
+            debug.contains("app/cmd1.py") || debug.contains("app/cmd2.py")
+        }),
         "proven BaseCommand Command classes must not appear in homonym finding: {cmd_homonyms:?}"
     );
 
     // signature_homonym: exported_entrypoints handler exempt, unexempt dup_fn reported
     let sig_homonyms: Vec<&str> = by_rule("duplicates.signature_homonym")
         .into_iter()
-        .filter_map(|v| v["message"].as_str())
+        .map(|v| v.message.as_str())
         .collect();
     assert!(
         !sig_homonyms.iter().any(|m| m.contains("handler")),
@@ -713,7 +711,7 @@ fn convention_rules_and_public_surface_matrix() {
     // test_drivers, ORM reach, inherited reach, shadowing
     let unreached_tests: Vec<&str> = by_rule("syntax.test_without_production_path")
         .into_iter()
-        .filter_map(|v| v["message"].as_str())
+        .map(|v| v.message.as_str())
         .collect();
     assert!(
         !unreached_tests
@@ -782,18 +780,18 @@ fn convention_rules_and_public_surface_matrix() {
     // ORM class-receiver call clears INV-ORM-REACH.
     let inv_unreached: Vec<&str> = by_rule("docs.invariant_without_test_reach")
         .into_iter()
-        .filter_map(|v| v["invariant"].as_str())
+        .map(|v| v.message.as_str())
         .collect();
     assert!(
-        !inv_unreached.contains(&"INV-RULE-BOUND"),
+        !inv_unreached.iter().any(|m| m.contains("INV-RULE-BOUND")),
         "exact acdd-rule ID must exempt INV-RULE-BOUND: {inv_unreached:?}"
     );
     assert!(
-        !inv_unreached.contains(&"INV-ORM-REACH"),
+        !inv_unreached.iter().any(|m| m.contains("INV-ORM-REACH")),
         "ORM class-receiver call must clear INV-ORM-REACH: {inv_unreached:?}"
     );
     assert!(
-        inv_unreached.contains(&"INV-UNRELATED"),
+        inv_unreached.iter().any(|m| m.contains("INV-UNRELATED")),
         "unrelated acdd-rule must NOT exempt INV-UNRELATED: {inv_unreached:?}"
     );
 
@@ -842,15 +840,14 @@ fn assert_negative_driver_isolation(page: &QueryOptions) {
         page,
     };
     let neg_report = run_lint_with_diff(&neg_conn, &neg_req, None).expect("neg docs lint");
-    let neg_inv: Vec<&str> = neg_report["items"]
-        .as_array()
-        .expect("neg items")
+    let neg_inv: Vec<&str> = neg_report
+        .items
         .iter()
-        .filter(|v| v["rule_id"].as_str() == Some("docs.invariant_without_test_reach"))
-        .filter_map(|v| v["invariant"].as_str())
+        .filter(|v| v.rule_id.as_str() == "docs.invariant_without_test_reach")
+        .map(|v| v.message.as_str())
         .collect();
     assert!(
-        neg_inv.contains(&"INV-NO-DRIVER-REACH"),
+        neg_inv.iter().any(|m| m.contains("INV-NO-DRIVER-REACH")),
         "shadowed_cmd and unimported CliRunner.invoke must NOT credit handler reach: {neg_inv:?}"
     );
 }

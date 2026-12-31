@@ -8,20 +8,25 @@ mod types;
 
 #[cfg(any(test, feature = "test-support"))]
 pub use inspect::inspect_with_path_options;
-pub use inspect::{
-    attach_inspect_document_contents, explain_with_path_options, snippet_paged_with_response_budget,
-};
 pub(crate) use inspect::{
     explain_paged_response, inspect_paged_response, inspect_with_path_options_inner,
 };
+pub use inspect::{explain_with_path_options, snippet_paged_with_response_budget};
 pub(crate) use preview::source_preview_with_previous;
+#[cfg(any(test, feature = "test-support"))]
+pub use search::search_results_with_navigation;
+#[cfg(any(test, feature = "test-support"))]
+pub use search::search_with_options;
+#[cfg(not(any(test, feature = "test-support")))]
+pub(crate) use search::search_with_options;
 pub(crate) use search::{normalize_search_path, search_code_with_navigation};
-pub use search::{
-    search_results_with_navigation, search_signature_hits, search_with_options, SearchSignatureHit,
-};
+pub use search::{search_signature_hits, SearchSignatureHit};
 pub use signatures::{changed_public_signatures, normalize_sig};
+#[cfg(any(test, feature = "test-support"))]
+pub use types::SearchNodesResult;
 pub use types::{
     FederatedSearch, InspectOptions, SearchOptions, SearchScope, SymbolExplainOptions,
+    SymbolSnippet,
 };
 
 #[cfg(test)]
@@ -103,9 +108,23 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(explained["direction"], "outgoing");
-        assert_eq!(explained["outgoing"]["total"], 1);
-        assert_eq!(explained["incoming"]["omitted"], true);
+        assert_eq!(explained.node.name, "alpha");
+        assert_eq!(
+            explained.direction,
+            acdd_core::ports::code_client::nav::CodeExplainDirection::Outgoing
+        );
+        match &explained.outgoing {
+            acdd_core::ports::code_client::nav::ExplainRelationView::Paged(edges) => {
+                assert_eq!(edges.total, 1);
+            }
+            other => panic!("expected paged outgoing edges, got {other:?}"),
+        }
+        match &explained.incoming {
+            acdd_core::ports::code_client::nav::ExplainRelationView::Omitted(omitted) => {
+                assert!(omitted.omitted);
+            }
+            other => panic!("expected omitted incoming edges, got {other:?}"),
+        }
 
         let searched = search_with_options(
             &conn,
@@ -120,7 +139,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(searched["nodes"]["total"], 1);
-        assert_eq!(searched["nodes"]["items"][0]["name"], "alpha");
+        assert_eq!(searched.nodes.total, 1);
+        assert_eq!(searched.nodes.items[0].name.as_deref(), Some("alpha"));
     }
 }

@@ -732,6 +732,21 @@ fn workspace_diagnostic_reason_counts(
     Ok(json!(counts))
 }
 
+/// Typed federated search output across code symbols, indexed docs, rules (`ARCH-*`/`INV-*`), and config.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FederatedSearchResult {
+    pub pattern: String,
+    pub scope: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nodes: Option<acdd_core::ports::code_client::SearchBucketPageView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub docs: Option<acdd_core::ports::code_client::SearchBucketPageView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules: Option<acdd_core::ports::code_client::SearchBucketPageView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config: Option<acdd_core::ports::code_client::SearchBucketPageView>,
+}
+
 /// Federated categorized search across code symbols, indexed docs, rules (`ARCH-*`/`INV-*`), and config.
 pub fn search_federated(
     conn: &Connection,
@@ -739,7 +754,7 @@ pub fn search_federated(
     pattern: &str,
     options: &crate::store::symbols::SearchOptions<'_>,
     federated: &crate::store::symbols::FederatedSearch<'_>,
-) -> Result<Value> {
+) -> Result<FederatedSearchResult> {
     use crate::store::symbols::{SearchOptions, SearchScope};
     let crate::store::symbols::FederatedSearch {
         scope,
@@ -755,9 +770,14 @@ pub fn search_federated(
         path: path_filter,
         ..*options
     };
-    let mut out = serde_json::Map::new();
-    out.insert("pattern".into(), json!(pattern));
-    out.insert("scope".into(), json!(scope.as_str()));
+    let mut out = FederatedSearchResult {
+        pattern: pattern.to_owned(),
+        scope: scope.as_str().to_owned(),
+        nodes: None,
+        docs: None,
+        rules: None,
+        config: None,
+    };
     if matches!(scope, SearchScope::Code | SearchScope::All) {
         let covering_tests = |c: &Connection, id: &str, page: &QueryOptions| {
             crate::spectrum::traversal::test_discovery::tests_paged_with_path(
@@ -773,11 +793,9 @@ pub fn search_federated(
             include_pulse,
             Some(&covering_tests),
         )?;
+        out.nodes = Some(code.nodes);
         if scope == SearchScope::Code {
-            return Ok(code);
-        }
-        if let Some(nodes) = code.get("nodes") {
-            out.insert("nodes".into(), nodes.clone());
+            return Ok(out);
         }
     }
     if matches!(scope, SearchScope::Docs | SearchScope::All) {
@@ -789,11 +807,7 @@ pub fn search_federated(
         };
         let docs =
             crate::store::reader::docs::search_docs_with_literal_path(conn, pattern, &doc_opts)?;
-        let sections = docs
-            .get("sections")
-            .cloned()
-            .unwrap_or_else(|| paginate_bucket(Vec::new(), options.page, &generation));
-        out.insert("docs".into(), sections);
+        out.docs = Some(docs.sections);
     }
     let validated = matches!(
         scope,
@@ -813,35 +827,29 @@ pub fn search_federated(
     };
     if matches!(scope, SearchScope::Rules | SearchScope::All) {
         let validated = validated.as_ref().expect("loaded for rules");
-        out.insert(
-            "rules".into(),
-            search_rules_bucket(
-                conn,
-                validated,
-                &needle,
-                path_filter,
-                scoped.as_ref().map(|(_, r)| r),
-                options.page,
-                &generation,
-            )?,
-        );
+        out.rules = Some(search_rules_bucket(
+            conn,
+            validated,
+            &needle,
+            path_filter,
+            scoped.as_ref().map(|(_, r)| r),
+            options.page,
+            &generation,
+        )?);
     }
     if matches!(scope, SearchScope::Config | SearchScope::All) {
         let validated = validated.as_ref().expect("loaded for config");
-        out.insert(
-            "config".into(),
-            search_config_bucket(
-                conn,
-                validated,
-                &needle,
-                path_filter,
-                scoped.as_ref().map(|(z, _)| z),
-                options.page,
-                &generation,
-            )?,
-        );
+        out.config = Some(search_config_bucket(
+            conn,
+            validated,
+            &needle,
+            path_filter,
+            scoped.as_ref().map(|(z, _)| z),
+            options.page,
+            &generation,
+        )?);
     }
-    Ok(Value::Object(out))
+    Ok(out)
 }
 
 fn path_matches_prefix(path: &str, prefix: &str) -> bool {
@@ -851,22 +859,26 @@ fn path_matches_prefix(path: &str, prefix: &str) -> bool {
             .is_some_and(|rest| rest.starts_with('/'))
 }
 
-fn paginate_bucket(all_hits: Vec<Value>, page: &QueryOptions, generation: &str) -> Value {
+fn paginate_bucket(
+    all_hits: Vec<acdd_core::ports::code_client::SearchBucketHitView>,
+    page: &QueryOptions,
+    generation: &str,
+) -> acdd_core::ports::code_client::SearchBucketPageView {
     let total = all_hits.len();
     let offset = page.offset;
     let limit = page.limit;
-    let items: Vec<Value> = all_hits.into_iter().skip(offset).take(limit).collect();
+    let items: Vec<_> = all_hits.into_iter().skip(offset).take(limit).collect();
     let has_more = offset.saturating_add(items.len()) < total;
     let next_offset = has_more.then_some(offset.saturating_add(items.len()));
-    json!({
-        "total": total,
-        "offset": offset,
-        "limit": limit,
-        "has_more": has_more,
-        "next_offset": next_offset,
-        "generation": generation,
-        "items": items,
-    })
+    acdd_core::ports::code_client::SearchBucketPageView {
+        total: total as u64,
+        offset,
+        limit,
+        has_more,
+        next_offset,
+        generation: Some(generation.to_owned()),
+        items,
+    }
 }
 
 fn search_rules_bucket(
@@ -877,7 +889,8 @@ fn search_rules_bucket(
     scoped_rules: Option<&std::collections::BTreeSet<String>>,
     page: &QueryOptions,
     generation: &str,
-) -> Result<Value> {
+) -> Result<acdd_core::ports::code_client::SearchBucketPageView> {
+    use acdd_core::ports::code_client::SearchBucketHitView;
     let mut hits = Vec::new();
     for rule in &validated.rules {
         if scoped_rules.is_some_and(|allowed| !allowed.contains(&rule.id)) {
@@ -890,7 +903,12 @@ fn search_rules_bucket(
             || msg.to_ascii_lowercase().contains(needle)
             || inv.to_ascii_lowercase().contains(needle)
         {
-            hits.push(json!({"id": rule.id, "kind": "arch_rule", "message": rule.message, "invariant": rule.common.invariant}));
+            hits.push(SearchBucketHitView {
+                id: Some(rule.id.clone()),
+                kind: Some("arch_rule".to_owned()),
+                message: rule.message.clone(),
+                ..Default::default()
+            });
         }
     }
     let like = format!("%{needle}%");
@@ -908,13 +926,14 @@ fn search_rules_bucket(
         if path_filter.is_some_and(|prefix| !path_matches_prefix(&path, prefix)) {
             continue;
         }
-        hits.push(json!({
-            "id": row.get::<_, String>(0)?,
-            "kind": "invariant",
-            "rule": row.get::<_, Option<String>>(1)?,
-            "path": path,
-            "line": row.get::<_, u64>(3)?,
-        }));
+        hits.push(SearchBucketHitView {
+            id: Some(row.get::<_, String>(0)?),
+            kind: Some("invariant".to_owned()),
+            message: row.get::<_, Option<String>>(1)?,
+            path: Some(path),
+            line: Some(usize::try_from(row.get::<_, u64>(3)?).unwrap_or(0)),
+            ..Default::default()
+        });
     }
     Ok(paginate_bucket(hits, page, generation))
 }
@@ -927,7 +946,8 @@ fn search_config_bucket(
     scoped_zones: Option<&std::collections::BTreeSet<String>>,
     page: &QueryOptions,
     generation: &str,
-) -> Result<Value> {
+) -> Result<acdd_core::ports::code_client::SearchBucketPageView> {
+    use acdd_core::ports::code_client::SearchBucketHitView;
     let mut hits = Vec::new();
     for (zone, globs) in &validated.arch.zones {
         if scoped_zones.is_some_and(|allowed| !allowed.contains(zone)) {
@@ -939,7 +959,11 @@ fn search_config_bucket(
                 .iter()
                 .any(|g| g.to_ascii_lowercase().contains(needle))
         {
-            hits.push(json!({"kind": "lint_zone", "name": zone, "globs": globs}));
+            hits.push(SearchBucketHitView {
+                kind: Some("lint_zone".to_owned()),
+                name: Some(zone.clone()),
+                ..Default::default()
+            });
         }
     }
     let like = format!("%{needle}%");
@@ -955,9 +979,12 @@ fn search_config_bucket(
         if path_filter.is_some_and(|prefix| !path_matches_prefix(&path, prefix)) {
             continue;
         }
-        hits.push(
-            json!({"kind": "config_file", "path": path, "language": row.get::<_, String>(1)?}),
-        );
+        hits.push(SearchBucketHitView {
+            kind: Some("config_file".to_owned()),
+            path: Some(path),
+            language: Some(row.get::<_, String>(1)?),
+            ..Default::default()
+        });
     }
     Ok(paginate_bucket(hits, page, generation))
 }

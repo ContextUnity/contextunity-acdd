@@ -57,12 +57,34 @@ fn rows_enforces_the_exact_serialized_json_limit() {
     )
     .unwrap();
 
+    let check_typed_limit = |exact: &str| {
+        let ok_len = reader::query_typed_rows(&conn, SQL, &[&exact], 2, |r| r.get::<_, String>(0))
+            .unwrap()
+            .len();
+        let over = format!("{exact}a");
+        let mut mapped = 0usize;
+        let rejected = match reader::query_typed_rows(&conn, SQL, &[&over], 2, |r| {
+            mapped += 1;
+            r.get::<_, String>(0)
+        }) {
+            Err(error) => error.to_string().contains("exceeds the 8 MiB row budget"),
+            Ok(_) => false,
+        };
+        ok_len == 2 && rejected && mapped == 1
+    };
+    let safe_typed_ok = check_typed_limit(&"a".repeat(MAX_SERIALIZED_BYTES - empty_size));
+    let mut escaped_exact_for_typed = "\u{0001}".repeat(control_chars);
+    escaped_exact_for_typed.push_str(&"a".repeat(plain_chars));
+    let escaped_typed_ok = check_typed_limit(&escaped_exact_for_typed);
+
     assert!(
         safe_exact == Some(MAX_SERIALIZED_BYTES)
             && safe_over_rejected
             && escaped_exact == Some(MAX_SERIALIZED_BYTES)
             && escaped_over_rejected
             && duplicate_rows[0]["x"] == "ok"
+            && safe_typed_ok
+            && escaped_typed_ok
     );
 }
 
@@ -308,12 +330,28 @@ fn reference_outlines_matches_single_item_selector_resolution_matrix() {
     assert_eq!(outlines.len(), selectors.len());
     for (sel, outline) in selectors.iter().zip(outlines.iter()) {
         let single = reader::inspect_paged_with_path(&conn, sel, None, false, &page);
-        match single {
-            Ok(node) => assert_eq!(
-                outline["qualname"], node["node"]["qualname"],
-                "selector={sel}"
+        assert_eq!(
+            single.is_ok(),
+            matches!(
+                outline,
+                acdd_core::ports::code_client::ReferenceOutlineWire::Resolved { .. }
             ),
-            Err(_) => assert_eq!(outline["unresolved"], true, "selector={sel}"),
+            "selector={sel}, got {outline:?}"
+        );
+        match single {
+            Ok(node) => match outline {
+                acdd_core::ports::code_client::ReferenceOutlineWire::Resolved {
+                    qualname, ..
+                } => assert_eq!(qualname, &node.node.qualname, "selector={sel}"),
+                other => panic!("expected Resolved for selector={sel}, got {other:?}"),
+            },
+            Err(_) => assert!(
+                matches!(
+                    outline,
+                    acdd_core::ports::code_client::ReferenceOutlineWire::Unresolved { .. }
+                ),
+                "selector={sel}, got {outline:?}"
+            ),
         }
     }
 }

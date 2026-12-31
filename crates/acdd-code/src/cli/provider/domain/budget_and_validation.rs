@@ -1,7 +1,7 @@
 //! `BudgetFacts`, `ValidateLintConfig`, and docs `ContextLens` RPC handlers (zero `serde_json::Value`).
 
 use super::super::codec::{
-    decode_typed, open_context_snapshot_if_present, open_snapshot_if_present, storage_err,
+    open_context_snapshot_if_present, open_snapshot_if_present, storage_err,
 };
 use super::code_context::{
     provide_symbols_lens, provide_tests_lens, SymbolsLensArgs, TestsLensArgs,
@@ -12,10 +12,11 @@ use acdd_code::languages;
 use acdd_code::lint_contract::{load_architecture, validate_lint_file_yaml};
 use acdd_code::pipeline::workspace_file_role_classifier;
 use acdd_code::reader::codemap::facade::{DocEdgeEndpointRow, DocInvariantSection};
-use acdd_code::spectrum::lint::collect_unmatched_rule_selector_warnings;
+use acdd_code::spectrum::lint::{
+    collect_doc_catalog_errors, collect_unmatched_rule_selector_warnings,
+};
 use acdd_code::store::test_scope::source_test_spans;
 use acdd_core::config::{Adapter, ACDD_CONFIG_FILE};
-use acdd_core::contracts::ids::RuleId;
 use acdd_core::errors::AcddError;
 use acdd_core::file_roles::FileRoleClassifier;
 use acdd_core::git::{read_git_blobs_at_paths_batch, run_git_raw};
@@ -23,22 +24,11 @@ use acdd_core::path_policy::normalize_rel_path;
 use acdd_core::ports::code_client::{
     BudgetFactsRoundWire, BudgetFactsWireReq, BudgetFactsWireResp, ConfigDiagnosticWire,
     ConfigValidationWire, ContextLensReqWire, ContextLensRespWire, FallbackInvariantSectionWire,
-    IndexedInvariantWire, LintConfigWarningWire, ValidateLintScopeWire,
+    IndexedInvariantWire, ValidateLintScopeWire,
 };
 use acdd_core::ports::is_rel_under_dirs;
-use serde::Deserialize;
 use std::collections::BTreeSet;
 use std::path::Path;
-
-#[derive(Deserialize)]
-struct RawWarning {
-    code: String,
-    rule_id: RuleId,
-    selectors: Vec<String>,
-    message: String,
-    path: Option<String>,
-    line: Option<usize>,
-}
 
 /// Validates either one lint YAML file (without loading unrelated disk files) or the workspace config.
 pub(super) fn handle_validate_lint_config(
@@ -90,19 +80,9 @@ pub(super) fn handle_validate_lint_config(
                 ),
             });
             if let Some(reader) = open_snapshot_if_present(db, root)?.reader {
-                let raw_warnings = collect_unmatched_rule_selector_warnings(&reader, &arch)
+                let warnings = collect_unmatched_rule_selector_warnings(&reader, &arch)
                     .map_err(storage_err)?;
-                for raw in raw_warnings {
-                    let w: RawWarning = decode_typed(raw, "lint config warning")?;
-                    found.warnings.push(LintConfigWarningWire {
-                        code: w.code,
-                        rule_id: w.rule_id,
-                        selectors: w.selectors,
-                        message: w.message,
-                        path: w.path,
-                        line: w.line,
-                    });
-                }
+                found.warnings.extend(warnings);
             }
         }
         ValidateLintScopeWire::DocsCheck {} => {
@@ -119,8 +99,7 @@ pub(super) fn handle_validate_lint_config(
                 }
             };
             let catalog_errors =
-                acdd_code::spectrum::lint::collect_doc_catalog_errors(root, adapter, &arch)
-                    .map_err(storage_err)?;
+                collect_doc_catalog_errors(root, adapter, &arch).map_err(storage_err)?;
             for msg in catalog_errors {
                 found.diagnostics.push(ConfigDiagnosticWire {
                     path: "docs".to_owned(),
@@ -337,27 +316,6 @@ pub(super) fn handle_context_lens(
     }
 }
 
-#[derive(Deserialize)]
-struct RawInvSource {
-    path: String,
-    line: Option<u64>,
-}
-
-#[derive(Deserialize)]
-struct RawInvEntry {
-    id: String,
-    rule: String,
-    source: RawInvSource,
-}
-
-#[derive(Deserialize)]
-struct RawScopedInvariants {
-    #[serde(default)]
-    direct: Vec<RawInvEntry>,
-    #[serde(default)]
-    omitted_sources: Vec<RawInvEntry>,
-}
-
 fn handle_docs_invariants_enrich(
     workspace_root: &Path,
     worktree: &Path,
@@ -386,16 +344,28 @@ fn handle_docs_invariants_enrich(
     let enforced_ids = reader.enforced_invariant_ids(&arch).map_err(storage_err)?;
     let mut direct = Vec::new();
     if !admitted_scope.is_empty() {
-        if let Ok(scoped_val) = reader.governing_invariants_for_scope(admitted_scope) {
-            let scoped: RawScopedInvariants = decode_typed(scoped_val, "governing invariants")?;
-            for entry in scoped.direct.into_iter().chain(scoped.omitted_sources) {
-                direct.push(IndexedInvariantWire {
-                    id: entry.id,
-                    path: entry.source.path,
-                    line: entry.source.line,
-                    rule: entry.rule,
-                    scope_match: true,
-                });
+        if let Ok(scoped) = reader.governing_invariants_for_scope(admitted_scope) {
+            for entry in scoped.direct {
+                if let Some(rule) = entry.rule {
+                    direct.push(IndexedInvariantWire {
+                        id: entry.id,
+                        path: entry.source.path,
+                        line: u64::try_from(entry.source.line).ok(),
+                        rule,
+                        scope_match: true,
+                    });
+                }
+            }
+            for entry in scoped.omitted_sources {
+                if let Some(rule) = entry.rule {
+                    direct.push(IndexedInvariantWire {
+                        id: entry.id,
+                        path: entry.source.path,
+                        line: u64::try_from(entry.source.line).ok(),
+                        rule,
+                        scope_match: true,
+                    });
+                }
             }
         }
     }

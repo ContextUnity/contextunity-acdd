@@ -2,10 +2,9 @@
 
 use super::facade::CodeMapReader;
 use crate::store::facade::codemap_handle::IndexError;
-use crate::store::reader::batch::{self, SnippetReadOptions};
+use crate::store::reader::batch::{self, InboundTestsBatchPage, SnippetReadOptions};
+use crate::store::symbols::SymbolSnippet;
 use acdd_core::response::QueryOptions;
-use anyhow::Context;
-use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -20,6 +19,7 @@ impl CodeMapReader {
     }
 
     /// Fail closed with `DB_WORKSPACE_ROOT_MISMATCH` when an existing explicit database belongs to another workspace.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn ensure_workspace_identity(db_path: &Path, root: &Path) -> Result<(), IndexError> {
         crate::store::reader::ensure_workspace_identity(db_path, root)
             .map_err(IndexError::from_anyhow)
@@ -33,13 +33,12 @@ impl CodeMapReader {
         path_filter: Option<&str>,
         opts: &SnippetReadOptions<'_>,
         validate_path: impl Fn(&str) -> anyhow::Result<()>,
-    ) -> anyhow::Result<Value> {
+    ) -> anyhow::Result<SymbolSnippet> {
         let inspection = self.inspect_paged_with_path(selector, path_filter, false, opts.page)?;
-        let path = inspection["node"]["path"]
-            .as_str()
-            .context("selected symbol has no path")?;
+        let path = inspection.node.path.as_str();
+        anyhow::ensure!(!path.is_empty(), "selected symbol has no path");
         validate_path(path)?;
-        let mut value = self.snippet_paged_with_response_budget(
+        let mut snippet = self.snippet_paged_with_response_budget(
             root,
             selector,
             path_filter,
@@ -47,20 +46,8 @@ impl CodeMapReader {
             opts.page,
             opts.max_output_bytes,
         )?;
-        if let (Some(start), Some(end)) = (
-            value["source_preview"]["start_line"].as_u64(),
-            value["source_preview"]["end_line"].as_u64(),
-        ) {
-            value["header"] = json!(format!(
-                "{} {} in {path}:{start}-{end}",
-                value["node"]["kind"].as_str().unwrap_or("symbol"),
-                value["node"]["qualname"]
-                    .as_str()
-                    .or(value["node"]["name"].as_str())
-                    .unwrap_or(selector)
-            ));
-        }
-        Ok(value)
+        snippet.header = batch::format_snippet_header(&snippet, path, selector);
+        Ok(snippet)
     }
 
     /// Resolve multiple `(key, selector, path_filter)` snippet entries with O(1) batched SQL.
@@ -70,7 +57,7 @@ impl CodeMapReader {
         items: &[(String, &str, Option<&str>)],
         opts: &SnippetReadOptions<'_>,
         validate_path: impl Fn(&str) -> anyhow::Result<()>,
-    ) -> Vec<(String, Result<Value, String>)> {
+    ) -> Vec<(String, Result<SymbolSnippet, String>)> {
         batch::load_snippets_batch(self.conn(), root, items, opts, validate_path)
     }
 
@@ -94,7 +81,7 @@ impl CodeMapReader {
         &self,
         selectors: &[&str],
         page: &QueryOptions,
-    ) -> Vec<(String, Result<Value, IndexError>)> {
+    ) -> Vec<(String, Result<InboundTestsBatchPage, IndexError>)> {
         batch::tests_inbound_batch(self.conn(), selectors, page)
             .into_iter()
             .map(|(sel, res)| {

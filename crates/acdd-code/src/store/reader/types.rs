@@ -140,7 +140,17 @@ impl ExplainDirection {
         matches!(self, Self::Both | Self::Outgoing)
     }
 
+    /// Converts this direction into its wire enum representation.
+    pub(crate) const fn to_wire(self) -> acdd_core::ports::code_client::nav::CodeExplainDirection {
+        match self {
+            Self::Both => acdd_core::ports::code_client::nav::CodeExplainDirection::Both,
+            Self::Incoming => acdd_core::ports::code_client::nav::CodeExplainDirection::Incoming,
+            Self::Outgoing => acdd_core::ports::code_client::nav::CodeExplainDirection::Outgoing,
+        }
+    }
+
     /// Parses an optional direction string, defaulting `None` to [`ExplainDirection::Both`].
+    #[cfg(any(test, feature = "test-support"))]
     pub fn parse_optional(value: Option<&str>) -> Result<Self> {
         match value {
             None => Ok(Self::Both),

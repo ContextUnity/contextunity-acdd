@@ -8,9 +8,12 @@ use crate::store::{
     lattice::{view::BudgetCheck, AnalyzeLattice},
     paging,
 };
+use acdd_core::ports::code_client::analyze::{
+    BoundaryAnalyzeView, BoundaryCallerView, BoundaryDepView, BoundaryInternalPublicView,
+    BoundarySummaryView,
+};
 use acdd_core::response::QueryOptions;
 use anyhow::Result;
-use serde_json::{json, Value};
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
@@ -28,7 +31,7 @@ pub(super) fn analyze_boundary(
     target: &str,
     options: &QueryOptions,
     budget: &BudgetCheck<'_>,
-) -> Result<Value> {
+) -> Result<BoundaryAnalyzeView> {
     budget()?;
     let generation = conn.generation(options)?;
     let scope = resolve_indexed_scope(conn, target)?;
@@ -96,41 +99,75 @@ pub(super) fn analyze_boundary(
         .collect();
     internal_pub.sort_by(|a, b| (&a.path, a.line, &a.id).cmp(&(&b.path, b.line, &b.id)));
 
-    let inbound_items: Vec<Value> = page_slice(&inbound_callers, options)
+    let inbound_items: Vec<BoundaryCallerView> = page_slice(&inbound_callers, options)
         .iter()
-        .map(|(p, l, src, kind, dst)| json!({"caller": src, "caller_path": p, "caller_line": l, "edge_kind": kind, "target": dst}))
+        .map(|(p, l, src, kind, dst)| BoundaryCallerView {
+            caller: src.clone(),
+            caller_path: p.clone(),
+            caller_line: *l,
+            edge_kind: kind.clone(),
+            target: dst.clone(),
+        })
         .collect();
-    let outbound_items: Vec<Value> = page_slice(&outbound, options)
+    let outbound_items: Vec<BoundaryDepView> = page_slice(&outbound, options)
         .iter()
-        .map(|((_, label, t), g)| json!({"target": t, "scope": label, "edge_count": g.edge_count, "kinds": g.kinds, "targets": g.targets.iter().take(10).collect::<Vec<_>>()}))
+        .map(|((_, label, t), g)| BoundaryDepView {
+            target: t.clone(),
+            scope: label.clone(),
+            edge_count: g.edge_count as u64,
+            kinds: g.kinds.iter().cloned().collect(),
+            targets: g.targets.iter().take(10).cloned().collect(),
+        })
         .collect();
-    let pub_items: Vec<Value> = page_slice(&internal_pub, options)
+    let pub_items: Vec<BoundaryInternalPublicView> = page_slice(&internal_pub, options)
         .iter()
-        .map(|n| {
-            n.with_fields(vec![
-                ("external_caller_count", json!(0)),
-                (
-                    "internal_caller_count",
-                    json!(internal_callers.get(&n.hash).copied().unwrap_or(0)),
-                ),
-            ])
+        .map(|n| BoundaryInternalPublicView {
+            id: n.id.clone(),
+            kind: n.kind.clone(),
+            name: n.name.clone(),
+            qualname: n.qualname.clone(),
+            path: n.path.clone(),
+            line: n.line,
+            end_line: Some(n.end_line),
+            language: Some(n.language.clone()),
+            external_caller_count: 0,
+            internal_caller_count: internal_callers.get(&n.hash).copied().unwrap_or(0) as u64,
         })
         .collect();
 
-    Ok(json!({
-        "mode": "boundary", "target": scope,
-        "summary": {
-            "scoped_symbols": scoped_nodes.iter().filter(|n| is_symbol_kind(&n.kind)).count(),
-            "public_symbols": pub_syms.len(),
-            "inbound_external_callers": inbound_callers.len(),
-            "outbound_internal_groups": out_int,
-            "outbound_external_groups": out_ext,
-            "outbound_unresolved_groups": out_unres,
-            "internal_only_public_count": internal_pub.len(),
+    Ok(BoundaryAnalyzeView {
+        mode: "boundary".to_owned(),
+        target: scope,
+        summary: BoundarySummaryView {
+            scoped_symbols: scoped_nodes
+                .iter()
+                .filter(|n| is_symbol_kind(&n.kind))
+                .count() as u64,
+            public_symbols: pub_syms.len() as u64,
+            inbound_external_callers: inbound_callers.len() as u64,
+            outbound_internal_groups: out_int as u64,
+            outbound_external_groups: out_ext as u64,
+            outbound_unresolved_groups: out_unres as u64,
+            internal_only_public_count: internal_pub.len() as u64,
         },
-        "inbound_callers": paging::value(inbound_items, inbound_callers.len(), options, &generation),
-        "outbound_dependencies": paging::value(outbound_items, outbound.len(), options, &generation),
-        "internal_only_public": paging::value(pub_items, internal_pub.len(), options, &generation),
-        "generation": generation,
-    }))
+        inbound_callers: paging::page_view(
+            inbound_items,
+            inbound_callers.len(),
+            options,
+            &generation,
+        ),
+        outbound_dependencies: paging::page_view(
+            outbound_items,
+            outbound.len(),
+            options,
+            &generation,
+        ),
+        internal_only_public: paging::page_view(
+            pub_items,
+            internal_pub.len(),
+            options,
+            &generation,
+        ),
+        generation,
+    })
 }

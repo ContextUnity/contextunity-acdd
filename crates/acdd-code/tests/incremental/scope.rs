@@ -10,7 +10,9 @@ fn delta(
     db: &std::path::Path,
     modified: &[std::path::PathBuf],
 ) -> anyhow::Result<serde_json::Value> {
-    delta_with_selection(root, db, modified, None)
+    Ok(serde_json::to_value(delta_with_selection(
+        root, db, modified, None,
+    )?)?)
 }
 
 use crate::common::Workspace;

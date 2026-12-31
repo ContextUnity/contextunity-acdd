@@ -599,7 +599,7 @@ fn graceful_skip_persists_filters_duplicates_and_matches_cold_delta_merkle() {
     workspace.write("src/big_b.py", &"y = 2\n".repeat(25));
     let db = workspace.path(".acdd/code-map.sqlite");
     let cold_report = writer::build(workspace.root(), &db, None).unwrap();
-    let cold_root = cold_report["output_root"].as_str().unwrap().to_owned();
+    let cold_root = cold_report.output_root.clone();
 
     let reader = acdd_code::reader::codemap::CodeMapReader::open(&db, workspace.root()).unwrap();
     let skipped = reader.skipped_files().unwrap();
@@ -655,12 +655,15 @@ fn graceful_skip_persists_filters_duplicates_and_matches_cold_delta_merkle() {
         None,
     )
     .unwrap();
-    let delta_root = delta_report["output_root"].as_str().unwrap().to_owned();
+    let delta_root = serde_json::to_value(&delta_report).unwrap()["output_root"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     assert_ne!(delta_root, cold_root);
 
     let fresh_db = workspace.path(".acdd/fresh.sqlite");
     let fresh_report = writer::build(workspace.root(), &fresh_db, None).unwrap();
-    assert_eq!(delta_root, fresh_report["output_root"].as_str().unwrap());
+    assert_eq!(delta_root, fresh_report.output_root);
 
     // Pure skip-only delta fast path: add a new oversized file; must skip frontier/hydration.
     workspace.write("src/big_c.py", &"z = 3\n".repeat(25));
@@ -671,14 +674,15 @@ fn graceful_skip_persists_filters_duplicates_and_matches_cold_delta_merkle() {
         None,
     )
     .unwrap();
-    assert_eq!(skip_only["loaded_fact_files"], 0);
-    assert_eq!(skip_only["affected_owners"], 0);
-    assert_eq!(skip_only["reparsed_files"], 0);
+    let skip_only_val = serde_json::to_value(&skip_only).unwrap();
+    assert_eq!(skip_only_val["affected_owners"], 0);
+    assert_eq!(skip_only_val["reparsed_files"], 0);
     let fresh_skip_db = workspace.path(".acdd/fresh_skip.sqlite");
     let fresh_skip = writer::build(workspace.root(), &fresh_skip_db, None).unwrap();
+    assert_eq!(fresh_skip.cleanup_error, None);
     assert_eq!(
-        skip_only["output_root"].as_str(),
-        fresh_skip["output_root"].as_str()
+        skip_only_val["output_root"].as_str(),
+        Some(fresh_skip.output_root.as_str())
     );
 
     // Binary (NUL + invalid UTF-8) files are skipped cleanly in both cold and delta.
@@ -718,7 +722,11 @@ fn graceful_skip_persists_filters_duplicates_and_matches_cold_delta_merkle() {
         let secret = workspace.path("src/secret.py");
         let perm_db = workspace.path(".acdd/perm.sqlite");
         with_chmod_000(&secret, &mut || {
-            writer::build(workspace.root(), &perm_db, None)
+            Ok(serde_json::to_value(writer::build(
+                workspace.root(),
+                &perm_db,
+                None,
+            )?)?)
         })
         .unwrap();
         let perm_reader =
@@ -798,35 +806,40 @@ fn graceful_skip_persists_filters_duplicates_and_matches_cold_delta_merkle() {
     )
     .unwrap();
     assert_eq!(
-        grow_delta["output_root"].as_str(),
-        grow_fresh["output_root"].as_str()
+        serde_json::to_value(&grow_delta).unwrap()["output_root"].as_str(),
+        Some(grow_fresh.output_root.as_str())
     );
 
     // Path-scoped overview_for_path includes skipped_files only for matching prefixes.
     let scope_reader =
         acdd_code::reader::codemap::CodeMapReader::open(&doc_db, workspace.root()).unwrap();
-    let scoped_src = scope_reader.overview_for_path("src", &page, None).unwrap();
+    let scoped_src =
+        serde_json::to_value(scope_reader.overview_for_path("src", &page, None).unwrap()).unwrap();
     assert_eq!(scoped_src["skipped_files"]["total"], 4);
-    let scoped_empty = scope_reader.overview_for_path("nope", &page, None).unwrap();
+    let scoped_empty =
+        serde_json::to_value(scope_reader.overview_for_path("nope", &page, None).unwrap()).unwrap();
     assert!(scoped_empty.get("skipped_files").is_none());
     // file_digest, lint, analyze_score, and impact ignore skipped files.
     assert!(scope_reader.file_digest("src/big_b.py").is_none());
     assert!(scope_reader.file_digest("src/ok.py").is_some());
-    let lint_out = scope_reader
-        .run_lint_with_diff(
-            &acdd_code::spectrum::lint::LintRequest {
-                target: None,
-                paths: None,
-                categories: Some(acdd_code::lint_contract::LintCategory::ALL),
-                rule_ids: None,
-                minimum_severity: None,
-                architecture: None,
-                workspace_root: Some(workspace.root()),
-                page: &page,
-            },
-            None,
-        )
-        .unwrap();
+    let lint_out = serde_json::to_value(
+        scope_reader
+            .run_lint_with_diff(
+                &acdd_code::spectrum::lint::LintRequest {
+                    target: None,
+                    paths: None,
+                    categories: Some(acdd_code::lint_contract::LintCategory::ALL),
+                    rule_ids: None,
+                    minimum_severity: None,
+                    architecture: None,
+                    workspace_root: Some(workspace.root()),
+                    page: &page,
+                },
+                None,
+            )
+            .unwrap(),
+    )
+    .unwrap();
     assert!(
         lint_out["items"].as_array().unwrap().iter().all(|v| {
             let p = v["path"].as_str().unwrap_or("");
@@ -869,7 +882,7 @@ fn graceful_skip_persists_filters_duplicates_and_matches_cold_delta_merkle() {
             },
         )
         .unwrap();
-    assert!(impact.is_object());
+    assert!(serde_json::to_value(&impact).unwrap().is_object());
     drop(scope_reader);
 
     // Non-Git workspace omits directory_coverage cleanly.
@@ -883,13 +896,16 @@ fn graceful_skip_persists_filters_duplicates_and_matches_cold_delta_merkle() {
     writer::build(nogit.root(), &nogit_db, None).unwrap();
     let nogit_reader =
         acdd_code::reader::codemap::CodeMapReader::open(&nogit_db, nogit.root()).unwrap();
-    let nogit_ov = nogit_reader
-        .overview_with_options(&acdd_code::store::reader::OverviewOptions {
-            page: &page,
-            aspects: None,
-            lint: None,
-        })
-        .unwrap();
+    let nogit_ov = serde_json::to_value(
+        nogit_reader
+            .overview_with_options(&acdd_code::store::reader::OverviewOptions {
+                page: &page,
+                aspects: None,
+                lint: None,
+            })
+            .unwrap(),
+    )
+    .unwrap();
     assert!(nogit_ov.get("directory_coverage").is_none());
     drop(nogit_reader);
 
@@ -920,7 +936,11 @@ fn graceful_skip_persists_filters_duplicates_and_matches_cold_delta_merkle() {
             role_delta = Some(
                 writer::delta_with_selection(role_ws.root(), &role_db, &delta_paths, None).unwrap(),
             );
-            writer::build(role_ws.root(), &role_cold_db, None)
+            Ok(serde_json::to_value(writer::build(
+                role_ws.root(),
+                &role_cold_db,
+                None,
+            )?)?)
         })
         .unwrap();
         (role_delta.unwrap(), role_cold)
@@ -928,10 +948,10 @@ fn graceful_skip_persists_filters_duplicates_and_matches_cold_delta_merkle() {
     #[cfg(not(unix))]
     let (role_delta, role_cold) = (
         writer::delta_with_selection(role_ws.root(), &role_db, &delta_paths, None).unwrap(),
-        writer::build(role_ws.root(), &role_cold_db, None).unwrap(),
+        serde_json::to_value(writer::build(role_ws.root(), &role_cold_db, None).unwrap()).unwrap(),
     );
     assert_eq!(
-        role_delta["output_root"].as_str(),
+        serde_json::to_value(&role_delta).unwrap()["output_root"].as_str(),
         role_cold["output_root"].as_str(),
         "configured file_roles cold==delta Merkle root mismatch for skipped files"
     );

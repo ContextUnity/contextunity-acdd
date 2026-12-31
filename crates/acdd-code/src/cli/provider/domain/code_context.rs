@@ -1,6 +1,6 @@
 //! Full typed `code.symbols` and `code.tests` context lens evaluators enforcing `ExposureFilter`.
 
-use super::super::codec::{decode_typed, open_context_snapshot_if_present};
+use super::super::codec::open_context_snapshot_if_present;
 use super::helpers::{
     baseline_or_head as effective_baseline_ref, diff_paths_filtered as collect_git_diff_paths,
     load_arch_for, scoped_worktree_files as collect_scoped_worktree_files,
@@ -24,7 +24,6 @@ use acdd_core::ports::code_client::{
 };
 use acdd_core::ports::truncate_single_line;
 use acdd_core::response::{Detail, QueryOptions, ResponsePolicy, SymbolClassification};
-use serde::Deserialize;
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -96,19 +95,6 @@ fn build_orientation_query(target: Option<&str>, citation_text: Option<&str>) ->
     tokens.join(" ")
 }
 
-#[derive(Deserialize)]
-struct RawReferenceOutline {
-    selector: String,
-    #[serde(default)]
-    qualname: Option<String>,
-    #[serde(default)]
-    line: Option<usize>,
-    #[serde(default)]
-    end_line: Option<usize>,
-    #[serde(default)]
-    signature: Option<String>,
-}
-
 fn split_selector_path(raw: &str) -> (Option<&str>, &str) {
     match raw.trim().split_once("::") {
         Some((p, s)) if !s.trim().is_empty() && p.contains('/') => (Some(p.trim()), s.trim()),
@@ -149,29 +135,27 @@ fn load_filtered_outlines(
     }
     if !allowed_patterns.is_empty() {
         // allow-discard: reference outlines are best-effort guidance
-        if let Ok(raw_list) =
+        if let Ok(outlines) =
             reader.reference_outlines(&allowed_patterns, CODE_SYMBOLS_MAX_SIG_CHARS)
         {
-            for (slot_idx, raw) in allowed_indices.into_iter().zip(raw_list) {
-                // allow-discard: skip malformed reference outline rows in best-effort guidance
-                if let Ok(o) = decode_typed::<RawReferenceOutline>(raw, "reference_outline") {
-                    let wire = match (o.qualname, o.line) {
-                        (Some(qualname), Some(line)) => ReferenceOutlineWire::Resolved {
-                            selector: o.selector,
-                            qualname,
-                            line,
-                            end_line: o.end_line.unwrap_or(line),
-                            signature: truncate_single_line(
-                                o.signature.as_deref().unwrap_or_default(),
-                                CODE_SYMBOLS_MAX_SIG_CHARS,
-                            ),
-                        },
-                        _ => ReferenceOutlineWire::Unresolved {
-                            selector: o.selector,
-                        },
-                    };
-                    out[slot_idx] = Some(wire);
-                }
+            for (slot_idx, outline) in allowed_indices.into_iter().zip(outlines) {
+                let wire = match outline {
+                    ReferenceOutlineWire::Resolved {
+                        selector,
+                        qualname,
+                        line,
+                        end_line,
+                        signature,
+                    } => ReferenceOutlineWire::Resolved {
+                        selector,
+                        qualname,
+                        line,
+                        end_line,
+                        signature: truncate_single_line(&signature, CODE_SYMBOLS_MAX_SIG_CHARS),
+                    },
+                    unresolved => unresolved,
+                };
+                out[slot_idx] = Some(wire);
             }
         }
     }
@@ -421,29 +405,6 @@ pub(super) fn provide_symbols_lens(
     })
 }
 
-#[derive(Deserialize)]
-struct RawInboundTestItem {
-    path: String,
-    #[serde(default)]
-    name: String,
-    #[serde(default)]
-    qualname: String,
-    #[serde(default)]
-    line: usize,
-}
-
-#[derive(Default, Deserialize)]
-struct RawInboundTestsBlock {
-    #[serde(default)]
-    items: Vec<RawInboundTestItem>,
-}
-
-#[derive(Deserialize)]
-struct RawInboundTestsPage {
-    #[serde(default)]
-    tests: RawInboundTestsBlock,
-}
-
 fn is_test_case_node(node: &Node) -> bool {
     node.details
         .get("test_role")
@@ -475,14 +436,11 @@ fn collect_graph_tests(
         .map(String::as_str)
         .collect();
     for (_, res) in reader.tests_inbound_batch(&scoped, &page) {
-        let Ok(raw) = res else {
-            continue;
-        };
-        let Ok(parsed) = decode_typed::<RawInboundTestsPage>(raw, "tests_inbound_batch") else {
+        let Ok(parsed) = res else {
             continue;
         };
         let mut per_file = 0usize;
-        for item in parsed.tests.items {
+        for item in parsed.items {
             if item.path.is_empty()
                 || !exposure.is_exposed(&item.path)
                 || !seen.insert(item.path.clone())

@@ -5,6 +5,7 @@ mod collect;
 pub mod delta;
 pub mod model;
 
+#[cfg(any(test, feature = "test-support"))]
 pub use delta::{compute_score_delta, ScoreDelta};
 pub use model::Scorecard;
 
@@ -15,17 +16,14 @@ use anyhow::Result;
 use axes::{aggregate_overall, build_axis_scores};
 use collect::{collect_signals, load_file_centrality, rank_hotspots, ScoreCollector, ScoreInputs};
 use model::{round_to, DenominatorStats, ScoreGrade};
-use serde_json::Value;
 
 pub(super) fn analyze_score(
     conn: &dyn AnalyzeLattice,
     req: &super::AnalyzeRequest<'_>,
     lint_cache: Option<&crate::spectrum::lint::LintReportCache>,
     budget: &BudgetCheck<'_>,
-) -> Result<Value> {
-    Ok(serde_json::to_value(analyze_score_card(
-        conn, req, lint_cache, budget,
-    )?)?)
+) -> Result<acdd_core::ports::code_client::ScorecardView> {
+    analyze_score_card(conn, req, lint_cache, budget).map(Scorecard::into_view)
 }
 
 pub(super) fn analyze_score_card(

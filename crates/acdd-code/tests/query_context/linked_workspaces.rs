@@ -82,13 +82,16 @@ linked_workspaces:
     // 5. Initial build & read: should index traverse + commerce + gridviewspec
     pipeline::build(&ws_traverse, &db_path, None).expect("initial multi-workspace build");
     let open_reader = || CodeMapReader::open(&db_path, &ws_traverse).expect("open reader");
-    let overview_res = open_reader()
-        .overview_with_options(&reader::OverviewOptions {
-            aspects: None,
-            lint: None,
-            page: &page(100),
-        })
-        .expect("read overview");
+    let overview_res = serde_json::to_value(
+        open_reader()
+            .overview_with_options(&reader::OverviewOptions {
+                aspects: None,
+                lint: None,
+                page: &page(100),
+            })
+            .expect("read overview"),
+    )
+    .unwrap();
 
     let file_count = overview_res["counts"]["files"].as_i64().unwrap_or(0);
     // 2 files in traverse + 2 in commerce + 1 in gridviewspec = 5 files
@@ -166,8 +169,8 @@ linked_workspaces:
             )
             .expect("commerce doc search");
         serde_json::json!({
-            "tr_sections": tr_doc["sections"]["items"].as_array().unwrap().len(),
-            "cm_sections": cm_doc["sections"]["items"].as_array().unwrap().len(),
+            "tr_sections": tr_doc.items.len(),
+            "cm_sections": cm_doc.items.len(),
         })
     };
     assert!(
@@ -184,13 +187,16 @@ linked_workspaces:
 
     // 7. Next build & read: pipeline must detect missing workspace, skip it, and reindex without errors!
     pipeline::build(&ws_traverse, &db_path, None).expect("rebuild after workspace removed");
-    let overview_res2 = open_reader()
-        .overview_with_options(&reader::OverviewOptions {
-            aspects: None,
-            lint: None,
-            page: &page(100),
-        })
-        .expect("read overview after workspace removed");
+    let overview_res2 = serde_json::to_value(
+        open_reader()
+            .overview_with_options(&reader::OverviewOptions {
+                aspects: None,
+                lint: None,
+                page: &page(100),
+            })
+            .expect("read overview after workspace removed"),
+    )
+    .unwrap();
 
     let file_count2 = overview_res2["counts"]["files"].as_i64().unwrap_or(0);
     // 2 files in traverse + 2 in commerce = 4 files (gridviewspec safely purged)
@@ -301,13 +307,15 @@ linked_workspaces:
     pipeline::build(&ws_main, &db_path, None)
         .expect("build must succeed without admission failure");
     let conn = CodeMapReader::open(&db_path, &ws_main).expect("open reader");
-    let ov = conn
-        .overview_with_options(&reader::OverviewOptions {
+    let ov = serde_json::to_value(
+        conn.overview_with_options(&reader::OverviewOptions {
             aspects: None,
             lint: None,
             page: &page(100),
         })
-        .expect("overview must succeed without admission failure");
+        .expect("overview must succeed without admission failure"),
+    )
+    .unwrap();
     assert_eq!(ov["counts"]["files"], serde_json::json!(2), "{ov}");
 }
 
@@ -403,8 +411,8 @@ fn test_linked_workspaces_lint_flag_and_discovery_matrix() {
     pipeline::build(ws_main.root(), &db_path, None).expect("phase 1 build");
     let phase1 = {
         let conn = CodeMapReader::open(&db_path, ws_main.root()).expect("phase 1 open");
-        let all_lint = conn
-            .run_lint_with_diff(
+        let all_lint = serde_json::to_value(
+            conn.run_lint_with_diff(
                 &LintRequest {
                     target: None,
                     paths: None,
@@ -417,9 +425,11 @@ fn test_linked_workspaces_lint_flag_and_discovery_matrix() {
                 },
                 None,
             )
-            .expect("all_lint");
-        let targeted_default_file = conn
-            .run_lint_with_diff(
+            .expect("all_lint"),
+        )
+        .unwrap();
+        let targeted_default_file = serde_json::to_value(
+            conn.run_lint_with_diff(
                 &LintRequest {
                     target: Some("[ws_default]/src/broken.py"),
                     paths: None,
@@ -432,9 +442,11 @@ fn test_linked_workspaces_lint_flag_and_discovery_matrix() {
                 },
                 None,
             )
-            .expect("targeted_default_file");
-        let targeted_explicit_off_file = conn
-            .run_lint_with_diff(
+            .expect("targeted_default_file"),
+        )
+        .unwrap();
+        let targeted_explicit_off_file = serde_json::to_value(
+            conn.run_lint_with_diff(
                 &LintRequest {
                     target: Some("[ws_explicit_off]/src/broken.py"),
                     paths: None,
@@ -447,9 +459,11 @@ fn test_linked_workspaces_lint_flag_and_discovery_matrix() {
                 },
                 None,
             )
-            .expect("targeted_explicit_off_file");
-        let targeted_opt_in_file = conn
-            .run_lint_with_diff(
+            .expect("targeted_explicit_off_file"),
+        )
+        .unwrap();
+        let targeted_opt_in_file = serde_json::to_value(
+            conn.run_lint_with_diff(
                 &LintRequest {
                     target: Some("[ws_opt_in]/src/broken.py"),
                     paths: None,
@@ -462,9 +476,11 @@ fn test_linked_workspaces_lint_flag_and_discovery_matrix() {
                 },
                 None,
             )
-            .expect("targeted_opt_in_file");
-        let targeted_root = conn
-            .run_lint_with_diff(
+            .expect("targeted_opt_in_file"),
+        )
+        .unwrap();
+        let targeted_root = serde_json::to_value(
+            conn.run_lint_with_diff(
                 &LintRequest {
                     target: Some("[ws_default]"),
                     paths: None,
@@ -477,10 +493,14 @@ fn test_linked_workspaces_lint_flag_and_discovery_matrix() {
                 },
                 None,
             )
-            .expect("targeted_root");
-        let doc = conn
-            .get_doc_paged("[ws_default]/docs/rules.md", None, false, &page(20))
-            .expect("get_doc");
+            .expect("targeted_root"),
+        )
+        .unwrap();
+        let doc = serde_json::to_value(
+            conn.get_doc_paged("[ws_default]/docs/rules.md", None, false, &page(20))
+                .expect("get_doc"),
+        )
+        .unwrap();
         let doc_search = conn
             .search_docs_with_options(
                 "Linked Discovery",
@@ -571,10 +591,7 @@ fn test_linked_workspaces_lint_flag_and_discovery_matrix() {
         phase1["doc"]
     );
     assert!(
-        phase1["doc_search"]["sections"]["total"]
-            .as_u64()
-            .unwrap_or(0)
-            > 0,
+        phase1["doc_search"]["total"].as_u64().unwrap_or(0) > 0,
         "search_docs must still search lint:false linked doc"
     );
     assert!(
@@ -595,22 +612,25 @@ fn test_linked_workspaces_lint_flag_and_discovery_matrix() {
     // 2. Toggle lint flags in acdd.yaml -> rebuild updates persisted lint policy cleanly.
     write_cfg(Some(true), false);
     pipeline::build(ws_main.root(), &db_path, None).expect("phase 2 build after toggle");
-    let phase2 = CodeMapReader::open(&db_path, ws_main.root())
-        .expect("phase 2 open")
-        .run_lint_with_diff(
-            &LintRequest {
-                target: None,
-                paths: None,
-                categories: Some(LintCategory::ALL),
-                rule_ids: None,
-                minimum_severity: Some(LintSeverity::Warn),
-                architecture: Some(&lint),
-                workspace_root: Some(ws_main.root()),
-                page: &page_100,
-            },
-            None,
-        )
-        .expect("phase 2 lint after toggle");
+    let phase2 = serde_json::to_value(
+        CodeMapReader::open(&db_path, ws_main.root())
+            .expect("phase 2 open")
+            .run_lint_with_diff(
+                &LintRequest {
+                    target: None,
+                    paths: None,
+                    categories: Some(LintCategory::ALL),
+                    rule_ids: None,
+                    minimum_severity: Some(LintSeverity::Warn),
+                    architecture: Some(&lint),
+                    workspace_root: Some(ws_main.root()),
+                    page: &page_100,
+                },
+                None,
+            )
+            .expect("phase 2 lint after toggle"),
+    )
+    .unwrap();
     let paths2 = collect_paths(&phase2);
     assert!(
         paths2.iter().any(|p| p.starts_with("[ws_default]/")),
@@ -682,8 +702,16 @@ fn test_linked_workspace_local_facts_reuse_commitment_parity_and_fail_closed() {
     // 1. Baseline cold build with no linked code-map.sqlite.
     let cold_db = base.join("main-cold.sqlite");
     let cold_report = pipeline::build(&ws_main, &cold_db, None).expect("cold build");
-    assert_eq!(cold_report["pipeline"]["linked_facts_hits"], 0);
-    let cold_root = cold_report["output_root"].as_str().unwrap().to_owned();
+    assert_eq!(cold_report.cleanup_error, None);
+    assert_eq!(
+        cold_report
+            .pipeline
+            .as_ref()
+            .expect("pipeline metrics")
+            .linked_facts_hits,
+        0
+    );
+    let cold_root = cold_report.output_root.clone();
     let cold_graph = snapshot_graph(&cold_db, &ws_main);
 
     // 2. Build standalone linked workspace DB, then build main with a fresh extraction cache.
@@ -694,19 +722,24 @@ fn test_linked_workspace_local_facts_reuse_commitment_parity_and_fail_closed() {
     let reused_db = base.join("main-reused.sqlite");
     let reused_report = pipeline::build(&ws_main, &reused_db, None).expect("reused build");
     assert_eq!(
-        reused_report["pipeline"].get("extraction_cache_hits"),
+        serde_json::to_value(&reused_report).unwrap()["pipeline"].get("extraction_cache_hits"),
         None,
         "retired extraction_cache_hits report key must not be emitted"
     );
     assert_eq!(
-        reused_report["pipeline"]["linked_facts_hits"], 2,
-        "both unchanged linked code files should hydrate from linked local_facts: {reused_report}"
+        reused_report
+            .pipeline
+            .as_ref()
+            .expect("pipeline metrics")
+            .linked_facts_hits,
+        2,
+        "both unchanged linked code files should hydrate from linked local_facts: {reused_report:?}"
     );
     assert_eq!(
-        reused_report["output_root"].as_str().unwrap(),
-        cold_root,
+        reused_report.output_root, cold_root,
         "reused linked local_facts must match cold build Merkle output_root bit-for-bit"
     );
+    assert_eq!(reused_report.files, cold_report.files);
     assert_eq!(
         snapshot_graph(&reused_db, &ws_main),
         cold_graph,
@@ -729,8 +762,13 @@ fn test_linked_workspace_local_facts_reuse_commitment_parity_and_fail_closed() {
     let stale_reused_report = pipeline::build(&ws_main, &stale_reused_db, None)
         .expect("reused build with one stale linked file");
     assert_eq!(
-        stale_reused_report["pipeline"]["linked_facts_hits"], 1,
-        "only unchanged linked file should be reused: {stale_reused_report}"
+        stale_reused_report
+            .pipeline
+            .as_ref()
+            .expect("pipeline metrics")
+            .linked_facts_hits,
+        1,
+        "only unchanged linked file should be reused: {stale_reused_report:?}"
     );
     // Compare against a truly cold build with linked DB moved aside.
     let linked_backup = base.join("linked-backup.sqlite");
@@ -738,9 +776,10 @@ fn test_linked_workspace_local_facts_reuse_commitment_parity_and_fail_closed() {
     let stale_cold_report = pipeline::build(&ws_main, &stale_cold_db, None)
         .expect("cold build with modified linked file");
     assert_eq!(
-        stale_reused_report["output_root"], stale_cold_report["output_root"],
+        stale_reused_report.output_root, stale_cold_report.output_root,
         "mixed reused + re-extracted build must match cold build output_root"
     );
+    assert_eq!(stale_reused_report.files, stale_cold_report.files);
     assert_eq!(
         snapshot_graph(&stale_reused_db, &ws_main),
         snapshot_graph(&stale_cold_db, &ws_main),
@@ -752,10 +791,8 @@ fn test_linked_workspace_local_facts_reuse_commitment_parity_and_fail_closed() {
     let restored_cold_db = base.join("main-restored-cold.sqlite");
     let restored_cold_report = pipeline::build(&ws_main, &restored_cold_db, None)
         .expect("cold build with restored linked file");
-    let restored_cold_root = restored_cold_report["output_root"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let restored_cold_root = restored_cold_report.output_root.clone();
+    assert_eq!(restored_cold_report.files, cold_report.files);
     let restored_cold_graph = snapshot_graph(&restored_cold_db, &ws_main);
     assert_eq!(
         restored_cold_graph, cold_graph,
@@ -774,14 +811,19 @@ fn test_linked_workspace_local_facts_reuse_commitment_parity_and_fail_closed() {
     let mismatch_report = pipeline::build(&ws_main, &mismatch_db, None)
         .expect("build with incompatible linked schema");
     assert_eq!(
-        mismatch_report["pipeline"]["linked_facts_hits"], 0,
+        mismatch_report
+            .pipeline
+            .as_ref()
+            .expect("pipeline metrics")
+            .linked_facts_hits,
+        0,
         "incompatible linked schema must fail closed"
     );
     assert_eq!(
-        mismatch_report["output_root"].as_str().unwrap(),
-        restored_cold_root,
+        mismatch_report.output_root, restored_cold_root,
         "schema-mismatch fallback must match cold output_root"
     );
+    assert_eq!(mismatch_report.files, restored_cold_report.files);
 
     // 5. Symlinked linked database path fails closed without following symlink.
     #[cfg(unix)]
@@ -793,13 +835,15 @@ fn test_linked_workspace_local_facts_reuse_commitment_parity_and_fail_closed() {
         let symlink_report =
             pipeline::build(&ws_main, &symlink_db, None).expect("build with symlinked linked DB");
         assert_eq!(
-            symlink_report["pipeline"]["linked_facts_hits"], 0,
+            symlink_report
+                .pipeline
+                .as_ref()
+                .expect("pipeline metrics")
+                .linked_facts_hits,
+            0,
             "symlinked linked database must fail closed"
         );
-        assert_eq!(
-            symlink_report["output_root"].as_str().unwrap(),
-            restored_cold_root
-        );
+        assert_eq!(symlink_report.output_root, restored_cold_root);
     }
 
     // 6. Manifest identity & MainRegistration fail-closed parity (F1 + F2).
@@ -832,7 +876,12 @@ fn test_linked_workspace_local_facts_reuse_commitment_parity_and_fail_closed() {
     let ep_reused_db = base.join("ep-main-reused.sqlite");
     let ep_reused = pipeline::build(&ws_ep_main, &ep_reused_db, None).expect("ep reused build");
     assert_eq!(
-        ep_reused["pipeline"]["linked_facts_hits"], 0,
+        ep_reused
+            .pipeline
+            .as_ref()
+            .expect("pipeline metrics")
+            .linked_facts_hits,
+        0,
         "MainRegistration file must fail closed to cold extraction"
     );
     let ep_linked_bak = base.join("ep-linked-bak.sqlite");
@@ -840,9 +889,10 @@ fn test_linked_workspace_local_facts_reuse_commitment_parity_and_fail_closed() {
     let ep_cold_db = base.join("ep-main-cold.sqlite");
     let ep_cold = pipeline::build(&ws_ep_main, &ep_cold_db, None).expect("ep cold build");
     assert_eq!(
-        ep_reused["output_root"], ep_cold["output_root"],
+        ep_reused.output_root, ep_cold.output_root,
         "MainRegistration fallback must match cold output_root bit-for-bit"
     );
+    assert_eq!(ep_reused.files, ep_cold.files);
     assert_eq!(
         snapshot_graph(&ep_reused_db, &ws_ep_main),
         snapshot_graph(&ep_cold_db, &ws_ep_main),
@@ -859,7 +909,12 @@ fn test_linked_workspace_local_facts_reuse_commitment_parity_and_fail_closed() {
     let stale_manifest_report =
         pipeline::build(&ws_ep_main, &stale_manifest_db, None).expect("stale manifest build");
     assert_eq!(
-        stale_manifest_report["pipeline"]["linked_facts_hits"], 0,
+        stale_manifest_report
+            .pipeline
+            .as_ref()
+            .expect("pipeline metrics")
+            .linked_facts_hits,
+        0,
         "stale linked manifest_digest must fail closed"
     );
     fs::remove_file(&ep_linked_db).unwrap();
@@ -867,8 +922,12 @@ fn test_linked_workspace_local_facts_reuse_commitment_parity_and_fail_closed() {
     let stale_manifest_cold_report = pipeline::build(&ws_ep_main, &stale_manifest_cold_db, None)
         .expect("stale manifest cold build");
     assert_eq!(
-        stale_manifest_report["output_root"], stale_manifest_cold_report["output_root"],
+        stale_manifest_report.output_root, stale_manifest_cold_report.output_root,
         "stale manifest fallback must match cold output_root bit-for-bit"
+    );
+    assert_eq!(
+        stale_manifest_report.files,
+        stale_manifest_cold_report.files
     );
 }
 
@@ -940,7 +999,8 @@ class LinkedCross(PrimaryPlugin):\n    def on_linked_cross(self):\n        retur
             workspace_root: root,
             page: &opts,
         };
-        let report = run_lint_with_diff(&conn, &req, None).expect("run lint");
+        let report =
+            serde_json::to_value(run_lint_with_diff(&conn, &req, None).expect("run lint")).unwrap();
         report["items"]
             .as_array()
             .unwrap()
@@ -1033,7 +1093,10 @@ class LinkedCross(PrimaryPlugin):\n    def on_linked_cross(self):\n        retur
         workspace_root: Some(&ws_main),
         page: &opts,
     };
-    let full_stub_report = run_lint_with_diff(&conn, &full_stub_req, None).expect("full stub lint");
+    let full_stub_report = serde_json::to_value(
+        run_lint_with_diff(&conn, &full_stub_req, None).expect("full stub lint"),
+    )
+    .unwrap();
     let full_has_stub = full_stub_report["items"]
         .as_array()
         .unwrap()
@@ -1155,13 +1218,16 @@ fn standalone_worktree_db_bypasses_overlay_drift_while_overlay_stays_fail_closed
     let ov_path = overlay::overlay_path_for_worktree(&primary, &wt).unwrap();
     assert!(ov_path.is_file(), "overlay delta must create overlay file");
     let ov_reader = CodeMapReader::open_with_overlay(&primary_db, &ov_path).expect("open overlay");
-    let ov_overview = ov_reader
-        .overview_with_options(&reader::OverviewOptions {
-            aspects: None,
-            lint: None,
-            page: &page(20),
-        })
-        .expect("overlay overview");
+    let ov_overview = serde_json::to_value(
+        ov_reader
+            .overview_with_options(&reader::OverviewOptions {
+                aspects: None,
+                lint: None,
+                page: &page(20),
+            })
+            .expect("overlay overview"),
+    )
+    .unwrap();
     assert_eq!(ov_overview["counts"]["files"], 1);
     drop(ov_reader);
 
@@ -1258,11 +1324,14 @@ fn linked_worktree_overlay_skip_only_lifecycle_and_directory_coverage() {
     let primary_db = primary.join(".acdd/code-map.sqlite");
     let wt_db = wt.join(".acdd/code-map.sqlite");
     let read_overview = |r: &CodeMapReader| {
-        r.overview_with_options(&reader::OverviewOptions {
-            page: &page(20),
-            aspects: None,
-            lint: None,
-        })
+        serde_json::to_value(
+            r.overview_with_options(&reader::OverviewOptions {
+                page: &page(20),
+                aspects: None,
+                lint: None,
+            })
+            .unwrap(),
+        )
         .unwrap()
     };
 

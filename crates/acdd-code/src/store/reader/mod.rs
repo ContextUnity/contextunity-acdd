@@ -1,6 +1,6 @@
 //! Read-only code-map SQLite admission, query execution, selectors, and projections.
 
-pub(crate) mod batch;
+pub mod batch;
 pub(crate) mod docs;
 mod enclosing;
 pub mod idle;
@@ -13,20 +13,31 @@ pub use selectors::SymbolSelector;
 pub(crate) mod sql;
 pub(crate) mod types;
 
-pub use docs::{get_doc_paged, search_docs_with_options};
+#[cfg(any(test, feature = "test-support"))]
+pub use crate::store::paging::query_typed_rows;
+pub use docs::get_doc_paged;
+#[cfg(not(any(test, feature = "test-support")))]
+pub(crate) use docs::search_docs_with_options;
+#[cfg(any(test, feature = "test-support"))]
+pub use docs::{search_docs_with_options, DocSearchResult};
 pub use enclosing::{
     batch_enclosing_for_paths, batch_enclosing_ranges, find_enclosing_range, EnclosingSymbol,
 };
-pub use inspect::inspect_paged_with_path;
+#[cfg(not(any(test, feature = "test-support")))]
+pub(crate) use inspect::inspect_paged_with_path;
+#[cfg(any(test, feature = "test-support"))]
+pub use inspect::{inspect_paged_with_path, InspectBase};
 pub(crate) use inspect::{skipped_files, skipped_files_from};
 pub(crate) use linked_facts::{ExpectedIdentity, LinkedLocalFactsIndex};
 pub use open::{
-    check_rebuild_needed, ensure_workspace_identity, inventory_snapshot, open, open_locked,
-    open_raw_confined_readonly, open_strict_readonly_snapshot, open_with_diagnostics, read_policy,
-    validate_database_header,
+    check_rebuild_needed, inventory_snapshot, open, open_locked, open_raw_confined_readonly,
+    open_with_diagnostics, read_policy, validate_database_header,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub use open::{ensure_workspace_identity, open_strict_readonly_snapshot};
 pub use selectors::{directory_path, indexed_path_suggestions, path_bounds};
 pub(crate) use selectors::{select_detail_with_path, strip_selector_uri_prefix};
+#[cfg(any(test, feature = "test-support"))]
 pub use sql::rows;
 pub use types::*;
 

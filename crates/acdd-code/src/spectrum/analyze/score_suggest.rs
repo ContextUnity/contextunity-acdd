@@ -42,6 +42,48 @@ pub struct RuleSuggestion {
     pub rule: Option<ArchRuleSpec>,
 }
 
+impl RuleSuggestion {
+    /// Converts this draft proposal into the typed wire [`acdd_core::ports::code_client::RuleSuggestionView`] without JSON round-tripping.
+    pub fn into_view(self) -> acdd_core::ports::code_client::RuleSuggestionView {
+        use acdd_core::ports::code_client::score::{
+            ProposalOptionValueView, RuleProposalView, RuleSuggestionView, SettingProposalView,
+        };
+        RuleSuggestionView {
+            id: self.id,
+            kind: self.kind,
+            axis: self.axis,
+            signal: self.signal,
+            count: self.count as u64,
+            rationale: self.rationale,
+            setting: self.setting.map(|s| SettingProposalView {
+                id: s.id,
+                enabled: s.enabled,
+                severity: s.severity.as_str().to_owned(),
+                options: s
+                    .options
+                    .into_iter()
+                    .filter_map(|(k, v)| match v {
+                        OptionValue::Count(n) => {
+                            Some((k, ProposalOptionValueView::Count(n as u64)))
+                        }
+                        OptionValue::Names(list) => Some((k, ProposalOptionValueView::List(list))),
+                        OptionValue::Invalid => None,
+                    })
+                    .collect(),
+            }),
+            rule: self.rule.map(|r| RuleProposalView {
+                id: r.id,
+                enabled: r.common.enabled,
+                severity: r.common.severity.map(|s| s.as_str().to_owned()),
+                kind: r.kind.as_str().to_owned(),
+                include_tests: r.include_tests,
+                message: r.message,
+                fix: r.fix,
+            }),
+        }
+    }
+}
+
 fn build_enforceable_rule(
     id: &str,
     kind: ArchRuleKind,

@@ -74,6 +74,7 @@ impl ImpactDirection {
     }
 
     /// Parses an optional direction string, defaulting `None` to [`ImpactDirection::Inbound`].
+    #[cfg(any(test, feature = "test-support"))]
     pub fn parse_optional(value: Option<&str>) -> Result<Self> {
         match value {
             None => Ok(Self::Inbound),
@@ -117,6 +118,7 @@ impl TraversalMode {
     }
 
     /// Parses an optional traversal mode, defaulting unknown or omitted values to [`TraversalMode::Calls`].
+    #[cfg(any(test, feature = "test-support"))]
     pub fn parse_optional(value: Option<&str>) -> Self {
         match value {
             Some("data-flow") | Some("dataflow") => Self::DataFlow,

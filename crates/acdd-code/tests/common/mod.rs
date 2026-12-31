@@ -130,11 +130,10 @@ pub fn select_node(
         Some(acdd_core::response::Detail::Full),
         None,
     )?;
-    Ok(
+    Ok(serde_json::to_value(
         acdd_code::store::reader::inspect_paged_with_path(conn, selector, None, false, &options)?
-            ["node"]
-            .clone(),
-    )
+            .node,
+    )?)
 }
 
 /// Test helper running the default `summary` analysis (path diagnostics, never SQL) through the
@@ -146,7 +145,7 @@ pub fn analyze_summary(
     page: &acdd_core::response::QueryOptions,
 ) -> anyhow::Result<serde_json::Value> {
     use acdd_code::spectrum::analyze::{analyze_with_mode, AnalyzeMode, AnalyzeRequest};
-    analyze_with_mode(
+    let view = analyze_with_mode(
         conn,
         &AnalyzeRequest {
             mode: AnalyzeMode::Summary,
@@ -159,7 +158,12 @@ pub fn analyze_summary(
             policy: None,
             lint: None,
         },
-    )
+    )?;
+    let acdd_core::ports::code_client::analyze::AnalyzePayload::Summary(summary) = view.payload
+    else {
+        anyhow::bail!("expected AnalyzePayload::Summary");
+    };
+    Ok(serde_json::to_value(summary)?)
 }
 
 /// Lint configuration of `root` for an already loaded `adapter`, loaded as production loads it.

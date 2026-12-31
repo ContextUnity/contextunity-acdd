@@ -1,6 +1,16 @@
 use super::*;
 use acdd_code::store::reader::SelectorError;
 
+fn run_lint_json(
+    conn: &dyn acdd_code::store::lattice::LintLattice,
+    request: &acdd_code::spectrum::lint::LintRequest<'_>,
+    diff: Option<&acdd_code::spectrum::lint::LintDiffContext<'_>>,
+) -> anyhow::Result<Value> {
+    Ok(serde_json::to_value(
+        acdd_code::spectrum::lint::run_lint_with_diff(conn, request, diff)?,
+    )?)
+}
+
 #[test]
 fn scoped_selector_resolves_matching_symbol() {
     let conn = search_and_paging::search_workspace().open();
@@ -12,7 +22,7 @@ fn scoped_selector_resolves_matching_symbol() {
         &options(10),
     )
     .unwrap();
-    assert_eq!(result["node"]["name"], "admit");
+    assert_eq!(result.node.name, "admit");
 }
 
 #[test]
@@ -74,11 +84,11 @@ fn selector_colon_scoped_suffix_and_one_hop_imports() {
         let inspected = reader::inspect_paged_with_path(&conn, selector, path, false, &options(10))
             .unwrap_or_else(|err| panic!("selector={selector:?} path={path:?} failed: {err}"));
         assert_eq!(
-            inspected["node"]["path"], expected_path,
+            inspected.node.path, expected_path,
             "selector={selector:?} path={path:?}"
         );
         assert_eq!(
-            inspected["node"]["name"], expected_name,
+            inspected.node.name, expected_name,
             "selector={selector:?} path={path:?}"
         );
     }
@@ -122,9 +132,7 @@ fn design_depth_lints_matrix() {
     use acdd_code::lint_contract::{
         ArchitectureConfig, LintAllowEntry, LintAllowFile, LintCategory,
     };
-    use acdd_code::spectrum::lint::{
-        allow, enforced_invariant_ids, run_lint_with_diff, LintRequest,
-    };
+    use acdd_code::spectrum::lint::{allow, enforced_invariant_ids, LintRequest};
     use acdd_core::errors::ErrorCode;
 
     // 1. Clean fixture: acyclic modules, deep module, <= 15 source files + non-source docs, test-only cycles.
@@ -152,7 +160,7 @@ fn design_depth_lints_matrix() {
     );
     clean.build();
     let clean_conn = clean.open();
-    let clean_res = run_lint_with_diff(
+    let clean_res = run_lint_json(
         &clean_conn,
         &LintRequest {
             target: None,
@@ -269,7 +277,7 @@ fn design_depth_lints_matrix() {
         "settings:\n  arch.design_depth.tangle:\n    invariant: INV-DESIGN-DEPTH-LINTS\n",
     )])
     .unwrap();
-    let res = run_lint_with_diff(
+    let res = run_lint_json(
         &conn,
         &LintRequest {
             target: None,
@@ -336,7 +344,7 @@ fn design_depth_lints_matrix() {
         "settings:\n  arch.design_depth.tangle:\n    enabled: false\n  arch.design_depth.shallow_module:\n    enabled: false\n  arch.design_depth.wide_directory:\n    max_entries: 16\n  arch.design_depth.field_leak:\n    enabled: false\n  arch.design_depth.over_wide_visibility:\n    enabled: false\n",
     )])
     .unwrap();
-    let disabled_res = run_lint_with_diff(
+    let disabled_res = run_lint_json(
         &conn,
         &LintRequest {
             target: None,
@@ -369,7 +377,7 @@ fn design_depth_lints_matrix() {
         .to_yaml()
         .unwrap();
     ws.write(".acdd/lint/allow.yaml", &allow_yaml);
-    let baselined_res = run_lint_with_diff(
+    let baselined_res = run_lint_json(
         &conn,
         &LintRequest {
             target: None,
@@ -481,7 +489,7 @@ fn design_depth_lints_matrix() {
         )
         .unwrap();
     assert_eq!(mutates_count, 2);
-    let leak_res = run_lint_with_diff(
+    let leak_res = run_lint_json(
         &rw_conn,
         &LintRequest {
             target: None,
@@ -508,7 +516,7 @@ fn design_depth_lints_matrix() {
 #[test]
 fn builtin_universal_rule_pack_matrix() {
     use acdd_code::lint_contract::{ArchitectureConfig, LintCategory};
-    use acdd_code::spectrum::lint::{eval_rules, run_lint_with_diff, LintRequest, RuleEvalRequest};
+    use acdd_code::spectrum::lint::{eval_rules, LintRequest, RuleEvalRequest};
 
     // 1. Workspace without .acdd/lint: embedded pass_through, test_only_param, and
     //    cognitive_complexity_exceeded run with defaults, while generated/stub files
@@ -588,7 +596,7 @@ fn builtin_universal_rule_pack_matrix() {
     ws.build();
     let conn = ws.open();
 
-    let default_res = run_lint_with_diff(
+    let default_res = run_lint_json(
         &conn,
         &LintRequest {
             target: None,
@@ -703,7 +711,7 @@ fn builtin_universal_rule_pack_matrix() {
     );
     inv_ws.build();
     let inv_conn = inv_ws.open();
-    let inv_res = run_lint_with_diff(
+    let inv_res = run_lint_json(
         &inv_conn,
         &LintRequest {
             target: None,
@@ -750,7 +758,7 @@ fn builtin_universal_rule_pack_matrix() {
         "settings:\n  arch.design_depth.pass_through:\n    enabled: false\n",
     );
     let (_, loaded) = acdd_code::scanner::load_workspace(ws.root(), None).unwrap();
-    let disabled_res = run_lint_with_diff(
+    let disabled_res = run_lint_json(
         &conn,
         &LintRequest {
             target: None,
@@ -809,7 +817,7 @@ fn builtin_universal_rule_pack_matrix() {
     run_git(&["commit", "-m", "baseline"]);
     git_ws.build();
     let git_conn = git_ws.open();
-    let unchanged_res = run_lint_with_diff(
+    let unchanged_res = run_lint_json(
         &git_conn,
         &LintRequest {
             target: None,
@@ -847,7 +855,7 @@ fn builtin_universal_rule_pack_matrix() {
     git_ws.write("app/heavy.py", &nested_v2);
     git_ws.build();
     let git_conn2 = git_ws.open();
-    let regressed_res = run_lint_with_diff(
+    let regressed_res = run_lint_json(
         &git_conn2,
         &LintRequest {
             target: None,
@@ -890,9 +898,7 @@ fn builtin_universal_rule_pack_matrix() {
 #[test]
 fn complexity_ceiling_overrides_baseline_matrix() {
     use acdd_code::lint_contract::LintCategory;
-    use acdd_code::spectrum::lint::{
-        eval_rules, run_lint_with_diff, LintDiffContext, LintRequest, RuleEvalRequest,
-    };
+    use acdd_code::spectrum::lint::{eval_rules, LintDiffContext, LintRequest, RuleEvalRequest};
 
     // Unchanged callable of complexity 28 committed at HEAD (default limit 20).
     let ws = Workspace::new();
@@ -929,7 +935,7 @@ fn complexity_ceiling_overrides_baseline_matrix() {
     };
     let reported = |ceiling: Option<usize>, no_baseline: bool| {
         let architecture = arch(ceiling);
-        let res = run_lint_with_diff(
+        let res = run_lint_json(
             &conn,
             &LintRequest {
                 target: None,
@@ -1008,7 +1014,7 @@ fn complexity_ceiling_overrides_baseline_matrix() {
 #[test]
 fn field_leak_flags_external_typed_writes_and_excludes_owner_methods_across_languages() {
     use acdd_code::lint_contract::{ArchitectureConfig, LintCategory};
-    use acdd_code::spectrum::lint::{run_lint_with_diff, LintRequest};
+    use acdd_code::spectrum::lint::LintRequest;
 
     let ws = Workspace::new();
     ws.write(
@@ -1119,7 +1125,7 @@ fn field_leak_flags_external_typed_writes_and_excludes_owner_methods_across_lang
     ws.build();
     let conn = ws.open();
     let arch_cfg = ArchitectureConfig::default();
-    let res = run_lint_with_diff(
+    let res = run_lint_json(
         &conn,
         &LintRequest {
             target: None,

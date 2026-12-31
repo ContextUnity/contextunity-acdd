@@ -8,9 +8,9 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use serde_json::{json, Value};
 
 use acdd_core::config::Adapter;
+use acdd_core::ports::code_client::discovery::{ManifestComponentItemView, ManifestComponentsView};
 use acdd_core::response::QueryOptions;
 
 use super::walk::dependency_manifests_for_build;
@@ -82,7 +82,7 @@ pub fn manifest_components(
     adapter: &Adapter,
     page: &QueryOptions,
     generation: &str,
-) -> Result<Value> {
+) -> Result<ManifestComponentsView> {
     anyhow::ensure!((1..=100).contains(&page.limit), "limit must be 1..=100");
 
     let manifests = match dependency_manifests_for_build(root, adapter) {
@@ -206,37 +206,46 @@ pub fn manifest_components(
         .into_values()
         .skip(start)
         .take(end.saturating_sub(start))
-        .map(Component::into_value)
+        .map(|component| ManifestComponentItemView {
+            workspace: component.workspace,
+            name: component.name,
+            ecosystem: component.ecosystem,
+            unit: component.unit,
+            root: component.root,
+            manifest_path: component.manifest_path,
+            description: component.description,
+            workspace_members: component.workspace_members,
+        })
         .collect::<Vec<_>>();
 
-    Ok(json!({
-        "availability": "available",
-        "total": total,
-        "offset": page.offset,
-        "limit": page.limit,
-        "has_more": has_more,
-        "next_offset": has_more.then_some(end),
-        "generation": generation,
-        "items": items,
-        "diagnostics": diagnostics,
-        "diagnostic_total": diagnostic_total,
-        "diagnostics_truncated": diagnostic_total > page.limit,
-        "diagnostics_available": true,
-    }))
+    Ok(ManifestComponentsView {
+        availability: "available".to_owned(),
+        total: Some(total),
+        offset: Some(page.offset),
+        limit: Some(page.limit),
+        has_more: Some(has_more),
+        next_offset: has_more.then_some(end),
+        generation: Some(generation.to_owned()),
+        items,
+        diagnostics,
+        diagnostic_total: Some(diagnostic_total),
+        diagnostics_truncated: Some(diagnostic_total > page.limit),
+        diagnostics_available: Some(true),
+        ..ManifestComponentsView::default()
+    })
 }
 
-fn unavailable(page: &QueryOptions, generation: &str, cause: &str) -> Value {
-    json!({
-        "availability": "unavailable",
-        "cause": cause,
-        "offset": page.offset,
-        "limit": page.limit,
-        "generation": generation,
-        "items": [],
-        "diagnostics": [],
-        "diagnostics_available": false,
-        "diagnostics_cause": cause,
-    })
+fn unavailable(page: &QueryOptions, generation: &str, cause: &str) -> ManifestComponentsView {
+    ManifestComponentsView {
+        availability: "unavailable".to_owned(),
+        cause: Some(cause.to_owned()),
+        offset: Some(page.offset),
+        limit: Some(page.limit),
+        generation: Some(generation.to_owned()),
+        diagnostics_available: Some(false),
+        diagnostics_cause: Some(cause.to_owned()),
+        ..ManifestComponentsView::default()
+    }
 }
 
 fn is_supported_manifest(path: &Path) -> bool {

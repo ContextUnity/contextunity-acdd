@@ -34,16 +34,12 @@ fn findings(
         None,
     )
     .unwrap();
-    let mut found: Vec<_> = lint["items"]
-        .as_array()
-        .unwrap()
+    let mut found: Vec<_> = lint
+        .items
         .iter()
         .map(|item| {
-            let rule = item["rule_id"].as_str().unwrap();
-            let symbol = item["symbol"]
-                .as_str()
-                .or_else(|| item["target"].as_str())
-                .unwrap_or_default();
+            let rule = item.rule_id.as_str();
+            let symbol = item.symbol.as_deref().unwrap_or_default();
             (rule.to_owned(), symbol.to_owned())
         })
         .collect();
@@ -373,12 +369,12 @@ fn callable_role_and_file_barrel_visibility_matrix() {
         None,
     )
     .unwrap();
-    let items = report["items"].as_array().unwrap();
+    let items = &report.items;
     let has = |rule: &str, needle: &str| {
         items.iter().any(|v| {
-            v["rule_id"] == rule
-                && (v["message"].as_str().is_some_and(|m| m.contains(needle))
-                    || v["symbol"].as_str().is_some_and(|s| s.contains(needle)))
+            v.rule_id.as_str() == rule
+                && (v.message.contains(needle)
+                    || v.symbol.as_deref().is_some_and(|s| s.contains(needle)))
         })
     };
     assert!(

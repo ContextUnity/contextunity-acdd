@@ -445,8 +445,12 @@ fn every_surface_reports_the_persisted_role_of_a_configured_workspace() {
             include_excerpt: false,
             page: &options,
         };
-        reader::search_docs_with_options(&conn, query, &request).unwrap()["sections"]["total"]
-            .as_u64()
+        Some(
+            reader::search_docs_with_options(&conn, query, &request)
+                .unwrap()
+                .sections
+                .total,
+        )
     };
     for (query, component, total) in [
         ("Guide", None, 1),
@@ -518,8 +522,11 @@ fn file_roles_edit_changes_adapter_identity_forces_cold_rebuild_and_invalidates_
     )
     .unwrap();
     assert!(
-        delta.get("changed_files").is_none(),
-        "cold rebuild expected: {delta}"
+        serde_json::to_value(&delta)
+            .unwrap()
+            .get("changed_files")
+            .is_none(),
+        "cold rebuild expected: {delta:?}"
     );
     assert_eq!(role(), ["test"]);
     assert!(

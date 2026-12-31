@@ -1,10 +1,10 @@
 //! Read-only governance and reference projections consumed by claim-context lenses.
 
 use super::facade::CodeMapReader;
-use crate::models::details::NodeDetailKey;
 use crate::reader::governance::CanonicalOwnerCard;
 use crate::store::facade::codemap_handle::IndexError;
-use serde_json::{json, Value};
+use crate::store::reader::selectors::parse_node_details_view;
+use acdd_core::ports::code_client::ReferenceOutlineWire;
 use std::collections::BTreeMap;
 
 impl CodeMapReader {
@@ -21,12 +21,12 @@ impl CodeMapReader {
 
     /// Compact signature outlines of reference `selectors` in request order, each distinct selector resolved once by
     /// the canonical `acdd read --selector` resolver; a selector resolving to no or several declarations yields
-    /// `{"selector", "unresolved": true}`.
+    /// [`ReferenceOutlineWire::Unresolved`].
     pub fn reference_outlines(
         &self,
         selectors: &[String],
         max_sig_chars: usize,
-    ) -> Result<Vec<Value>, IndexError> {
+    ) -> Result<Vec<ReferenceOutlineWire>, IndexError> {
         let conn = self.conn();
         if selectors.is_empty() {
             return Ok(Vec::new());
@@ -78,21 +78,26 @@ impl CodeMapReader {
                     let Some((qualname, line, end_line, raw_details)) =
                         details_by_hash.get(&node.node_hash)
                     else {
-                        return json!({ "selector": selector, "unresolved": true });
+                        return ReferenceOutlineWire::Unresolved {
+                            selector: selector.clone(),
+                        };
                     };
-                    let details: Value = serde_json::from_str(raw_details).unwrap_or(Value::Null);
-                    let signature = details[NodeDetailKey::SIGNATURE]
-                        .as_str()
+                    let signature = parse_node_details_view(Some(raw_details))
+                        .and_then(|d| d.signature)
                         .unwrap_or_default();
-                    json!({
-                        "selector": selector,
-                        "qualname": qualname,
-                        "line": line,
-                        "end_line": end_line,
-                        "signature": signature.chars().take(max_sig_chars).collect::<String>(),
-                    })
+                    let line_u = usize::try_from(*line).unwrap_or(0);
+                    let end_line_u = usize::try_from(*end_line).unwrap_or(line_u);
+                    ReferenceOutlineWire::Resolved {
+                        selector: selector.clone(),
+                        qualname: qualname.clone(),
+                        line: line_u,
+                        end_line: end_line_u,
+                        signature: signature.chars().take(max_sig_chars).collect(),
+                    }
                 }
-                Err(_) => json!({ "selector": selector, "unresolved": true }),
+                Err(_) => ReferenceOutlineWire::Unresolved {
+                    selector: selector.clone(),
+                },
             })
             .collect();
         Ok(outlines)

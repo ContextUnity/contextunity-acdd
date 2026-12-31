@@ -13,7 +13,7 @@ fn unchanged_input_cold_builds_have_the_same_root_after_reindex_and_vacuum() {
     );
     let first_db = workspace.path("first.sqlite");
     let first_report = writer::build(&source, &first_db, None).unwrap();
-    let first_root = first_report["output_root"].as_str().unwrap().to_owned();
+    let first_root = first_report.output_root.clone();
     let first_conn = Connection::open(&first_db).unwrap();
     first_conn
         .execute_batch("REINDEX; ANALYZE; VACUUM;")
@@ -34,7 +34,7 @@ fn unchanged_input_cold_builds_have_the_same_root_after_reindex_and_vacuum() {
 
     let second_db = workspace.path("second.sqlite");
     let second_report = writer::build(&source, &second_db, None).unwrap();
-    let second_root = second_report["output_root"].as_str().unwrap();
+    let second_root = second_report.output_root.as_str();
     assert_eq!(
         second_root, first_root,
         "identical unchanged source must produce the same cold-build Merkle root"
@@ -68,7 +68,7 @@ fn unchanged_input_cold_builds_have_the_same_root_after_reindex_and_vacuum() {
         };
         let db1 = workspace.path("cold-skel.sqlite");
         let cold_report = writer::build(&skel_source, &db1, None).unwrap();
-        let cold_root = cold_report["output_root"].as_str().unwrap().to_owned();
+        let cold_root = cold_report.output_root.clone();
         let lib_skels =
             read_skeletons(&db1, "src/lib.rs").expect("cold build writes src/lib.rs skeletons");
         assert!(!lib_skels.is_empty() && lib_skels[0].1.iter().any(|&h| h != 0));
@@ -93,9 +93,11 @@ fn unchanged_input_cold_builds_have_the_same_root_after_reindex_and_vacuum() {
         }
         let db2 = workspace.path("cached-skel.sqlite");
         let cached_report = writer::build(&skel_source, &db2, None).unwrap();
-        assert_eq!(cached_report["output_root"].as_str().unwrap(), cold_root);
+        assert_eq!(cached_report.output_root, cold_root);
+        assert!(cached_report.pipeline.is_some());
+        let cached_json = serde_json::to_value(&cached_report).unwrap();
         assert!(
-            cached_report["pipeline"]
+            cached_json["pipeline"]
                 .get("extraction_cache_hits")
                 .is_none(),
             "retired extraction_cache_hits report key must not be emitted"

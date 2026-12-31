@@ -210,9 +210,9 @@ impl Walk<'_> {
     ) -> Result<Option<Vec<String>>> {
         let overlay = self.req.overlay;
         let mut verified = |path: &str| {
-            *digest_matches.entry(path.to_owned()).or_insert_with(|| {
-                overlay.matches_indexed_digest(path, reader.file_digest(path).as_deref())
-            })
+            *digest_matches
+                .entry(path.to_owned())
+                .or_insert_with(|| is_indexed_digest_current(overlay, reader, path))
         };
         if !verified(&cur.path) {
             return Ok(None);
@@ -297,6 +297,14 @@ pub fn evaluate_seam_reachability(
     })
 }
 
+fn is_indexed_digest_current(
+    overlay: &LiveSourceOverlay,
+    reader: &dyn SeamIndex,
+    path: &str,
+) -> bool {
+    overlay.matches_indexed_digest(path, reader.file_digest(path).as_deref())
+}
+
 /// Loads into `overlay` the indexed seam-edge targets reachable from live files that differ from the
 /// index, bounded by [`MAX_DB_HYDRATE_FILES`] and [`MAX_SEAM_CONTEXT_FILES`].
 pub fn hydrate_modified_db_targets(
@@ -307,7 +315,7 @@ pub fn hydrate_modified_db_targets(
     let mut visited: BTreeSet<String> = overlay
         .facts()
         .keys()
-        .filter(|rel| !overlay.matches_indexed_digest(rel, reader.file_digest(rel).as_deref()))
+        .filter(|rel| !is_indexed_digest_current(overlay, reader, rel))
         .cloned()
         .collect();
     let mut queue: VecDeque<String> = visited.iter().cloned().collect();

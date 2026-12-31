@@ -113,6 +113,7 @@ pub(crate) fn collect_cognitive_complexity_violations(
     let has_baseline = match *baseline_source {
         BaselineSource::None => false,
         BaselineSource::Git(root, _) => acdd_core::git::ensure_git_repo(root).is_ok(),
+        #[cfg(any(test, feature = "test-support"))]
         BaselineSource::Files(_) => true,
     };
     let baseline = if has_baseline {

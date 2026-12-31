@@ -367,8 +367,8 @@ fn interned_extraction_and_linker_preserve_exact_graph_parity() {
                 &workspace.path(format!("index-{threads}.sqlite")),
                 None,
             )
-            .unwrap()["output_root"]
-                .clone()
+            .unwrap()
+            .output_root
         }));
         results.push(pool.install(|| {
             let typed: acdd_code::models::Graph =

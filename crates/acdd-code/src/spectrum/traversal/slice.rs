@@ -23,8 +23,8 @@ pub(super) fn slice_paged(
         reader::strip_selector_uri_prefix(selector.trim()).trim_end_matches('/');
     match lattice.select_detail_with_path(selector, path, options.detail) {
         Ok(node)
-            if node["kind"] == NodeKind::Component.as_str()
-                && node["path"].as_str() == Some(directory_selector) => {}
+            if node.kind == NodeKind::Component.as_str()
+                && node.path.as_str() == directory_selector => {}
         Ok(_) => return Ok(None),
         Err(error)
             if !matches!(

@@ -201,6 +201,7 @@ fn diff_paths<'a>(
     diff: Option<&'a LintDiffContext<'a>>,
 ) -> Vec<&'a str> {
     match sources {
+        #[cfg(any(test, feature = "test-support"))]
         ArchSourceProvider::InMemory(files) => files.keys().map(String::as_str).collect(),
         ArchSourceProvider::Disk(_) => diff
             .map_or(&[][..], |d| d.diff_paths)
@@ -226,6 +227,7 @@ impl<'a, 'p> DiffSources<'a, 'p> {
 
     fn read(&self, rel: &str) -> Result<Option<String>, ()> {
         match self.sources {
+            #[cfg(any(test, feature = "test-support"))]
             ArchSourceProvider::InMemory(files) => Ok(files.get(rel).cloned()),
             ArchSourceProvider::Disk(_) if self.staged.is_some() => self
                 .staged
@@ -466,6 +468,7 @@ fn run_pass_with_slice(
 }
 
 /// Runs the passes of the enabled rules among `ids` in sequence into `out`.
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn run(
     cx: &mut Cx<'_>,
     ids: impl IntoIterator<Item = BuiltinRuleId>,

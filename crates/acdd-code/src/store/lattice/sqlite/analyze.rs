@@ -494,7 +494,7 @@ impl AnalyzeLattice for SqliteLattice<'_> {
         target: &str,
         include_cycles: Option<bool>,
         options: &QueryOptions,
-    ) -> Result<Value> {
+    ) -> Result<acdd_core::ports::code_client::analyze::SummaryAnalyzeView> {
         crate::reader::diagnostics::analyze_summary_paged(self.0, target, include_cycles, options)
     }
 
@@ -520,9 +520,11 @@ impl AnalyzeLattice for SqliteLattice<'_> {
         options: &QueryOptions,
         coverage: CoverageOptions,
     ) -> Result<Value> {
-        crate::store::symbols::inspect_paged_response(
-            self.0, selector, path, true, options, coverage,
-        )
+        Ok(serde_json::to_value(
+            crate::store::symbols::inspect_paged_response(
+                self.0, selector, path, true, options, coverage,
+            )?,
+        )?)
     }
 
     fn query_explain(
@@ -532,17 +534,19 @@ impl AnalyzeLattice for SqliteLattice<'_> {
         options: &QueryOptions,
         coverage: CoverageOptions,
     ) -> Result<Value> {
-        crate::store::symbols::explain_paged_response(
-            self.0,
-            selector,
-            path,
-            &crate::store::reader::ExplainOptions {
-                direction: crate::store::reader::ExplainDirection::Both,
-                show_doc: true,
-                page: options,
-            },
-            coverage,
-        )
+        Ok(serde_json::to_value(
+            crate::store::symbols::explain_paged_response(
+                self.0,
+                selector,
+                path,
+                &crate::store::reader::ExplainOptions {
+                    direction: crate::store::reader::ExplainDirection::Both,
+                    show_doc: true,
+                    page: options,
+                },
+                coverage,
+            )?,
+        )?)
     }
 
     fn query_sql(&self, sql: &str, options: &QueryOptions) -> Result<Value> {
@@ -555,18 +559,20 @@ impl AnalyzeLattice for SqliteLattice<'_> {
         path: Option<&str>,
         options: &QueryOptions,
     ) -> Result<Value> {
-        crate::store::symbols::search_with_options(
-            self.0,
-            query,
-            &crate::store::symbols::SearchOptions {
-                kind: None,
-                classification: None,
-                path,
-                include_docs: false,
-                exact: false,
-                page: options,
-            },
-        )
+        Ok(serde_json::to_value(
+            crate::store::symbols::search_with_options(
+                self.0,
+                query,
+                &crate::store::symbols::SearchOptions {
+                    kind: None,
+                    classification: None,
+                    path,
+                    include_docs: false,
+                    exact: false,
+                    page: options,
+                },
+            )?,
+        )?)
     }
 }
 
@@ -603,7 +609,7 @@ fwd_analyze_lattice! {
     fn analyze_overlay_meta(&self, key: &str) -> Result<Option<String>>;
     fn analyze_overlay_changed_files(&self, scope: &str) -> Result<BTreeMap<String, String>>;
     fn analyze_overlay_affected_owners(&self, scope: &str) -> Result<BTreeSet<String>>;
-    fn analyze_summary(&self, target: &str, include_cycles: Option<bool>, options: &QueryOptions) -> Result<Value>;
+    fn analyze_summary(&self, target: &str, include_cycles: Option<bool>, options: &QueryOptions) -> Result<acdd_core::ports::code_client::analyze::SummaryAnalyzeView>;
     fn query_overview(&self, lint: Option<&crate::lint_contract::ArchitectureConfig>, options: &QueryOptions) -> Result<Value>;
     fn query_inspect(&self, selector: &str, path: Option<&str>, options: &QueryOptions, coverage: CoverageOptions) -> Result<Value>;
     fn query_explain(&self, selector: &str, path: Option<&str>, options: &QueryOptions, coverage: CoverageOptions) -> Result<Value>;

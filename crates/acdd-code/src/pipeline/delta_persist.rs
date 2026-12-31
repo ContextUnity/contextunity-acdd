@@ -9,7 +9,7 @@ use crate::store::{
     writer::{delta_persist, pipeline_session},
 };
 use anyhow::Result;
-use serde_json::{json, Value};
+use serde_json::json;
 use std::{path::Path, time::Instant};
 
 fn try_recover_delta_receipt(
@@ -74,7 +74,7 @@ pub(super) fn persist_and_report_delta(
     db: &Path,
     started: Instant,
     test_hooks: Option<&PipelineTestHooks>,
-) -> Result<Value> {
+) -> Result<acdd_core::ports::code_client::DeltaReport> {
     let DeltaAdmission {
         root,
         adapter,
@@ -174,11 +174,15 @@ pub(super) fn persist_and_report_delta(
         eprintln!("stale overlay pruning skipped after primary delta: {err:#}");
     }
     let elapsed_ms = started.elapsed().as_secs_f64() * 1000.;
-    let mut report = json!({
+    let reparsed_files = modified
+        .iter()
+        .filter(|p| inventory.contains_key(p.as_str()))
+        .count() as u64;
+    let report = json!({
         "files": scan.files,
         "changed_files": modified.len(),
         "affected_owners": affected.len(),
-        "reparsed_files": modified.iter().filter(|p| inventory.contains_key(p.as_str())).count(),
+        "reparsed_files": reparsed_files,
         "loaded_fact_files": loaded_fact_files,
         "rewritten_files": persist_result.rewritten_files,
         "verification_cache": persist_result.verification_cache,
@@ -210,11 +214,16 @@ pub(super) fn persist_and_report_delta(
     }
     drop(_idle_readers_guard);
     drop(generation_lock);
-    report["framework_rule_diagnostics"] = json!(dependencies.framework_rule_diagnostics(
-        scan.entries
-            .iter()
-            .map(|file| (file.path.as_str(), file.language.as_str()))
-    ));
-    report["output"] = json!(db);
-    Ok(report)
+    let _ = (dependencies, db);
+    Ok(
+        acdd_core::ports::code_client::DeltaReport::IncrementalDelta {
+            output_root: persist_result.output_root,
+            files: Some(scan.files as u64),
+            changed_files: modified.len() as u64,
+            affected_owners: affected.len() as u64,
+            reparsed_files: Some(reparsed_files),
+            loaded_fact_files: Some(loaded_fact_files as u64),
+            rewritten_files: Some(persist_result.rewritten_files as u64),
+        },
+    )
 }

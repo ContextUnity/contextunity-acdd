@@ -21,15 +21,17 @@ fn search_paged(
     let canon_root = scanner::canonical_root(root)?;
     let explicit_config = std::env::var_os("ACDD_CONFIG").map(std::path::PathBuf::from);
     let adapter = scanner::load_adapter_with_lint(&canon_root, explicit_config.as_deref())?;
-    ast_search::search_paged_languages_with_adapter(
-        conn,
-        &canon_root,
-        &adapter,
-        pattern,
-        &[language],
-        path,
-        options,
-    )
+    Ok(serde_json::to_value(
+        ast_search::search_paged_languages_with_adapter(
+            conn,
+            &canon_root,
+            &adapter,
+            pattern,
+            &[language],
+            path,
+            options,
+        )?,
+    )?)
 }
 
 #[cfg(feature = "lang-python")]

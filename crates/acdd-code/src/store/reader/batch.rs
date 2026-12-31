@@ -1,21 +1,42 @@
 //! Genuine batched SQLite read helpers using `json_each` to avoid N+1 queries.
 
-use super::{projection, selectors::select_detail_with_path, sql};
+use super::{
+    projection,
+    selectors::{decode_code_node_ref, select_detail_with_path},
+};
 use crate::models::{
     stable_hash64,
     tags::{EdgeKind, NodeKind},
 };
-use crate::store::{paging, source::VerifiedSourceCache};
+use crate::store::{paging, source::VerifiedSourceCache, symbols::SymbolSnippet};
 use acdd_core::contracts::facts::TestRole;
+use acdd_core::ports::code_client::common::CodeNodeRefView;
 use acdd_core::response::{Detail, QueryOptions, SourceOptions};
 use anyhow::Result;
 use rusqlite::Connection;
-use serde_json::{json, Value};
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 const MAX_BATCH_CALL_GRAPH_DEPTH: usize = 32;
-type InboundTestHit = (usize, String, i64, String, Value);
+type InboundTestHit = (usize, String, i64, String, InboundTestNode);
+
+/// One inbound covering test symbol returned in a wave-batched BFS page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InboundTestNode {
+    pub id: String,
+    pub name: String,
+    pub qualname: String,
+    pub path: String,
+    pub line: usize,
+}
+
+/// Paginated slice of inbound covering test symbols for one selector.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InboundTestsBatchPage {
+    pub items: Vec<InboundTestNode>,
+    pub total: usize,
+}
 
 /// Paging, source, and byte-budget options for snippet facade resolution.
 pub(crate) struct SnippetReadOptions<'a> {
@@ -30,6 +51,19 @@ pub(crate) struct BatchNodeHit {
     pub(crate) id: String,
     pub(crate) path: String,
     pub(crate) node_hash: i64,
+}
+
+#[derive(Serialize)]
+struct BatchNodeReq<'a> {
+    i: usize,
+    s: &'a str,
+    p: &'a str,
+}
+
+#[derive(Serialize)]
+struct PrevEndTarget<'a> {
+    p: &'a str,
+    s: u64,
 }
 
 /// Read indexed SHA-256 digests for all requested `rel_paths` in a single `json_each` query.
@@ -84,14 +118,18 @@ pub(crate) fn resolve_batch_nodes_checked(
         });
         map_idx.push(idx);
     }
-    let req_payload: Vec<Value> = unique
+    let req_payload: Vec<BatchNodeReq<'_>> = unique
         .iter()
         .enumerate()
         .filter(|(_, (_, sel))| {
             let t = sel.trim();
             !t.is_empty() && !t.ends_with(".md")
         })
-        .map(|(i, (path, sel))| json!({"i": i, "s": sel.trim(), "p": path.unwrap_or("")}))
+        .map(|(i, (path, sel))| BatchNodeReq {
+            i,
+            s: sel.trim(),
+            p: path.unwrap_or(""),
+        })
         .collect();
     let mut grouped: HashMap<usize, Vec<(i64, BatchNodeHit)>> = HashMap::new();
     if !req_payload.is_empty() {
@@ -141,15 +179,11 @@ pub(crate) fn resolve_batch_nodes_checked(
         }
         match select_detail_with_path(conn, sel, path, Detail::Compact) {
             Ok(node) => {
-                let id = node["id"]
-                    .as_str()
-                    .ok_or_else(|| anyhow::anyhow!("invalid node id"))?
-                    .to_owned();
-                let def_path = node["path"].as_str().unwrap_or_default().to_owned();
+                let node_hash = stable_hash64(&node.id);
                 resolved.push(Ok(BatchNodeHit {
-                    node_hash: stable_hash64(&id),
-                    id,
-                    path: def_path,
+                    id: node.id,
+                    path: node.path,
+                    node_hash,
                 }));
             }
             Err(err) if err.is::<super::SelectorError>() => resolved.push(Err(err.to_string())),
@@ -173,7 +207,7 @@ impl<'a> SnippetSourceBatch<'a> {
         conn: &Connection,
         root: &'a Path,
         hits: &[Result<BatchNodeHit, String>],
-        node_rows: &HashMap<String, Value>,
+        node_rows: &HashMap<String, CodeNodeRefView>,
         opts: &'a SnippetReadOptions<'a>,
     ) -> Result<Self> {
         let (digests, prev_ends) = if opts.source.enabled {
@@ -185,7 +219,7 @@ impl<'a> SnippetSourceBatch<'a> {
             unique_paths.dedup();
             let mut unique_starts: Vec<(&str, u64)> = node_rows
                 .values()
-                .filter_map(|n| Some((n["path"].as_str()?, n["line"].as_u64()?)))
+                .filter_map(|n| Some((n.path.as_str(), u64::try_from(n.line).ok()?)))
                 .collect();
             unique_starts.sort_unstable();
             unique_starts.dedup();
@@ -206,7 +240,12 @@ impl<'a> SnippetSourceBatch<'a> {
         })
     }
 
-    fn attach(&mut self, conn: &Connection, path: &str, value: &mut Value) -> Result<(), String> {
+    fn attach(
+        &mut self,
+        conn: &Connection,
+        path: &str,
+        snippet: &mut SymbolSnippet,
+    ) -> Result<(), String> {
         if !self.opts.source.enabled {
             return Ok(());
         }
@@ -227,22 +266,22 @@ impl<'a> SnippetSourceBatch<'a> {
                 .map_err(|e| e.to_string())?;
             self.text_cache.insert(path.to_owned(), text);
         }
-        let start = value["node"]["line"].as_u64().unwrap_or(0);
+        let start = u64::try_from(snippet.node.line).unwrap_or(0);
         let prev = self
             .prev_ends
             .get(&(path.to_owned(), start))
             .copied()
             .unwrap_or(0);
-        let (snippet, preview) = crate::store::symbols::source_preview_with_previous(
-            &value["node"],
+        let (source, preview) = crate::store::symbols::source_preview_with_previous(
+            &snippet.node,
             &self.text_cache[path],
             self.opts.source,
             self.opts.max_output_bytes,
             prev,
         )
         .map_err(|e| e.to_string())?;
-        value["source"] = json!(snippet);
-        value["source_preview"] = preview;
+        snippet.source = Some(source);
+        snippet.source_preview = Some(preview);
         Ok(())
     }
 }
@@ -254,7 +293,7 @@ pub(crate) fn load_snippets_batch(
     items: &[(String, &str, Option<&str>)],
     opts: &SnippetReadOptions<'_>,
     validate_path: impl Fn(&str) -> anyhow::Result<()>,
-) -> Vec<(String, Result<Value, String>)> {
+) -> Vec<(String, Result<SymbolSnippet, String>)> {
     if items.is_empty() {
         return Vec::new();
     }
@@ -286,34 +325,51 @@ pub(crate) fn load_snippets_batch(
         .iter()
         .zip(hits)
         .map(|((key, sel, _), hit_res)| {
-            let res = (|| -> Result<Value, String> {
+            let res = (|| -> Result<SymbolSnippet, String> {
                 let hit = hit_res?;
                 validate_path(&hit.path).map_err(|e| e.to_string())?;
                 let node = node_rows
                     .get(&hit.id)
                     .cloned()
                     .ok_or_else(|| format!("selected symbol '{}' missing from index", hit.id))?;
-                let mut value = json!({"node": node, "generation": generation});
-                source_batch.attach(conn, &hit.path, &mut value)?;
-                if let (Some(start), Some(end)) = (
-                    value["source_preview"]["start_line"].as_u64(),
-                    value["source_preview"]["end_line"].as_u64(),
-                ) {
-                    value["header"] = json!(format!(
-                        "{} {} in {}:{start}-{end}",
-                        value["node"]["kind"].as_str().unwrap_or("symbol"),
-                        value["node"]["qualname"]
-                            .as_str()
-                            .or(value["node"]["name"].as_str())
-                            .unwrap_or(sel),
-                        hit.path
-                    ));
-                }
-                Ok(value)
+                let mut snippet = SymbolSnippet {
+                    node,
+                    generation: generation.clone(),
+                    source: None,
+                    source_preview: None,
+                    header: None,
+                };
+                source_batch.attach(conn, &hit.path, &mut snippet)?;
+                snippet.header = format_snippet_header(&snippet, &hit.path, sel);
+                Ok(snippet)
             })();
             (key.clone(), res)
         })
         .collect()
+}
+
+pub(crate) fn format_snippet_header(
+    snippet: &SymbolSnippet,
+    path: &str,
+    fallback_label: &str,
+) -> Option<String> {
+    let (start, end) = snippet
+        .source_preview
+        .as_ref()
+        .and_then(|preview| preview.start_line.zip(preview.end_line))?;
+    let kind = if snippet.node.kind.is_empty() {
+        "symbol"
+    } else {
+        snippet.node.kind.as_str()
+    };
+    let display_name = if !snippet.node.qualname.is_empty() {
+        snippet.node.qualname.as_str()
+    } else if !snippet.node.name.is_empty() {
+        snippet.node.name.as_str()
+    } else {
+        fallback_label
+    };
+    Some(format!("{kind} {display_name} in {path}:{start}-{end}"))
 }
 
 fn preload_previous_end_lines(
@@ -323,9 +379,9 @@ fn preload_previous_end_lines(
     if targets.is_empty() {
         return Ok(HashMap::new());
     }
-    let payload: Vec<Value> = targets
+    let payload: Vec<PrevEndTarget<'_>> = targets
         .iter()
-        .map(|(p, s)| json!({"p": p, "s": s}))
+        .map(|&(p, s)| PrevEndTarget { p, s })
         .collect();
     let sql_str = format!(
         "WITH req(path, start_line) AS (SELECT json_extract(value,'$.p'), CAST(json_extract(value,'$.s') AS INTEGER) FROM json_each(?1)) \
@@ -351,7 +407,7 @@ fn load_nodes_by_ids(
     conn: &Connection,
     ids: &[&str],
     detail: Detail,
-) -> Result<HashMap<String, Value>> {
+) -> Result<HashMap<String, CodeNodeRefView>> {
     if ids.is_empty() {
         return Ok(HashMap::new());
     }
@@ -360,10 +416,12 @@ fn load_nodes_by_ids(
         projection::nodes_with_path("n", detail, "p.path")
     );
     let ids_json = serde_json::to_string(ids)?;
-    let fetched = sql::rows(conn, &query, &[&ids_json], ids.len().max(1))?;
+    let fetched = paging::query_typed_rows(conn, &query, &[&ids_json], ids.len().max(1), |row| {
+        decode_code_node_ref(row, 0, detail)
+    })?;
     Ok(fetched
         .into_iter()
-        .filter_map(|row| Some((row["id"].as_str()?.to_owned(), row)))
+        .map(|node| (node.id.clone(), node))
         .collect())
 }
 
@@ -398,12 +456,19 @@ fn expand_inbound_wave(
         }
         if is_test && role.as_deref() == Some(TestRole::TestCase.as_str()) && src_hash != root_hash
         {
+            let line_usize = usize::try_from(line.max(0)).unwrap_or(0);
             found.entry(root_hash).or_default().push((
                 depth,
                 path.clone(),
                 line,
                 id.clone(),
-                json!({"id": id, "name": name, "qualname": qualname, "path": path, "line": line}),
+                InboundTestNode {
+                    id,
+                    name,
+                    qualname,
+                    path,
+                    line: line_usize,
+                },
             ));
         }
         next_frontier.push((root_hash, src_hash));
@@ -416,7 +481,7 @@ pub(crate) fn tests_inbound_batch(
     conn: &Connection,
     selectors: &[&str],
     page: &QueryOptions,
-) -> Vec<(String, Result<Value, String>)> {
+) -> Vec<(String, Result<InboundTestsBatchPage, String>)> {
     if selectors.is_empty() {
         return Vec::new();
     }
@@ -458,13 +523,13 @@ pub(crate) fn tests_inbound_batch(
                 let mut entries = found.get(&hit.node_hash).cloned().unwrap_or_default();
                 entries.sort_by(|a, b| (&a.0, &a.1, &a.2, &a.3).cmp(&(&b.0, &b.1, &b.2, &b.3)));
                 let total = entries.len();
-                let items: Vec<Value> = entries
+                let items: Vec<InboundTestNode> = entries
                     .into_iter()
                     .skip(page.offset)
                     .take(page.limit)
-                    .map(|(_, _, _, _, v)| v)
+                    .map(|(_, _, _, _, node)| node)
                     .collect();
-                json!({"nodes": {"items": items, "total": total}})
+                InboundTestsBatchPage { items, total }
             });
             (sel.to_owned(), res)
         })

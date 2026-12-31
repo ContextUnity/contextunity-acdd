@@ -89,6 +89,20 @@ fn full_doc_page() -> QueryOptions {
 }
 
 #[cfg(feature = "lang-python")]
+fn get_doc_json(
+    conn: &Connection,
+    path: &str,
+    section: Option<&str>,
+    include_candidates: bool,
+    options: &QueryOptions,
+) -> serde_json::Value {
+    serde_json::to_value(
+        reader::get_doc_paged(conn, path, section, include_candidates, options).unwrap(),
+    )
+    .unwrap()
+}
+
+#[cfg(feature = "lang-python")]
 fn bare_suffix_workspace() -> Workspace {
     let workspace = Workspace::new();
     workspace.write("provider.py", "def target(): return 1\n");
@@ -166,8 +180,8 @@ fn source_delta_keeps_documentary_claim_diagnostics_in_parity_with_cold_builds()
         assert_eq!(doc_edges(&workspace.db()), doc_edges(&cold_path));
         let live = reader::open(&workspace.db(), workspace.root()).unwrap();
         let cold = reader::open(&cold_path, workspace.root()).unwrap();
-        let document = reader::get_doc_paged(&live, "docs/guide.md", None, false, &options).unwrap();
-        assert_eq!(document, reader::get_doc_paged(&cold, "docs/guide.md", None, false, &options).unwrap());
+        let document = get_doc_json(&live, "docs/guide.md", None, false, &options);
+        assert_eq!(document, get_doc_json(&cold, "docs/guide.md", None, false, &options));
         assert_eq!(document["cites_doc"]["total"], if broken_count == 0 { 1 } else { 0 });
         let analysis = crate::common::analyze_summary(&live, "docs/guide.md", Some(false), &options).unwrap();
         assert_eq!(analysis, crate::common::analyze_summary(&cold, "docs/guide.md", Some(false), &options).unwrap());
@@ -305,7 +319,7 @@ fn document_identity_resolution_prefers_explicit_files_and_never_promotes_other_
     let (identity_workspace, _linked) = identity_fixture();
     let live = reader::open(&identity_workspace.db(), identity_workspace.root()).unwrap();
     let mut regressions = Vec::new();
-    let exact = reader::get_doc_paged(&live, "docs/exact-file.md", None, false, &options).unwrap();
+    let exact = get_doc_json(&live, "docs/exact-file.md", None, false, &options);
     if !exact["referenced_symbols"]["items"]
         .as_array()
         .unwrap()
@@ -316,8 +330,7 @@ fn document_identity_resolution_prefers_explicit_files_and_never_promotes_other_
             "explicit file claim failed to resolve despite a same-name symbol elsewhere: {exact}"
         ));
     }
-    let missing =
-        reader::get_doc_paged(&live, "docs/missing-file.md", None, false, &options).unwrap();
+    let missing = get_doc_json(&live, "docs/missing-file.md", None, false, &options);
     if missing["referenced_symbols"]["items"]
         .as_array()
         .unwrap()
@@ -328,8 +341,7 @@ fn document_identity_resolution_prefers_explicit_files_and_never_promotes_other_
             "explicit missing file promoted a symbol from another file: {missing}"
         ));
     }
-    let unique =
-        reader::get_doc_paged(&live, "docs/unique-file.md", None, false, &options).unwrap();
+    let unique = get_doc_json(&live, "docs/unique-file.md", None, false, &options);
     if !unique["referenced_symbols"]["items"]
         .as_array()
         .unwrap()
@@ -344,8 +356,7 @@ fn document_identity_resolution_prefers_explicit_files_and_never_promotes_other_
             "explicit same-file declaration lost to the containing module suffix: {unique}"
         ));
     }
-    let unlinked_unique =
-        reader::get_doc_paged(&live, "docs/unlinked-unique.md", None, false, &options).unwrap();
+    let unlinked_unique = get_doc_json(&live, "docs/unlinked-unique.md", None, false, &options);
     if !unlinked_unique["referenced_symbols"]["items"]
         .as_array()
         .unwrap()
@@ -357,7 +368,7 @@ fn document_identity_resolution_prefers_explicit_files_and_never_promotes_other_
         ));
     }
     let ambiguous_unlinked =
-        reader::get_doc_paged(&live, "docs/ambiguous-unlinked.md", None, false, &options).unwrap();
+        get_doc_json(&live, "docs/ambiguous-unlinked.md", None, false, &options);
     if ambiguous_unlinked["referenced_symbols"]["items"]
         .as_array()
         .unwrap()
@@ -368,8 +379,7 @@ fn document_identity_resolution_prefers_explicit_files_and_never_promotes_other_
             "an unlinked exact-name collision must remain unresolved: {ambiguous_unlinked}"
         ));
     }
-    let mixed_occurrences =
-        reader::get_doc_paged(&live, "docs/mixed-occurrences.md", None, false, &options).unwrap();
+    let mixed_occurrences = get_doc_json(&live, "docs/mixed-occurrences.md", None, false, &options);
     let conn = Connection::open(identity_workspace.db()).unwrap();
     let mut statement = conn
         .prepare("SELECT e.line FROM edges e JOIN path_dictionary p ON p.path_id=e.path_id WHERE e.kind='documents' AND p.path='docs/mixed-occurrences.md' ORDER BY e.line")
@@ -403,8 +413,7 @@ fn document_identity_resolution_handles_qualified_spellings_and_multi_symbol_lab
     let (identity_workspace, _linked) = identity_fixture();
     let live = reader::open(&identity_workspace.db(), identity_workspace.root()).unwrap();
     let mut regressions = Vec::new();
-    let module =
-        reader::get_doc_paged(&live, "docs/module-identity.md", None, false, &options).unwrap();
+    let module = get_doc_json(&live, "docs/module-identity.md", None, false, &options);
     if !module["referenced_symbols"]["items"]
         .as_array()
         .unwrap()
@@ -419,8 +428,7 @@ fn document_identity_resolution_handles_qualified_spellings_and_multi_symbol_lab
             "exact module identity was replaced by the same-basename declaration: {module}"
         ));
     }
-    let path_tier =
-        reader::get_doc_paged(&live, "docs/path-tier.md", None, false, &options).unwrap();
+    let path_tier = get_doc_json(&live, "docs/path-tier.md", None, false, &options);
     if !path_tier["referenced_symbols"]["items"]
         .as_array()
         .unwrap()
@@ -431,8 +439,7 @@ fn document_identity_resolution_handles_qualified_spellings_and_multi_symbol_lab
             "global exact qualified identity suppressed an eligible path-local suffix: {path_tier}"
         ));
     }
-    let unsafe_path =
-        reader::get_doc_paged(&live, "docs/unsafe-file.md", None, false, &options).unwrap();
+    let unsafe_path = get_doc_json(&live, "docs/unsafe-file.md", None, false, &options);
     if unsafe_path["referenced_symbols"]["items"]
         .as_array()
         .unwrap()
@@ -443,8 +450,7 @@ fn document_identity_resolution_handles_qualified_spellings_and_multi_symbol_lab
             "unsafe explicit path fell back to a workspace declaration: {unsafe_path}"
         ));
     }
-    let qualified =
-        reader::get_doc_paged(&live, "docs/dot-qualified.md", None, false, &options).unwrap();
+    let qualified = get_doc_json(&live, "docs/dot-qualified.md", None, false, &options);
     if !qualified["referenced_symbols"]["items"]
         .as_array()
         .unwrap()
@@ -455,8 +461,7 @@ fn document_identity_resolution_handles_qualified_spellings_and_multi_symbol_lab
             "dot-qualified name failed to resolve to its indexed declaration: {qualified}"
         ));
     }
-    let colon_qualified =
-        reader::get_doc_paged(&live, "docs/colon-qualified.md", None, false, &options).unwrap();
+    let colon_qualified = get_doc_json(&live, "docs/colon-qualified.md", None, false, &options);
     if !colon_qualified["referenced_symbols"]["items"]
         .as_array()
         .unwrap()
@@ -468,7 +473,7 @@ fn document_identity_resolution_handles_qualified_spellings_and_multi_symbol_lab
         ));
     }
     let qualified_priority_refs =
-        reader::get_doc_paged(&live, "docs/qualified-priority.md", None, false, &options).unwrap();
+        get_doc_json(&live, "docs/qualified-priority.md", None, false, &options);
     if !qualified_priority_refs["referenced_symbols"]["items"]
         .as_array()
         .unwrap()
@@ -497,8 +502,7 @@ fn document_identity_resolution_handles_qualified_spellings_and_multi_symbol_lab
             "exact qualified target must beat deeper suffix for dot and :: spellings: refs={qualified_priority_refs}, diagnostics={qualified_priority}"
         ));
     }
-    let suffix_only =
-        reader::get_doc_paged(&live, "docs/suffix-only.md", None, false, &options).unwrap();
+    let suffix_only = get_doc_json(&live, "docs/suffix-only.md", None, false, &options);
     if !suffix_only["referenced_symbols"]["items"]
         .as_array()
         .unwrap()
@@ -559,7 +563,7 @@ fn document_delta_on_identity_fixture_matches_cold_readback_and_analysis() {
     assert_eq!(doc_edges(&identity_workspace.db()), doc_edges(&cold_path));
     let live = reader::open(&identity_workspace.db(), identity_workspace.root()).unwrap();
     let cold = reader::open(&cold_path, identity_workspace.root()).unwrap();
-    let exact = reader::get_doc_paged(&live, "docs/exact-file.md", None, false, &options).unwrap();
+    let exact = get_doc_json(&live, "docs/exact-file.md", None, false, &options);
     if !exact["referenced_symbols"]["items"]
         .as_array()
         .unwrap()
@@ -570,8 +574,7 @@ fn document_delta_on_identity_fixture_matches_cold_readback_and_analysis() {
             "after document delta, explicit file claim failed to resolve: {exact}"
         ));
     }
-    let missing =
-        reader::get_doc_paged(&live, "docs/missing-file.md", None, false, &options).unwrap();
+    let missing = get_doc_json(&live, "docs/missing-file.md", None, false, &options);
     if missing["referenced_symbols"]["items"]
         .as_array()
         .unwrap()
@@ -582,8 +585,7 @@ fn document_delta_on_identity_fixture_matches_cold_readback_and_analysis() {
             "after document delta, explicit missing file promoted another file: {missing}"
         ));
     }
-    let qualified =
-        reader::get_doc_paged(&live, "docs/dot-qualified.md", None, false, &options).unwrap();
+    let qualified = get_doc_json(&live, "docs/dot-qualified.md", None, false, &options);
     if !qualified["referenced_symbols"]["items"]
         .as_array()
         .unwrap()
@@ -681,7 +683,7 @@ fn document_workspace_and_path_eligibility_precede_name_tiers() {
             vec![],
         ),
     ] {
-        let document = reader::get_doc_paged(&live, path, None, true, &full_options).unwrap();
+        let document = get_doc_json(&live, path, None, true, &full_options);
         let verified = document["referenced_symbols"]["items"]
             .as_array()
             .unwrap()
@@ -759,14 +761,13 @@ fn linked_source_only_transitions_match_cold_and_distinguish_verified_from_ambig
                 "full public readback must match after source-only transition for {path}"
             );
         }
-        let document = reader::get_doc_paged(
+        let document = get_doc_json(
             &delta_connection,
             "[library]/docs/header.md",
             Some("Header"),
             true,
             &full_options,
-        )
-        .unwrap();
+        );
         let candidates = document["referenced_symbol_candidates"]["items"]
             .as_array()
             .cloned()

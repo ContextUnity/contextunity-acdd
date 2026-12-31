@@ -18,7 +18,6 @@ use acdd_core::ports::code_client::{
     SelectorFailureView,
 };
 use acdd_core::response::{CoverageOptions, QueryOptions, ResponsePolicy, SourceOptions};
-use serde_json::Value;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -110,9 +109,14 @@ fn git(root: &Path, args: &[&str]) {
     assert!(st.success(), "git {args:?} failed");
 }
 
-fn assert_exact_parity(label: &str, rpc_val: &impl serde::Serialize, canon: &Value) {
+fn assert_exact_parity(
+    label: &str,
+    rpc_val: &impl serde::Serialize,
+    canon: &impl serde::Serialize,
+) {
     let actual = serde_json::to_value(rpc_val).unwrap();
-    assert_eq!(&actual, canon, "canonical JSON mismatch for {label}");
+    let expected = serde_json::to_value(canon).unwrap();
+    assert_eq!(actual, expected, "canonical JSON mismatch for {label}");
 }
 
 fn setup_fixture(ws: &Workspace) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
@@ -233,7 +237,7 @@ fn check_graph_ops(root: &Path, db: &Path, reader: &CodeMapReader, page: &QueryO
                     },
                 )
                 .unwrap();
-            assert_exact_parity("graph sql", v, &canon);
+            assert_exact_parity("graph sql", &GraphQueryPayload::Sql(v.clone()), &canon);
             let row = &v.rows.items[0];
             assert_eq!(row["i"], SqlCellView::Int(1));
             assert_eq!(row["s"], SqlCellView::Text("1".to_owned()));
@@ -300,9 +304,11 @@ fn check_graph_ops(root: &Path, db: &Path, reader: &CodeMapReader, page: &QueryO
     let resps = call_both_transports(root, db, &reqs);
     for ((op, sel, path, label), resp) in cases.iter().zip(resps.iter()) {
         let canon = if *op == CodeGraphOp::Syntax {
-            reader
-                .syntax_paged(path.or(*sel).unwrap_or(""), page)
-                .unwrap()
+            GraphQueryPayload::Syntax(
+                reader
+                    .syntax_paged(path.or(*sel).unwrap_or(""), page)
+                    .unwrap(),
+            )
         } else {
             reader
                 .query_with_path_options(
@@ -320,28 +326,23 @@ fn check_graph_ops(root: &Path, db: &Path, reader: &CodeMapReader, page: &QueryO
                 .unwrap()
         };
         match resp {
-            CodeResponse::GraphQuery(payload) => match payload {
-                GraphQueryPayload::Untested(v) => assert_exact_parity(label, v, &canon),
-                GraphQueryPayload::Implementations(v) => assert_exact_parity(label, v, &canon),
-                GraphQueryPayload::Slice(v) => assert_exact_parity(label, v, &canon),
-                GraphQueryPayload::Unwired(v) => assert_exact_parity(label, v, &canon),
-                GraphQueryPayload::Duplicates(v) => assert_exact_parity(label, v, &canon),
-                GraphQueryPayload::DeadTails(v) => assert_exact_parity(label, v, &canon),
-                GraphQueryPayload::Tests(v) => assert_exact_parity(label, v, &canon),
-                GraphQueryPayload::ProveRemoval(v) => {
-                    assert_exact_parity(label, v, &canon);
-                    if *label == "rm_blocked" {
-                        assert!(!v.safe_to_remove);
-                    } else {
-                        assert!(v.safe_to_remove);
+            CodeResponse::GraphQuery(payload) => {
+                assert_exact_parity(label, payload, &canon);
+                match payload {
+                    GraphQueryPayload::ProveRemoval(v) => {
+                        if *label == "rm_blocked" {
+                            assert!(!v.safe_to_remove);
+                        } else {
+                            assert!(v.safe_to_remove);
+                        }
                     }
+                    GraphQueryPayload::Syntax(v) => {
+                        assert!(v.diagnostics.total >= 1);
+                    }
+                    GraphQueryPayload::Sql(_) => panic!("unexpected sql"),
+                    _ => {}
                 }
-                GraphQueryPayload::Syntax(v) => {
-                    assert_exact_parity(label, v, &canon);
-                    assert!(v.diagnostics.total >= 1);
-                }
-                GraphQueryPayload::Sql(_) => panic!("unexpected sql"),
-            },
+            }
             other => panic!("unexpected resp for {label}: {other:?}"),
         }
     }
@@ -630,7 +631,11 @@ fn check_nav_and_overview(
             .unwrap();
         match &resps[idx] {
             CodeResponse::Impact(ImpactResultView::Symbol(v)) => {
-                assert_exact_parity(label, v, &canon);
+                assert_exact_parity(
+                    label,
+                    &acdd_core::ports::code_client::ImpactResultView::Symbol(v.clone()),
+                    &canon,
+                );
                 assert!(!v.nodes.items.is_empty());
             }
             other => panic!("expected Impact::Symbol ({label}), got {other:?}"),
@@ -653,7 +658,11 @@ fn check_nav_and_overview(
         .unwrap();
     match &resps[8] {
         CodeResponse::Impact(ImpactResultView::GitChanges(v)) => {
-            assert_exact_parity("impact git", v, &canon_im_git);
+            assert_exact_parity(
+                "impact git",
+                &acdd_core::ports::code_client::ImpactResultView::GitChanges(v.clone()),
+                &canon_im_git,
+            );
             assert!(v
                 .changes
                 .files
@@ -797,13 +806,23 @@ fn check_analyze_and_score(
             .unwrap();
         match resp {
             CodeResponse::AnalyzeDetail(r) => match &r.payload {
-                AnalyzePayload::Hotspots(v) => assert_exact_parity("hotspots", v, &canon),
-                AnalyzePayload::Boundary(v) => assert_exact_parity("boundary", v, &canon),
-                AnalyzePayload::Entrypoints(v) => assert_exact_parity("entrypoints", v, &canon),
-                AnalyzePayload::FileDomains(v) => assert_exact_parity("file_domains", v, &canon),
-                AnalyzePayload::Cochange(v) => assert_exact_parity("cochange", v, &canon),
+                AnalyzePayload::Hotspots(_) => {
+                    assert_exact_parity("hotspots", &r.payload, &canon.payload)
+                }
+                AnalyzePayload::Boundary(_) => {
+                    assert_exact_parity("boundary", &r.payload, &canon.payload)
+                }
+                AnalyzePayload::Entrypoints(_) => {
+                    assert_exact_parity("entrypoints", &r.payload, &canon.payload)
+                }
+                AnalyzePayload::FileDomains(_) => {
+                    assert_exact_parity("file_domains", &r.payload, &canon.payload)
+                }
+                AnalyzePayload::Cochange(_) => {
+                    assert_exact_parity("cochange", &r.payload, &canon.payload)
+                }
                 AnalyzePayload::Summary(v) => {
-                    assert_exact_parity("summary", v, &canon);
+                    assert_exact_parity("summary", &r.payload, &canon.payload);
                     if *target == "docs/spec.md" {
                         let diags = v.doc_diagnostics.as_ref().expect("doc_diagnostics");
                         assert!(diags.total >= 3, "expected >=3 doc_diagnostics: {diags:?}");
@@ -823,7 +842,7 @@ fn check_analyze_and_score(
                     }
                 }
                 AnalyzePayload::DiffImpact(v) => {
-                    assert_exact_parity("diff_impact", v, &canon);
+                    assert_exact_parity("diff_impact", &r.payload, &canon.payload);
                     assert!(v
                         .changes
                         .files
@@ -846,7 +865,7 @@ fn check_analyze_and_score(
                     );
                 }
                 AnalyzePayload::WorktreeDiff(v) => {
-                    assert_exact_parity("worktree_diff", v, &canon);
+                    assert_exact_parity("worktree_diff", &r.payload, &canon.payload);
                     assert!(
                         v.summary.overlays_scanned >= 1,
                         "expected overlays_scanned >= 1: {v:?}"
@@ -862,9 +881,11 @@ fn check_analyze_and_score(
                     assert!(!r.generation.is_empty());
                     wt_gen = r.generation.clone();
                 }
-                AnalyzePayload::Score(v) => assert_exact_parity("score", v, &canon),
+                AnalyzePayload::Score(_) => {
+                    assert_exact_parity("score", &r.payload, &canon.payload)
+                }
                 AnalyzePayload::Path(v) => {
-                    assert_exact_parity("path", v, &canon);
+                    assert_exact_parity("path", &r.payload, &canon.payload);
                     if *target == "safe_unused" {
                         assert!(!v.reachable && v.shortest_hops.is_none());
                     }

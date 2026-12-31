@@ -341,7 +341,9 @@ pub(crate) fn load_all_rules(
 pub fn collect_unmatched_rule_selector_warnings(
     reader: &crate::reader::codemap::CodeMapReader,
     arch: &ArchitectureConfig,
-) -> Result<Vec<Value>> {
+) -> Result<Vec<acdd_core::ports::code_client::LintConfigWarningWire>> {
+    use acdd_core::contracts::ids::RuleId;
+    use acdd_core::ports::code_client::LintConfigWarningWire;
     let conn = reader.conn();
     let loaded = load_all_rules(conn, arch)?;
     let files: Vec<(String, Option<String>)> =
@@ -353,21 +355,24 @@ pub fn collect_unmatched_rule_selector_warnings(
     for rule in &loaded.rules {
         let unmatched = unmatched_selectors(&rule.spec, &files, &arch.zones);
         if !unmatched.is_empty() {
-            let mut warning = serde_json::json!({
-                "code": "UNMATCHED_RULE_SELECTOR",
-                "rule_id": rule.spec.id,
-                "selectors": unmatched,
-                "message": format!(
-                    "lint rule '{}' selector(s) ({}) matched 0 indexed files",
-                    rule.spec.id,
-                    unmatched.join(", ")
-                ),
+            let rule_id: RuleId = rule
+                .spec
+                .id
+                .parse()
+                .map_err(|e| anyhow::anyhow!("invalid rule id '{}': {e}", rule.spec.id))?;
+            let message = format!(
+                "lint rule '{}' selector(s) ({}) matched 0 indexed files",
+                rule.spec.id,
+                unmatched.join(", ")
+            );
+            warnings.push(LintConfigWarningWire {
+                code: "UNMATCHED_RULE_SELECTOR".to_owned(),
+                rule_id,
+                selectors: unmatched.into_iter().map(str::to_owned).collect(),
+                message,
+                path: rule.source.as_ref().map(|s| s.path.clone()),
+                line: rule.source.as_ref().map(|s| s.line),
             });
-            if let Some(source) = &rule.source {
-                warning["path"] = serde_json::json!(source.path);
-                warning["line"] = serde_json::json!(source.line);
-            }
-            warnings.push(warning);
         }
     }
     Ok(warnings)
