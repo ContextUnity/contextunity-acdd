@@ -10,14 +10,14 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd "${script_dir}/.." && pwd)"
 manifest_path="${script_dir}/live-corpus/manifest.json"
 acdd_bin="${ACDD_BIN:-}"
-milestone="PF-012"
+milestone="CODE-001"
 only_repo=""
 dry_run=0
 
 usage() {
     cat <<'EOF'
 Usage: scripts/verify-live-corpus.sh [options]
-  --milestone <ID>   Milestone tag to verify (default: PF-012)
+  --milestone <ID>   Milestone tag to verify (default: CODE-001)
   --manifest <PATH>  Pin manifest JSON (default: scripts/live-corpus/manifest.json)
   --bin <PATH>       Path to acdd binary (default: ./target/release/acdd or PATH)
   --only <NAME>      Verify a single repo by manifest name (dependencies still export)
@@ -57,6 +57,16 @@ if [ -z "$acdd_bin" ]; then
     fi
 fi
 [ "$dry_run" -eq 1 ] || [ -x "$acdd_bin" ] || { echo "error: acdd binary not found/executable: '$acdd_bin'" >&2; exit 2; }
+acdd_code_bin=""
+if [ "$dry_run" -eq 0 ]; then
+    acdd_bin_dir="$(cd "$(dirname "$acdd_bin")" && pwd)"
+    if [ -x "${acdd_bin_dir}/acdd-code" ]; then
+        acdd_code_bin="${acdd_bin_dir}/acdd-code"
+    else
+        echo "error: sibling acdd-code binary not found/executable next to '${acdd_bin}' (expected '${acdd_bin_dir}/acdd-code')" >&2
+        exit 2
+    fi
+fi
 
 is_uint() { [[ "${1:-}" =~ ^[0-9]+$ ]]; }
 is_num() { [[ "${1:-}" =~ ^[0-9]+([.][0-9]+)?$ ]]; }
@@ -121,7 +131,7 @@ export_commit() {
     git -C "$src" archive "$commit" | tar -x -C "$dest"
 }
 
-echo "Live corpus verification: milestone=${milestone} bin=${acdd_bin:-none} dry_run=${dry_run}"
+echo "Live corpus verification: milestone=${milestone} bin=${acdd_bin:-none} code_bin=${acdd_code_bin:-none} dry_run=${dry_run}"
 
 repo_count="$(jq -r '.repos | length' "$manifest_path")"
 failures=0
@@ -235,7 +245,8 @@ for ((i=0; i<repo_count; i++)); do
     fi
 
     files="$(jq -er '.stats.files // .files // empty' "$build_json" 2>/dev/null || echo "?")"
-    nodes="$(jq -er '.stats.nodes // .nodes // empty' "$build_json" 2>/dev/null || echo "?")"
+    nodes="$(jq -er '.stats.nodes // .nodes // "n/a"' "$build_json" 2>/dev/null || echo "?")"
+    output_root="$(jq -er '.output_root // empty' "$build_json" 2>/dev/null || echo "")"
     elapsed_ms="$(jq -er '.stats.elapsed_ms // .elapsed_ms // empty' "$build_json" 2>/dev/null || echo "?")"
     link_wait_ms="$(jq -er '.stats.link_wait_ms // .link_wait_ms // 0' "$build_json" 2>/dev/null || echo "?")"
     score_val="$(jq -er '.overall_score // .score // empty' "$score_json" 2>/dev/null || echo "?")"
@@ -247,7 +258,7 @@ for ((i=0; i<repo_count; i++)); do
     [ "$build_rc" -ne 0 ] && reasons+=("build_rc=${build_rc}")
     [ "$score_rc" -ne 0 ] && reasons+=("score_rc=${score_rc}")
     [ "$lint_rc" -gt 1 ] && reasons+=("lint_rc=${lint_rc}")
-    if ! is_uint "$files" || ! is_uint "$nodes"; then
+    if ! is_uint "$files" || { [ "$nodes" != "n/a" ] && ! is_uint "$nodes"; } || { [ "$nodes" = "n/a" ] && [ -z "$output_root" ]; }; then
         reasons+=("invalid_build_json(f=${files},n=${nodes})")
     fi
     if ! is_num "$score_val"; then

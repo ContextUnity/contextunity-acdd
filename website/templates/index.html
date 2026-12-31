@@ -421,7 +421,7 @@ acceptance_criteria: [AC-1]
 
 ## Search for `InLoopIndex` — 1 indexed matches
 
-1. **crates.acdd-index.src.db.lint.arch.edges.InLoopIndex** (`struct`, `production`) — `crates/acdd-index/src/db/lint/arch/edges.rs#L202`
+1. **crates.acdd-code.src.spectrum.lint.arch.edges.InLoopIndex** (`struct`, `production`) — `crates/acdd-code/src/spectrum/lint/arch/edges.rs#L202`
    `pub(super) struct InLoopIndex` | /// Occurrence-backed `in_loop` index built directly from `edge_occurrences.in_loop` and `resolution_coverage.in_loop`.
 ```rust
 /// Occurrence-backed `in_loop` index built directly from `edge_occurrences.in_loop` and `resolution_coverage.in_loop`.
@@ -431,16 +431,16 @@ pub(super) struct InLoopIndex {
 ```</code></pre>
       </div>
       <div class="code-tab-panel" data-code-panel="idx-impact">
-        <pre><code>$ acdd query impact InLoopIndex --path crates/acdd-index/src/db/lint/arch/edges.rs
+        <pre><code>$ acdd query impact InLoopIndex --path crates/acdd-code/src/spectrum/lint/arch/edges.rs
 # code_map_impact
 
 ## Selected target
-- **InLoopIndex** — `crates/acdd-index/src/db/lint/arch/edges.rs:206`
+- **InLoopIndex** — `crates/acdd-code/src/spectrum/lint/arch/edges.rs:206`
   - **kind**: `"impl"` | **language**: `"rust"`
 
 ## Reached nodes (total: 2, has_more: false)
-- **InLoopIndex** (impl, d=0, seed) — `crates/acdd-index/src/db/lint/arch/edges.rs:206`
-- **edges.rs** (module, d=1) — `crates/acdd-index/src/db/lint/arch/edges.rs:1`
+- **InLoopIndex** (impl, d=0, seed) — `crates/acdd-code/src/spectrum/lint/arch/edges.rs:206`
+- **edges.rs** (module, d=1) — `crates/acdd-code/src/spectrum/lint/arch/edges.rs:1`
 
 ## Affected documents (total: 1, has_more: false)
 - `docs/architecture/performance.md:193` — "8. Shared Rule-IR Dispatch and Zero-Allocation Proof Lookups"</code></pre>

@@ -8,12 +8,12 @@ title: Language support
 Language profiles are selected at compile time (with built-in `sql` always available). A default build includes Python, Rust, TypeScript, JavaScript, Vue, Protocol Buffers, HTML (including `.j2`), Bash/Shell, CSS, JSON, YAML, TOML, and SQL. Markdown and MDX documentation is indexed separately from code profiles.
 
 ```sh
-cargo build --release --locked
-cargo build --release --locked --features all-languages
-cargo build --release --locked --no-default-features --features lang-rust
+cargo build -p acdd-code --release --locked
+cargo build -p acdd-code --release --locked --features all-languages
+cargo build -p acdd-code --release --locked --no-default-features --features lang-rust
 ```
 
-Use `acdd --help` to inspect the installed binary. Enabling a profile changes which files the scanner admits and which parser and linker rules are available. Rebuild the index after changing the binary's feature set.
+Use `acdd-code --help` (or `acdd --help`) to inspect the installed binaries. Slim `acdd` compiles with zero `tree-sitter*` dependencies and delegates indexing, AST, and lint requests to the sibling `acdd-code` binary (`ENGINE_SCHEMA_VERSION = 23`). Enabling a profile on `acdd-code` changes which files the scanner admits and which parser and linker rules are available. Rebuild the index after changing the binary's feature set.
 
 ## File profiles
 
@@ -41,7 +41,7 @@ Use `acdd --help` to inspect the installed binary. Enabling a profile changes wh
 | `lang-c` | C | `.c`, `.h` |
 | `lang-cpp` | C++ | `.cpp`, `.cc`, `.cxx`, `.hpp`, `.hh`, `.hxx` |
 
-- **`--features all-languages`**: compiles all 21 language profiles into the `acdd` binary.
+- **`--features all-languages`**: compiles all 21 language profiles into the `acdd-code` binary.
 - **Unenabled extensions**: source extensions without an active profile are skipped during code extraction (Markdown and MDX in `roots`/`docs` are always indexed).
 - **Declarative Tier-2 engine**: Bash, CSS, JSON, and optional profiles (`go`, `java`, `csharp`, `kotlin`, `php`, `ruby`, `c`, `cpp`) run on the shared declarative `SyntaxGrammarSpec` + `GenericScopeAnalysis` + `GENERIC_LINKER` engine.
 - **Profile-owned grammar tables**: Each profile owns its `SyntaxGrammarSpec` (`pattern_wrappers`, `expression_wrappers`, `module_scopes`, `non_boundary_scopes`, `route_candidates`, `signature_bodies`, `doc_wrappers`, `name_parents`, `value_position`, decorator/type-ref/assignment-parent kinds), `MetricsGrammarSpec` (complexity and statement-fingerprint roles plus validated anonymous `logical_ops`), and `BindingGrammarSpec` (binding/LHS rules, `callable_values`, `class_binding_scopes`, and `callable_scopes`). Shared AST extraction and search read compiled `KindFlag` bits only; callable binding scopes derive from `scopes` plus callable declaration roles or `callable_scopes` (independent of complexity `closures`).
@@ -49,6 +49,14 @@ Use `acdd --help` to inspect the installed binary. Enabling a profile changes wh
 - **String literals**: Rust, Python, and TypeScript/JavaScript declare their string-literal forms (`string_literals`) in `SyntaxGrammarSpec` for the shared AST string-literal decoder (`ast/string_literal.rs::decode_string_literal`). Raw literals keep escapes verbatim, byte literals must be UTF-8 (Python octal escapes included) and keep `\u` verbatim, Python decodes `\a` and rejects surrogate `\u` escapes, TypeScript/JavaScript join `\u` surrogate pairs and drop the backslash of unknown escapes, and interpolated literals are not constants. Escaped LF and CRLF line breaks continue a line in all three. Python adjacent literals (`"a" "b"`) form one literal unless a fragment interpolates or byte and text fragments mix, and a TypeScript/JavaScript template tagged `String.raw` (also spaced or commented, as in `String /* c */ . raw`) keeps its escapes verbatim. Python `\N{NAME}` named escapes stay verbatim, and JavaScript legacy octal escapes (sloppy-mode `\144`, `\0<digit>`) are not decoded.
 - **Error-handling callbacks**: `ErrorHandlingSpec` declares `callback_handlers` (`ErrorCallback { method, arg_index, require_member }`), `bare_return_kinds`, `void_unary_operators`, `noop_identifiers`, and `log_receivers`. TypeScript and JavaScript share `JS_TS_ERROR_HANDLING` to report empty, `empty_statement`, bare-return, `undefined`, `void`, and log-only (`console`/`logger`/`log`) `.catch(fn)` / `.then(onOk, onErr)` callbacks and direct log callee references, anchored at the `.catch`/`.then` property line so chained `// allow-discard: <reason>` comments suppress the right site. Concise expression fallbacks (`() => fallbackValue`, `() => []`, `() => null`, `() => !ok`), non-log receivers, and opaque callback references are preserved with zero findings.
 - **Shape-based assertion callee patterns**: `TestFactSpec` declares `assertion_callee_prefixes` (Python `assert`, `_assert`) and `fluent_assertion_roots` (TypeScript/JavaScript `expect`). `strict_assertions`, `presence_assertions`, and `assertions` are evaluated first so `syntax.special_case` expected-literal extraction and presence-only detection stay intact. Fluent root matching requires a depth >= 1 member chain (`expect(x).toBeVisible()`, `expect(x).not.toBeVisible()`; bare `expect(x)` earns zero credit). Prefix-matched callees are stored as bounded `AssertionCandidate { callee, line }` facts and credited in `syntax.test_strength` only when the owning node has no resolved `calls` or `possible_calls` edge for `(owner, line, callee)` (so external `unittest.mock` / Django assertions pass even beside same-line local argument calls, while production `assert_valid()` and empty local `_assert_ok()` fail). `syntax.weakened_assertion` stays symmetric by excluding unverified candidates from AST-only diffs and stripping candidate and sleep line numbers from `by_facts` rename keys.
+
+## Grammar fidelity (Tree-sitter 0.25)
+
+`acdd-code` bundles `tree-sitter 0.25` grammars and classifies each `LanguageProfile` by [`GrammarFidelity`](../../crates/acdd-code/src/languages/profile/language_profile.rs):
+
+- **`Authoritative`** (default for all programming, markup, and data profiles except CSS and Bash): syntax errors emit hard `syntax.parse` (`error`) diagnostics and increment `parse_errors`.
+- **`BestEffort`** (`lang-css`, `lang-bash`): parser recovery gaps on dialect-heavy shell scripts or stylesheets emit `syntax.parse_gap` (`warn`) diagnostics and increment `parse_gaps` rather than failing the workspace with hard parse errors.
+- **Local/1-hop fail-open poisoning**: closed-world rules (`dead_tails`, `unused_public_api`, `over_wide_visibility`, `dangling_call`) fail open only inside local/1-hop `syntax.parse_gap` or opaque-macro spans; poisoning never propagates transitively across callers.
 
 ## What the graph means
 

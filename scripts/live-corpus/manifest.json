@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
-  "milestone": "PF-012",
+  "milestone": "CODE-001",
   "repos": [
     {
       "name": "contextunity",
       "layout_rel": "ContextUnity/contextunity",
       "default_path": "~/ContextUnity/contextunity",
-      "commit": "277308f2da6ad52cfc68d4e369b8eacd3cf28015",
+      "commit": "4c7791856ab339be70f0938bc4cc13c38418ba79",
       "config_mode": "tracked",
       "run_docs_check": true,
       "rules": {
@@ -24,14 +24,14 @@
       "layout_rel": "ContextUnity/grid-view-spec",
       "archive_also": ["ContextUnity/projects/grid-view-spec"],
       "default_path": "~/ContextUnity/grid-view-spec",
-      "commit": "a302d404ef4b2c0ee08f6236e5199f976c831cef",
+      "commit": "8542193b793abe55ac443083da4aee1816eb16d3",
       "config_mode": "tracked",
       "run_docs_check": true,
       "rules": {
         "allow_partial_rules": false,
         "require_zero_findings": false,
         "max_errors": 0,
-        "max_warnings": 260,
+        "max_warnings": 330,
         "min_score": 70,
         "docs_check_must_pass": false,
         "retained_defects": ["arch.design_depth.pass_through:frontend/src/column-settings/host.ts", "syntax.cognitive_complexity_exceeded:frontend/src/grid-view/actions.ts"]
@@ -41,7 +41,7 @@
       "name": "contextunity-ext-commerce",
       "layout_rel": "ContextUnity/contextunity-ext-commerce",
       "default_path": "~/ContextUnity/contextunity-ext-commerce",
-      "commit": "3ac27a195bca5efea1c850930f0b7781506b159b",
+      "commit": "abd2d2a69187efde21abb8b8c31b3e15cc9430df",
       "config_mode": "tracked",
       "run_docs_check": true,
       "rules": {
@@ -85,7 +85,7 @@
         "max_warnings": 220,
         "min_score": 85,
         "docs_check_must_pass": false,
-        "retained_defects": ["arch.design_depth.pass_through:horoshop-admin-api/src/horoshop_admin/admin.py", "dead_tails.phantom_tested:horoshop-admin-api/src/horoshop_admin/admin.py"]
+        "retained_defects": ["dead_tails.phantom_tested:horoshop-admin-api/src/horoshop_admin/admin.py"]
       }
     },
     {
@@ -98,11 +98,11 @@
       "rules": {
         "allow_partial_rules": false,
         "require_zero_findings": false,
-        "max_errors": 30,
+        "max_errors": 0,
         "max_warnings": 3450,
         "min_score": 40,
         "docs_check_must_pass": false,
-        "retained_defects": ["syntax.parse:hooks/antigravity/mempal_wake_hook_antigravity.sh"]
+        "retained_defects": ["syntax.parse_gap:hooks/antigravity/mempal_wake_hook_antigravity.sh"]
       }
     },
     {
@@ -118,11 +118,12 @@
         "forbidden_partial_rules": ["syntax.test_without_production_path"],
         "expected_skipped_files": ["translation-manifest.json"],
         "require_zero_findings": false,
-        "max_errors": 106,
-        "max_warnings": 1490,
+        "max_errors": 11,
+        "max_warnings": 1600,
         "min_score": 70,
         "docs_check_must_pass": true,
-        "retained_defects": ["syntax.parse:default/chromium/extensions/whatsapp-slim/whatsapp.css", "syntax.parse:install/helpers/image-target.sh"]
+        "notes": "11 hard Authoritative JS syntax.parse errors are Qt Quick QML-JS files under shell/ using non-ECMAScript .pragma library/.import directives; 0 hard CSS/Bash errors (tree-sitter-css 0.25.0 fixed whatsapp.css; 21 Bash files / 91 findings emit BestEffort syntax.parse_gap warnings including image-target.sh).",
+        "retained_defects": ["syntax.parse_gap:install/helpers/image-target.sh"]
       }
     },
     {

@@ -52,9 +52,9 @@ Permitted targeted exceptions:
 - **Worktree commands (`acdd exec`)**: Run `git`/`cargo` inside an active worktree via `acdd exec [--run <id|name>] [--worker <worker_id>] -- <program> [args...]`. OMIT `-C` on `acdd exec`.
 - **Pre-built binary & code/schema skew**:
   - Use `acdd` on `$PATH` by default.
-  - Exception: use pre-built `./target/release/acdd` / `./target/debug/acdd` when the worktree modifies Rust code, `acdd.yaml`, `.acdd/lint/*.yaml`, or workflow schemas ahead of `~/.local/bin/acdd`.
+  - Exception: use pre-built `./target/release/acdd` / `./target/debug/acdd` (with sibling `acdd-code` in the same directory) when the worktree modifies Rust code, `acdd.yaml`, `.acdd/lint/*.yaml`, or workflow schemas ahead of `~/.local/bin/acdd`.
   - Never invoke `cargo run -- ...` for routine queries when a binary exists.
-  - After you land code or schema changes onto `main`, rebuild and reinstall `~/.local/bin/acdd`. Then run `acdd reload`.
+  - After you land code or schema changes onto `main`, rebuild and reinstall `~/.local/bin/acdd` and `~/.local/bin/acdd-code`. Then run `acdd reload`.
 - **Shell & script discipline**:
   - Never run inline Python (`python3 -c` / heredocs) or ad-hoc `.py` edit/verification scripts.
   - Run heavy commands ONLY in `run_command(WaitMsBeforeAsync: 500)`. Heavy commands are `cargo build`, `cargo test`, `cargo clippy`, `acdd verify run_tests`, `./scripts/test-macos-ssh.sh`, and benchmarks.
@@ -64,7 +64,7 @@ Permitted targeted exceptions:
 
 - Read [documentation instructions](docs/AGENTS.md) before documentation changes.
 - Read [architecture](docs/architecture/README.md) and [decisions](docs/adr/README.md) before structural changes.
-- Read [src/AGENTS.md](src/AGENTS.md) and the crate instructions ([`acdd-core`](crates/acdd-core/AGENTS.md), [`acdd-lint`](crates/acdd-lint/AGENTS.md), [`acdd-index`](crates/acdd-index/AGENTS.md), [`acdd-state`](crates/acdd-state/AGENTS.md)) before source code changes.
+- Read [src/AGENTS.md](src/AGENTS.md) and the crate instructions ([`acdd-core`](crates/acdd-core/AGENTS.md), [`acdd-code`](crates/acdd-code/AGENTS.md), [`acdd-state`](crates/acdd-state/AGENTS.md), [`acdd-cas`](crates/acdd-cas/AGENTS.md), [`acdd-gw`](crates/acdd-gw/AGENTS.md), [`acdd-ui`](crates/acdd-ui/AGENTS.md)) before source code changes.
 - Read [roadmap](ROADMAP.md) and [specifications](docs/specs/README.md) for admitted direction and commitments.
 - Read [tests/AGENTS.md](tests/AGENTS.md) for test placement and authoring boundaries.
 
@@ -151,7 +151,7 @@ Do not use temporary exclusion lists.
 ### Contract authoring and capability tests
 
 - Follow [`tests/AGENTS.md`](tests/AGENTS.md) and [`TESTS.md`](TESTS.md) for these rules:
-  - Place tests inside existing canonical binaries (`tests/core.rs`, `tests/mcp.rs`, `tests/query_context.rs`, `tests/linker.rs`, `tests/languages.rs`, `tests/acdd.rs`, `tests/commitment_integrity.rs`, `crates/acdd-state/tests/state_integration.rs`).
+  - Place tests inside existing canonical binaries (`tests/core.rs`, `tests/mcp.rs`, `tests/acdd.rs`, `tests/commitment_integrity.rs`, `crates/acdd-code/tests/{core,query_context,linker,languages,commitment_integrity}.rs`, `crates/acdd-state/tests/state_integration.rs`).
   - Reuse `RunHarness::in_memory()` / `PersistedSnapshot`.
   - Use table-driven contract matrices.
   - Add zero review-fix test bloat.
