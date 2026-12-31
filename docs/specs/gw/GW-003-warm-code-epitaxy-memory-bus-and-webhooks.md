@@ -64,7 +64,7 @@ linked_to: []
 |---|---|---|
 | Multi-session / remote code-graph RAM | Separate cold/one-shot SQLite & AST loads per session | **1 shared warm `acdd-code --gw` worker** serving `< 25 ms` in-memory `edit_pulse` & `CAS` `DirtyOverlayFrame`s |
 | Cross-project & org memory (`mem://*`) | Local `docs/memories/` only | **3-tier `mem://local/* \| mem://*/inbox/* \| mem://org/*`**: L0 Maildir (`<= 5 ms`), L1 `docs/specs/`, L2/L3 `ExecutionEpisode`s |
-| External webhook & HTTP MCP ingress | No authenticated webhook or HTTP MCP server | **HMAC-SHA256 `--incoming` (`UntrustedExternal`)** + **`Mcp-Session-Id` bound HTTP MCP** (`403` on spoof) |
+| External webhook, A2A & HTTP MCP ingress | No authenticated webhook, A2A, or HTTP MCP server | **HMAC-SHA256 `--incoming` + optional A2A edge (`/.well-known/agent-card.json`, `UntrustedExternal`)** + **`Mcp-Session-Id` bound HTTP MCP** (`403` on spoof) |
 
 ## Governing Decisions
 
@@ -108,7 +108,7 @@ subtasks:
   - subtask_ref: memory-port-uri-and-episode-dto
     title: "Finalize mem://local|*/inbox|org URI parser and ExecutionEpisode schema in crates/acdd-core/src/ports/memory.rs"
   - subtask_ref: l0-maildir-spool-and-mount-router
-    title: "Implement atomic L0 .acdd/mesh/ Maildir spool and mount table router in crates/acdd-gw/src/mem/"
+    title: "Implement atomic zero-SQLite L0 .acdd/mesh/ Maildir spool (serving both mem://local/* and crash-safe FIFO queuing for busy/restarting inbound channel & webhook routes) and mount table router in crates/acdd-gw/src/mem/"
 ```
 
 ### task: incoming-hmac-webhook-ingress-to-inbox
@@ -131,13 +131,13 @@ scope:
 invariants:
   - 'INV-WORKER-IDENTITY-BINDING: Every `--incoming` payload passes `GW-001` HTTP perimeter + per-source HMAC-SHA256 + replay window verification and receives `TaintClass::UntrustedExternal` prior to inbox enqueue.'
 acceptance_criteria:
-  - 'AC-2: Forged signatures or expired replay timestamps fail with `401` leaving `inbox` untouched; valid webhooks write deduplicated `UntrustedExternal` events via `STATE-003` ingress.'
+  - 'AC-2: Forged signatures or expired replay timestamps fail with `401` leaving `inbox` untouched; valid webhooks and inbound channel messages write deduplicated `UntrustedExternal` events via `STATE-003` ingress and spool durably in L0 Maildir FIFO order when the target session/workspace is busy or restarting.'
 status: planned
 subtasks:
   - subtask_ref: hmac-sha256-and-replay-validator
     title: "Implement constant-time X-Hub-Signature-256 HMAC and timestamp replay-window verification"
   - subtask_ref: incoming-route-to-dedup-inbox
-    title: "Mount POST /events and /p/{project_id}/events routes dispatching UntrustedExternal payloads into STATE-003 inbox"
+    title: "Mount POST /events, /p/{project_id}/events, and optional external A2A edge (/.well-known/agent-card.json + JSON-RPC task ingress, strictly separate from internal Noise_IK mesh and stdio channels) dispatching UntrustedExternal payloads into STATE-003 inbox / L0 Maildir FIFO"
 ```
 
 ### task: token-bound-streamable-http-mcp

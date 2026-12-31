@@ -63,7 +63,7 @@ linked_to: []
 | Surface | Measured Baseline (`v0.9.5`) | `UI-001` Target |
 |---|---|---|
 | Local TUI & zero-daemon Web UI | CLI text output only | **`ratatui` dashboard** + **offline single-binary `acdd-ui web`** (`127.0.0.1` default, `405` on mutations) |
-| Live Gate Board & Node Inspector | No DAG or live `@mention` UI | **`linear \| parallel \| swarm` DAG**, SSE `/events` with lag recovery, `context_tokens`/CAS tail/waterfall |
+| Live Gate Board & Node Inspector | No DAG or live `@mention` UI | **`linear \| parallel \| swarm` DAG**, **AG-UI-compatible** SSE `/events` (`RUN_STARTED`/`STEP_*`/`STATE_*`/`CUSTOM`) + **A2UI** Trusted Catalog JSON payloads (zero HTML/JS) with lag recovery, `context_tokens`/CAS tail/waterfall |
 | Architecture Map & Graph Export | Raw JSON `analyze` only | **3 zoom tiers (`communities \| files \| symbols`)** with node/edge caps, 6 overlays, **`GraphML`/`JSON` parity** |
 | Roadmap, Confined Docs & Task Diff | Manual CLI / `git diff` | **`/api/roadmap`**, `open_confined` **`/api/docs`**, loopback task-scoped **`/api/diff`** (`--no-ext-diff`, byte/line caps) |
 
@@ -136,8 +136,8 @@ subtasks:
 
 ```yaml
 task_ref: embedded-web-server-live-gate-board-and-sse
-target: "Implement loopback-default HTTP/SSE server (127.0.0.1, 405 on mutations, 400 on bad cursors, SSE /events lag recovery), Live Gate Board + Node Inspector, and confined /api/roadmap + /api/docs endpoints in crates/acdd-ui/src/{web/server,web/api,web/board,assets/board}/"
-contract_revision: 1
+target: "Implement loopback-default HTTP/SSE server (127.0.0.1, 405 on mutations, 400 on bad cursors, AG-UI-compatible SSE /events envelope with Last-Event-ID lag recovery), Live Gate Board + Node Inspector, and confined /api/roadmap + /api/docs endpoints in crates/acdd-ui/src/{web/server,web/api,web/board,assets/board}/"
+contract_revision: 2
 depends_on:
   - ratatui-multi-workspace-dashboard
 tags:
@@ -154,11 +154,11 @@ scope:
 invariants:
   - 'INV-LOCAL-WEB-READONLY-CONFINEMENT: `acdd-ui web` binds `127.0.0.1` by default, returns `405` for non-GET/HEAD routes, and confines `/api/docs` strictly to `acdd.yaml`-admitted Markdown via `open_confined`.'
 acceptance_criteria:
-  - 'AC-2: `POST` returns `405`, malformed cursors return `400`, `/api/docs` rejects `src/main.rs`/`.env`/`../` with `403`/`404`, SSE recovers cleanly on slow-client lag, and the Live Gate Board renders `linear | parallel | swarm` DAGs + Node Inspector.'
+  - 'AC-2: `POST` returns `405`, malformed cursors return `400`, `/api/docs` rejects `src/main.rs`/`.env`/`../` with `403`/`404`, SSE `/events` emits AG-UI-compatible event envelopes (`RUN_STARTED`/`STEP_STARTED`/`STEP_FINISHED`/`STATE_SNAPSHOT`/`STATE_DELTA`/`CUSTOM`) carrying declarative A2UI Trusted Catalog JSON cards (zero executable HTML/JS) and recovers cleanly on slow-client lag, and the Live Gate Board renders `linear | parallel | swarm` DAGs + Node Inspector.'
 status: planned
 subtasks:
   - subtask_ref: loopback-http-sse-server-roadmap-and-docs-api
-    title: "Implement 127.0.0.1 HTTP router, bounded SSE /events with lag recovery, GET /api/roadmap, and confined GET /api/docs"
+    title: "Implement 127.0.0.1 HTTP router, bounded AG-UI-compatible SSE /events with lag recovery, GET /api/roadmap, and confined GET /api/docs"
   - subtask_ref: live-gate-board-and-node-inspector-ui
     title: "Build zero-dependency Live Gate Board (linear/parallel/swarm DAG) and click-on-gate Node Inspector UI with bounded live log tail (<= 32 KiB)"
 ```

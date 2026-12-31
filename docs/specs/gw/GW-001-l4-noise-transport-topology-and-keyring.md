@@ -106,8 +106,8 @@ subtasks:
 
 ```yaml
 task_ref: host-key-keyring-and-process-hardening
-target: "Implement X25519 host key provisioning and lookup via OS Keyring (Linux Secret Service, macOS Keychain) and headless systemd-creds (reading $CREDENTIALS_DIRECTORY/<name> via acdd_core::fs::open_confined — never spawning systemd-creds subprocesses under ARCH-SUBPROCESS-CONFINED) alongside PR_SET_DUMPABLE=0 (Linux) and PT_DENY_ATTACH (macOS) process hardening"
-contract_revision: 2
+target: "Implement X25519 host key provisioning and lookup via OS Keyring (Linux Secret Service, macOS Keychain) and headless systemd-creds (reading $CREDENTIALS_DIRECTORY/<name> via acdd_core::fs::open_confined — never spawning systemd-creds subprocesses under ARCH-SUBPROCESS-CONFINED), emit value-free structured secret-access audit records (caller, runner/channel, SecretRef, outcome; strictly zero plaintext values) to append-only runtime JSONL (tailed by GW-002 OTLP shipper) and gate-scoped immutable acdd-cas blobs (alongside sandbox_egress_audit in GateReceiptV1), and enforce PR_SET_DUMPABLE=0 (Linux) and PT_DENY_ATTACH (macOS) process hardening"
+contract_revision: 3
 depends_on:
   - workspaces-yaml-topology-and-registry
 tags:
@@ -118,7 +118,7 @@ scope:
 invariants:
   - 'INV-KEYRING-NON-DUMPABLE: Host private keys never touch plaintext disk files and `PR_SET_DUMPABLE=0` / `PT_DENY_ATTACH` activates before any key material is held across L4 sessions.'
 acceptance_criteria:
-  - 'AC-2: Keyring provider tests verify Secret Service/Keychain adapters, `systemd-creds` headless path, key rotation/revocation records, and platform anti-dump/anti-ptrace hardening flags.'
+  - 'AC-2: Keyring provider tests verify Secret Service/Keychain adapters, `systemd-creds` headless path, key rotation/revocation records, value-free `SecretRef` access audit events (zero plaintext leakage), and platform anti-dump/anti-ptrace hardening flags.'
 status: planned
 subtasks:
   - subtask_ref: os-keyring-and-systemd-creds-loader

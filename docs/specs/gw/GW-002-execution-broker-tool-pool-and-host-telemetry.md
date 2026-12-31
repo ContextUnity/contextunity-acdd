@@ -68,7 +68,7 @@ linked_to: []
 | Worker & `gw.sock` identity | Ambient same-UID trust | **Immutable `socketpair` `(workspace, run_id, worker_id, role)`** + **`SO_PEERPIDFD`/`LOCAL_PEERCRED`** read-only gate |
 | Remote execution & tool multiplexing | Unbounded ad-hoc process spawns | **Fixed `argv` `gw.yaml` slots** in `net: none` `lease-dir` + **`pool_size: 1` tool multiplexer** + **`services:` `SIGTERM->SIGKILL`** |
 | Multi-workspace `/metrics` & OTLP | Per-process scrapes / unpersisted traces | **1 host `GET /metrics`** (zero `rusqlite`; 15 metrics, 10-label allowlist, confined `O_NOFOLLOW` reads of `.acdd/{state,codemap}-metrics.json`) + **persisted byte-offset OTLP** |
-| Daemon timer loop (`acdd up`) | None (`acdd tick` manual only) | **Interruptible `sleep_until(next_timer)`** across registered workspaces (`0` busy-polling) |
+| Daemon timer loop (`acdd up`) | None (`acdd tick` manual only) | **Interruptible `sleep_until(next_timer)`** across registered workspaces (`0` busy-polling) + **`schedules:` Manual Handoff / Resume** on auth-expiry |
 
 ## Governing Decisions
 
@@ -112,8 +112,8 @@ subtasks:
 
 ```yaml
 task_ref: peercred-unmanaged-attestation-readonly-gate
-target: "Implement OS peer attestation in crates/acdd-gw/src/net/peercred.rs using SO_PEERPIDFD/SO_PEERCRED (Linux) and LOCAL_PEERCRED (macOS, zero /proc dependency) defaulting unmanaged gw.sock clients to read-only unless confirmed via acdd-ui"
-contract_revision: 1
+target: "Implement OS peer attestation in crates/acdd-gw/src/net/peercred.rs using SO_PEERPIDFD/SO_PEERCRED (Linux) and LOCAL_PEERCRED (macOS, zero /proc dependency) defaulting unmanaged gw.sock clients to read-only unless confirmed via a unified ApprovalRequest/ApprovalDecision envelope (reused across acdd-ui attestation prompts, mutating tool_packs calls, and interactive acdd-gw channel inline buttons)"
+contract_revision: 2
 depends_on: []
 tags:
   - default
@@ -130,7 +130,7 @@ subtasks:
   - subtask_ref: platform-peercred-and-pidfd-probe
     title: "Extract OS UID/PID/pidfd credentials via SO_PEERPIDFD/SO_PEERCRED (Linux) and LOCAL_PEERCRED (macOS)"
   - subtask_ref: unmanaged-readonly-capability-gate
-    title: "Enforce read-only default capability set and fail-closed privileged-op challenge for unmanaged gw.sock clients"
+    title: "Enforce read-only default capability set and unified fail-closed ApprovalRequest/ApprovalDecision challenge for unmanaged gw.sock clients and mutating tool/channel actions"
 ```
 
 ### task: pooled-mcp-cli-tool-broker
@@ -235,7 +235,7 @@ acceptance_criteria:
 status: planned
 subtasks:
   - subtask_ref: persisted-byte-offset-traces-tailer
-    title: "Tail .acdd/run/<run_id>/traces.jsonl incrementally using atomic persisted byte-offset cursors"
+    title: "Tail .acdd/run/<run_id>/traces.jsonl and GW-001 SecretRef access audit JSONL incrementally using atomic persisted byte-offset cursors"
   - subtask_ref: redacted-otlp-batch-push-and-backoff
     title: "Encode OTLP JSON via STATE-002 serializers with content-off/stack redaction, null missing usage, and bounded HTTP retry backoff"
 ```
@@ -275,8 +275,8 @@ subtasks:
 
 ```yaml
 task_ref: acdd-up-supervisor-and-timer-driver
-target: "Implement acdd up supervisor driver in crates/acdd-gw/src/daemon/{mod,up}.rs composing configured listeners, services:, OTLP shipper, GET /metrics route mounting (http/{mod,routes/mod}.rs), CLI acdd-gw up wiring + acdd-gw describe-manifest update (declaring gw.dispatch_remote and Impulse telemetry export gw.metrics/gw.otlp in BinaryManifestBundle per ADR 0023 inside cli/, lib.rs), Charon/Styx SIGINT/SIGTERM/SIGHUP graceful drain + ConfigEpoch hot-reload + SiblingBinary spawning, and interruptible sleep_until(next_timer) multi-workspace tick dispatch"
-contract_revision: 2
+target: "Implement acdd up supervisor driver in crates/acdd-gw/src/daemon/{mod,up}.rs composing configured listeners, services:, schedules: (with Manual Handoff / Resume pause-and-alert state on auth-expiry exit codes to prevent blind retry storms), OTLP shipper, GET /metrics route mounting (http/{mod,routes/mod}.rs), CLI acdd-gw up wiring + acdd-gw describe-manifest update (declaring gw.dispatch_remote and Impulse telemetry export gw.metrics/gw.otlp in BinaryManifestBundle per ADR 0023 inside cli/, lib.rs), Charon/Styx SIGINT/SIGTERM/SIGHUP graceful drain + ConfigEpoch hot-reload + SiblingBinary spawning, and interruptible sleep_until(next_timer) multi-workspace tick dispatch"
+contract_revision: 3
 depends_on:
   - services-supervisor-ready-check-and-teardown
   - pooled-mcp-cli-tool-broker
@@ -295,7 +295,7 @@ scope:
 invariants:
   - 'INV-LOCAL-SWARM-SINGLE-WRITER: `acdd up` reads earliest `next_timer` from confined `.acdd/state-snapshot.json` (or `acdd status --format json`) and delegates timer/inbox pulses to workspace-owning `acdd tick` without linking `rusqlite` or opening `.acdd/state.sqlite`, sleeping interruptibly until `next_timer` (zero busy-polling).'
 acceptance_criteria:
-  - 'AC-2: `acdd up` wakes immediately on socket/inbox signals or next scheduled timer deadline, dispatches `acdd tick`, and tears down all services cleanly on `SIGINT`/`SIGTERM`.'
+  - 'AC-2: `acdd up` wakes immediately on socket/inbox signals or next scheduled timer deadline, dispatches `acdd tick`, transitions `schedules:` heartbeats into `needs_human_auth` Manual Handoff (pausing retries and alerting the operator until explicit `Resume`) on auth-expiry exit codes, and tears down all services cleanly on `SIGINT`/`SIGTERM`.'
 status: planned
 subtasks:
   - subtask_ref: sleep-until-next-timer-scheduler

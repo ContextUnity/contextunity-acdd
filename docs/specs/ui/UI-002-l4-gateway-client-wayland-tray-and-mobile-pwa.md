@@ -58,7 +58,7 @@ linked_to: []
 
 | Surface | Measured Baseline (`UI-001` local) | `UI-002` Target |
 |---|---|---|
-| Remote host & multi-project control | Local CWD read-only only | **L4/`gw.sock` client** + **Portfolio switcher** + **`acdd-ui` peer attestation dialog** |
+| Remote host & multi-project control | Local CWD read-only only | **L4/`gw.sock` client** + **Portfolio switcher** + **`acdd-ui` peer attestation & AG-UI/A2UI Trusted Catalog Approval Cards** |
 | Desktop notifications & tray | None | **`#[cfg(target_os = "linux")]` `ksni` + `notify-rust` tray** + clean macOS compile stub |
 | Mobile pairing & session state | Loopback `127.0.0.1` only | **Single-use 60s QR -> `HttpOnly; SameSite=Strict` session** stored hashed in `~/.acdd/ui/` (`0700`/`0600`) |
 | Background approval alerts | Manual polling | **Opt-in VAPID ECDSA P-256 Web Push** over HTTPS with strict opaque-metadata payload policy |
@@ -76,8 +76,8 @@ linked_to: []
 
 ```yaml
 task_ref: gw-l4-client-and-attestation-prompt-protocol
-target: "Declare private module stubs in crates/acdd-ui/src/{lib.rs,client/mod.rs,web/mod.rs,assets/mod.rs} (mod state; mod tray; mod push;, mod gw;, mod auth; mod pwa;, mod pwa; keeping Task 1-4 items pub(crate) until ui-remote-e2e-and-operator-runbook wires cli/main.rs/web/server so every task compiles/tests live with zero unused_public_api) and implement L4 and gw.sock client in crates/acdd-ui/src/client/gw.rs supporting multi-project portfolio queries, CAS-checked remote approve/reject/@mention dispatch, and interactive peer-attestation confirmation protocol (custom dialog, not OS Polkit)"
-contract_revision: 2
+target: "Declare private module stubs in crates/acdd-ui/src/{lib.rs,client/mod.rs,web/mod.rs,assets/mod.rs} (mod state; mod tray; mod push;, mod gw;, mod auth; mod pwa;, mod pwa; keeping Task 1-4 items pub(crate) until ui-remote-e2e-and-operator-runbook wires cli/main.rs/web/server so every task compiles/tests live with zero unused_public_api) and implement L4 and gw.sock client in crates/acdd-ui/src/client/gw.rs supporting multi-project portfolio queries, CAS-checked remote approve/reject/@mention dispatch, and unified interactive peer-attestation + Approval Card protocol (custom dialog + AG-UI-compatible interrupt/resume framing, never OS Polkit)"
+contract_revision: 3
 depends_on: []
 tags:
   - default
@@ -103,7 +103,7 @@ subtasks:
   - subtask_ref: l4-and-gw-sock-rpc-client
     title: "Implement L4 Noise/gw.sock client for portfolio status, remote approvals, and @mention steering"
   - subtask_ref: peer-attestation-confirmation-protocol
-    title: "Implement interactive unmanaged-peer challenge/confirm/deny protocol in client/gw.rs"
+    title: "Implement interactive unmanaged-peer challenge and AG-UI/A2UI Trusted Catalog Approval Card (`ApprovalCard`, `AuthHandoff`, `GateDecision`) confirm/deny/resume protocol in client/gw.rs"
 ```
 
 ### task: qr-pairing-scoped-sessions-and-csrf
