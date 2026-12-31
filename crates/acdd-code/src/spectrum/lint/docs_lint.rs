@@ -1,14 +1,10 @@
-use super::catalog::rules::{selector_matches_file, selector_matches_node, LoadedRule};
+use super::catalog::membership::SelectorPaths;
+use super::catalog::rules::LoadedRule;
 use super::types::{LintIndexData, LintScope, LintViolation};
 use crate::lint_contract::{BuiltinRuleId, LintCategory, LintSeverity};
-use crate::models::{
-    stable_hash64,
-    tags::{EdgeKind, NodeKind},
-};
+use crate::models::stable_hash64;
 use crate::store::commitments::{read_metadata_optional, MetadataKey};
-use crate::store::schema::not_archived_sql;
 use crate::store::{paging, reader::sql as reader, source};
-use acdd_core::contracts::facts::FileRole;
 use acdd_core::response::QueryOptions;
 use anyhow::Result;
 use rusqlite::Connection;
@@ -155,36 +151,13 @@ pub(crate) fn match_symbol_claim<'a>(
     (matched, suggestion)
 }
 
-fn collect_broken_doc_links(conn: &Connection, single_doc_path: &str) -> Result<Vec<Value>> {
-    let doc_kind = NodeKind::Document.as_str();
-    let cites = EdgeKind::CitesDoc.as_str();
-    let not_archived_p = not_archived_sql("p.path");
-    let mut stmt = conn.prepare(&format!(
-        "SELECT p.path,
-                CAST(json_extract(c.value,'$.line') AS INTEGER) AS line,
-                json_extract(c.value,'$.target') AS target
-         FROM nodes n
-         JOIN path_dictionary p ON p.path_id = n.path_id
-         JOIN json_each(n.details,'$.citations') c
-         WHERE n.kind = '{doc_kind}'
-           AND p.path = ?1
-           AND {not_archived_p}
-           AND NOT EXISTS (
-               SELECT 1 FROM edges e
-               JOIN coverage_evidence v ON v.evidence_id = e.evidence_id
-               WHERE e.kind = '{cites}'
-                 AND e.src_hash = n.node_hash
-                 AND e.line = CAST(json_extract(c.value,'$.line') AS INTEGER)
-                 AND v.evidence = json_extract(c.value,'$.target')
-           )
-         ORDER BY p.path, line, target",
-    ))?;
+fn collect_broken_doc_links(
+    lattice: &dyn crate::store::lattice::LintLattice,
+    single_doc_path: &str,
+) -> Result<Vec<Value>> {
     let mut diagnostics = Vec::new();
-    let mut rows = stmt.query([single_doc_path])?;
-    while let Some(row) = rows.next()? {
-        let path: String = row.get(0)?;
-        let line: i64 = row.get(1)?;
-        let Some(target) = row.get::<_, Option<String>>(2)? else {
+    for (path, line, target) in lattice.lint_broken_doc_links(single_doc_path)? {
+        let Some(target) = target else {
             continue;
         };
         if !is_document_link_target(&target) {
@@ -309,26 +282,13 @@ fn scan_doc_metadata_claims(
     conn: &Connection,
     single_doc_path: Option<&str>,
 ) -> Result<ScannedDocClaims> {
-    let doc_kind = NodeKind::Document.as_str();
     let mut symbol_claims = Vec::new();
     let mut declared_invariants = Vec::new();
     let mut non_contract_by_id: BTreeMap<String, Vec<DeclaredInvariantRef>> = BTreeMap::new();
     let path_filter = single_doc_path.unwrap_or("");
-    let not_archived_p = not_archived_sql("p.path");
-    let mut stmt = conn.prepare(&format!(
-        "SELECT p.path, n.line, n.details
-         FROM nodes n
-         JOIN path_dictionary p ON p.path_id = n.path_id
-         WHERE n.kind = '{doc_kind}'
-           AND (?1 = '' OR p.path = ?1)
-           AND {not_archived_p}
-         ORDER BY p.path, n.line, n.id",
-    ))?;
-    let mut rows = stmt.query([path_filter])?;
-    while let Some(row) = rows.next()? {
-        let path: String = row.get(0)?;
-        let section_line: i64 = row.get(1)?;
-        let details_raw: String = row.get(2)?;
+    for (path, section_line, details_raw) in
+        crate::store::lattice::LintLattice::lint_doc_metadata_nodes(conn, path_filter)?
+    {
         let Ok(details) = serde_json::from_str::<Value>(&details_raw) else {
             continue;
         };
@@ -358,26 +318,11 @@ fn scan_doc_metadata_claims(
 }
 
 fn collect_stored_doc_errors(
-    conn: &Connection,
+    lattice: &dyn crate::store::lattice::LintLattice,
     scope: Option<&LintScope>,
     findings: &mut Vec<DocIntegrityFinding>,
 ) -> Result<()> {
-    let mut stmt = conn.prepare(&format!(
-        "SELECT e.path, e.line, e.message
-         FROM errors e
-         JOIN files f ON f.path = e.path
-         WHERE f.file_role = '{}'
-         ORDER BY e.path, e.line, e.message",
-        FileRole::Documentation
-    ))?;
-    let mut rows = stmt.query_map([], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            row.get::<_, i64>(1)?,
-            row.get::<_, String>(2)?,
-        ))
-    })?;
-    while let Some((path, line, message)) = rows.next().transpose()? {
+    for (path, line, message) in lattice.lint_stored_doc_errors()? {
         if scope.is_some_and(|s| !s.in_scope(&path)) {
             continue;
         }
@@ -406,41 +351,22 @@ pub(crate) fn load_symbol_claim_targets_for_paths(
         });
     }
     let paths_json = serde_json::to_string(&target_paths)?;
+    indexed_code_paths.extend(crate::store::lattice::LintLattice::lint_indexed_code_paths(
+        conn,
+        &paths_json,
+    )?);
+    for (p, id, name, qualname, line, end_line) in
+        crate::store::lattice::LintLattice::lint_doc_claim_targets(conn, &paths_json)?
     {
-        let mut stmt = conn.prepare(
-            "SELECT path FROM files
-             WHERE status = 'indexed'
-               AND path IN (SELECT value FROM json_each(?1))
-               AND COALESCE(language, '') != 'markdown'",
-        )?;
-        let mut rows = stmt.query([&paths_json])?;
-        while let Some(row) = rows.next()? {
-            indexed_code_paths.insert(row.get(0)?);
-        }
-    }
-    let doc_kind = NodeKind::Document.as_str();
-    let inv_kind = NodeKind::Invariant.as_str();
-    let mod_kind = NodeKind::Module.as_str();
-    let mut stmt = conn.prepare(&format!(
-        "SELECT p.path, n.id, n.name, n.qualname, n.line, n.end_line
-         FROM nodes n
-         JOIN path_dictionary p ON p.path_id = n.path_id
-         WHERE p.path IN (SELECT value FROM json_each(?1))
-           AND n.kind NOT IN ('{doc_kind}','{inv_kind}','{mod_kind}','file','impl')
-         ORDER BY p.path, n.line, n.id"
-    ))?;
-    let mut rows = stmt.query([&paths_json])?;
-    while let Some(row) = rows.next()? {
-        let p: String = row.get(0)?;
         candidates_by_path
             .entry(p)
             .or_default()
             .push(TargetCandidateNode {
-                id: row.get(1)?,
-                name: row.get(2)?,
-                qualname: row.get(3)?,
-                line: crate::models::sql_usize(row.get::<_, i64>(4)?, 1),
-                end_line: crate::models::sql_usize(row.get::<_, i64>(5)?, 1),
+                id,
+                name,
+                qualname,
+                line: crate::models::sql_usize(line, 1),
+                end_line: crate::models::sql_usize(end_line, 1),
             });
     }
     Ok(SymbolClaimTargets {
@@ -691,20 +617,8 @@ fn check_duplicate_and_orphan_invariants(
         return Ok(());
     }
     let mut governed_targets: HashMap<i64, Vec<i64>> = HashMap::new();
-    let governs = EdgeKind::Governs.as_str();
-    let inv_kind = NodeKind::Invariant.as_str();
-    let mut stmt = conn.prepare(&format!(
-        "SELECT e.src_hash, e.dst_hash
-         FROM edges e
-         JOIN nodes n ON n.node_hash = e.src_hash
-         WHERE e.kind = '{governs}' AND n.kind = '{inv_kind}'"
-    ))?;
-    let mut rows = stmt.query([])?;
-    while let Some(row) = rows.next()? {
-        governed_targets
-            .entry(row.get::<_, i64>(0)?)
-            .or_default()
-            .push(row.get::<_, i64>(1)?);
+    for (src, dst) in crate::store::lattice::LintLattice::lint_governed_invariant_edges(conn)? {
+        governed_targets.entry(src).or_default().push(dst);
     }
     let mut test_reachable: Option<HashSet<i64>> = None;
     for inv in declared_invariants {
@@ -872,16 +786,21 @@ pub(crate) fn evaluate_doc_integrity_rule(
     violations: &mut Vec<LintViolation>,
     covered: &mut HashSet<(String, usize, String)>,
 ) {
+    let from_sel = rule
+        .spec
+        .from
+        .as_ref()
+        .map(|s| SelectorPaths::new(s, zones));
     for f in findings {
         if f.kind == "invariant_without_test_reach" {
             continue;
         }
-        if let Some(from_sel) = &rule.spec.from {
+        if let Some(from_sel) = &from_sel {
             let lang = index.file_language(&f.path);
-            let matched = if from_sel.has_node_scope() {
-                index.any_file_node(&f.path, |n| selector_matches_node(from_sel, n, zones, lang))
+            let matched = if from_sel.selector.has_node_scope() {
+                index.any_file_node(&f.path, |n| from_sel.matches_node(n, lang))
             } else {
-                selector_matches_file(from_sel, &f.path, zones, lang)
+                from_sel.matches_file(&f.path, lang)
             };
             if !matched {
                 continue;

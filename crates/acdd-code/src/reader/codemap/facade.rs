@@ -5,9 +5,7 @@
 
 use crate::models::FileEntry;
 use crate::reader::edit_pulse::{self, types::EditPulseReport, EditPulseRequest};
-use crate::spectrum::analyze::{
-    analyze_with_mode, collect_untouched_cochange_siblings, AnalyzeRequest,
-};
+use crate::spectrum::analyze::{collect_untouched_cochange_siblings, AnalyzeRequest};
 use crate::spectrum::lint::{
     enforced_invariant_ids, run_lint_with_diff, syntax_paged, LintDiffContext, LintReport,
     LintReportCache, LintRequest, ReportReuse,
@@ -642,22 +640,23 @@ impl CodeMapReader {
     /// Execute `code_map_analyze` / `acdd query analyze` with the requested mode.
     pub fn analyze_with_mode(&self, req: &AnalyzeRequest<'_>) -> Result<Value, IndexError> {
         if req.mode == crate::spectrum::analyze::AnalyzeMode::Score {
-            return crate::spectrum::lint::with_active_cache(&self.lint_cache, || {
-                analyze_with_mode(self.conn(), req)
-            })
+            return crate::spectrum::analyze::analyze_with_mode_and_cache(
+                self.conn(),
+                req,
+                Some(&self.lint_cache),
+            )
             .map_err(IndexError::from_anyhow);
         }
-        analyze_with_mode(self.conn(), req).map_err(IndexError::from_anyhow)
+        crate::spectrum::analyze::analyze_with_mode(self.conn(), req)
+            .map_err(IndexError::from_anyhow)
     }
     /// Computes the typed cleanliness [`crate::spectrum::analyze::score::Scorecard`] without JSON round-tripping.
     pub fn analyze_score(
         &self,
         req: &AnalyzeRequest<'_>,
     ) -> Result<crate::spectrum::analyze::score::Scorecard, IndexError> {
-        crate::spectrum::lint::with_active_cache(&self.lint_cache, || {
-            crate::spectrum::analyze::analyze_score_card(self.conn(), req)
-        })
-        .map_err(IndexError::from_anyhow)
+        crate::spectrum::analyze::analyze_score_card(self.conn(), req, Some(&self.lint_cache))
+            .map_err(IndexError::from_anyhow)
     }
     /// Query stored syntax diagnostics paged by `page`.
     pub fn syntax_paged(&self, target: &str, page: &QueryOptions) -> Result<Value, IndexError> {

@@ -10,7 +10,6 @@ use crate::models::tags::{CoverageStatus, NodeKind};
 use crate::spectrum::lint::types::{LintScope, LintViolation};
 use crate::spectrum::traversal::dead_tails::DeadTailsNode;
 use crate::spectrum::traversal::liveness::{Liveness, RootReasons};
-use crate::store::reader::sql::UNRESOLVED_DEPENDENCIES_SQL;
 use anyhow::Result;
 use emit::{emit_export_violations, emit_item_violations, ModuleExport};
 use facts::{
@@ -374,20 +373,12 @@ fn apply_unresolved_dependencies(
     state: &mut LiveExportState,
     live_nodes: &mut HashSet<i64>,
 ) -> Result<()> {
-    let mut stmt = conn.prepare(&format!(
-        "SELECT p.path, d.symbol
-         FROM {UNRESOLVED_DEPENDENCIES_SQL} d
-         JOIN path_dictionary p ON p.path_id = d.owner_id
-         LEFT JOIN files f ON f.path = p.path
-         WHERE COALESCE(f.is_test, 0) = 0
-           AND d.resolution = '{}'
-           AND d.symbol != ''",
-        CoverageStatus::Unresolved.as_str()
-    ))?;
-    let mut rows = stmt.query([])?;
     let mut unresolved_by_pair: HashMap<(String, String), Vec<String>> = HashMap::new();
-    while let Some(row) = rows.next()? {
-        let (path, symbol): (String, String) = (row.get(0)?, row.get(1)?);
+    for (path, symbol) in crate::store::lattice::LintLattice::lint_unresolved_dep_symbols(
+        conn,
+        CoverageStatus::Unresolved.as_str(),
+        true,
+    )? {
         if mixed_prod_refs
             .get(&path)
             .is_some_and(|allowed_syms| !allowed_syms.contains(&symbol))

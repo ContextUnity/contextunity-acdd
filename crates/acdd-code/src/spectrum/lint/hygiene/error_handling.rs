@@ -4,11 +4,8 @@ use super::integrity_rules::report;
 use crate::ast::visitor::integrity_facts::{ErrorDiscardKind, ErrorHandlingFacts};
 use crate::languages::{by_id, types::ErrorHandlingSpec};
 use crate::lint_contract::BuiltinRuleId;
-use crate::models::tags::EdgeKind;
 use crate::semantic::types::primitives::TypeExpr;
-use crate::spectrum::lint::types::{
-    decode_json_col, CallSiteFacts, LintIndexData, LintViolation, NodeTypeFacts,
-};
+use crate::spectrum::lint::types::{CallSiteFacts, LintIndexData, LintViolation, NodeTypeFacts};
 use anyhow::Result;
 use rusqlite::Connection;
 use std::collections::{HashMap, HashSet};
@@ -26,60 +23,35 @@ struct CalleeInfo {
     return_type: Option<TypeExpr>,
 }
 
-fn load_error_rows(conn: &Connection) -> Result<Vec<ErrorRow>> {
-    let mut stmt = conn.prepare(
-        "SELECT n.node_hash, p.path, n.qualname, n.language,
-                json_extract(n.details, '$.error_handling_facts')
-         FROM nodes n
-         JOIN path_dictionary p ON p.path_id = n.path_id
-         WHERE json_extract(n.details, '$.error_handling_facts') IS NOT NULL",
-    )?;
-    let rows = stmt.query_map([], |row| {
-        let raw_facts: String = row.get(4)?;
-        Ok(ErrorRow {
-            node_hash: row.get(0)?,
-            path: row.get(1)?,
-            qualname: row.get(2)?,
-            language: row.get(3)?,
-            facts: decode_json_col(4, &raw_facts)?,
+fn load_error_rows(lattice: &dyn crate::store::lattice::LintLattice) -> Result<Vec<ErrorRow>> {
+    lattice
+        .lint_error_handling_rows()?
+        .into_iter()
+        .map(|(node_hash, path, qualname, language, raw_facts)| {
+            Ok(ErrorRow {
+                node_hash,
+                path,
+                qualname,
+                language,
+                facts: serde_json::from_str(&raw_facts)?,
+            })
         })
-    })?;
-    rows.collect::<rusqlite::Result<_>>().map_err(Into::into)
+        .collect()
 }
 
 fn load_line_callees(
-    conn: &Connection,
+    lattice: &dyn crate::store::lattice::LintLattice,
     src_hashes: &[i64],
     node_types: &HashMap<i64, NodeTypeFacts>,
 ) -> Result<HashMap<(i64, usize), Vec<CalleeInfo>>> {
-    if src_hashes.is_empty() {
-        return Ok(HashMap::new());
-    }
-    let placeholders = std::iter::repeat_n("?", src_hashes.len())
-        .collect::<Vec<_>>()
-        .join(",");
-    let sql = format!(
-        "SELECT o.src_hash, o.line, dst.node_hash, dst.name
-         FROM edge_occurrences o
-         JOIN nodes src ON src.node_hash = o.src_hash AND o.owner_id = src.path_id
-         JOIN nodes dst ON dst.node_hash = o.dst_hash
-         WHERE o.kind = '{}' AND o.src_hash IN ({placeholders})",
-        EdgeKind::Calls.as_str(),
-    );
-    let mut stmt = conn.prepare(&sql)?;
     let mut map: HashMap<(i64, usize), Vec<CalleeInfo>> = HashMap::new();
-    let mut rows = stmt.query(rusqlite::params_from_iter(src_hashes.iter()))?;
-    while let Some(row) = rows.next()? {
-        let src: i64 = row.get(0)?;
-        let line = crate::models::sql_usize(row.get::<_, i64>(1)?, 1);
-        let dst_hash: i64 = row.get(2)?;
+    for (src, line, dst_hash, name) in lattice.lint_line_callees(src_hashes)? {
         let return_type = node_types
             .get(&dst_hash)
             .and_then(|t| t.return_type.as_ref().map(|ann| ann.expr.clone()));
-        map.entry((src, line)).or_default().push(CalleeInfo {
-            name: row.get(3)?,
-            return_type,
-        });
+        map.entry((src, crate::models::sql_usize(line, 1)))
+            .or_default()
+            .push(CalleeInfo { name, return_type });
     }
     Ok(map)
 }

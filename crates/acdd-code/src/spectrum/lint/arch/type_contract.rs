@@ -125,7 +125,7 @@ fn check_node_type_patterns(
             None,
         );
     };
-    if !tp.field.is_empty() && node.kind == NodeKind::Field.as_str() {
+    if !tp.field.is_empty() && node.kind == NodeKind::Field {
         if let Some((ty, pat)) = node.field_type.as_ref().and_then(|ann| {
             first_annotation_match(&tp.field, &tp.skip_containers, ann).map(|p| (&ann.text, p))
         }) {
@@ -260,7 +260,7 @@ mod tests {
         IndexedNode {
             hash,
             id: name.into(),
-            kind: "function".into(),
+            kind: NodeKind::Function,
             name: name.into(),
             qualname: format!("src/a.rs.{name}"),
             path: "src/a.rs".into(),
@@ -268,7 +268,7 @@ mod tests {
             end_line: usize::try_from(hash).unwrap() + 1,
             is_test: false,
             explicit_is_public: Some(true),
-            language: "rust".into(),
+            language: Some(crate::models::tags::LanguageId::Rust),
             generated: false,
             decorators: vec![],
             pass_through_exempt: false,

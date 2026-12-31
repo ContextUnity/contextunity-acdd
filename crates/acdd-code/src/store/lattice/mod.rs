@@ -5,5 +5,8 @@ pub mod view;
 
 #[cfg(test)]
 pub(crate) use sqlite::open_test_lattice_seeded;
-pub use sqlite::{governing_invariants_on, verified_calls_covered_cte, GoverningInvariantTarget};
-pub use view::LatticeView;
+pub use sqlite::{
+    governing_invariants_on, verified_calls_covered_cte, GoverningInvariantTarget,
+    OwnedSqliteLattice,
+};
+pub use view::{LatticeView, LintLattice};

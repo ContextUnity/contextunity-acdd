@@ -229,17 +229,15 @@ pub(crate) fn is_test_helper(node: &IndexedNode, index: &LintIndexData) -> bool 
 }
 
 /// The test facts of the indexed nodes `ids`, read once.
-pub(crate) fn helper_facts(conn: &Connection, ids: &[&str]) -> Result<HashMap<String, TestFacts>> {
-    let mut stmt = conn.prepare(
-        "SELECT n.id, json_extract(n.details, '$.test_facts') FROM nodes n
-         WHERE n.id IN (SELECT value FROM json_each(?1))",
-    )?;
-    let mut rows = stmt.query([serde_json::to_string(ids)?])?;
+pub(crate) fn helper_facts(
+    lattice: &dyn crate::store::lattice::LintLattice,
+    ids: &[&str],
+) -> Result<HashMap<String, TestFacts>> {
     let mut facts = HashMap::new();
-    while let Some(row) = rows.next()? {
-        let raw: Option<String> = row.get(1)?;
-        let parsed = raw.and_then(|raw| serde_json::from_str(&raw).ok());
-        facts.extend(parsed.map(|parsed| (row.get::<_, String>(0).unwrap_or_default(), parsed)));
+    for (id, raw) in lattice.lint_test_facts_by_ids(&serde_json::to_string(ids)?)? {
+        if let Some(parsed) = raw.and_then(|r| serde_json::from_str(&r).ok()) {
+            facts.insert(id, parsed);
+        }
     }
     Ok(facts)
 }

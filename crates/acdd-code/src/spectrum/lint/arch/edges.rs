@@ -82,12 +82,14 @@ impl<'a> InterfaceDispatchIndex<'a> {
             this.record_edge(nodes, edge);
         }
         for node in nodes.values() {
-            if crate::spectrum::traversal::callable_roles::is_contract_container_kind(&node.kind) {
+            if crate::spectrum::traversal::callable_roles::is_contract_container_kind(
+                node.kind.as_str(),
+            ) {
                 this.trait_by_name
                     .entry(node.name.as_str())
                     .or_default()
                     .push(node);
-            } else if node.kind == NodeKind::Impl.as_str() {
+            } else if node.kind == NodeKind::Impl {
                 this.impls_by_path
                     .entry(node.path.as_str())
                     .or_default()
@@ -111,11 +113,11 @@ impl<'a> InterfaceDispatchIndex<'a> {
                 let Some(src) = nodes.get(&edge.src_hash) else {
                     return;
                 };
-                if src.kind == NodeKind::Impl.as_str() {
+                if src.kind == NodeKind::Impl {
                     self.enclosing_impl.insert(edge.dst_hash, src);
                 } else if crate::spectrum::traversal::callable_roles::is_contract_container_kind(
-                    &src.kind,
-                ) || src.kind == NodeKind::Class.as_str()
+                    src.kind.as_str(),
+                ) || src.kind == NodeKind::Class
                 {
                     self.enclosing_container.insert(edge.dst_hash, src);
                 }
@@ -184,8 +186,8 @@ impl<'a> InterfaceDispatchIndex<'a> {
                 let container = self.enclosing_container.get(&decl.hash).copied()?;
                 let is_contract =
                     crate::spectrum::traversal::callable_roles::is_contract_container_kind(
-                        &container.kind,
-                    ) || (container.kind == NodeKind::Class.as_str()
+                        container.kind.as_str(),
+                    ) || (container.kind == NodeKind::Class
                         && decl.details_keys.contains(&NodeDetailKey::IsStub));
                 is_contract.then_some(container)
             })
@@ -809,7 +811,7 @@ mod tests {
         let node = |hash, path: &str, kind: &str, name: &str| IndexedNode {
             hash,
             id: name.into(),
-            kind: kind.into(),
+            kind: NodeKind::parse(kind).unwrap(),
             name: name.into(),
             qualname: format!("{path}.{name}"),
             path: path.into(),
@@ -817,7 +819,7 @@ mod tests {
             end_line: 2,
             is_test: false,
             explicit_is_public: Some(true),
-            language: "rust".into(),
+            language: Some(crate::models::tags::LanguageId::Rust),
             generated: false,
             decorators: vec![],
             pass_through_exempt: false,
@@ -991,7 +993,7 @@ rules:
         let make_node = |hash, path: &str, kind: &str, name: &str, lang: &str| IndexedNode {
             hash,
             id: name.into(),
-            kind: kind.into(),
+            kind: NodeKind::parse(kind).unwrap(),
             name: name.into(),
             qualname: format!("{path}.{name}"),
             path: path.into(),
@@ -999,7 +1001,7 @@ rules:
             end_line: 10,
             is_test: false,
             explicit_is_public: Some(true),
-            language: lang.into(),
+            language: crate::models::tags::LanguageId::parse(lang),
             generated: false,
             decorators: vec![],
             pass_through_exempt: false,

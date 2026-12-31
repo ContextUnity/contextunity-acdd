@@ -4,7 +4,7 @@
 //! exact byte spans through `AstPatternSpec::eval`, and `from` node scope admits matches by line.
 
 use super::catalog::membership::SelectorPaths;
-use super::catalog::rules::{push_arch_violation, selector_matches_node, LoadedRule};
+use super::catalog::rules::{push_arch_violation, LoadedRule};
 use super::types::{ArchSourceProvider, IndexedNode, LintIndexData, LintViolation};
 use crate::ast::search::{search_matchers_in_source, PreparedAstMatcher, SearchPage};
 use crate::ast::SEARCH_MATCH_HORIZON;
@@ -25,15 +25,14 @@ fn compile_ast_matcher(lang: &str, pattern: &str, sample: &str) -> Result<Prepar
 
 /// Predicate: `node` spans every line of the match and satisfies the node-scoped `from` selector.
 pub(crate) fn scoped_node_covers<'a>(
-    from: &'a ZoneSelector,
-    zones: &'a BTreeMap<String, Vec<String>>,
+    from: &'a SelectorPaths<'a>,
     lang: Option<&'a str>,
     lines: RangeInclusive<usize>,
 ) -> impl Fn(&IndexedNode) -> bool + 'a {
     move |node| {
         node.line <= *lines.start()
             && *lines.end() <= node.end_line
-            && selector_matches_node(from, node, zones, lang)
+            && from.matches_node(node, lang)
     }
 }
 
@@ -218,10 +217,11 @@ fn rule_hits(
 /// `in_node_scope` runs only for rules whose `from` selector is node-scoped.
 pub(crate) fn run_ast_pattern_rules_on_files<'a>(
     (by_group_rules, by_group_files): CompiledByGroup<'a>,
+    zones: &BTreeMap<String, Vec<String>>,
     limits: (usize, std::time::Duration, bool),
     mut read_source: impl FnMut(&str) -> Result<std::borrow::Cow<'a, str>>,
     mut is_test_line: impl FnMut(&str, usize) -> bool,
-    mut in_node_scope: impl FnMut(&ZoneSelector, &str, RangeInclusive<usize>) -> bool,
+    mut in_node_scope: impl FnMut(&SelectorPaths<'_>, &str, RangeInclusive<usize>) -> bool,
     mut on_match: impl FnMut(&'a LoadedRule, &'a str, usize, &str),
 ) -> Result<()> {
     for (group, mut rules_for_lang) in by_group_rules {
@@ -234,11 +234,16 @@ pub(crate) fn run_ast_pattern_rules_on_files<'a>(
             for (slot, leaf_spans) in found {
                 let rule = &rules_for_lang[slot];
                 let spec = &rule.loaded.spec;
-                let node_scoped = spec.from.as_ref().filter(|from| from.has_node_scope());
+                let node_scoped = spec
+                    .from
+                    .as_ref()
+                    .filter(|from| from.has_node_scope())
+                    .map(|from| SelectorPaths::new(from, zones));
                 for (line, span) in rule_hits(rule.spec, &leaf_spans, &source) {
                     let end_line = line + source[span.clone()].matches('\n').count();
                     if (!spec.include_tests && is_test_line(path, line))
                         || node_scoped
+                            .as_ref()
                             .is_some_and(|from| !in_node_scope(from, path, line..=end_line))
                     {
                         continue;
@@ -279,7 +284,7 @@ pub(crate) fn eval_ast_patterns_batched(
         .iter()
         .filter_map(|(path, info)| {
             let lang = (!info.role.is_archive() && index.scope.in_scope(path))
-                .then_some(info.language.as_deref())
+                .then_some(info.language.map(|l| l.as_str()))
                 .flatten()?;
             Some(AstPatternFileCandidate {
                 path: path.as_str(),
@@ -313,12 +318,12 @@ pub(crate) fn eval_ast_patterns_batched(
             let mut found = Vec::new();
             run_ast_pattern_rules_on_files(
                 compile_rules(arch, ast_rules, chunk, false)?,
+                &arch.zones,
                 (match_limit, timeout, true),
                 |path| Ok(std::borrow::Cow::Borrowed(preloaded[path].as_str())),
                 |path, line| index.is_test_location(path, line),
                 |from, path, lines| {
-                    let covers =
-                        scoped_node_covers(from, &arch.zones, index.file_language(path), lines);
+                    let covers = scoped_node_covers(from, index.file_language(path), lines);
                     index.any_file_node(path, covers)
                 },
                 |loaded, path, line, matched_text| {

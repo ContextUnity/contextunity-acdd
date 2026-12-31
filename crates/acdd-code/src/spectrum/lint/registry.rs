@@ -10,10 +10,9 @@ use super::types::LintDiffContext;
 use super::types::{ArchSourceProvider, LintIndexData, LintViolation};
 use super::{arch as arch_rules, design_depth, duplicates, hygiene, syntax};
 use crate::lint_contract::{ArchitectureConfig, BuiltinRuleId};
-use crate::store::commitments::{read_metadata, MetadataKey};
 use crate::store::facade::codemap_handle::IndexError;
+use crate::store::lattice::OwnedSqliteLattice;
 use crate::store::paging::{ActiveBudget, QueryBudget};
-use crate::store::reader::open::open_raw_confined_readonly;
 use anyhow::Result;
 use rusqlite::Connection;
 use std::collections::HashSet;
@@ -300,7 +299,7 @@ impl Evaluator {
             Self::Tangle => design_depth::tangle(conn, cx.index, arch, out),
             Self::ShallowModule => design_depth::shallow_module(conn, cx.index, arch, out),
             Self::WideDirectory => {
-                design_depth::wide_directory(conn, cx.index, arch, out);
+                design_depth::wide_directory(conn, cx.index, arch, out)?;
                 Ok(())
             }
             Self::FieldLeak => design_depth::field_leak(conn, cx.index, arch, out),
@@ -598,9 +597,10 @@ fn run_lane(
     passes: &[(usize, &Pass)],
     parent_budget: Option<ActiveBudget>,
 ) -> Result<Option<LaneOutput>> {
-    let Some(conn) = open_pinned(db, generation) else {
+    let Some(lattice) = OwnedSqliteLattice::open_pinned(db, generation) else {
         return Ok(None);
     };
+    let conn = lattice.conn();
     let covered = HashSet::new();
     let docs = DocInputs {
         findings: &[],
@@ -608,18 +608,18 @@ fn run_lane(
         rule_loading: &[],
     };
     let result = (|| -> Result<LaneOutput> {
-        let budget = parent_budget.map(|snap| QueryBudget::attach_inherited(&conn, snap));
+        let budget = parent_budget.map(|snap| QueryBudget::attach_inherited(conn, snap));
         if let Some(b) = &budget {
             b.check()?;
         }
         let slice = acdd_core::contracts::limits::lint::PER_RULE_PASS_BUDGET;
         let outer = budget.unwrap_or_else(|| {
             QueryBudget::inherit_or(
-                &conn,
+                conn,
                 acdd_core::contracts::limits::QueryBudgetClass::WorkspaceScan,
             )
         });
-        let mut cx = inputs.cx(&conn, &mut index, docs);
+        let mut cx = inputs.cx(conn, &mut index, docs);
         let mut found = Vec::with_capacity(passes.len());
         for &(at, pass) in passes {
             found.push((at, run_pass_with_slice(pass, &mut cx, &outer, slice)?));
@@ -631,15 +631,6 @@ fn run_lane(
     result
         .map(Some)
         .map_err(|err| anyhow::Error::from(IndexError::from_anyhow(err)))
-}
-
-/// A read-only connection holding one read transaction on `db` at `generation`.
-fn open_pinned(db: &Path, generation: &str) -> Option<Connection> {
-    let conn = open_raw_confined_readonly(db).ok()?; // allow-discard: pinned reader falls back to primary conn
-    conn.execute_batch("PRAGMA mmap_size=268435456; BEGIN DEFERRED")
-        .ok()?;
-    let current = read_metadata(&conn, MetadataKey::OutputRoot).ok()?; // allow-discard: missing metadata falls back to primary conn
-    (current == generation).then_some(conn)
 }
 
 /// The enabled diff-scoped rules of `passes` and why each cannot compare, so a run without a baseline lists them

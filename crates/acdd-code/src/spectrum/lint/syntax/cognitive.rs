@@ -266,24 +266,20 @@ pub(crate) fn changed_baseline_callables(
 
 /// Records into `current` every indexed callable `(path, qualname)` named one of `names` (whole index, independent of the lint target and of complexity telemetry) and returns the production ones with their keys.
 fn indexed_namesakes(
-    conn: &Connection,
+    lattice: &dyn crate::store::lattice::LintLattice,
     index: &LintIndexData,
     names: &BTreeSet<&str>,
     current: &mut BTreeSet<Identity>,
 ) -> Result<Vec<(Identity, MovedKey)>> {
-    let mut stmt = conn.prepare(
-        "SELECT p.path, n.qualname, n.is_test OR n.generated, n.kind FROM nodes n
-         JOIN path_dictionary p ON p.path_id = n.path_id
-         WHERE n.name IN (SELECT value FROM json_each(?1))",
-    )?;
-    let mut rows = stmt.query([serde_json::to_string(names)?])?;
     let mut production = Vec::new();
-    while let Some(row) = rows.next()? {
-        if !NodeKind::parse(&row.get::<_, String>(3)?).is_some_and(is_callable) {
+    for (path, qualname, is_test_or_gen, kind_str) in
+        lattice.lint_namesake_rows(&serde_json::to_string(names)?)?
+    {
+        if !NodeKind::parse(&kind_str).is_some_and(is_callable) {
             continue;
         }
-        let identity: Identity = (row.get(0)?, row.get(1)?);
-        if !row.get::<_, bool>(2)? && matches!(index.file_role(&identity.0), FileRole::Production) {
+        let identity: Identity = (path, qualname);
+        if !is_test_or_gen && matches!(index.file_role(&identity.0), FileRole::Production) {
             production.push((identity.clone(), moved_key(&identity.0, &identity.1)));
         }
         current.insert(identity);

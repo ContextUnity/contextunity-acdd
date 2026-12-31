@@ -5,14 +5,14 @@ use crate::ast::extract_typed;
 use crate::ast::visitor::integrity_facts::TestFacts;
 use crate::languages::profile::language_profile::ProfileFlags;
 use crate::lint_contract::{ArchitectureConfig, BuiltinRuleId, RuleOption};
-use crate::models::tags::{CoverageStatus, NodeKind};
+use crate::models::tags::NodeKind;
 use crate::spectrum::lint::syntax::is_callable;
 use crate::spectrum::lint::types::{
     read_staged_blobs, ArchSourceProvider, IndexedNode, LintIndexData, LintViolation,
 };
 use crate::spectrum::traversal::liveness::{Liveness, LivenessEdgeKind};
 use crate::store::source::VerifiedSourceCache;
-use acdd_core::contracts::facts::{FileRole, NodeDetailKey, TestRole, UnresolvedReason};
+use acdd_core::contracts::facts::{FileRole, NodeDetailKey, TestRole};
 use anyhow::Result;
 use rusqlite::Connection;
 use std::borrow::Cow;
@@ -137,33 +137,8 @@ pub(crate) fn collect_production_path_violations(
 
 /// Callable hashes with an unresolved, ambiguous, or dynamic-loader call site (excluding import-resolution rows).
 fn unresolved_call_sites(conn: &Connection) -> Result<HashSet<i64>> {
-    let loaders = crate::spectrum::traversal::dead_tails::dynamic_loader_spellings()
-        .into_iter()
-        .map(|s| format!("'{s}'"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let loader_clause = if loaders.is_empty() {
-        String::new()
-    } else {
-        format!(" OR x.expression IN ({loaders})")
-    };
-    let mut stmt = conn.prepare(&format!(
-        "SELECT DISTINCT n.node_hash
-         FROM resolution_coverage c
-         JOIN nodes n ON n.path_id = c.path_id
-         LEFT JOIN coverage_expressions x ON x.expression_id = c.expression_id
-         WHERE ((c.status IN ('{}', '{}')
-                 AND c.reason_id NOT IN ({}, {}, {}))
-                {loader_clause})
-           AND c.line BETWEEN n.line AND MAX(n.line, n.end_line)",
-        CoverageStatus::Unresolved.as_str(),
-        CoverageStatus::Ambiguous.as_str(),
-        UnresolvedReason::MissingIndexedImport.id(),
-        UnresolvedReason::AliasTargetMissing.id(),
-        UnresolvedReason::TypeOnlyImport.id(),
-    ))?;
-    let rows = stmt.query_map([], |r| r.get::<_, i64>(0))?;
-    rows.collect::<rusqlite::Result<_>>().map_err(Into::into)
+    let loaders: Vec<&str> = crate::spectrum::traversal::dead_tails::dynamic_loader_spellings();
+    crate::store::lattice::LintLattice::lint_unresolved_symbol_hashes(conn, &loaders)
 }
 
 fn flag(n: &IndexedNode, rule: BuiltinRuleId, msg: String, out: &mut Vec<LintViolation>) {
@@ -309,8 +284,7 @@ fn record_test_literals<'g>(
     }
     for h in graph.reach(test.hash, &[]).production {
         let n = &graph.nodes[&h];
-        if graph.index.scope.in_scope(&n.path) && NodeKind::parse(&n.kind).is_some_and(is_callable)
-        {
+        if graph.index.scope.in_scope(&n.path) && is_callable(n.kind) {
             let entry = cands.entry(h).or_default();
             for l in lits {
                 if !entry.iter().any(|(existing, _)| existing == l) {
@@ -586,12 +560,12 @@ fn partition_nodes<'a>(graph: &'a ReachGraph<'_>) -> NodeBuckets<'a> {
             continue;
         }
         prod.insert(&n.path);
-        if n.kind == "module" {
+        if n.kind == NodeKind::Module {
             mods.insert(&n.path, n);
         }
         if graph.index.scope.in_scope(&n.path) {
             scoped.insert(&n.path);
-            if NodeKind::parse(&n.kind).is_some_and(is_callable) {
+            if is_callable(n.kind) {
                 cbs.entry(&n.path).or_default().push(n);
             }
         }
@@ -803,15 +777,79 @@ mod tests {
             "prefilter miss must skip extraction"
         );
         let prod_path = "app/whole.py";
-        let node = IndexedNode { hash: 1, id: "p::f".into(), kind: "function".into(), name: "f".into(), qualname: "p.f".into(), path: prod_path.into(), line: 1, end_line: 1, is_test: false, explicit_is_public: Some(true), language: "python".into(), generated: false, decorators: vec![], pass_through_exempt: false, receiver_type: None, impl_trait: None, test_role: None, entrypoint: None, details_keys: vec![], field_type: None, params: vec![], param_types: vec![], return_type: None };
-        let (cands, mut cache, mut matched, mut needed, mut out, mut owners) = (HashMap::from([(1, vec![("needle".to_owned(), "t")])]), FactsCache::new(), Vec::new(), HashSet::new(), Vec::new(), HashMap::from([("needle".to_owned(), HashSet::new())]));
-        scan_production_file((prod_path, src_whole, &[&node], None), (&cands, &[]), (&mut matched, &mut needed, &mut out, &mut cache)).unwrap();
-        let (conn, lattice) = (Connection::open_in_memory().unwrap(), crate::store::lattice::open_test_lattice_seeded(""));
+        let node = IndexedNode {
+            hash: 1,
+            id: "p::f".into(),
+            kind: NodeKind::Function,
+            name: "f".into(),
+            qualname: "p.f".into(),
+            path: prod_path.into(),
+            line: 1,
+            end_line: 1,
+            is_test: false,
+            explicit_is_public: Some(true),
+            language: Some(crate::models::tags::LanguageId::Python),
+            generated: false,
+            decorators: vec![],
+            pass_through_exempt: false,
+            receiver_type: None,
+            impl_trait: None,
+            test_role: None,
+            entrypoint: None,
+            details_keys: vec![],
+            field_type: None,
+            params: vec![],
+            param_types: vec![],
+            return_type: None,
+        };
+        let (cands, mut cache, mut matched, mut needed, mut out, mut owners) = (
+            HashMap::from([(1, vec![("needle".to_owned(), "t")])]),
+            FactsCache::new(),
+            Vec::new(),
+            HashSet::new(),
+            Vec::new(),
+            HashMap::from([("needle".to_owned(), HashSet::new())]),
+        );
+        scan_production_file(
+            (prod_path, src_whole, &[&node], None),
+            (&cands, &[]),
+            (&mut matched, &mut needed, &mut out, &mut cache),
+        )
+        .unwrap();
+        let (conn, lattice) = (
+            Connection::open_in_memory().unwrap(),
+            crate::store::lattice::open_test_lattice_seeded(""),
+        );
         crate::store::schema::initialize_code_map_schema(&conn).unwrap();
-        let index = LintIndexData::load_base(&conn, crate::spectrum::lint::types::LintScope::from_request(&conn, None, None).unwrap()).unwrap();
-        let (nodes, sources, liveness) = (HashMap::new(), ArchSourceProvider::Disk(None), Liveness::load(&lattice, &crate::languages::dependency_registry::DependencyRegistry::default(), &[]).unwrap());
-        let graph = ReachGraph { index: &index, nodes: &nodes, liveness: &liveness, unresolved_sites: HashSet::new(), diverged: HashSet::new() };
-        collect_exemptions((&conn, &graph, &mut SourceReader::new(&sources, false, &[])), (&[], &BTreeSet::from([prod_path]), &HashMap::new()), &needed, &mut owners, &cache);
+        let index = LintIndexData::load_base(
+            &conn,
+            crate::spectrum::lint::types::LintScope::from_request(&conn, None, None).unwrap(),
+        )
+        .unwrap();
+        let (nodes, sources, liveness) = (
+            HashMap::new(),
+            ArchSourceProvider::Disk(None),
+            Liveness::load(
+                &lattice,
+                &crate::languages::dependency_registry::DependencyRegistry::default(),
+                &[],
+            )
+            .unwrap(),
+        );
+        let graph = ReachGraph {
+            index: &index,
+            nodes: &nodes,
+            liveness: &liveness,
+            unresolved_sites: HashSet::new(),
+            diverged: HashSet::new(),
+        };
+        collect_exemptions(
+            (&conn, &graph, &mut SourceReader::new(&sources, false, &[])),
+            (&[], &BTreeSet::from([prod_path]), &HashMap::new()),
+            &needed,
+            &mut owners,
+            &cache,
+        );
         assert!(cache.contains_key(prod_path) && owners["needle"].contains(prod_path));
     }
 }

@@ -69,7 +69,7 @@ pub(crate) fn is_conventional_callable(node: &IndexedNode, info: Option<&Callabl
     let span = node.end_line.saturating_sub(node.line) + 1;
     let guard_loop = |i: &CallableSigInfo| i.has_loop && (1..=3).contains(&i.cognitive_complexity);
     node.name.starts_with("anonymous@")
-        || (node.name == "main" && node.kind == "function")
+        || (node.name == "main" && node.kind == crate::models::tags::NodeKind::Function)
         || ((5..=7).contains(&span) && info.is_some_and(guard_loop))
 }
 

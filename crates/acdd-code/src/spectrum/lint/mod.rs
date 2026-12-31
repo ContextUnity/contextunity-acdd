@@ -97,38 +97,19 @@ pub fn run_lint_with_diff(
     evaluate_lint_uncached(conn, request, diff)?.page(request, diff)
 }
 
-/// Evaluates `request`, routing through the active [`LintReportCache`] when invoked from
-/// [`crate::reader::codemap::CodeMapReader`] (so score and lint share one in-memory + persisted superset owner),
-/// or evaluating directly when called on a standalone connection.
+/// Evaluates `request`, routing through `cache` when provided (so score and lint share one
+/// in-memory + persisted superset owner), or evaluating directly otherwise.
 pub(crate) fn evaluate_lint(
     conn: &Connection,
     request: &LintRequest<'_>,
     diff: Option<&LintDiffContext<'_>>,
+    cache: Option<&LintReportCache>,
 ) -> Result<LintReport> {
-    let active = ACTIVE_LINT_CACHE.with(|slot| slot.borrow().clone());
-    if let Some(cache) = active {
+    if let Some(cache) = cache {
         let report = cache.report(conn, request, diff, ReportReuse::Persisted)?;
         return Ok(LintReport::clone(report.as_ref()));
     }
     evaluate_lint_uncached(conn, request, diff)
-}
-
-thread_local! {
-    static ACTIVE_LINT_CACHE: std::cell::RefCell<Option<LintReportCache>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-/// Runs `f` with `cache` installed as the active [`LintReportCache`] for [`evaluate_lint`].
-pub(crate) fn with_active_cache<R>(cache: &LintReportCache, f: impl FnOnce() -> R) -> R {
-    struct Restore(Option<LintReportCache>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            ACTIVE_LINT_CACHE.with(|slot| *slot.borrow_mut() = self.0.take());
-        }
-    }
-    let prev = ACTIVE_LINT_CACHE.with(|slot| slot.borrow_mut().replace(cache.clone()));
-    let _guard = Restore(prev);
-    f()
 }
 
 /// Evaluates every requested rule once; the page window of `request` only selects the generation.

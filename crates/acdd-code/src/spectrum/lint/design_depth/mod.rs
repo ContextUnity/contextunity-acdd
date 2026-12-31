@@ -8,7 +8,7 @@ pub(crate) mod universal;
 use super::types::{IndexedEdge, IndexedNode, LintIndexData, LintScope, LintViolation};
 use crate::lint_contract::{ArchitectureConfig, BuiltinRuleId, RuleOption};
 use crate::models::details::NodeDetailKey;
-use crate::models::tags::{CoverageStatus, EdgeKind, NodeKind};
+use crate::models::tags::{EdgeKind, NodeKind};
 use crate::spectrum::traversal::cycles::kosaraju_cycle_sccs;
 use acdd_core::contracts::facts::FileRole;
 use anyhow::Result;
@@ -31,32 +31,19 @@ struct GeneratedStubExclusions {
 
 /// Generated files, files with a real (non-stub) definition, and stub nodes under `dir` (`""` = the workspace), from
 /// one scan of the indexed nodes: a generated file without nodes has no real definition either.
-fn load_generated_and_stub_exclusions(conn: &Connection, dir: &str) -> GeneratedStubExclusions {
+fn load_generated_and_stub_exclusions(
+    lattice: &dyn crate::store::lattice::LintLattice,
+    dir: &str,
+) -> Result<GeneratedStubExclusions> {
     let (lower, upper) = match dir {
         "" => (String::new(), char::MAX.to_string()),
         dir => crate::store::reader::path_bounds(dir),
     };
     let mut exclusions = GeneratedStubExclusions::default();
-    let Ok(mut stmt) = conn.prepare(
-        "SELECT n.node_hash, p.path, n.kind, n.generated, n.details, f.generated, f.language, f.file_role FROM nodes n JOIN path_dictionary p ON p.path_id = n.path_id JOIN files f ON f.path = p.path WHERE p.path >= ?1 AND p.path < ?2",
-    ) else {
-        return exclusions;
-    };
-    let Ok(mut rows) = stmt.query([&lower, &upper]) else {
-        return exclusions;
-    };
-    while let Ok(Some(row)) = rows.next() {
-        let (Ok(hash), Ok(path), Ok(kind), Ok(gen), Ok(details_raw), Ok(file_gen)) = (
-            row.get::<_, i64>(0),
-            row.get::<_, String>(1),
-            row.get::<_, String>(2),
-            row.get::<_, i64>(3),
-            row.get::<_, String>(4),
-            row.get::<_, i64>(5),
-        ) else {
-            continue;
-        };
-        if file_gen != 0 {
+    for (hash, path, kind, gen, details_raw, file_gen, lang, role_str) in
+        lattice.lint_node_stub_exclusions(&lower, &upper)?
+    {
+        if file_gen {
             exclusions.generated_files.insert(path.clone());
         }
         let is_stub = details_raw.contains("\"is_stub\"")
@@ -66,17 +53,14 @@ fn load_generated_and_stub_exclusions(conn: &Connection, dir: &str) -> Generated
                 .unwrap_or(false);
         if is_stub {
             exclusions.stub_node_hashes.insert(hash);
-        } else if gen == 0 && !matches!(kind.as_str(), "module" | "file" | "import") {
-            exclusions.real_def_files.entry(path).or_insert_with(|| {
-                let role = row
-                    .get::<_, String>(7)
-                    .ok()
-                    .and_then(|r| FileRole::parse(&r));
-                (row.get(6).ok().flatten(), role.unwrap_or_default())
-            });
+        } else if !gen && !matches!(kind.as_str(), "module" | "file" | "import") {
+            exclusions
+                .real_def_files
+                .entry(path)
+                .or_insert_with(|| (lang, FileRole::parse(&role_str).unwrap_or_default()));
         }
     }
-    exclusions
+    Ok(exclusions)
 }
 
 /// `arch.design_depth.wide_directory`.
@@ -85,9 +69,10 @@ pub(crate) fn wide_directory(
     index: &LintIndexData,
     cfg: &ArchitectureConfig,
     violations: &mut Vec<LintViolation>,
-) {
-    let exclusions = load_generated_and_stub_exclusions(conn, "");
+) -> Result<()> {
+    let exclusions = load_generated_and_stub_exclusions(conn, "")?;
     collect_wide_directory(index, &exclusions, cfg, violations);
+    Ok(())
 }
 
 /// `arch.design_depth.shallow_module`.
@@ -97,7 +82,7 @@ pub(crate) fn shallow_module(
     cfg: &ArchitectureConfig,
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
-    let exclusions = load_generated_and_stub_exclusions(conn, "");
+    let exclusions = load_generated_and_stub_exclusions(conn, "")?;
     let unresolved = load_unresolved_references(conn)?;
     with_graph(conn, index, |index, nodes, edges| {
         let graph = ModuleGraph::new(index, nodes, edges, &unresolved);
@@ -109,23 +94,17 @@ pub(crate) fn shallow_module(
 /// prove a same-named callable of that file unreached (a function used as a value through a path the linker
 /// does not resolve), so the shallow-module measure links the reference's enclosing node to it, as
 /// `dead_tails` credits unresolved method names.
-fn load_unresolved_references(conn: &Connection) -> Result<HashMap<String, Vec<(usize, String)>>> {
-    let mut stmt = conn.prepare(&format!(
-        "SELECT p.path, c.line, x.expression
-         FROM resolution_coverage c
-         JOIN path_dictionary p ON p.path_id = c.path_id
-         JOIN coverage_expressions x ON x.expression_id = c.expression_id
-         WHERE c.status = '{}'",
-        CoverageStatus::Unresolved.as_str()
-    ))?;
+fn load_unresolved_references(
+    lattice: &dyn crate::store::lattice::LintLattice,
+) -> Result<HashMap<String, Vec<(usize, String)>>> {
     let mut references: HashMap<String, Vec<(usize, String)>> = HashMap::new();
-    let mut rows = stmt.query([])?;
-    while let Some(row) = rows.next()? {
-        let (path, line, expression): (String, usize, String) =
-            (row.get(0)?, row.get(1)?, row.get(2)?);
+    for (path, line, expression) in lattice.lint_unresolved_references()? {
         let tail = crate::languages::types::last_any(&expression);
         if !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
-            references.entry(path).or_default().push((line, expression));
+            references
+                .entry(path)
+                .or_default()
+                .push((crate::models::sql_usize(line, 1), expression));
         }
     }
     Ok(references)
@@ -294,12 +273,9 @@ fn shallow_member_depth(
         || implements_trait
         || member.details_keys.contains(&NodeDetailKey::Synthesized)
         || container.is_some_and(|c| {
-            crate::spectrum::traversal::callable_roles::is_contract_container_kind(&c.kind)
+            crate::spectrum::traversal::callable_roles::is_contract_container_kind(c.kind.as_str())
         })
-        || !matches!(
-            NodeKind::parse(&member.kind),
-            Some(NodeKind::Function | NodeKind::Method)
-        )
+        || !matches!(member.kind, NodeKind::Function | NodeKind::Method)
     {
         return None;
     }
@@ -415,7 +391,7 @@ impl<'a> ModuleGraph<'a> {
                 let targets = file_nodes.iter().filter(|node| {
                     node.name == name
                         && (!has_receiver
-                            || node.kind != "method"
+                            || node.kind != NodeKind::Method
                             || parent(&node.qualname) == parent(&source.qualname))
                 });
                 self.outbound_uses
@@ -685,8 +661,8 @@ fn collect_wide_directory(
     cfg: &ArchitectureConfig,
     violations: &mut Vec<LintViolation>,
 ) {
-    let files =
-        (index.files.iter()).map(|(path, f)| (path.as_str(), f.language.as_deref(), f.role));
+    let files = (index.files.iter())
+        .map(|(path, f)| (path.as_str(), f.language.map(|l| l.as_str()), f.role));
     let dir_entries = directory_entries(files, exclusions, |path| {
         index.scope.is_excluded_linked_workspace(path)
     });
@@ -745,7 +721,7 @@ pub(crate) fn directory_entry_counts(
         }
         acc
     });
-    let exclusions = load_generated_and_stub_exclusions(conn, common);
+    let exclusions = load_generated_and_stub_exclusions(conn, common)?;
     // Only files with a real definition can be entries; linked-workspace metadata is read only for `[name]/` paths.
     let facts = &exclusions.real_def_files;
     let linked = (facts.keys().any(|path| path.starts_with('[')))

@@ -235,12 +235,12 @@ pub(crate) fn collect_signature_homonym_violations(
     let conventions = liveness.conventions();
     let nodes = index.nodes.as_ref().expect("nodes initialized");
     type SignatureGroups = BTreeMap<(String, Vec<String>), BTreeMap<String, (usize, String)>>;
-    let sig_info = load_callable_sig_info(conn);
+    let sig_info = load_callable_sig_info(conn)?;
     let mut groups: SignatureGroups = BTreeMap::new();
     for node in nodes.values() {
         let roles = callable_roles.get(node.hash);
         let ws = crate::languages::types::workspace_path(&node.path).0;
-        if node.kind != "function"
+        if node.kind != crate::models::tags::NodeKind::Function
             || node.is_test
             || node.generated
             || node.receiver_type.is_some()

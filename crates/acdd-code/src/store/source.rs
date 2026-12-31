@@ -314,6 +314,11 @@ impl LiveSourceOverlay {
     }
 }
 
+/// Returns `true` when `abs` exists and is a symlink or directory (non-regular allow-file guard).
+pub(crate) fn is_symlink_or_dir(abs: &Path) -> bool {
+    matches!(std::fs::symlink_metadata(abs), Ok(m) if m.file_type().is_symlink() || m.is_dir())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

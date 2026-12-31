@@ -2,10 +2,9 @@
 
 use crate::languages::dependency_registry::DependencyRegistry;
 use crate::store::commitments::{read_metadata_optional, MetadataKey};
-use crate::store::paging;
 use crate::store::reader::selectors::{path_bounds, strip_selector_uri_prefix};
 use acdd_core::config::LinkedWorkspace;
-use acdd_core::path_policy::{glob_matches, normalize_rel_path};
+use acdd_core::path_policy::{normalize_rel_path, CompiledGlobSet};
 use anyhow::{ensure, Result};
 use rusqlite::Connection;
 use std::collections::HashSet;
@@ -14,7 +13,10 @@ use std::collections::HashSet;
 pub(crate) struct LintScope {
     pub(crate) target: String,
     pub(crate) target_is_glob: bool,
+    target_glob: Option<CompiledGlobSet>,
     pub(crate) paths: Vec<String>,
+    path_globs: Option<CompiledGlobSet>,
+    path_prefixes: Vec<String>,
     excluded_linked_workspaces: HashSet<String>,
 }
 
@@ -64,17 +66,18 @@ impl LintScope {
         let target_is_glob = is_glob_pattern(&norm_target);
         if !norm_target.is_empty() && !target_is_glob {
             let (prefix, end) = path_bounds(&norm_target);
-            let indexed = paging::count(
+            let indexed = crate::store::lattice::LintLattice::lint_indexed_file_count(
                 conn,
-                "SELECT count(*) FROM files WHERE status='indexed' AND (path=?1 OR (path>=?2 AND path<?3))",
-                &[&norm_target, &prefix, &end],
+                &norm_target,
+                &prefix,
+                &end,
             )?;
             ensure!(
                 indexed > 0,
                 "PATH_NOT_INDEXED: '{norm_target}' was not found in the indexed inventory"
             );
         }
-        let norm_paths = paths
+        let norm_paths: Vec<String> = paths
             .unwrap_or(&[])
             .iter()
             .filter_map(|p| {
@@ -86,11 +89,19 @@ impl LintScope {
                 }
             })
             .collect();
+        let target_glob =
+            target_is_glob.then(|| CompiledGlobSet::new(std::slice::from_ref(&norm_target)));
+        let (glob_pats, path_prefixes): (Vec<String>, Vec<String>) =
+            norm_paths.iter().cloned().partition(|p| is_glob_pattern(p));
+        let path_globs = (!glob_pats.is_empty()).then(|| CompiledGlobSet::new(&glob_pats));
         let excluded_linked_workspaces = load_excluded_linked_workspaces(conn)?;
         Ok(Self {
             target: norm_target,
             target_is_glob,
+            target_glob,
             paths: norm_paths,
+            path_globs,
+            path_prefixes,
             excluded_linked_workspaces,
         })
     }
@@ -117,8 +128,8 @@ impl LintScope {
         }
         let matches_target = if self.target.is_empty() {
             true
-        } else if self.target_is_glob {
-            glob_matches(&self.target, path)
+        } else if let Some(glob) = &self.target_glob {
+            glob.matches(path)
         } else {
             path == self.target
                 || (path.starts_with(&self.target)
@@ -130,15 +141,12 @@ impl LintScope {
         if self.paths.is_empty() {
             return true;
         }
-        self.paths.iter().any(|pat| {
-            if is_glob_pattern(pat) {
-                glob_matches(pat, path)
-            } else {
+        self.path_globs.as_ref().is_some_and(|g| g.matches(path))
+            || self.path_prefixes.iter().any(|pat| {
                 path == pat
                     || (path.starts_with(pat.as_str())
                         && path.as_bytes().get(pat.len()) == Some(&b'/'))
-            }
-        })
+            })
     }
 }
 

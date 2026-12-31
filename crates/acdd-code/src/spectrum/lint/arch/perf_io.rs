@@ -368,6 +368,7 @@ mod tests {
                     page: &page,
                 },
                 None,
+                None,
             )
             .unwrap();
             assert_eq!(
@@ -416,6 +417,7 @@ mod tests {
                 workspace_root: None,
                 page: &page,
             },
+            None,
             None,
         )
         .unwrap();

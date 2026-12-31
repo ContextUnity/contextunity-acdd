@@ -6,17 +6,13 @@ use crate::languages::dependency_registry::DependencyRegistry;
 use crate::lint_contract::{
     ArchitectureConfig, BuiltinRuleId, LintCategory, LintSeverity, ResolvedRule, RuleOption,
 };
-use crate::models::{
-    details::NodeDetailKey,
-    tags::{EdgeKind, NodeKind},
-};
-use crate::store::paging;
-use crate::store::reader::{selectors::path_bounds, sql::rows};
+use crate::models::details::NodeDetailKey;
+use crate::store::reader::selectors::path_bounds;
 use crate::store::source::VerifiedSourceCache;
-use acdd_core::response::{Detail, QueryOptions};
+use acdd_core::response::QueryOptions;
 use anyhow::{ensure, Result};
 use node_scan::{for_each_node_in_scope, for_each_prod_node_with_detail_key};
-use rusqlite::{Connection, ToSql};
+use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -37,7 +33,7 @@ fn supported_language_profiles() -> Vec<&'static str> {
 
 /// Returns stored Tree-sitter syntax diagnostics for compiled language profiles.
 pub fn syntax_paged(conn: &Connection, target: &str, options: &QueryOptions) -> Result<Value> {
-    let generation = paging::generation(conn, options)?;
+    let generation = crate::store::paging::generation(conn, options)?;
     let normalized = target.trim();
     let path = normalized.trim_end_matches('/');
     ensure!(
@@ -47,42 +43,45 @@ pub fn syntax_paged(conn: &Connection, target: &str, options: &QueryOptions) -> 
     let (prefix, end) = path_bounds(path);
     let profiles = supported_language_profiles();
     let profiles_json = serde_json::to_string(&profiles)?;
-    let params: &[&dyn ToSql] = &[&path, &prefix, &end, &profiles_json];
-    let scope = "(?1='' OR f.path=?1 OR (f.path>=?2 AND f.path<?3))";
-    let supported = "f.language IN (SELECT value FROM json_each(?4))";
-    let indexed_files = paging::count(
-        conn,
-        &format!("SELECT count(*) FROM files f WHERE f.status='indexed' AND ({scope})"),
-        &params[..3],
-    )?;
+    let indexed_files =
+        crate::store::lattice::LintLattice::lint_indexed_file_count(conn, path, &prefix, &end)?;
     ensure!(
         path.is_empty() || indexed_files > 0,
         "PATH_NOT_INDEXED: '{path}' was not found in the indexed inventory"
     );
-    let source_files = paging::count(
+    let source_files = crate::store::lattice::LintLattice::lint_supported_source_count(
         conn,
-        &format!(
-            "SELECT count(*) FROM files f WHERE f.status='indexed' AND ({scope}) AND {supported}"
-        ),
-        params,
+        path,
+        &prefix,
+        &end,
+        &profiles_json,
     )?;
     ensure!(source_files > 0, "lint target has no indexed source files with a compiled language profile; excluded, unsupported, and documentation files are not syntax-checked");
-    let mut languages = rows(conn, &format!("SELECT f.language,count(*) files FROM files f WHERE f.status='indexed' AND ({scope}) AND {supported} GROUP BY f.language ORDER BY f.language"), params, profiles.len())?;
-    for language in &mut languages {
-        let scope = language["language"]
-            .as_str()
-            .and_then(crate::languages::by_id)
+    let languages: Vec<Value> = crate::store::lattice::LintLattice::lint_supported_language_counts(
+        conn,
+        path,
+        &prefix,
+        &end,
+        &profiles_json,
+        profiles.len(),
+    )?
+    .into_iter()
+    .map(|(language, files)| {
+        let scope = crate::languages::by_id(&language)
             .map_or("stored Tree-sitter syntax diagnostics", |profile| {
                 profile.diagnostic_scope()
             });
-        language["diagnostic_scope"] = json!(scope);
-    }
-    let message = if options.detail == Detail::Full {
-        "e.message"
-    } else {
-        "substr(e.message,1,512)"
-    };
-    let diagnostics = paging::query(conn, &format!("SELECT 'syntax.parse' rule_id,'error' severity,f.language,e.path,e.line,{message} message,{} message_truncated FROM errors e JOIN files f ON f.path=e.path WHERE {scope} AND {supported} ORDER BY e.path,e.line,e.message,e.rowid", if options.detail == Detail::Full { "0" } else { "length(e.message)>512" }), params, options)?;
+        json!({ "language": language, "files": files, "diagnostic_scope": scope })
+    })
+    .collect();
+    let diagnostics = crate::store::lattice::LintLattice::lint_syntax_diagnostics_page(
+        conn,
+        path,
+        &prefix,
+        &end,
+        &profiles_json,
+        options,
+    )?;
     let status = if diagnostics["total"] == 0 {
         "no_stored_syntax_diagnostics"
     } else {
@@ -110,27 +109,16 @@ pub(crate) fn collect_parse_violations(
     let profiles_json = serde_json::to_string(&profiles)?;
     let prefix_target = scope.exact_prefix().unwrap_or("");
     let (lower, upper) = path_bounds(prefix_target);
-    let mut stmt = conn.prepare(
-        "SELECT e.path, e.line, e.message
-         FROM errors e
-         JOIN files f ON f.path = e.path
-         WHERE (?1 = '' OR e.path = ?1 OR (e.path >= ?2 AND e.path < ?3))
-           AND f.language IN (SELECT value FROM json_each(?4))
-         ORDER BY e.path, e.line, e.message, e.rowid",
-    )?;
-    let mut rows = stmt.query(rusqlite::params![
+    for (path, line, message) in crate::store::lattice::LintLattice::lint_syntax_errors(
+        conn,
         prefix_target,
-        lower,
-        upper,
-        profiles_json
-    ])?;
-    while let Some(row) = rows.next()? {
-        let path: String = row.get(0)?;
+        &lower,
+        &upper,
+        &profiles_json,
+    )? {
         if !scope.in_scope(&path) {
             continue;
         }
-        let line: i64 = row.get(1)?;
-        let message: String = row.get(2)?;
         violations.push(LintViolation {
             category: LintCategory::Syntax,
             rule_id: LintViolation::static_rule_id(BuiltinRuleId::SyntaxParse.as_str()),
@@ -219,11 +207,9 @@ pub(crate) fn collect_fact_budget_violations(
     for_each_node_in_scope(
         conn,
         index,
-        "n.is_test = 0 AND n.kind = 'module' AND n.details LIKE ?4",
-        &pat,
-        |qualname, path, line, row| {
-            let details_raw: String = row.get(4)?;
-            let flagged = serde_json::from_str::<Value>(&details_raw).is_ok_and(|details| {
+        crate::store::lattice::view::ScopedLintNodeFilter::ModuleWithDetail(&pat),
+        |qualname, path, line, _end_line, details_raw| {
+            let flagged = serde_json::from_str::<Value>(details_raw).is_ok_and(|details| {
                 details
                     .get(NodeDetailKey::FACT_LIMIT_EXCEEDED)
                     .and_then(Value::as_bool)
@@ -328,66 +314,14 @@ pub(crate) fn collect_type_homonym_violations(
     let dep_registry = index.dependency_registry(conn);
     let conventions = index.framework_conventions(conn)?;
 
-    let sql = format!(
-        "SELECT n.name, n.qualname, p.path, n.line, n.language,
-                (SELECT owner.name FROM edges c JOIN nodes owner ON owner.node_hash = c.src_hash
-                 WHERE c.kind = '{contains}' AND c.dst_hash = n.node_hash
-                   AND owner.kind IN ('{class}', '{strukt}', '{enm}', '{trt}', '{iface}') LIMIT 1) AS parent,
-                json_extract(n.details, '$.is_public') AS is_public,
-                (WITH RECURSIVE anc(h, depth) AS (
-                     SELECT c.src_hash, 1 FROM edges c
-                     WHERE c.kind = '{contains}' AND c.dst_hash = n.node_hash
-                     UNION
-                     SELECT c.src_hash, anc.depth + 1 FROM edges c JOIN anc ON c.dst_hash = anc.h
-                     WHERE c.kind = '{contains}')
-                 SELECT json_extract(owner.details, '$.is_public') FROM anc
-                 JOIN nodes owner ON owner.node_hash = anc.h
-                 WHERE owner.kind IN ('{class}', '{strukt}', '{enm}', '{trt}', '{iface}')
-                 ORDER BY anc.depth DESC LIMIT 1) AS top_owner_is_public,
-                n.node_hash
-         FROM nodes n
-         JOIN path_dictionary p ON p.path_id = n.path_id
-         WHERE n.kind IN ('{class}', '{strukt}', '{enm}', '{trt}', '{iface}')
-           AND n.is_test = 0 AND n.generated = 0
-           AND NOT EXISTS (
-               WITH RECURSIVE anc(h) AS (
-                   SELECT c.src_hash FROM edges c
-                   WHERE c.kind = '{contains}' AND c.dst_hash = n.node_hash
-                   UNION
-                   SELECT c.src_hash FROM edges c JOIN anc ON c.dst_hash = anc.h
-                   WHERE c.kind = '{contains}')
-               SELECT 1 FROM anc JOIN nodes owner ON owner.node_hash = anc.h
-               WHERE owner.kind IN ('{func}', '{method}'))
-         ORDER BY p.path, n.line, n.id",
-        contains = EdgeKind::Contains.as_str(),
-        func = NodeKind::Function.as_str(),
-        method = NodeKind::Method.as_str(),
-        class = NodeKind::Class.as_str(),
-        strukt = NodeKind::Struct.as_str(),
-        enm = NodeKind::Enum.as_str(),
-        trt = NodeKind::Trait.as_str(),
-        iface = NodeKind::Interface.as_str(),
-    );
-    let mut stmt = conn.prepare(&sql)?;
-    let mut rows = stmt.query([])?;
     type GroupKey = (String, String, String);
     let mut groups: BTreeMap<GroupKey, Vec<(String, String, usize)>> = BTreeMap::new();
-    while let Some(row) = rows.next()? {
-        let (name, qualname, path, line, language): (String, String, String, usize, String) = (
-            row.get(0)?,
-            row.get(1)?,
-            row.get(2)?,
-            crate::models::sql_usize(row.get::<_, i64>(3)?, 1),
-            row.get(4)?,
-        );
-        let parent = row.get::<_, Option<String>>(5)?;
-        let vis = (parent.is_some(), row.get(6)?, row.get(7)?);
-        if is_homonym_excluded(
-            index,
-            conventions,
-            (&path, line, &language, row.get(8)?),
-            vis,
-        ) {
+    for (name, qualname, path, line, language, parent, is_pub, restricted, details) in
+        crate::store::lattice::LintLattice::lint_type_homonym_rows(conn)?
+    {
+        let line = crate::models::sql_usize(line, 1);
+        let vis = (parent.is_some(), is_pub, restricted);
+        if is_homonym_excluded(index, conventions, (&path, line, &language, details), vis) {
             continue;
         }
         // A nested type is only reached through its owner, so it is keyed as `Parent.Inner`.
@@ -463,7 +397,9 @@ pub(crate) fn collect_test_lines_violations(
     for (path, info) in &index.files {
         let measured = info.role.is_test()
             && index.scope.in_scope(path)
-            && info.language.as_deref().is_some_and(is_source_language);
+            && info
+                .language
+                .is_some_and(|l| is_source_language(l.as_str()));
         if !measured {
             continue;
         }
@@ -499,10 +435,8 @@ fn collect_test_function_violations(
     for_each_node_in_scope(
         conn,
         index,
-        "n.is_test = 1 AND n.kind IN ('function', 'method') AND n.end_line - n.line + 1 > ?4",
-        &max_fn,
-        |qualname, path, line, row| {
-            let end_line = crate::models::sql_usize(row.get::<_, i64>(3)?, 1);
+        crate::store::lattice::view::ScopedLintNodeFilter::TestSpanOver(max_fn),
+        |qualname, path, line, end_line, _details_raw| {
             let lines = end_line.saturating_sub(line) + 1;
             push_syntax(
                 violations,

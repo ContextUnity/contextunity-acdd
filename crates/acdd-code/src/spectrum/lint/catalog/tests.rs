@@ -1,4 +1,5 @@
-use super::rules::{edge_kind_and_confidence_match_rule, selector_matches_node};
+use super::membership::SelectorPaths;
+use super::rules::edge_kind_and_confidence_match_rule;
 use crate::lint_contract::{ArchRuleSpec, ZoneSelector};
 use crate::spectrum::lint::types::{IndexedNode, NodeLintDetails};
 use acdd_core::contracts::facts::{EdgeConfidence, EdgeKind, NodeDetailKey};
@@ -61,7 +62,7 @@ fn node_fact_predicates_require_every_listed_fact() {
     let node = |kind: &str, public: Option<bool>, role: &str, entry: &str| IndexedNode {
         hash: 1,
         id: "n".into(),
-        kind: kind.into(),
+        kind: crate::models::tags::NodeKind::parse(kind).unwrap(),
         name: "n".into(),
         qualname: "n".into(),
         path: "src/a.rs".into(),
@@ -69,7 +70,7 @@ fn node_fact_predicates_require_every_listed_fact() {
         end_line: 1,
         is_test: false,
         explicit_is_public: public,
-        language: "rust".into(),
+        language: Some(crate::models::tags::LanguageId::Rust),
         generated: false,
         decorators: vec![],
         pass_through_exempt: false,
@@ -172,12 +173,30 @@ fn node_fact_predicates_require_every_listed_fact() {
             keyed(&[NodeDetailKey::Async]),
             false,
         ),
+        (
+            "symbols: ['*foo*']",
+            IndexedNode {
+                name: "my_foo_fn".into(),
+                qualname: "my_foo_fn".into(),
+                ..node("function", None, "", "")
+            },
+            true,
+        ),
+        (
+            "symbols: ['*foo*']",
+            IndexedNode {
+                name: "bar_fn".into(),
+                qualname: "bar_fn".into(),
+                ..node("function", None, "", "")
+            },
+            false,
+        ),
     ];
     for (yaml, node, expected) in rows {
         let selector: ZoneSelector = serde_yaml::from_str(yaml).unwrap();
         assert!(!selector.is_empty(), "{yaml}");
         assert_eq!(
-            selector_matches_node(&selector, &node, &zones, Some("rust")),
+            SelectorPaths::new(&selector, &zones).matches_node(&node, Some("rust")),
             expected,
             "{yaml}"
         );

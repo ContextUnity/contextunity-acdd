@@ -238,9 +238,9 @@ subtasks:
 
 ```yaml
 task_ref: decouple-lint-analyze-and-in-memory-assay
-target: "Slice 2 of LatticeView decoupling: add crates/acdd-code/src/store/lattice/memory.rs (InMemoryLattice), split store/lattice/sqlite.rs (877 prod LOC) along domain seams into store/lattice/sqlite/{mod.rs,traversal.rs,lint.rs,analyze.rs} below 1000 LOC, and extend LatticeView/SqliteLattice for remaining lint/analyze queries and pinned worker-lane snapshot handles (never tunneling new spectrum/lint/ or spectrum/analyze/ SQL strings through LatticeView::{query_page_str,query_count_str,query_rows_str,query_opaque_page}); migrate query_with_path_options (spectrum/traversal/mod.rs:24,51, deferred from W1 in #4005 Ruling 2) onto &dyn LatticeView so external &Connection callers coerce cleanly until W2 hoists reader/ dispatch out of spectrum/; migrate 100% of spectrum/lint/ (35 files) and remaining spectrum/analyze/ (11 files, incl. worktree_diff.rs) off rusqlite and open_raw_confined_readonly; migrate reader/eval.rs (deleting populate_eval_db -216 LOC) and reader/edit_pulse/ (deleting :memory: SQLite and with_text_only_neighbor_annotations) onto InMemoryLattice; retire ACTIVE_LINT_CACHE thread-local (spectrum/lint/mod.rs -> SpectrumContext), inject WorkspaceSourcePort (allow.rs, reader/edit_pulse/rules.rs) and SourceExtractor (remaining NO-RAW-PARSER-IN-SPECTRUM hits in spectrum/ + store/{symbols/preview.rs,test_scope.rs} + spectrum/traversal/duplicates/baseline.rs), type IndexedNode.{kind: NodeKind, language: LanguageId} and IndexedFile.language (LINT-NO-RAW-NODE-STRINGS), and precompile globs in lint/types/scope.rs + lint/catalog/rules.rs (CODE-NO-AD-HOC-GLOB-MATCHES); update delta_linked_worktree_overlay in crates/acdd-code/src/pipeline/delta.rs so manifests_changed || adapter_changed removes the overlay bundle, releases primary_db locks, and builds a local standalone index via cold::build_with_selection_and_guard instead of returning OVERLAY_POLICY_DRIFT (updating crates/acdd-code/tests/incremental/linked_overlay_parity.rs while keeping linked_worktree_overlay_parity_and_policy_drift_matrix stable); and promote the remaining 5 owned ARCH-V010 rules (SPECTRUM-NO-SQLITE, NO-RAW-PARSER-IN-SPECTRUM, CODE-NO-THREAD-LOCAL-SIDECHANNELS, LINT-NO-RAW-DB-OPEN, LINT-NO-DIRECT-FS) from warn to error in .acdd/lint/rules-v010-migration.yaml"
+target: "Slice 2a of LatticeView decoupling (per #4031, delivered; W1c/W1d split out for remaining analyze/traversal/lint residue and InMemoryLattice): split store/lattice/sqlite.rs (877 prod LOC) along domain seams into store/lattice/sqlite/{mod.rs,traversal.rs,lint.rs,types.rs} below 1000 LOC, extend LatticeView with typed lint read methods + pinned worker-lane snapshot handles (zero SQL string tunneling, #4005 Ruling 3), migrate primary spectrum/lint/ queries off rusqlite onto LatticeView/LintLattice (remaining 33 rusqlite lines, 6 raw-parser hits, and catalog/rules.rs:542-546 SymbolSelector::new per node visit carried over to W1c per #4038/#4040), retire ACTIVE_LINT_CACHE thread-local (spectrum/lint/mod.rs -> SpectrumContext), retire open_raw_confined_readonly in spectrum/lint/registry.rs via pinned LatticeView handle, type IndexedNode.{kind: NodeKind, language: LanguageId} and IndexedFile.language (LINT-NO-RAW-NODE-STRINGS), precompile globs in lint/{types/scope,catalog/rules}.rs (CODE-NO-AD-HOC-GLOB-MATCHES), add delta_linked_worktree_overlay auto-fallback on manifests_changed || adapter_changed in crates/acdd-code/src/pipeline/delta.rs (updating crates/acdd-code/tests/incremental/linked_overlay_parity.rs while keeping linked_worktree_overlay_parity_and_policy_drift_matrix stable), and promote ARCH-V010-CODE-NO-THREAD-LOCAL-SIDECHANNELS, ARCH-V010-LINT-NO-RAW-DB-OPEN, ARCH-V010-CODE-NO-AD-HOC-GLOB-MATCHES, and ARCH-V010-LINT-NO-RAW-NODE-STRINGS from warn to error in .acdd/lint/rules-v010-migration.yaml"
 max_net_loc: 460
-contract_revision: 1
+contract_revision: 2
 depends_on:
   - introduce-lattice-view-and-decouple-spectrum
 tags:
@@ -253,15 +253,76 @@ scope:
   - crates/acdd-code/tests/incremental/linked_overlay_parity.rs
   - .acdd/lint/rules-v010-migration.yaml
 invariants:
-  - 'INV-CODE-FOUR-STAGE-PIPELINE: 100% of `rusqlite` inside `crates/acdd-code` is confined to `store/` behind `LatticeView` (`SqliteLattice` + `InMemoryLattice`); `spectrum/` holds zero `rusqlite`, zero raw Tree-sitter, zero `std::fs`, and zero `thread_local!` sidechannels; `reader/eval.rs` and `reader/edit_pulse/` run over `InMemoryLattice` with zero `:memory:` SQLite or `populate_eval_db`; `delta_linked_worktree_overlay` auto-falls back to a local standalone cold build on `manifests_changed || adapter_changed`; and `ARCH-V010-SPECTRUM-NO-SQLITE`, `ARCH-V010-NO-RAW-PARSER-IN-SPECTRUM`, `ARCH-V010-CODE-NO-THREAD-LOCAL-SIDECHANNELS`, `ARCH-V010-LINT-NO-RAW-DB-OPEN`, and `ARCH-V010-LINT-NO-DIRECT-FS` are promoted to `error` at `0` violations.'
+  - 'INV-CODE-FOUR-STAGE-PIPELINE: `store/lattice/sqlite/` is domain-split below 1000 prod LOC with typed lint reads and pinned snapshots (zero SQL tunneling); `ACTIVE_LINT_CACHE`, `open_raw_confined_readonly` in `spectrum/lint/registry.rs`, raw `IndexedNode` strings, and ad-hoc globs are retired; `delta_linked_worktree_overlay` auto-falls back to a local standalone cold build on `manifests_changed || adapter_changed`; and `ARCH-V010-CODE-NO-THREAD-LOCAL-SIDECHANNELS`, `ARCH-V010-LINT-NO-RAW-DB-OPEN`, `ARCH-V010-CODE-NO-AD-HOC-GLOB-MATCHES`, and `ARCH-V010-LINT-NO-RAW-NODE-STRINGS` enforce `error` at `0` violations.'
 acceptance_criteria:
-  - 'AC-3: `spectrum/` compiles and passes tests with `0` violations on all 5 promoted error-severity `ARCH-V010-*` rules plus `0` on `ARCH-V010-LINT-NO-RAW-NODE-STRINGS` and `ARCH-V010-CODE-NO-AD-HOC-GLOB-MATCHES`; `reader/eval.rs` and `reader/edit_pulse/` pass over `InMemoryLattice` with parity against `SqliteLattice`; `delta_linked_worktree_overlay` clears the overlay bundle and rebuilds locally via `cold::build_with_selection_and_guard` on `manifests_changed || adapter_changed` instead of failing with `OVERLAY_POLICY_DRIFT` (covered by test).'
+  - 'AC-3: `spectrum/lint/` runs primary lint evaluation over typed `LatticeView` with `0` violations on the 4 promoted error-severity `ARCH-V010-*` rules (`CODE-NO-THREAD-LOCAL-SIDECHANNELS`, `LINT-NO-RAW-DB-OPEN`, `CODE-NO-AD-HOC-GLOB-MATCHES`, `LINT-NO-RAW-NODE-STRINGS`); `delta_linked_worktree_overlay` clears the overlay bundle (including `.verified.json` sidecar) and rebuilds locally via `cold::build_with_selection_and_guard` on `manifests_changed || adapter_changed` instead of failing with `OVERLAY_POLICY_DRIFT` (covered by test).'
 status: planned
 subtasks:
   - subtask_ref: add-in-memory-lattice-and-migrate-assay
-    title: "Add store/lattice/memory.rs (InMemoryLattice), extend LatticeView/SqliteLattice for lint/analyze + pinned snapshots, and migrate reader/eval.rs and reader/edit_pulse/ off :memory: SQLite and populate_eval_db"
+    title: "Split store/lattice/sqlite.rs into domain modules and extend LatticeView/SqliteLattice with typed lint reads and pinned snapshots (InMemoryLattice + assay migration deferred to W1d per #4031)"
   - subtask_ref: decouple-lint-analyze-delta-fallback-and-promote-rules
-    title: "Migrate spectrum/lint/ and remaining spectrum/analyze/ off rusqlite/raw parser/thread-local/raw fs/raw strings, add delta_linked_worktree_overlay auto-fallback on manifests_changed || adapter_changed in pipeline/delta.rs, and promote the remaining 5 ARCH-V010 rules to error"
+    title: "Migrate primary spectrum/lint/ reads off rusqlite/thread-local/raw db open/raw strings, add delta_linked_worktree_overlay auto-fallback in pipeline/delta.rs, and promote 4 ARCH-V010 rules to error (analyze/traversal + lint residue deferred to W1c per #4031/#4038)"
+```
+
+### task: decouple-analyze-and-traversal-off-sqlite
+
+```yaml
+task_ref: decouple-analyze-and-traversal-off-sqlite
+target: "Slice 2b of LatticeView decoupling (per #4031, #4038, #4040, and #4044): add crates/acdd-code/src/store/lattice/sqlite/analyze.rs (+ typed analyze read methods on LatticeView/AnalyzeLattice, zero SQL string tunneling, plus OwnedSqliteLattice read-only opener for dual worktree_diff.rs:298,467 overlay+primary opens and LatticeView::with_budget replacing paging::QueryBudget::inherit_or at spectrum/lint/mod.rs:121); migrate spectrum/traversal/mod.rs:24,51 (query_with_path_options, deferred from W1 in #4005 Ruling 2) and 100% of spectrum/analyze/ (11 files, 139 ARCH-V010-SPECTRUM-NO-SQLITE warnings, incl. worktree_diff.rs and score/collect.rs onto evaluate_lint(&dyn LatticeView)); clear the deferred spectrum/lint/ residue from #4038 (119 ARCH-V010-SPECTRUM-NO-SQLITE warnings and 6 ARCH-V010-NO-RAW-PARSER-IN-SPECTRUM hits across hygiene/production_paths.rs:255,430,482, hygiene/revision_scopes.rs:239, syntax/cognitive.rs:45, syntax/file_lines.rs:53) plus the remaining 3 parser hits (spectrum/traversal/duplicates/baseline.rs:156, store/symbols/preview.rs:487, store/test_scope.rs:42) via a canonical SourceExtractor trait + concrete AstSourceExtractor adapter owned in crates/acdd-code/src/ast/ (injected from reader/ where needed; keeping store::test_scope::source_test_spans source-compatible for external caller src/state_bridge/code_domain/budget_facts.rs:54); hoist SymbolSelector::new preparation out of the per-node loop in spectrum/lint/catalog/rules.rs:542-546 (#4040 R3-F5); and promote ARCH-V010-SPECTRUM-NO-SQLITE (260 -> 0: 119 lint + 139 analyze + 2 traversal) and ARCH-V010-NO-RAW-PARSER-IN-SPECTRUM (9 -> 0) from warn to error in .acdd/lint/rules-v010-migration.yaml"
+max_net_loc: 420
+contract_revision: 2
+depends_on:
+  - decouple-lint-analyze-and-in-memory-assay
+tags:
+  - default
+scope:
+  - crates/acdd-code/src/ast/
+  - crates/acdd-code/src/store/
+  - crates/acdd-code/src/reader/
+  - crates/acdd-code/src/spectrum/lint/
+  - crates/acdd-code/src/spectrum/analyze/
+  - crates/acdd-code/src/spectrum/traversal/
+  - .acdd/lint/rules-v010-migration.yaml
+invariants:
+  - 'INV-CODE-FOUR-STAGE-PIPELINE: `spectrum/` carries zero `rusqlite` imports and zero raw AST extractor calls across `spectrum/lint/`, `spectrum/analyze/`, and `spectrum/traversal/`; `SourceExtractor` + `AstSourceExtractor` live in `crates/acdd-code/src/ast/` (zero raw extractors in `store/` or `spectrum/`); `store/lattice/sqlite/analyze.rs` serves typed analyze reads and `OwnedSqliteLattice` with zero SQL string tunneling; and `ARCH-V010-SPECTRUM-NO-SQLITE` (`260 -> 0`) plus `ARCH-V010-NO-RAW-PARSER-IN-SPECTRUM` (`9 -> 0`) enforce `error`.'
+acceptance_criteria:
+  - 'AC-3: `spectrum/analyze/**` (139), `spectrum/lint/**` (119), and `spectrum/traversal/mod.rs` (2) compile and pass over `&dyn LatticeView` / `OwnedSqliteLattice` with `0` `ARCH-V010-SPECTRUM-NO-SQLITE` violations; all 9 `ARCH-V010-NO-RAW-PARSER-IN-SPECTRUM` hits clear via `crates/acdd-code/src/ast/` `SourceExtractor` (preserving `store::test_scope::source_test_spans` for `src/state_bridge/code_domain/budget_facts.rs:54`); `spectrum/lint/catalog/rules.rs:542-546` prepares `SymbolSelector` outside per-node visits; and both rules enforce `error` in `.acdd/lint/rules-v010-migration.yaml`.'
+status: planned
+subtasks:
+  - subtask_ref: add-analyze-lattice-and-decouple-analyze-traversal
+    title: "Add store/lattice/sqlite/analyze.rs (AnalyzeLattice + OwnedSqliteLattice + LatticeView::with_budget) and migrate query_with_path_options plus 100% of spectrum/analyze/ off rusqlite and open_raw_confined_readonly"
+  - subtask_ref: clear-lint-residue-and-promote-spectrum-rules
+    title: "Add SourceExtractor + AstSourceExtractor in ast/, clear all 9 raw-parser hits (keeping budget_facts.rs:54 compatible) and 119 lint SPECTRUM-NO-SQLITE warnings, prepare SymbolSelector outside per-node visits in catalog/rules.rs, and promote SPECTRUM-NO-SQLITE and NO-RAW-PARSER-IN-SPECTRUM to error"
+```
+
+### task: add-in-memory-lattice-and-migrate-assay
+
+```yaml
+task_ref: add-in-memory-lattice-and-migrate-assay
+target: "Slice 2c of LatticeView decoupling (per #4031 and #4044): add pure-Rust crates/acdd-code/src/store/lattice/memory.rs (InMemoryLattice, zero SQLite, zero SQL execution) implementing the LatticeView/LintLattice surface; add canonical WorkspaceSourcePort (confined read_dir + symlink_metadata) to crates/acdd-code/src/store/source.rs; migrate reader/eval.rs (deleting populate_eval_db, -216 LOC) and reader/edit_pulse/ (deleting :memory: SQLite and with_text_only_neighbor_annotations, injecting WorkspaceSourcePort for edit_pulse/rules.rs:109,123 while keeping evaluate_edit_pulse callers source-compatible); migrate spectrum/lint/arch/perf_io.rs tests off populate_eval_db and add an InMemoryLattice vs SqliteLattice parity matrix; and promote ARCH-V010-LINT-NO-DIRECT-FS from warn to error at 0 violations in .acdd/lint/rules-v010-migration.yaml (completing 100% of INV-CODE-FOUR-STAGE-PIPELINE storage-vs-spectroscopy separation)"
+max_net_loc: 460
+contract_revision: 2
+depends_on:
+  - decouple-analyze-and-traversal-off-sqlite
+tags:
+  - default
+scope:
+  - crates/acdd-code/src/store/lattice/
+  - crates/acdd-code/src/store/source.rs
+  - crates/acdd-code/src/reader/eval.rs
+  - crates/acdd-code/src/reader/edit_pulse/
+  - crates/acdd-code/src/spectrum/lint/arch/perf_io.rs
+  - .acdd/lint/rules-v010-migration.yaml
+invariants:
+  - 'INV-CODE-FOUR-STAGE-PIPELINE: `reader/eval.rs` and `reader/edit_pulse/` execute over pure-Rust `InMemoryLattice` with zero `:memory:` SQLite, zero `populate_eval_db`, zero `with_text_only_neighbor_annotations`, and zero direct `std::fs` calls (routed through canonical `WorkspaceSourcePort` in `crates/acdd-code/src/store/source.rs`); `ARCH-V010-LINT-NO-DIRECT-FS` enforces `error` at `0` violations.'
+acceptance_criteria:
+  - 'AC-3: `store/lattice/memory.rs` provides pure-Rust `InMemoryLattice` with parity against `SqliteLattice`; `store/source.rs` owns `WorkspaceSourcePort` (confined `read_dir` + `symlink_metadata`); `reader/eval.rs`, `reader/edit_pulse/`, and `spectrum/lint/arch/perf_io.rs` pass with `populate_eval_db` and `:memory:` SQLite deleted and `evaluate_edit_pulse` callers untouched; and `ARCH-V010-LINT-NO-DIRECT-FS` enforces `error` at `0` violations.'
+status: planned
+subtasks:
+  - subtask_ref: add-in-memory-lattice-and-migrate-assay
+    title: "Add pure-Rust store/lattice/memory.rs (InMemoryLattice), add WorkspaceSourcePort in store/source.rs, and migrate reader/eval.rs and reader/edit_pulse/ off :memory: SQLite, populate_eval_db, and direct fs"
+  - subtask_ref: migrate-perf-io-tests-and-promote-direct-fs-rule
+    title: "Migrate spectrum/lint/arch/perf_io.rs tests off populate_eval_db, add InMemoryLattice vs SqliteLattice parity matrix, and promote ARCH-V010-LINT-NO-DIRECT-FS to error"
 ```
 
 ### task: split-lint-and-types-monoliths-and-stage-rules
@@ -272,7 +333,7 @@ target: "Split spectrum/lint/mod.rs (873 prod / 1,185 total LOC) into spectrum/l
 max_net_loc: 460
 contract_revision: 7
 depends_on:
-  - decouple-lint-analyze-and-in-memory-assay
+  - add-in-memory-lattice-and-migrate-assay
 tags:
   - default
 scope:

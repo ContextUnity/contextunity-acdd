@@ -1,7 +1,7 @@
 use super::local_facts::{self, NodeTypeFacts};
 use crate::models::{
     details::{persisted_detail_keys, NodeDetailKey},
-    tags::{EdgeConfidence, EdgeKind, NodeKind},
+    tags::{EdgeConfidence, EdgeKind, LanguageId, NodeKind},
 };
 use crate::semantic::types::primitives::{TypeAnnotation, TypeExpr};
 use acdd_core::contracts::facts::{
@@ -13,7 +13,7 @@ use std::collections::HashMap;
 
 #[derive(Debug, Clone)]
 pub(crate) struct IndexedFile {
-    pub(crate) language: Option<String>,
+    pub(crate) language: Option<LanguageId>,
     /// Persisted `files.file_role`.
     pub(crate) role: FileRole,
     /// Indexed content digest that a verified source read must match.
@@ -24,7 +24,7 @@ pub(crate) struct IndexedFile {
 pub(crate) struct IndexedNode {
     pub(crate) hash: i64,
     pub(crate) id: String,
-    pub(crate) kind: String,
+    pub(crate) kind: NodeKind,
     pub(crate) name: String,
     pub(crate) qualname: String,
     pub(crate) path: String,
@@ -32,7 +32,7 @@ pub(crate) struct IndexedNode {
     pub(crate) end_line: usize,
     pub(crate) is_test: bool,
     pub(crate) explicit_is_public: Option<bool>,
-    pub(crate) language: String,
+    pub(crate) language: Option<LanguageId>,
     pub(crate) generated: bool,
     pub(crate) decorators: Vec<String>,
     pub(crate) pass_through_exempt: bool,
@@ -152,16 +152,6 @@ pub(crate) struct NodeLintDetails {
     pub(crate) return_type: Option<TypeAnnotation>,
 }
 
-/// Shared JSON column decoder that surfaces malformed persisted facts as SQLite conversion errors.
-pub(crate) fn decode_json_col<T: serde::de::DeserializeOwned>(
-    col: usize,
-    raw: &str,
-) -> rusqlite::Result<T> {
-    serde_json::from_str(raw).map_err(|e| {
-        rusqlite::Error::FromSqlConversionFailure(col, rusqlite::types::Type::Text, Box::new(e))
-    })
-}
-
 impl NodeLintDetails {
     pub(crate) fn parse(raw: &str) -> Self {
         serde_json::from_str::<Value>(raw).map_or_else(
@@ -255,15 +245,15 @@ impl IndexedNode {
 
     pub(crate) fn is_type_declaration(&self) -> bool {
         matches!(
-            NodeKind::parse(&self.kind),
-            Some(NodeKind::Class | NodeKind::Struct | NodeKind::Enum)
+            self.kind,
+            NodeKind::Class | NodeKind::Struct | NodeKind::Enum
         )
     }
 
     pub(crate) fn is_callable(&self) -> bool {
         matches!(
-            NodeKind::parse(&self.kind),
-            Some(NodeKind::Function | NodeKind::Method | NodeKind::Constructor)
+            self.kind,
+            NodeKind::Function | NodeKind::Method | NodeKind::Constructor
         )
     }
 }

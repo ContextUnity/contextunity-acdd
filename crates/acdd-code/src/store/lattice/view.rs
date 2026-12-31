@@ -162,3 +162,150 @@ pub trait LatticeView {
     ) -> Result<serde_json::Value>;
     fn query_opaque_page(&self, sql: &str, options: &QueryOptions) -> Result<serde_json::Value>;
 }
+
+/// Raw indexed node row loaded by [`LintLattice::lint_nodes`].
+#[derive(Debug, Clone)]
+pub struct RawLintNode {
+    pub hash: i64,
+    pub id: String,
+    pub kind: String,
+    pub name: String,
+    pub qualname: String,
+    pub path: String,
+    pub line: i64,
+    pub end_line: i64,
+    pub is_test: bool,
+    pub language: String,
+    pub generated: bool,
+    pub details_raw: String,
+}
+
+/// Raw indexed edge row loaded by [`LintLattice::lint_edges`].
+pub type RawLintEdge = (i64, i64, String, String, i64, String, i64);
+/// Raw file row loaded by [`LintLattice::lint_indexed_files`].
+pub type RawLintFile = (
+    String,
+    Option<String>,
+    acdd_core::contracts::facts::FileRole,
+    String,
+);
+/// Raw call-occurrence row: `(src_hash, dst_hash, path, line, in_loop)`.
+pub type RawCallOccurrence = (i64, i64, String, i64, bool);
+/// Raw external coverage row: `(path, line, symbol, evidence, reason_id, in_loop)`.
+pub type RawExternalCoverage = (String, i64, String, String, i64, bool);
+/// Raw stub-exclusion row: `(hash, path, kind, node_gen, details, file_gen, lang, role)`.
+pub type RawStubExclusion = (
+    i64,
+    String,
+    String,
+    bool,
+    String,
+    bool,
+    Option<String>,
+    String,
+);
+/// Raw error-handling row: `(hash, path, qualname, language, facts_json)`.
+pub type RawErrorHandling = (i64, String, String, String, String);
+/// Raw stub/param-read row: `(hash, path, qualname, line, stub_json, param_json)`.
+pub type RawStubParam = (i64, String, String, i64, Option<String>, Option<String>);
+/// Raw doc symbol-claim candidate row: `(path, id, name, qualname, line, end_line)`.
+pub type RawDocClaimTarget = (String, String, String, String, i64, i64);
+/// Raw syntax homonym row.
+pub type RawHomonym = (
+    String,
+    String,
+    String,
+    i64,
+    String,
+    Option<String>,
+    Option<bool>,
+    Option<bool>,
+    i64,
+);
+/// Raw scoped node row for syntax scans: `(qualname, path, line, end_line, details)`.
+pub type RawScopedLintNode = (String, String, i64, i64, String);
+
+/// Closed filter for [`LintLattice::lint_scoped_nodes`].
+#[derive(Debug, Clone, Copy)]
+pub enum ScopedLintNodeFilter<'a> {
+    ProdWithDetail(&'a str),
+    ModuleWithDetail(&'a str),
+    TestSpanOver(usize),
+}
+
+/// Typed read-only [`LatticeView`] extension serving `spectrum/lint/` without raw SQL in `spectrum/`.
+pub trait LintLattice: LatticeView {
+    fn lint_indexed_files(&self) -> Result<Vec<RawLintFile>>;
+    fn lint_over_budget_module_details(&self, pattern: &str) -> Result<Vec<(String, String)>>;
+    fn lint_nodes(&self) -> Result<Vec<RawLintNode>>;
+    fn lint_edges(&self) -> Result<Vec<RawLintEdge>>;
+    fn lint_call_occurrences(&self) -> Result<Vec<RawCallOccurrence>>;
+    fn lint_external_coverage(&self) -> Result<Vec<RawExternalCoverage>>;
+    fn lint_unresolved_dep_symbols(
+        &self,
+        status: &str,
+        prod_only: bool,
+    ) -> Result<Vec<(String, String)>>;
+    fn lint_local_facts_blobs(&self) -> Result<Vec<(String, Vec<u8>)>>;
+    fn lint_doc_rule_details(&self, pattern: &str) -> Result<Vec<(String, String)>>;
+    fn lint_wire_schema_hashes(&self) -> Result<HashSet<i64>>;
+    fn lint_node_stub_exclusions(&self, lower: &str, upper: &str) -> Result<Vec<RawStubExclusion>>;
+    fn lint_unresolved_references(&self) -> Result<Vec<(String, i64, String)>>;
+    fn lint_callable_details(&self) -> Result<Vec<(i64, String)>>;
+    fn lint_error_handling_rows(&self) -> Result<Vec<RawErrorHandling>>;
+    fn lint_line_callees(&self, src_hashes: &[i64]) -> Result<Vec<(i64, i64, i64, String)>>;
+    fn lint_test_facts_by_ids(&self, ids_json: &str) -> Result<Vec<(String, Option<String>)>>;
+    fn lint_unresolved_symbol_hashes(&self, loaders: &[&str]) -> Result<HashSet<i64>>;
+    fn lint_stub_param_rows(&self) -> Result<Vec<RawStubParam>>;
+    fn lint_module_export_details(&self) -> Result<Vec<(i64, String)>>;
+    fn lint_build_script_paths(&self) -> Result<Vec<String>>;
+    fn lint_import_edge_pairs(&self) -> Result<Vec<(i64, i64)>>;
+    fn lint_edge_evidence_rows(&self) -> Result<Vec<(i64, String, i64, String)>>;
+    fn lint_prod_node_details(&self) -> Result<Vec<(i64, String)>>;
+    fn lint_namesake_rows(&self, names_json: &str) -> Result<Vec<(String, String, bool, String)>>;
+    fn lint_syntax_errors(
+        &self,
+        prefix: &str,
+        lower: &str,
+        upper: &str,
+        profiles_json: &str,
+    ) -> Result<Vec<(String, i64, String)>>;
+    fn lint_type_homonym_rows(&self) -> Result<Vec<RawHomonym>>;
+    fn lint_scoped_nodes(
+        &self,
+        prefix: &str,
+        lower: &str,
+        upper: &str,
+        filter: ScopedLintNodeFilter<'_>,
+    ) -> Result<Vec<RawScopedLintNode>>;
+    fn lint_broken_doc_links(&self, doc_path: &str) -> Result<Vec<(String, i64, Option<String>)>>;
+    fn lint_doc_metadata_nodes(&self, doc_path: &str) -> Result<Vec<(String, i64, String)>>;
+    fn lint_stored_doc_errors(&self) -> Result<Vec<(String, i64, String)>>;
+    fn lint_indexed_code_paths(&self, paths_json: &str) -> Result<HashSet<String>>;
+    fn lint_doc_claim_targets(&self, paths_json: &str) -> Result<Vec<RawDocClaimTarget>>;
+    fn lint_governed_invariant_edges(&self) -> Result<Vec<(i64, i64)>>;
+    fn lint_indexed_file_count(&self, prefix: &str, lower: &str, upper: &str) -> Result<usize>;
+    fn lint_supported_source_count(
+        &self,
+        prefix: &str,
+        lower: &str,
+        upper: &str,
+        profiles_json: &str,
+    ) -> Result<usize>;
+    fn lint_supported_language_counts(
+        &self,
+        prefix: &str,
+        lower: &str,
+        upper: &str,
+        profiles_json: &str,
+        limit: usize,
+    ) -> Result<Vec<(String, usize)>>;
+    fn lint_syntax_diagnostics_page(
+        &self,
+        prefix: &str,
+        lower: &str,
+        upper: &str,
+        profiles_json: &str,
+        options: &QueryOptions,
+    ) -> Result<serde_json::Value>;
+}

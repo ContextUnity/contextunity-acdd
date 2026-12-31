@@ -472,8 +472,20 @@ fn delta_linked_worktree_overlay(
         }));
     }
     if manifests_changed || adapter_changed {
-        bail!(
-            "OVERLAY_POLICY_DRIFT: linked worktree adapter or dependency manifest digest differs from primary index; rebuild primary index before updating overlay"
+        if let Some(guard) = before_publish {
+            guard()?;
+        }
+        overlay::remove_overlay_bundle_checked(&overlay_path)?;
+        drop(admitted);
+        drop(_idle_readers_guard);
+        drop(generation_lock);
+        let local_db = config::resolve_code_db_path(&wt_root, None);
+        return super::cold::build_with_selection_and_guard(
+            &wt_root,
+            &local_db,
+            wt_adapter_path.as_deref(),
+            None,
+            before_publish,
         );
     }
     validate_delta_inventory(

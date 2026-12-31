@@ -113,25 +113,26 @@ pub struct AnalyzeRequest<'a> {
 pub(crate) fn analyze_score_card(
     conn: &Connection,
     req: &AnalyzeRequest<'_>,
+    lint_cache: Option<&crate::spectrum::lint::LintReportCache>,
 ) -> Result<score::Scorecard> {
     let budget = QueryBudget::for_class(
         conn,
         acdd_core::contracts::limits::QueryBudgetClass::WorkspaceScan,
     );
-    score::analyze_score_card(
-        conn,
-        AnalyzeMode::Score.as_str(),
-        req.target,
-        req.page,
-        req.root,
-        req.lint,
-        &budget,
-    )
-    .map_err(|e| budget.classify_err(e))
+    score::analyze_score_card(conn, req, lint_cache, &budget).map_err(|e| budget.classify_err(e))
 }
 
 /// Dispatches any read-only code-map analysis mode over already-indexed SQLite facts.
 pub fn analyze_with_mode(conn: &Connection, req: &AnalyzeRequest<'_>) -> Result<Value> {
+    analyze_with_mode_and_cache(conn, req, None)
+}
+
+/// Dispatches analysis with an explicit [`crate::spectrum::lint::LintReportCache`] for `Score` mode.
+pub(crate) fn analyze_with_mode_and_cache(
+    conn: &Connection,
+    req: &AnalyzeRequest<'_>,
+    lint_cache: Option<&crate::spectrum::lint::LintReportCache>,
+) -> Result<Value> {
     let budget = if req.mode == AnalyzeMode::Score {
         QueryBudget::for_class(
             conn,
@@ -150,8 +151,8 @@ pub fn analyze_with_mode(conn: &Connection, req: &AnalyzeRequest<'_>) -> Result<
         }
         AnalyzeMode::Hotspots => {
             let cfg = hotspots::PageRankConfig::default();
-            let pr = hotspots::pagerank_centrality(conn, &cfg)
-                .map_err(|e| budget.classify_err(e))?;
+            let pr =
+                hotspots::pagerank_centrality(conn, &cfg).map_err(|e| budget.classify_err(e))?;
             hotspots::analyze_hotspots(conn, req.target, &cfg, &pr, req.page, &budget)
         }
         AnalyzeMode::Boundary => boundary::analyze_boundary(conn, req.target, req.page, &budget),
@@ -178,15 +179,7 @@ pub fn analyze_with_mode(conn: &Connection, req: &AnalyzeRequest<'_>) -> Result<
         AnalyzeMode::FileDomains => {
             file_domains::analyze_file_domains(conn, req.target, req.page, &budget, req.lint)
         }
-        AnalyzeMode::Score => score::analyze_score(
-            conn,
-            req.mode.as_str(),
-            req.target,
-            req.page,
-            req.root,
-            req.lint,
-            &budget,
-        ),
+        AnalyzeMode::Score => score::analyze_score(conn, req, lint_cache, &budget),
         AnalyzeMode::WorktreeDiff => {
             let root = req
                 .root

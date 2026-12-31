@@ -179,7 +179,8 @@ fn linked_worktree_overlay_parity_and_policy_drift_matrix() {
     );
     drop(composed);
 
-    // Policy drift negative matrix: add, remove, and repoint must fail closed with OVERLAY_POLICY_DRIFT.
+    // Policy drift matrix: add, remove, and repoint auto-fall back to a local standalone index
+    // and clear the stale overlay bundle instead of failing with OVERLAY_POLICY_DRIFT.
     let drift_cases = [
         (
             "add",
@@ -192,26 +193,126 @@ fn linked_worktree_overlay_parity_and_policy_drift_matrix() {
         ),
     ];
     for (case, yaml) in drift_cases {
-        fs::write(wt_dir.join("acdd.yaml"), yaml).unwrap();
-        let err = CodeMapStore::new(&wt_dir, &wt_db)
+        // Re-seed a real overlay bundle before each row so cleanup is verified per case.
+        fs::write(wt_dir.join("acdd.yaml"), base_acdd_yaml).unwrap();
+        CodeMapStore::new(&wt_dir, &wt_db)
             .delta(&[PathBuf::from("src/app.py")], None)
-            .unwrap_err();
+            .unwrap();
         assert!(
-            err.to_string().contains("OVERLAY_POLICY_DRIFT"),
-            "drift case {case} must fail with OVERLAY_POLICY_DRIFT, got: {err}"
+            overlay_path.is_file(),
+            "case {case} must start with live overlay"
         );
-        assert!(!wt_db.exists());
+
+        let verified = PathBuf::from(format!("{}.verified.json", overlay_path.display()));
+        fs::write(&verified, "{}").unwrap();
+        assert!(verified.is_file());
+        fs::write(wt_dir.join("acdd.yaml"), yaml).unwrap();
+        CodeMapStore::new(&wt_dir, &wt_db)
+            .delta(&[PathBuf::from("src/app.py")], None)
+            .unwrap_or_else(|err| {
+                panic!("drift case {case} must fall back to local standalone build: {err}")
+            });
+        assert!(wt_db.is_file(), "drift case {case} must build local DB");
+        assert!(
+            !overlay_path.exists() && !verified.exists(),
+            "drift case {case} must remove stale overlay and verified sidecar"
+        );
+        // Subsequent delta routes cleanly to the standalone local DB.
+        CodeMapStore::new(&wt_dir, &wt_db)
+            .delta(&[PathBuf::from("src/app.py")], None)
+            .unwrap_or_else(|err| panic!("follow-up delta after {case} fallback failed: {err}"));
+        fs::remove_file(&wt_db).unwrap();
     }
     fs::write(wt_dir.join("acdd.yaml"), base_acdd_yaml).unwrap();
 
-    // Removing the sibling directory after primary build causes worktree delta to report OVERLAY_POLICY_DRIFT
-    // until primary index is rebuilt.
-    fs::remove_dir_all(&sibling_root).unwrap();
-    let removed_err = CodeMapStore::new(&wt_dir, &wt_db)
+    // Manifest-only drift: re-seed overlay, add a dependency manifest, verify auto-fallback.
+    CodeMapStore::new(&wt_dir, &wt_db)
+        .delta(&[PathBuf::from("src/app.py")], None)
+        .unwrap();
+    assert!(overlay_path.is_file());
+    fs::write(
+        wt_dir.join("pyproject.toml"),
+        "[project]\nname = \"drift\"\n",
+    )
+    .unwrap();
+    CodeMapStore::new(&wt_dir, &wt_db)
+        .delta(&[PathBuf::from("src/app.py")], None)
+        .expect("manifest-only drift must auto-fall back to local standalone DB");
+    assert!(wt_db.is_file(), "manifest-only drift must build local DB");
+    assert!(
+        !overlay_path.exists(),
+        "manifest-only drift must clear overlay"
+    );
+    fs::remove_file(&wt_db).unwrap();
+
+    // Cold-publication failure row: re-seed overlay, fail inside before_publish, verify
+    // primary lock is already released, overlay bundle is removed, and no local DB remains.
+    fs::remove_file(wt_dir.join("pyproject.toml")).unwrap();
+    CodeMapStore::new(&wt_dir, &wt_db)
+        .delta(&[PathBuf::from("src/app.py")], None)
+        .unwrap();
+    assert!(overlay_path.is_file());
+    let verified = PathBuf::from(format!("{}.verified.json", overlay_path.display()));
+    fs::write(&verified, "{}").unwrap();
+    assert!(verified.is_file());
+    fs::write(wt_dir.join("acdd.yaml"), "roots:\n  - src\n").unwrap();
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    let err = acdd_code::pipeline::delta_with_selection_and_guard(
+        &wt_dir,
+        &wt_db,
+        &[PathBuf::from("src/app.py")],
+        None,
+        Some(&|| {
+            if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+                let _lock = acdd_code::store::cache::exclusive_lock(&primary_db)
+                    .expect("primary_db lock must be released before cold publish");
+                anyhow::bail!("injected cold publish failure");
+            }
+            Ok(())
+        }),
+    )
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("injected cold publish failure"),
+        "unexpected publish failure: {err}"
+    );
+    assert!(
+        !wt_db.exists(),
+        "failed cold publish must not leave local DB"
+    );
+    assert!(
+        !overlay_path.exists() && !verified.exists(),
+        "failed fallback must not leave stale overlay or verified sidecar"
+    );
+    // Failed overlay unlink surfaces an error instead of falling through silently.
+    fs::write(wt_dir.join("acdd.yaml"), base_acdd_yaml).unwrap();
+    CodeMapStore::new(&wt_dir, &wt_db)
+        .delta(&[PathBuf::from("src/app.py")], None)
+        .unwrap();
+    let wal_blocker = PathBuf::from(format!("{}-wal", overlay_path.display()));
+    fs::create_dir(&wal_blocker).unwrap();
+    fs::write(wt_dir.join("acdd.yaml"), "roots:\n  - src\n").unwrap();
+    let unlink_err = CodeMapStore::new(&wt_dir, &wt_db)
         .delta(&[PathBuf::from("src/app.py")], None)
         .unwrap_err();
     assert!(
-        removed_err.to_string().contains("OVERLAY_POLICY_DRIFT"),
-        "removed sibling must fail worktree delta with OVERLAY_POLICY_DRIFT, got: {removed_err}"
+        unlink_err
+            .to_string()
+            .contains("failed to remove overlay artifact"),
+        "unexpected unlink error: {unlink_err}"
+    );
+    fs::remove_dir(&wal_blocker).unwrap();
+    fs::write(wt_dir.join("acdd.yaml"), base_acdd_yaml).unwrap();
+
+    // Removing the sibling directory after primary build triggers auto-fallback to a local
+    // standalone DB (skipping the missing linked workspace) instead of OVERLAY_POLICY_DRIFT.
+    fs::remove_dir_all(&sibling_root).unwrap();
+    CodeMapStore::new(&wt_dir, &wt_db)
+        .delta(&[PathBuf::from("src/app.py")], None)
+        .expect("removed sibling must auto-fall back to local standalone DB");
+    assert!(wt_db.is_file(), "fallback must build local standalone DB");
+    assert!(
+        !overlay_path.exists(),
+        "fallback must not leave stale overlay"
     );
 }

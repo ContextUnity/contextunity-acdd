@@ -7,12 +7,9 @@ use crate::languages::dependency_registry::DependencyRegistry;
 use crate::languages::profile::language_profile::ProfileFlags;
 pub use crate::lint_contract::RuleSource;
 use crate::lint_contract::{ArchitectureConfig, BuiltinRuleId};
-use crate::models::{
-    details::NodeDetailKey,
-    tags::{CoverageStatus, EdgeKind},
-};
+use crate::models::{details::NodeDetailKey, tags::CoverageStatus};
 use crate::spectrum::traversal::duplicates::workspace_dependency_registry;
-use crate::store::reader::sql::{QueryBudget, UNRESOLVED_DEPENDENCIES_SQL};
+use crate::store::reader::sql::QueryBudget;
 use acdd_core::contracts::facts::{FileRole, UnresolvedReason};
 pub(crate) use acdd_core::file_roles::{classify_path, is_test_line, TestLineSpans};
 use anyhow::{Context as _, Result};
@@ -20,8 +17,8 @@ use anyhow::{Context as _, Result};
 pub(crate) use local_facts::load_local_facts_bundle;
 pub(crate) use local_facts::{CallSiteFacts, LocalFactsBundle, NodeTypeFacts};
 pub(crate) use records::{
-    decode_json_col, is_external_symbol_reason, CallOccurrences, ExternalOccurrence, IndexedEdge,
-    IndexedFile, IndexedNode, NodeLintDetails,
+    is_external_symbol_reason, CallOccurrences, ExternalOccurrence, IndexedEdge, IndexedFile,
+    IndexedNode, NodeLintDetails,
 };
 use rusqlite::Connection;
 use serde_json::Value;
@@ -143,25 +140,22 @@ impl LintIndexData {
             acdd_core::contracts::limits::QueryBudgetClass::Interactive,
         );
         budget.check()?;
-        let mut files = BTreeMap::new();
-        {
-            let mut stmt =
-                conn.prepare("SELECT path, language, file_role, digest FROM files WHERE status='indexed' ORDER BY path")?;
-            let mut rows = stmt.query([])?;
-            while let Some(row) = rows.next()? {
-                let path: String = row.get(0)?;
-                let language: Option<String> = row.get(1)?;
-                let role = FileRole::parse(&row.get::<_, String>(2)?).unwrap_or_default();
-                files.insert(
-                    path,
-                    IndexedFile {
-                        language,
-                        role,
-                        digest: row.get(3)?,
-                    },
-                );
-            }
-        }
+        let files: BTreeMap<String, IndexedFile> =
+            crate::store::lattice::LintLattice::lint_indexed_files(conn)?
+                .into_iter()
+                .map(|(path, language, role, digest)| {
+                    (
+                        path,
+                        IndexedFile {
+                            language: language
+                                .as_deref()
+                                .and_then(crate::models::tags::LanguageId::parse),
+                            role,
+                            digest,
+                        },
+                    )
+                })
+                .collect();
         let over_budget_data_paths = load_over_budget_data_paths(conn, &files)?;
         let test_line_spans = crate::store::test_scope::load_test_line_spans(conn)?;
         Ok(Self {
@@ -273,7 +267,9 @@ impl LintIndexData {
     }
 
     pub(crate) fn file_language(&self, path: &str) -> Option<&str> {
-        self.files.get(path).and_then(|f| f.language.as_deref())
+        self.files
+            .get(path)
+            .and_then(|f| f.language.map(|l| l.as_str()))
     }
 
     /// Whether any loaded node of `path` satisfies `pred`; requires `ensure_nodes` to have run.
@@ -337,61 +333,31 @@ impl LintIndexData {
             budget.check()?;
             let mut map = HashMap::new();
             let mut by_path: HashMap<String, Vec<i64>> = HashMap::new();
-            let mut stmt = conn.prepare(
-                "SELECT n.node_hash, n.id, n.kind, n.name, n.qualname, p.path, n.line, n.end_line,
-                        n.is_test, n.language, n.generated, n.details
-                 FROM nodes n
-                 JOIN path_dictionary p ON p.path_id = n.path_id",
-            )?;
-            let mut rows = stmt.query([])?;
-            while let Some(row) = rows.next()? {
-                let (hash, id, kind, name, qualname, path): (
-                    i64,
-                    String,
-                    String,
-                    String,
-                    String,
-                    String,
-                ) = (
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                    row.get(5)?,
-                );
-                let (line, end_line, is_test, language, generated, details_raw): (
-                    i64,
-                    i64,
-                    i64,
-                    String,
-                    i64,
-                    String,
-                ) = (
-                    row.get(6)?,
-                    row.get(7)?,
-                    row.get(8)?,
-                    row.get(9)?,
-                    row.get(10)?,
-                    row.get(11)?,
-                );
-                let details = NodeLintDetails::parse(&details_raw);
-                by_path.entry(path.clone()).or_default().push(hash);
+            for raw in crate::store::lattice::LintLattice::lint_nodes(conn)? {
+                let details = NodeLintDetails::parse(&raw.details_raw);
+                by_path.entry(raw.path.clone()).or_default().push(raw.hash);
+                let kind = crate::models::tags::NodeKind::parse(&raw.kind).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "invalid persisted node kind '{}' on node '{}'",
+                        raw.kind,
+                        raw.id
+                    )
+                })?;
                 map.insert(
-                    hash,
+                    raw.hash,
                     IndexedNode {
-                        hash,
-                        id,
+                        hash: raw.hash,
+                        id: raw.id,
                         kind,
-                        name,
-                        qualname,
-                        path,
-                        line: crate::models::sql_usize(line, 1),
-                        end_line: crate::models::sql_usize(end_line.max(line), 1),
-                        is_test: is_test != 0,
+                        name: raw.name,
+                        qualname: raw.qualname,
+                        path: raw.path,
+                        line: crate::models::sql_usize(raw.line, 1),
+                        end_line: crate::models::sql_usize(raw.end_line.max(raw.line), 1),
+                        is_test: raw.is_test,
                         explicit_is_public: details.explicit_is_public,
-                        language,
-                        generated: generated != 0,
+                        language: crate::models::tags::LanguageId::parse(&raw.language),
+                        generated: raw.generated,
                         decorators: details.decorators,
                         pass_through_exempt: details.pass_through_exempt,
                         receiver_type: details.receiver_type,
@@ -440,22 +406,17 @@ impl LintIndexData {
             );
             budget.check()?;
             let mut list = Vec::new();
-            let mut stmt = conn.prepare(
-                "SELECT e.src_hash, e.dst_hash, e.kind, p.path, e.line, ev.evidence, e.occurrence_count
-                 FROM edges e
-                 JOIN path_dictionary p ON p.path_id = e.path_id
-                 JOIN coverage_evidence ev ON ev.evidence_id = e.confidence_id",
-            )?;
-            let mut rows = stmt.query([])?;
-            while let Some(row) = rows.next()? {
+            for (src_hash, dst_hash, kind, path, line, confidence, occurrence_count) in
+                crate::store::lattice::LintLattice::lint_edges(conn)?
+            {
                 list.push(IndexedEdge {
-                    src_hash: row.get(0)?,
-                    dst_hash: row.get(1)?,
-                    kind: row.get::<_, String>(2)?.parse()?,
-                    path: row.get(3)?,
-                    line: crate::models::sql_usize(row.get::<_, i64>(4)?, 1),
-                    confidence: row.get::<_, String>(5)?.parse()?,
-                    occurrence_count: row.get(6)?,
+                    src_hash,
+                    dst_hash,
+                    kind: kind.parse()?,
+                    path,
+                    line: crate::models::sql_usize(line, 1),
+                    confidence: confidence.parse()?,
+                    occurrence_count,
                 });
             }
             self.edges = Some(list);
@@ -471,20 +432,12 @@ impl LintIndexData {
             );
             budget.check()?;
             let mut map = CallOccurrences::new();
-            let mut stmt = conn.prepare(&format!(
-                "SELECT o.src_hash, o.dst_hash, p.path, o.line, o.in_loop
-                 FROM edge_occurrences o
-                 JOIN path_dictionary p ON p.path_id = o.owner_id
-                 WHERE o.kind IN ('{}', '{}')",
-                EdgeKind::Calls.as_str(),
-                EdgeKind::PossibleCalls.as_str(),
-            ))?;
-            let mut rows = stmt.query([])?;
-            while let Some(row) = rows.next()? {
-                let line = crate::models::sql_usize(row.get::<_, i64>(3)?, 1);
-                let in_loop = row.get::<_, i64>(4)? != 0;
-                let spots = map.entry((row.get(0)?, row.get(1)?)).or_default();
-                let spot = (row.get::<_, String>(2)?, line, in_loop);
+            for (src_hash, dst_hash, path, line, in_loop) in
+                crate::store::lattice::LintLattice::lint_call_occurrences(conn)?
+            {
+                let line = crate::models::sql_usize(line, 1);
+                let spots = map.entry((src_hash, dst_hash)).or_default();
+                let spot = (path, line, in_loop);
                 if !spots.contains(&spot) {
                     spots.push(spot);
                 }
@@ -505,58 +458,33 @@ impl LintIndexData {
             let mut by_path: HashMap<String, Vec<usize>> = HashMap::new();
             let mut seen_in_coverage: HashSet<(String, String)> = HashSet::new();
             let external = CoverageStatus::External.as_str();
+            for (path, line, symbol, evidence, reason_id, in_loop) in
+                crate::store::lattice::LintLattice::lint_external_coverage(conn)?
             {
-                let mut stmt = conn.prepare(&format!(
-                    "SELECT p.path, c.line, x.expression, ev.evidence, c.reason_id, c.in_loop
-                     FROM resolution_coverage c
-                     JOIN path_dictionary p ON p.path_id = c.path_id
-                     JOIN coverage_expressions x ON x.expression_id = c.expression_id
-                     JOIN coverage_evidence ev ON ev.evidence_id = c.evidence_id
-                     WHERE c.status = '{external}'
-                     ORDER BY p.path, c.line, x.expression"
-                ))?;
-                let mut rows = stmt.query([])?;
-                while let Some(row) = rows.next()? {
-                    let path: String = row.get(0)?;
-                    let line: i64 = row.get(1)?;
-                    let symbol: String = row.get(2)?;
-                    let evidence: String = row.get(3)?;
-                    let reason = UnresolvedReason::from_id(row.get(4)?);
-                    let in_loop = row.get::<_, i64>(5)? != 0;
-                    if !is_external_symbol_reason(reason) {
-                        continue;
-                    }
-                    let line = crate::models::sql_usize(line, 1);
-                    seen_in_coverage.insert((path.clone(), symbol.clone()));
-                    by_path.entry(path.clone()).or_default().push(list.len());
-                    list.push(ExternalOccurrence::from_coverage(
-                        path, line, symbol, reason, &evidence, in_loop,
-                    ));
+                let reason = UnresolvedReason::from_id(reason_id);
+                if !is_external_symbol_reason(reason) {
+                    continue;
                 }
+                let line = crate::models::sql_usize(line, 1);
+                seen_in_coverage.insert((path.clone(), symbol.clone()));
+                by_path.entry(path.clone()).or_default().push(list.len());
+                list.push(ExternalOccurrence::from_coverage(
+                    path, line, symbol, reason, &evidence, in_loop,
+                ));
             }
-            {
-                let mut stmt = conn.prepare(&format!(
-                    "SELECT p.path, d.symbol
-                     FROM {UNRESOLVED_DEPENDENCIES_SQL} d
-                     JOIN path_dictionary p ON p.path_id = d.owner_id
-                     WHERE d.resolution = '{external}'
-                     ORDER BY p.path, d.symbol"
-                ))?;
-                let mut rows = stmt.query([])?;
-                while let Some(row) = rows.next()? {
-                    let path: String = row.get(0)?;
-                    let symbol: String = row.get(1)?;
-                    if !seen_in_coverage.contains(&(path.clone(), symbol.clone())) {
-                        by_path.entry(path.clone()).or_default().push(list.len());
-                        list.push(ExternalOccurrence {
-                            path,
-                            line: None,
-                            symbol,
-                            module_symbol: None,
-                            import_module: None,
-                            in_loop: None,
-                        });
-                    }
+            for (path, symbol) in crate::store::lattice::LintLattice::lint_unresolved_dep_symbols(
+                conn, external, false,
+            )? {
+                if !seen_in_coverage.contains(&(path.clone(), symbol.clone())) {
+                    by_path.entry(path.clone()).or_default().push(list.len());
+                    list.push(ExternalOccurrence {
+                        path,
+                        line: None,
+                        symbol,
+                        module_symbol: None,
+                        import_module: None,
+                        in_loop: None,
+                    });
                 }
             }
             self.external_occurrences = Some(list);
@@ -574,18 +502,13 @@ fn load_over_budget_data_paths(
     files: &BTreeMap<String, IndexedFile>,
 ) -> Result<HashSet<String>> {
     let pat = format!("%{}%", NodeDetailKey::FACT_LIMIT_EXCEEDED);
-    let mut stmt = conn.prepare(
-        "SELECT p.path, n.details FROM nodes n JOIN path_dictionary p ON p.path_id = n.path_id \
-         WHERE n.kind = 'module' AND n.details LIKE ?1",
-    )?;
     let mut out = HashSet::new();
-    for row in stmt.query_map([pat], |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-    })? {
-        let (path, raw) = row?;
+    for (path, raw) in
+        crate::store::lattice::LintLattice::lint_over_budget_module_details(conn, &pat)?
+    {
         let is_config_data = files
             .get(&path)
-            .and_then(|f| f.language.as_deref())
+            .and_then(|f| f.language.map(|l| l.as_str()))
             .and_then(crate::languages::by_id)
             .is_some_and(|l| l.flags().has(ProfileFlags::CONFIG_DATA));
         if is_config_data

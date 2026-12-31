@@ -72,13 +72,22 @@ pub(crate) struct SelectorPaths<'s> {
     pub(crate) selector: &'s ZoneSelector,
     /// The path criteria alone (exclusions, `paths`/`zones`): a necessary condition of every match.
     pub(crate) paths: PathMembership,
+    symbol_globs: Option<acdd_core::path_policy::CompiledGlobSet>,
 }
 
 impl<'s> SelectorPaths<'s> {
     pub(crate) fn new(selector: &'s ZoneSelector, zones: &BTreeMap<String, Vec<String>>) -> Self {
+        let globs: Vec<String> = selector
+            .symbols
+            .iter()
+            .filter(|sym| sym.contains('*') || sym.contains('?'))
+            .cloned()
+            .collect();
         Self {
             selector,
             paths: PathMembership::for_selector(selector, zones),
+            symbol_globs: (!globs.is_empty())
+                .then(|| acdd_core::path_policy::CompiledGlobSet::new(&globs)),
         }
     }
 
@@ -87,8 +96,12 @@ impl<'s> SelectorPaths<'s> {
     }
 
     pub(crate) fn matches_node(&self, node: &IndexedNode, file_lang: Option<&str>) -> bool {
-        node_matches_selector(self.selector, node, file_lang, |path, lang| {
-            self.matches_file(path, lang)
-        })
+        node_matches_selector(
+            self.selector,
+            self.symbol_globs.as_ref(),
+            node,
+            file_lang,
+            |path, lang| self.matches_file(path, lang),
+        )
     }
 }

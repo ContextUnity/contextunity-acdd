@@ -277,10 +277,14 @@ fn collect_typed_search_rows(
         acdd_core::contracts::limits::QueryBudgetClass::Interactive,
     );
     budget.check()?;
-    let mut stmt = conn.prepare(sql).map_err(|e| budget.classify_err(e.into()))?;
+    let mut stmt = conn
+        .prepare(sql)
+        .map_err(|e| budget.classify_err(e.into()))?;
     ensure!(stmt.readonly(), "query must be read-only");
     let col_offset = usize::from(leading_window_total);
-    let mut rows = stmt.query(rusqlite::params_from_iter(bindings)).map_err(|e| budget.classify_err(e.into()))?;
+    let mut rows = stmt
+        .query(rusqlite::params_from_iter(bindings))
+        .map_err(|e| budget.classify_err(e.into()))?;
     let mut items = Vec::with_capacity(fetch_limit);
     let mut total: Option<Option<u64>> = None;
     while let Some(row) = rows.next().map_err(|e| budget.classify_err(e.into()))? {

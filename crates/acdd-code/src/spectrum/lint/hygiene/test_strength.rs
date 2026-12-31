@@ -65,7 +65,7 @@ pub(crate) fn collect_test_strength_violations(
             && n.is_test
             && n.test_role == Some(TestRole::TestCase)
             && index.scope.in_scope(&n.path)
-            && has_test_facts(&n.language)
+            && n.language.is_some_and(|l| has_test_facts(l.as_str()))
     });
     for test in tests {
         evaluate_test_case(test, &ctx, &mut reported_sleeps, violations);

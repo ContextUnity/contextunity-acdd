@@ -5,8 +5,8 @@ use crate::ast::visitor::integrity_facts::{ParamReadFact, StubFact, StubKind};
 use crate::lint_contract::BuiltinRuleId;
 use crate::spectrum::lint::types::{LintIndexData, LintViolation};
 use crate::spectrum::traversal::liveness::Liveness;
+use crate::store::lattice::LintLattice;
 use anyhow::Result;
-use rusqlite::Connection;
 use std::collections::HashSet;
 
 struct FactRow {
@@ -18,29 +18,21 @@ struct FactRow {
     param_read: Option<ParamReadFact>,
 }
 
-fn load_fact_rows(conn: &Connection) -> Result<Vec<FactRow>> {
-    let mut stmt = conn.prepare(
-        "SELECT n.node_hash, p.path, n.qualname, n.line,
-                json_extract(n.details, '$.stub_kind'),
-                json_extract(n.details, '$.param_reads')
-         FROM nodes n
-         JOIN path_dictionary p ON p.path_id = n.path_id
-         WHERE json_extract(n.details, '$.stub_kind') IS NOT NULL
-            OR json_extract(n.details, '$.param_reads') IS NOT NULL",
-    )?;
-    let mapped = stmt.query_map([], |row| {
-        let stub_raw: Option<String> = row.get(4)?;
-        let param_raw: Option<String> = row.get(5)?;
-        Ok(FactRow {
-            node_hash: row.get(0)?,
-            path: row.get(1)?,
-            qualname: row.get(2)?,
-            line: crate::models::sql_usize(row.get::<_, i64>(3)?, 1),
-            stub: stub_raw.and_then(|s| serde_json::from_str(&s).ok()),
-            param_read: param_raw.and_then(|s| serde_json::from_str(&s).ok()),
-        })
-    })?;
-    mapped.collect::<rusqlite::Result<_>>().map_err(Into::into)
+fn load_fact_rows(lattice: &dyn LintLattice) -> Result<Vec<FactRow>> {
+    Ok(lattice
+        .lint_stub_param_rows()?
+        .into_iter()
+        .map(
+            |(node_hash, path, qualname, line, stub_raw, param_raw)| FactRow {
+                node_hash,
+                path,
+                qualname,
+                line: crate::models::sql_usize(line, 1),
+                stub: stub_raw.and_then(|s| serde_json::from_str(&s).ok()),
+                param_read: param_raw.and_then(|s| serde_json::from_str(&s).ok()),
+            },
+        )
+        .collect())
 }
 
 fn format_witness(
@@ -125,7 +117,7 @@ fn check_always_true_equality(
 
 /// Reports reachable stubs (reusing the cached liveness BFS witness path) and always-true equality methods.
 pub(crate) fn collect_stub_and_equality_violations(
-    conn: &Connection,
+    conn: &rusqlite::Connection,
     index: &LintIndexData,
     enabled: &[BuiltinRuleId],
     violations: &mut Vec<LintViolation>,

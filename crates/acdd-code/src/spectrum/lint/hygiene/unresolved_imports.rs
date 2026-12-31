@@ -39,10 +39,16 @@ pub(crate) fn collect_unresolved_import_violations(
             "module" | "module_declaration" | "namespace"
         ) && !(n.is_test || n.generated || index.is_test_location(&n.path, n.line))
     }) {
-        let Some(profile) = crate::languages::by_id(&node.language) else {
+        let Some(profile) = node
+            .language
+            .and_then(|l| crate::languages::by_id(l.as_str()))
+        else {
             continue;
         };
-        let (path, is_file) = (node.path.as_str(), node.kind == "module");
+        let (path, is_file) = (
+            node.path.as_str(),
+            node.kind == crate::models::tags::NodeKind::Module,
+        );
         let (workspace, local) = workspace_path(path);
         let declared = if is_file {
             let qualname = node.qualname.strip_prefix(workspace);

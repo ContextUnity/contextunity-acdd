@@ -16,10 +16,7 @@ pub(crate) fn field_leak(
     cfg: &ArchitectureConfig,
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
-    let carriers: HashSet<i64> = conn
-        .prepare("SELECT node_hash FROM nodes WHERE json_extract(details, '$.attribute_roles.wire_schema') = 1")?
-        .query_map([], |row| row.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
+    let carriers = crate::store::lattice::LintLattice::lint_wire_schema_hashes(conn)?;
     let conventions = std::sync::Arc::clone(index.framework_conventions(conn)?);
     with_graph(conn, index, |index, nodes, edges| {
         collect_field_leaks(
@@ -69,7 +66,7 @@ fn type_membership(
             continue;
         };
         if matches!(src.kind.as_str(), "struct" | "class" | "enum" | "component") {
-            if dst.kind == "field" {
+            if dst.kind == crate::models::tags::NodeKind::Field {
                 field_owner.insert(dst.hash, src.hash);
             } else if matches!(dst.kind.as_str(), "method" | "function") {
                 direct_type_methods.insert((src.hash, dst.hash));

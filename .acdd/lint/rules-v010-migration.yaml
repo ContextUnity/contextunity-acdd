@@ -427,7 +427,7 @@ rules:
             pub fn harness() { let _ = crate::ast::extract_typed("a", 0, ""); }
 
   - id: ARCH-V010-CODE-NO-THREAD-LOCAL-SIDECHANNELS
-    severity: warn
+    severity: error
     kind: ast_pattern
     from:
       paths:
@@ -1172,7 +1172,7 @@ rules:
             pub fn test_only(m: &std::sync::Mutex<u8>) -> u8 { *m.lock().expect("lock") }
 
   - id: ARCH-V010-CODE-NO-AD-HOC-GLOB-MATCHES
-    severity: warn
+    severity: error
     kind: ast_pattern
     from:
       paths:
@@ -1613,7 +1613,7 @@ rules:
             pub fn outside(_: Value) {}
 
   - id: ARCH-V010-LINT-NO-RAW-NODE-STRINGS
-    severity: warn
+    severity: error
     kind: type_contract
     from:
       paths:
@@ -1644,7 +1644,7 @@ rules:
             pub struct Outside { pub kind: String }
 
   - id: ARCH-V010-LINT-NO-RAW-DB-OPEN
-    severity: warn
+    severity: error
     kind: ast_pattern
     from:
       paths:

@@ -20,31 +20,26 @@ use collect::{collect_signals, load_file_centrality, rank_hotspots, ScoreCollect
 use model::{round_to, DenominatorStats, ScoreGrade};
 use rusqlite::Connection;
 use serde_json::Value;
-use std::path::Path;
 
 pub(super) fn analyze_score(
     conn: &Connection,
-    mode_name: &str,
-    target: &str,
-    page: &QueryOptions,
-    root: Option<&Path>,
-    lint: Option<&crate::lint_contract::ArchitectureConfig>,
+    req: &super::AnalyzeRequest<'_>,
+    lint_cache: Option<&crate::spectrum::lint::LintReportCache>,
     budget: &QueryBudget<'_>,
 ) -> Result<Value> {
     Ok(serde_json::to_value(analyze_score_card(
-        conn, mode_name, target, page, root, lint, budget,
+        conn, req, lint_cache, budget,
     )?)?)
 }
 
 pub(super) fn analyze_score_card(
     conn: &Connection,
-    mode_name: &str,
-    target: &str,
-    page: &QueryOptions,
-    root: Option<&Path>,
-    lint: Option<&crate::lint_contract::ArchitectureConfig>,
+    req: &super::AnalyzeRequest<'_>,
+    lint_cache: Option<&crate::spectrum::lint::LintReportCache>,
     budget: &QueryBudget<'_>,
 ) -> Result<Scorecard> {
+    let (mode_name, target, page, root, lint) =
+        (req.mode.as_str(), req.target, req.page, req.root, req.lint);
     let scope = resolve_indexed_scope(conn, target)?;
     let gen_page = if page.limit == 0 {
         QueryOptions {
@@ -69,6 +64,7 @@ pub(super) fn analyze_score_card(
         page: &gen_page,
         root,
         lint,
+        lint_cache,
         roles: &roles,
         budget,
     };

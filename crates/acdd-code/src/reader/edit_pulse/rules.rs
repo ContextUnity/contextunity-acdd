@@ -55,10 +55,10 @@ pub(super) fn node_to_indexed(node: &Node) -> IndexedNode {
         hash: 0,
         id: node.id.clone(),
         path: node.path.clone(),
-        kind: node.kind.as_str().to_owned(),
+        kind: node.kind,
         name: node.name.clone(),
         qualname: node.qualname.clone(),
-        language: node.language.as_str().to_owned(),
+        language: Some(node.language),
         line: node.line.max(1),
         end_line: node.end_line.max(node.line).max(1),
         is_test: node.is_test,
@@ -350,6 +350,7 @@ fn evaluate_ast_pattern_rules(
 
     run_ast_pattern_rules_on_files(
         compile_rules(arch, &ast_rules, &candidates, false)?,
+        &arch.zones,
         (
             64,
             acdd_core::contracts::limits::QueryBudgetClass::LiveEditPulse.duration(),
@@ -365,7 +366,7 @@ fn evaluate_ast_pattern_rules(
         },
         |from, path, lines| {
             let file = live_by_path[path];
-            let covers = scoped_node_covers(from, &arch.zones, Some(file.lang), lines);
+            let covers = scoped_node_covers(from, Some(file.lang), lines);
             file.typed
                 .facts
                 .nodes

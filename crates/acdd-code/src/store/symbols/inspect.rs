@@ -567,9 +567,11 @@ pub(super) fn direct_call_summary(
             conn,
             acdd_core::contracts::limits::QueryBudgetClass::Interactive,
         );
-        let counts = conn.query_row(&count_sql, [stable_hash64(id)], |row| {
-            Ok((row.get::<_, usize>(0)?, row.get::<_, usize>(1)?))
-        }).map_err(|e| budget.classify_err(e.into()))?;
+        let counts = conn
+            .query_row(&count_sql, [stable_hash64(id)], |row| {
+                Ok((row.get::<_, usize>(0)?, row.get::<_, usize>(1)?))
+            })
+            .map_err(|e| budget.classify_err(e.into()))?;
         budget.check()?;
         counts
     };

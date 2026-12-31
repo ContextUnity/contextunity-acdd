@@ -52,8 +52,7 @@ pub fn resolve_confined_allow_rel(
     })?;
     let norm_rel = PathBuf::from(&norm);
     let abs = checked_child(root, &norm_rel)?;
-    if matches!(std::fs::symlink_metadata(&abs), Ok(m) if m.file_type().is_symlink() || m.is_dir())
-    {
+    if crate::store::source::is_symlink_or_dir(&abs) {
         bail!("allow file '{norm}' must be a regular non-symlink file");
     }
     Ok((norm_rel, norm))

@@ -747,7 +747,9 @@ mod tests {
             other => panic!("expected OperationInterrupted, got {other:?}"),
         }
         conn_b.execute_batch("SELECT 1;").unwrap();
-        assert!(active_budget_snapshot(&conn_a).is_none() && active_budget_snapshot(&conn_b).is_none());
+        assert!(
+            active_budget_snapshot(&conn_a).is_none() && active_budget_snapshot(&conn_b).is_none()
+        );
     }
 
     #[test]
@@ -776,12 +778,33 @@ mod tests {
     #[test]
     fn raw_sql_interrupt_under_budget_preserves_duration_and_class() {
         let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch("CREATE TABLE local_facts(path,facts_blob);CREATE TABLE files(path,status,file_role);").unwrap();
-        let (dur, budget) = (std::time::Duration::from_millis(5), QueryBudget::with_duration(&conn, std::time::Duration::from_millis(5)));
+        conn.execute_batch(
+            "CREATE TABLE local_facts(path,facts_blob);CREATE TABLE files(path,status,file_role);",
+        )
+        .unwrap();
+        let (dur, budget) = (
+            std::time::Duration::from_millis(5),
+            QueryBudget::with_duration(&conn, std::time::Duration::from_millis(5)),
+        );
         let deadline = budget.deadline;
-        conn.progress_handler(1, Some(move || { while std::time::Instant::now() < deadline { std::hint::spin_loop(); } true }));
-        let Err(err) = crate::spectrum::lint::types::load_local_facts_bundle(&conn) else { panic!("expected interrupt"); };
-        let IndexError::OperationInterrupted(intr) = IndexError::from_anyhow(err) else { panic!("wrong error"); };
-        assert_eq!((intr.duration, intr.class), (Some(dur), budget.active_class));
+        conn.progress_handler(
+            1,
+            Some(move || {
+                while std::time::Instant::now() < deadline {
+                    std::hint::spin_loop();
+                }
+                true
+            }),
+        );
+        let Err(err) = crate::spectrum::lint::types::load_local_facts_bundle(&conn) else {
+            panic!("expected interrupt");
+        };
+        let IndexError::OperationInterrupted(intr) = IndexError::from_anyhow(err) else {
+            panic!("wrong error");
+        };
+        assert_eq!(
+            (intr.duration, intr.class),
+            (Some(dur), budget.active_class)
+        );
     }
 }

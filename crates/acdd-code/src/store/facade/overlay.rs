@@ -316,7 +316,15 @@ pub fn overlay_inventory_if_anchored_locked(
 
 /// Removes an overlay database together with its composed cache, lockfile, and sidecars.
 /// Returns `true` only when the primary overlay `.sqlite` file was actually removed.
-pub(crate) fn remove_overlay_bundle(sqlite_path: &Path) -> bool {
+pub(crate) fn remove_overlay_bundle_checked(sqlite_path: &Path) -> Result<bool> {
+    let (removed, first_err) = remove_overlay_bundle_impl(sqlite_path, true);
+    first_err.map_or(Ok(removed), Err)
+}
+
+fn remove_overlay_bundle_impl(
+    sqlite_path: &Path,
+    fail_fast: bool,
+) -> (bool, Option<anyhow::Error>) {
     let base = sqlite_path.to_string_lossy();
     let composed = composed_cache_path(sqlite_path);
     let composed_base = composed.to_string_lossy();
@@ -338,10 +346,24 @@ pub(crate) fn remove_overlay_bundle(sqlite_path: &Path) -> bool {
             Ok(()) if idx == 0 => removed_primary = true,
             Ok(()) => {}
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) if fail_fast => {
+                return (
+                    removed_primary,
+                    Some(anyhow::Error::new(err).context(format!(
+                        "failed to remove overlay artifact '{}'",
+                        candidate.display()
+                    ))),
+                );
+            }
             Err(err) => eprintln!("overlay cleanup skipped '{}': {err}", candidate.display()),
         }
     }
-    removed_primary
+    (removed_primary, None)
+}
+
+/// Removes an overlay SQLite bundle and its sidecars, logging non-`NotFound` cleanup errors.
+pub(crate) fn remove_overlay_bundle(sqlite_path: &Path) -> bool {
+    remove_overlay_bundle_impl(sqlite_path, false).0
 }
 
 /// Removes stale overlays while holding the primary `generation_lock`.

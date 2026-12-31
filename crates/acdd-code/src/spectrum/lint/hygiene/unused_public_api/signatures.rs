@@ -1,18 +1,12 @@
 use crate::spectrum::traversal::dead_tails::DeadTailsNode;
+use crate::store::lattice::LintLattice;
 use anyhow::Result;
-use rusqlite::Connection;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
 
-pub(crate) fn load_node_signatures(conn: &Connection) -> Result<HashMap<i64, String>> {
+pub(crate) fn load_node_signatures(lattice: &dyn LintLattice) -> Result<HashMap<i64, String>> {
     let mut sigs = HashMap::new();
-    let mut stmt = conn.prepare(
-        "SELECT node_hash, details FROM nodes
-         WHERE is_test = 0 AND details != '{}'",
-    )?;
-    let mut rows = stmt.query([])?;
-    while let Some(row) = rows.next()? {
-        let (hash, raw): (i64, String) = (row.get(0)?, row.get(1)?);
+    for (hash, raw) in lattice.lint_prod_node_details()? {
         let Ok(v) = serde_json::from_str::<Value>(&raw) else {
             continue;
         };

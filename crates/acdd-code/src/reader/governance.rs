@@ -489,14 +489,22 @@ mod tests {
 
         let d_hash = stable_hash64("INV-DUAL");
         conn.execute("INSERT INTO nodes (node_hash, name, path_id, line, details) VALUES (?1, 'INV-DUAL', 2, 10, ?2)", rusqlite::params![d_hash, json!({ NodeDetailKey::RULE: "Dual rule" }).to_string()]).unwrap();
-        conn.execute("INSERT INTO edges (src_hash, dst_hash, kind) VALUES (?1, ?2, ?3), (?1, ?4, ?3)", rusqlite::params![d_hash, sym_hash, EdgeKind::Governs.as_str(), callee_hash]).unwrap();
+        conn.execute(
+            "INSERT INTO edges (src_hash, dst_hash, kind) VALUES (?1, ?2, ?3), (?1, ?4, ?3)",
+            rusqlite::params![d_hash, sym_hash, EdgeKind::Governs.as_str(), callee_hash],
+        )
+        .unwrap();
         let scoped = governing_invariants_for_scope(&conn, &["src/lib.rs".to_owned()]).unwrap();
         assert_eq!(scoped["direct"].as_array().unwrap().len(), 8);
         assert_eq!(scoped["omitted_direct"], 0);
         let omitted_sources = scoped["omitted_sources"].as_array().unwrap();
         assert_eq!(omitted_sources.len(), 1);
         assert_eq!(omitted_sources[0]["rule"], "Transitive rule 0");
-        assert!(!scoped["transitive_ids"].as_array().unwrap().iter().any(|v| v == "INV-DUAL"));
+        assert!(!scoped["transitive_ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "INV-DUAL"));
 
         let per_symbol = crate::store::lattice::governing_invariants_on(
             &conn,
@@ -507,6 +515,10 @@ mod tests {
         .unwrap();
         assert_eq!(per_symbol["direct"].as_array().unwrap().len(), 5);
         assert_eq!(per_symbol["omitted_direct"], 3);
-        assert!(per_symbol["transitive_ids"].as_array().unwrap().iter().any(|v| v == "INV-DUAL"));
+        assert!(per_symbol["transitive_ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "INV-DUAL"));
     }
 }

@@ -117,6 +117,7 @@ pub(super) struct ScoreInputs<'a> {
     pub(super) page: &'a QueryOptions,
     pub(super) root: Option<&'a Path>,
     pub(super) lint: Option<&'a crate::lint_contract::ArchitectureConfig>,
+    pub(super) lint_cache: Option<&'a crate::spectrum::lint::LintReportCache>,
     pub(super) roles: &'a FileRoles,
     pub(super) budget: &'a QueryBudget<'a>,
 }
@@ -139,7 +140,7 @@ pub(super) fn collect_signals(
         workspace_root: inputs.root,
         page: inputs.page,
     };
-    let report = evaluate_lint(inputs.conn, &req, None)?;
+    let report = evaluate_lint(inputs.conn, &req, None, inputs.lint_cache)?;
     denoms.record_lint(report.rules_evaluated, report.skipped_rules.len());
     for v in &report.partition(&req, None)?.visible {
         let is_test_dup =

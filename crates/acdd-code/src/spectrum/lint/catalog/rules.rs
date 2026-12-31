@@ -7,7 +7,6 @@ use crate::models::details::NodeDetailKey;
 use crate::models::tags::{EdgeConfidence, EdgeKind};
 use crate::spectrum::lint::types::{IndexedNode, LintViolation, RuleSource};
 use crate::store::reader::selectors::SymbolSelector;
-use crate::store::schema::not_archived_sql;
 use anyhow::Result;
 use rusqlite::Connection;
 use serde_json::Value;
@@ -62,23 +61,12 @@ pub(crate) fn resolve_architecture(
     lint.map_or_else(|| Cow::Owned(ArchitectureConfig::default()), Cow::Borrowed)
 }
 
-pub(crate) fn load_indexed_doc_rules(conn: &Connection) -> Result<Vec<(RuleSource, Value)>> {
+pub(crate) fn load_indexed_doc_rules(
+    lattice: &dyn crate::store::lattice::LintLattice,
+) -> Result<Vec<(RuleSource, Value)>> {
     let like_pattern = format!("%{}%", NodeDetailKey::ARCH_RULES);
-    let not_archived = not_archived_sql("p.path");
-    let mut stmt = conn.prepare(&format!(
-        "SELECT p.path, n.details
-         FROM nodes n
-         JOIN path_dictionary p ON p.path_id = n.path_id
-         WHERE n.kind = 'document'
-           AND n.details LIKE ?1
-           AND {not_archived}
-         ORDER BY p.path, n.line, n.id"
-    ))?;
-    let mut rows = stmt.query([like_pattern])?;
     let mut entries = Vec::new();
-    while let Some(row) = rows.next()? {
-        let path: String = row.get(0)?;
-        let details_raw: String = row.get(1)?;
+    for (path, details_raw) in lattice.lint_doc_rule_details(&like_pattern)? {
         let Ok(details) = serde_json::from_str::<Value>(&details_raw) else {
             continue;
         };
@@ -356,13 +344,11 @@ pub fn collect_unmatched_rule_selector_warnings(
 ) -> Result<Vec<Value>> {
     let conn = reader.conn();
     let loaded = load_all_rules(conn, arch)?;
-    let mut files: Vec<(String, Option<String>)> = Vec::new();
-    let mut stmt =
-        conn.prepare("SELECT path, language FROM files WHERE status = 'indexed' ORDER BY path")?;
-    let mut rows = stmt.query([])?;
-    while let Some(row) = rows.next()? {
-        files.push((row.get(0)?, row.get(1)?));
-    }
+    let files: Vec<(String, Option<String>)> =
+        crate::store::lattice::LintLattice::lint_indexed_files(conn)?
+            .into_iter()
+            .map(|(p, l, _, _)| (p, l))
+            .collect();
     let mut warnings = Vec::new();
     for rule in &loaded.rules {
         let unmatched = unmatched_selectors(&rule.spec, &files, &arch.zones);
@@ -511,21 +497,11 @@ pub(crate) fn selector_has_internal_criteria(selector: &ZoneSelector) -> bool {
         || selector.has_node_fact_predicates()
 }
 
-pub(crate) fn selector_matches_node(
-    selector: &ZoneSelector,
-    node: &IndexedNode,
-    zones: &BTreeMap<String, Vec<String>>,
-    file_lang: Option<&str>,
-) -> bool {
-    node_matches_selector(selector, node, file_lang, |path, lang| {
-        selector_matches_file(selector, path, zones, lang)
-    })
-}
-
 /// [`selector_matches_node`] with the file-level match (`path`, effective language) supplied by the caller, so a
 /// per-rule compiled matcher can answer it.
 pub(crate) fn node_matches_selector(
     selector: &ZoneSelector,
+    symbol_globs: Option<&acdd_core::path_policy::CompiledGlobSet>,
     node: &IndexedNode,
     file_lang: Option<&str>,
     matches_file: impl FnOnce(&str, Option<&str>) -> bool,
@@ -533,22 +509,19 @@ pub(crate) fn node_matches_selector(
     if !selector_has_internal_criteria(selector) {
         return false;
     }
-    let effective_lang = if node.language.is_empty() {
-        file_lang
-    } else {
-        Some(node.language.as_str())
-    };
+    let effective_lang = node.language.map(|l| l.as_str()).or(file_lang);
     if !matches_file(&node.path, effective_lang) {
         return false;
     }
-    if !selector.symbols.is_empty() && !node_matches_symbols(node, &selector.symbols) {
+    if !selector.symbols.is_empty() && !node_matches_symbols(node, &selector.symbols, symbol_globs)
+    {
         return false;
     }
     if !selector.decorators.is_empty() && !node_matches_decorators(node, &selector.decorators) {
         return false;
     }
     selector.matches_node_facts(
-        &node.kind,
+        node.kind.as_str(),
         node.visibility(),
         node.test_role,
         node.entrypoint,
@@ -556,20 +529,28 @@ pub(crate) fn node_matches_selector(
     )
 }
 
-pub(crate) fn node_matches_symbols(node: &IndexedNode, symbols: &[String]) -> bool {
-    symbols.iter().any(|sym| {
-        if sym.contains('*') || sym.contains('?') {
-            return acdd_core::path_policy::glob_matches(sym, &node.name)
-                || acdd_core::path_policy::glob_matches(sym, &node.qualname);
+fn node_matches_symbols(
+    node: &IndexedNode,
+    symbols: &[String],
+    precompiled: Option<&acdd_core::path_policy::CompiledGlobSet>,
+) -> bool {
+    if let Some(matcher) = precompiled {
+        if matcher.matches(&node.name) || matcher.matches(&node.qualname) {
+            return true;
         }
-        node.id == *sym
-            || external_symbol_matches_prefix(&node.qualname, sym)
-            || SymbolSelector::new(sym).matches(&node.name, &node.qualname)
+    }
+    symbols.iter().any(|sym| {
+        !(sym.contains('*') || sym.contains('?'))
+            && (node.id == *sym
+                || external_symbol_matches_prefix(&node.qualname, sym)
+                || SymbolSelector::new(sym).matches(&node.name, &node.qualname))
     })
 }
 
 fn node_matches_decorators(node: &IndexedNode, decorators: &[String]) -> bool {
-    let profile = crate::languages::by_id(node.language.as_str());
+    let profile = node
+        .language
+        .and_then(|l| crate::languages::by_id(l.as_str()));
     node.decorators.iter().any(|raw| {
         let stripped = profile.map_or_else(|| raw.trim(), |p| p.normalize_decorator(raw));
         decorators.iter().any(|wanted| {

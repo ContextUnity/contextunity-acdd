@@ -24,36 +24,28 @@ fn typed<T: serde::de::DeserializeOwned + Default>(details: &Value, key: &str) -
         .unwrap_or_default()
 }
 
-pub(crate) fn load_callable_sig_info(conn: &Connection) -> HashMap<i64, CallableSigInfo> {
+pub(crate) fn load_callable_sig_info(
+    lattice: &dyn crate::store::lattice::LintLattice,
+) -> Result<HashMap<i64, CallableSigInfo>> {
     let mut out = HashMap::new();
-    let Ok(mut stmt) = conn.prepare(
-        "SELECT node_hash, details FROM nodes WHERE generated = 0 AND kind IN ('function', 'method')",
-    ) else {
-        return out;
-    };
-    let Ok(mut rows) = stmt.query([]) else {
-        return out;
-    };
-    while let Ok(Some(row)) = rows.next() {
-        if let (Ok(hash), Ok(raw)) = (row.get::<_, i64>(0), row.get::<_, String>(1)) {
-            if let Ok(details) = serde_json::from_str::<Value>(&raw) {
-                let cc = details
-                    .get("cognitive_complexity")
-                    .and_then(Value::as_u64)
-                    .map_or(0, crate::models::json_usize);
-                out.insert(
-                    hash,
-                    CallableSigInfo {
-                        cognitive_complexity: cc,
-                        has_loop: typed(&details, NodeDetailKey::HAS_LOOP),
-                        params: typed(&details, NodeDetailKey::PARAMS),
-                        param_bindings: typed(&details, NodeDetailKey::PARAM_BINDINGS),
-                    },
-                );
-            }
+    for (hash, raw) in lattice.lint_callable_details()? {
+        if let Ok(details) = serde_json::from_str::<Value>(&raw) {
+            let cc = details
+                .get("cognitive_complexity")
+                .and_then(Value::as_u64)
+                .map_or(0, crate::models::json_usize);
+            out.insert(
+                hash,
+                CallableSigInfo {
+                    cognitive_complexity: cc,
+                    has_loop: typed(&details, NodeDetailKey::HAS_LOOP),
+                    params: typed(&details, NodeDetailKey::PARAMS),
+                    param_bindings: typed(&details, NodeDetailKey::PARAM_BINDINGS),
+                },
+            );
         }
     }
-    out
+    Ok(out)
 }
 
 /// The `(path, line, in_loop)` spots where the resolved edge `pair` was observed.
@@ -118,7 +110,7 @@ pub(crate) fn collect_pass_through_violations(
     cfg: &ArchitectureConfig,
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
-    let sig_info = load_callable_sig_info(conn);
+    let sig_info = load_callable_sig_info(conn)?;
     let call_sites = &index.local_facts(conn)?.call_sites;
     let callable_roles = index.liveness(conn)?.callable_roles();
     let mut outbound_calls: HashMap<i64, HashMap<i64, &IndexedEdge>> = HashMap::new();
@@ -207,8 +199,12 @@ fn adapts_other_package(
     let Some(callee) = nodes.get(&call.dst_hash) else {
         return false;
     };
-    let wrapper_pkg = manifest_package_scope(registry, &wrapper.language, &wrapper.path);
-    let callee_pkg = manifest_package_scope(registry, &callee.language, &callee.path);
+    let wrapper_pkg = wrapper
+        .language
+        .and_then(|l| manifest_package_scope(registry, l.as_str(), &wrapper.path));
+    let callee_pkg = callee
+        .language
+        .and_then(|l| manifest_package_scope(registry, l.as_str(), &callee.path));
     wrapper_pkg.is_some() && callee_pkg.is_some() && wrapper_pkg != callee_pkg
 }
 
@@ -259,8 +255,12 @@ fn is_boundary_facade_call(
     if callee.explicit_is_public != Some(true) {
         return false;
     }
-    let callee_pkg = manifest_package_scope(registry, &callee.language, &callee.path);
-    let caller_pkg = manifest_package_scope(registry, &caller.language, &edge.path);
+    let callee_pkg = callee
+        .language
+        .and_then(|l| manifest_package_scope(registry, l.as_str(), &callee.path));
+    let caller_pkg = caller
+        .language
+        .and_then(|l| manifest_package_scope(registry, l.as_str(), &edge.path));
     callee_pkg.is_some()
         && caller_pkg.is_some()
         && callee_pkg != caller_pkg
@@ -422,7 +422,7 @@ pub(crate) fn collect_test_only_param_violations(
     cfg: &ArchitectureConfig,
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
-    let sig_info = load_callable_sig_info(conn);
+    let sig_info = load_callable_sig_info(conn)?;
     let call_sites = &index.local_facts(conn)?.call_sites;
     let mut incoming: HashMap<i64, HashSet<i64>> = HashMap::new();
     for edge in edges {
@@ -446,7 +446,10 @@ pub(crate) fn collect_test_only_param_violations(
             continue;
         };
         let library_api = node.explicit_is_public == Some(true)
-            && manifest_package_scope(registry, &node.language, &node.path).is_some();
+            && node
+                .language
+                .and_then(|l| manifest_package_scope(registry, l.as_str(), &node.path))
+                .is_some();
         for (idx, param_name) in info.params.iter().enumerate() {
             // A public option of a manifest package that tests set by name is library surface: callers outside the
             // workspace may set it, and production omitting it here proves it has a default.

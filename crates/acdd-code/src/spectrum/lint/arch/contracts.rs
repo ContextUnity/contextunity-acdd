@@ -1,14 +1,12 @@
 //! `boundary_entry` and `must_implement` rule evaluation.
 
 use super::edges::{is_permitted_interface_dispatch, push_edge_violation, ArchGraph};
-use crate::lint_contract::{
-    external_symbol_matches_prefix, ArchRuleSpec, ArchitectureConfig, ZoneSelector,
-};
+use crate::lint_contract::{external_symbol_matches_prefix, ArchRuleSpec, ArchitectureConfig};
 use crate::models::tags::{EdgeKind, NodeKind};
 use crate::semantic::types::primitives::TypeExpr;
 use crate::spectrum::lint::catalog::membership::{PathMembership, SelectorPaths};
 use crate::spectrum::lint::catalog::rules::{
-    edge_kind_and_confidence_match_rule, push_arch_violation, selector_matches_node, LoadedRule,
+    edge_kind_and_confidence_match_rule, push_arch_violation, LoadedRule,
 };
 use crate::spectrum::lint::types::{IndexedEdge, IndexedNode, LintIndexData, LintViolation};
 use std::collections::{HashMap, HashSet};
@@ -89,7 +87,7 @@ fn build_must_implement_index<'a>(
     }
     let mut impl_nodes_by_receiver: HashMap<&str, Vec<&IndexedNode>> = HashMap::new();
     for node in nodes.values() {
-        if node.kind == NodeKind::Impl.as_str() {
+        if node.kind == NodeKind::Impl {
             if let Some(clean_recv) = node.receiver_base() {
                 impl_nodes_by_receiver
                     .entry(clean_recv)
@@ -107,31 +105,30 @@ fn build_must_implement_index<'a>(
 
 fn edge_satisfies_selector(
     index: &LintIndexData,
-    arch: &ArchitectureConfig,
     direct_edges_by_src: &HashMap<i64, Vec<&IndexedEdge>>,
-    to_sel: &ZoneSelector,
+    to_sel: &SelectorPaths<'_>,
     src_hash: i64,
 ) -> bool {
     let nodes = index.nodes.as_ref().expect("nodes loaded");
     direct_edges_by_src.get(&src_hash).is_some_and(|out_edges| {
         out_edges.iter().any(|edge| {
-            nodes.get(&edge.dst_hash).is_some_and(|dst| {
-                selector_matches_node(to_sel, dst, &arch.zones, index.file_language(&dst.path))
-            })
+            nodes
+                .get(&edge.dst_hash)
+                .is_some_and(|dst| to_sel.matches_node(dst, index.file_language(&dst.path)))
         })
     })
 }
 
 fn impl_node_satisfies_selector(
     index: &LintIndexData,
-    arch: &ArchitectureConfig,
     direct_edges_by_src: &HashMap<i64, Vec<&IndexedEdge>>,
-    to_sel: &ZoneSelector,
+    to_paths: &SelectorPaths<'_>,
     impl_node: &IndexedNode,
 ) -> bool {
-    if edge_satisfies_selector(index, arch, direct_edges_by_src, to_sel, impl_node.hash) {
+    if edge_satisfies_selector(index, direct_edges_by_src, to_paths, impl_node.hash) {
         return true;
     }
+    let to_sel = to_paths.selector;
     let Some(TypeExpr::Path { segments, .. }) = impl_node.impl_trait.as_ref().map(|t| &t.expr)
     else {
         return false;
@@ -169,6 +166,10 @@ pub(crate) fn eval_must_implement(
     let (Some(from_sel), Some(to_sel)) = (&spec.from, &spec.to) else {
         return;
     };
+    let (from_paths, to_paths) = (
+        SelectorPaths::new(from_sel, &arch.zones),
+        SelectorPaths::new(to_sel, &arch.zones),
+    );
     let nodes = index.nodes.as_ref().expect("nodes loaded");
     let (direct_edges_by_src, path_refs_to_target, impl_nodes_by_receiver) =
         build_must_implement_index(index, spec);
@@ -182,8 +183,8 @@ pub(crate) fn eval_must_implement(
                 && !index.file_role(&n.path).is_archive()
                 && index.scope.in_scope(&n.path)
                 && (spec.include_tests || (!n.is_test && !index.is_test_location(&n.path, n.line)))
-                && selector_matches_node(from_sel, n, &arch.zones, index.file_language(&n.path))
-                && !selector_matches_node(to_sel, n, &arch.zones, index.file_language(&n.path))
+                && from_paths.matches_node(n, index.file_language(&n.path))
+                && !to_paths.matches_node(n, index.file_language(&n.path))
         })
         .collect();
     candidates.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.line.cmp(&b.line)));
@@ -196,7 +197,7 @@ pub(crate) fn eval_must_implement(
     for ty in candidates {
         let unique_name = name_counts.get(ty.name.as_str()).copied().unwrap_or(0) <= 1;
         let satisfied_internal =
-            edge_satisfies_selector(index, arch, &direct_edges_by_src, to_sel, ty.hash)
+            edge_satisfies_selector(index, &direct_edges_by_src, &to_paths, ty.hash)
                 || impl_nodes_by_receiver
                     .get(ty.name.as_str())
                     .is_some_and(|impls| {
@@ -206,9 +207,8 @@ pub(crate) fn eval_must_implement(
                                 || unique_name)
                                 && impl_node_satisfies_selector(
                                     index,
-                                    arch,
                                     &direct_edges_by_src,
-                                    to_sel,
+                                    &to_paths,
                                     im,
                                 )
                         })

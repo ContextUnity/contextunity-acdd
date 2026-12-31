@@ -216,14 +216,8 @@ pub(crate) fn load_module_exports(
 ) -> Result<(Vec<ModuleExport>, HashSet<String>)> {
     let mut exports = Vec::new();
     let mut paths_needing_lines = HashSet::new();
-    let mut stmt = conn.prepare(
-        "SELECT node_hash, details
-         FROM nodes
-         WHERE kind = 'module' AND is_test = 0 AND details LIKE '%\"exports\"%'",
-    )?;
-    let mut rows = stmt.query([])?;
-    while let Some(row) = rows.next()? {
-        let (hash, details_raw): (i64, String) = (row.get(0)?, row.get(1)?);
+    for (hash, details_raw) in crate::store::lattice::LintLattice::lint_module_export_details(conn)?
+    {
         let Some(node) = nodes.get(&hash) else {
             continue;
         };
@@ -267,30 +261,17 @@ pub(crate) fn collect_build_script_files(
     conn: &Connection,
     nodes: &HashMap<i64, DeadTailsNode>,
 ) -> Result<HashSet<String>> {
-    let mut build_files = HashSet::new();
-    let mut stmt =
-        conn.prepare("SELECT path FROM files WHERE path = 'build.rs' OR path LIKE '%/build.rs'")?;
-    let mut rows = stmt.query([])?;
-    while let Some(row) = rows.next()? {
-        let path: String = row.get(0)?;
-        if path == "build.rs" || path.ends_with("/build.rs") {
-            build_files.insert(path);
-        }
-    }
+    let mut build_files: HashSet<String> =
+        crate::store::lattice::LintLattice::lint_build_script_paths(conn)?
+            .into_iter()
+            .filter(|p| p == "build.rs" || p.ends_with("/build.rs"))
+            .collect();
     if build_files.is_empty() {
         return Ok(build_files);
     }
     let mut import_edges: Vec<(String, String)> = Vec::new();
-    let mut estmt = conn.prepare(&format!(
-        "SELECT src_hash, dst_hash FROM edges WHERE kind = '{}'",
-        EdgeKind::Imports.as_str()
-    ))?;
-    let mut erows = estmt.query([])?;
-    while let Some(row) = erows.next()? {
-        if let (Some(src), Some(dst)) = (
-            nodes.get(&row.get::<_, i64>(0)?),
-            nodes.get(&row.get::<_, i64>(1)?),
-        ) {
+    for (src_h, dst_h) in crate::store::lattice::LintLattice::lint_import_edge_pairs(conn)? {
+        if let (Some(src), Some(dst)) = (nodes.get(&src_h), nodes.get(&dst_h)) {
             if src.path != dst.path {
                 import_edges.push((src.path.clone(), dst.path.clone()));
             }
@@ -395,21 +376,9 @@ pub(crate) fn collect_edge_evidence(
         module_import_aliases,
     };
     let mut ev = EdgeEvidence::default();
-    let mut stmt = conn.prepare(&format!(
-        "SELECT o.src_hash, o.kind, o.dst_hash, ev.evidence
-         FROM edge_occurrences o
-         JOIN coverage_evidence ev ON ev.evidence_id = o.evidence_id
-         WHERE o.kind IN ('{}', '{}', '{}', '{}', '{}')",
-        EdgeKind::Calls.as_str(),
-        EdgeKind::References.as_str(),
-        EdgeKind::PossibleCalls.as_str(),
-        EdgeKind::Implements.as_str(),
-        EdgeKind::Imports.as_str(),
-    ))?;
-    let mut rows = stmt.query([])?;
-    while let Some(row) = rows.next()? {
-        let (src_hash, kind_str, dst_hash, evidence): (i64, String, i64, String) =
-            (row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?);
+    for (src_hash, kind_str, dst_hash, evidence) in
+        crate::store::lattice::LintLattice::lint_edge_evidence_rows(conn)?
+    {
         let (Some(src), Some(dst)) = (nodes.get(&src_hash), nodes.get(&dst_hash)) else {
             continue;
         };
