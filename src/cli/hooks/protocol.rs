@@ -15,6 +15,14 @@ const PATH_KEYS: &[&str] = &[
 const PATTERN_KEYS: &[&str] = &["pattern", "query"];
 const COMMAND_KEYS: &[&str] = &["command", "cmd", "CommandLine"];
 const EVENT_KEYS: &[&str] = &["hook_event_name", "hookEventName"];
+const SESSION_KEYS: &[&str] = &[
+    "session_id",
+    "sessionId",
+    "conversationId",
+    "conversation_id",
+    "thread_id",
+    "threadId",
+];
 const PATCH_FILE_MARKERS: &[&str] = &[
     "*** Add File: ",
     "*** Update File: ",
@@ -149,6 +157,8 @@ pub(super) struct ToolCall {
     pub tool: String,
     /// Phase of the envelope's event (`None` for eventless envelopes).
     pub phase: Option<HookPhase>,
+    /// Harness-normalized session identifier when carried by the envelope.
+    pub session_id: Option<String>,
     pub cwd: Option<String>,
     pub path: Option<String>,
     pub pattern: Option<String>,
@@ -220,15 +230,27 @@ pub(super) fn decode(raw: &str, harness: Option<HarnessKind>) -> Option<ToolCall
     };
     input.is_object().then_some(())?;
     let command = text(input, COMMAND_KEYS)?;
+    let limit = match field(input, &["limit"], Value::as_u64)? {
+        Some(limit) => Some(limit),
+        None => {
+            let start = field(input, &["StartLine", "start_line"], Value::as_u64)?;
+            let end = field(input, &["EndLine", "end_line"], Value::as_u64)?;
+            match (start, end) {
+                (Some(s), Some(e)) if e >= s => Some(e.saturating_sub(s).saturating_add(1)),
+                _ => None,
+            }
+        }
+    };
     Some(ToolCall {
         tool,
         phase,
+        session_id: text(&envelope, SESSION_KEYS)?,
         cwd: text(&envelope, &["cwd"])?,
         path: text(input, PATH_KEYS)?,
         pattern: text(input, PATTERN_KEYS)?,
         patch_paths: command.as_deref().map(patch_paths).unwrap_or_default(),
         command,
-        limit: field(input, &["limit"], Value::as_u64)?,
+        limit,
         result: envelope
             .get("result")
             .and_then(Value::as_str)

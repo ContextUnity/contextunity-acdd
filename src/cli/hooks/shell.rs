@@ -5,6 +5,7 @@
 pub(super) enum ShellAction {
     Search,
     Read,
+    Tree,
     /// A direct `acdd` invocation (its rendered command) wrapped in a shell wrapper tool.
     Acdd(String),
 }
@@ -28,12 +29,17 @@ enum Pending {
     Input,
 }
 
-/// One command: whether it consumes the previous command's stdout (`|`), its words, and its `<` input files.
-type Segment = (bool, Vec<String>, Vec<String>);
+/// One tokenized shell segment: whether it consumes the previous command's stdout (`|`), its command words,
+/// and its `<` input-redirect files.
+pub(super) struct ShellSegment {
+    pub piped: bool,
+    pub words: Vec<String>,
+    pub inputs: Vec<String>,
+}
 
 #[derive(Default)]
 struct Lexer {
-    out: Vec<Segment>,
+    out: Vec<ShellSegment>,
     words: Vec<String>,
     inputs: Vec<String>,
     word: String,
@@ -63,7 +69,11 @@ impl Lexer {
         let inputs = std::mem::take(&mut self.inputs);
         if !self.words.is_empty() {
             let words = std::mem::take(&mut self.words);
-            self.out.push((self.piped, words, inputs));
+            self.out.push(ShellSegment {
+                piped: self.piped,
+                words,
+                inputs,
+            });
         }
         self.piped = pipe;
     }
@@ -84,7 +94,7 @@ impl Lexer {
 }
 
 /// Splits `command` into segments, honoring quotes, escapes, redirects, and `| |& ; & && || newline` operators.
-fn segments(command: &str) -> Vec<Segment> {
+pub(super) fn segments(command: &str) -> Vec<ShellSegment> {
     let (mut lex, mut quote) = (Lexer::default(), None);
     let mut chars = command.chars().peekable();
     while let Some(c) = chars.next() {
@@ -137,8 +147,12 @@ fn value_flags(program: &str) -> &'static str {
     match program {
         "rg" => "-e -f -g -t -T -A -B -C -m -j -d -M -r -E --regexp --file --glob --iglob --type --type-not --type-add --max-count --max-depth --max-filesize --threads --replace --sort --sortr --engine --colors --encoding --pre --pre-glob --ignore-file --context-separator --path-separator --max-columns",
         "grep" => "-e -f -m -A -B -C -d -D --regexp --file --max-count --include --exclude --exclude-dir --exclude-from --label --directories --devices --context",
+        "awk" | "gawk" | "mawk" => "-F -v -f --field-separator --assign --file",
         "head" | "tail" => "-n -c --lines --bytes",
         "sed" => "-e -f --expression --file",
+        "cut" => "-b -c -d -f --bytes --characters --delimiter --fields",
+        "nl" => "-b -d -f -h -i -l -n -s -v -w",
+        "fd" => "-e -E -t -d -x -X -c -S --extension --exclude --type --max-depth --base-directory --search-path",
         _ => "",
     }
 }
@@ -160,12 +174,36 @@ pub(super) fn quote(arg: &str) -> String {
     }
 }
 
+fn is_env_assignment(word: &str) -> bool {
+    word.contains('=') && !word.starts_with(['-', '='])
+}
+
+/// Strips leading `NAME=value` assignments and trivial `env`/`command`/`exec` prefixes, returning the command
+/// basename and remaining arguments.
+pub(super) fn split_command(words: &[String]) -> Option<(&str, &[String])> {
+    let mut idx = 0;
+    loop {
+        while idx < words.len() && is_env_assignment(&words[idx]) {
+            idx += 1;
+        }
+        let word = words.get(idx)?;
+        let program = word.rsplit('/').next()?;
+        idx += 1;
+        if matches!(program, "env" | "command" | "exec") {
+            while idx < words.len() && words[idx].starts_with('-') {
+                idx += 1;
+            }
+            continue;
+        }
+        return Some((program, &words[idx..]));
+    }
+}
+
 /// `words` minus leading `NAME=value` assignments, split into the program basename, its operands, and the
 /// explicit pattern/script supplied through an option (`-e`, `-f`).
 fn parse(words: &[String]) -> Option<(&str, Vec<&str>, Option<&str>)> {
-    let is_assignment = |w: &String| w.contains('=') && !w.starts_with(['-', '=']);
-    let mut rest = words.iter().skip_while(|w| is_assignment(w));
-    let program = rest.next()?.rsplit('/').next()?;
+    let (program, args) = split_command(words)?;
+    let mut rest = args.iter();
     let takes_value = value_flags(program);
     let (mut operands, mut explicit, mut only_operands) = (Vec::new(), None, false);
     while let Some(word) = rest.next() {
@@ -185,57 +223,133 @@ fn parse(words: &[String]) -> Option<(&str, Vec<&str>, Option<&str>)> {
     Some((program, operands, explicit))
 }
 
-/// Every command of `command` that reads or searches files (`git grep` and unknown programs never match;
-/// `acdd` matches only for `wrapper` tools).
-pub(super) fn targets(command: &str, wrapper: bool) -> Vec<ShellTarget> {
-    let mut found = Vec::new();
-    for (piped, words, inputs) in segments(command) {
-        let Some((program, mut operands, explicit)) = parse(&words) else {
-            continue;
-        };
-        let (action, pattern) = match program {
-            "acdd" if wrapper => {
-                let line: Vec<String> = words.iter().map(|w| quote(w)).collect();
-                found.push(ShellTarget {
-                    action: ShellAction::Acdd(line.join(" ")),
-                    pattern: None,
-                    paths: Vec::new(),
-                });
-                continue;
-            }
-            "rg" | "grep" | "sed" => {
-                let Some(pattern) =
-                    explicit.or_else(|| (!operands.is_empty()).then(|| operands.remove(0)))
-                else {
-                    continue;
-                };
-                match program {
-                    "sed" => (ShellAction::Read, None),
-                    _ => (ShellAction::Search, Some(pattern.to_owned())),
-                }
-            }
-            "cat" | "head" | "tail" => (ShellAction::Read, None),
-            _ => continue,
-        };
-        // Without file operands a command consumes stdin: its `<` files, else a pipe (or, for reads, a terminal).
-        let mut paths = if operands.is_empty() {
-            inputs
-        } else {
-            operands.iter().map(|p| (*p).to_owned()).collect()
-        };
-        if paths.is_empty() {
-            if action == ShellAction::Read || piped {
-                continue;
-            }
-            paths.push(".".to_owned());
-        }
-        found.push(ShellTarget {
-            action,
-            pattern,
-            paths,
-        });
+fn update_cd(current_dir: &mut Option<String>, target: Option<&str>) {
+    let Some(dir) = target else {
+        *current_dir = None;
+        return;
+    };
+    if dir == "-" {
+        *current_dir = None;
+        return;
     }
-    found
+    if dir.starts_with('/') {
+        *current_dir = Some(dir.to_owned());
+        return;
+    }
+    *current_dir = Some(match current_dir.as_deref() {
+        Some(base) if !base.is_empty() => format!("{}/{dir}", base.trim_end_matches('/')),
+        _ => dir.to_owned(),
+    });
+}
+
+fn qualify_with_cd(paths: Vec<String>, current_dir: Option<&str>) -> Vec<String> {
+    let Some(dir) = current_dir.filter(|d| !d.is_empty()) else {
+        return paths;
+    };
+    let prefix = dir.trim_end_matches('/');
+    paths
+        .into_iter()
+        .map(|p| {
+            if p.starts_with('/') {
+                p
+            } else if p == "." {
+                prefix.to_owned()
+            } else {
+                format!("{prefix}/{p}")
+            }
+        })
+        .collect()
+}
+
+fn find_paths(words: &[String]) -> Vec<String> {
+    let mut paths = Vec::new();
+    for word in words.iter().skip(1) {
+        if word.starts_with('-') || word == "!" || word == "(" || word == ")" {
+            break;
+        }
+        paths.push(word.clone());
+    }
+    if paths.is_empty() {
+        paths.push(".".to_owned());
+    }
+    paths
+}
+
+fn classify_segment(
+    piped: bool,
+    words: &[String],
+    inputs: Vec<String>,
+    wrapper: bool,
+    current_dir: &mut Option<String>,
+) -> Option<ShellTarget> {
+    let (program, mut operands, explicit) = parse(words)?;
+    if !piped && program == "cd" {
+        update_cd(current_dir, operands.first().copied());
+        return None;
+    }
+    let (action, pattern) = match program {
+        "acdd" if wrapper => {
+            let line: Vec<String> = words.iter().map(|w| quote(w)).collect();
+            return Some(ShellTarget {
+                action: ShellAction::Acdd(line.join(" ")),
+                pattern: None,
+                paths: Vec::new(),
+            });
+        }
+        "rg" | "grep" | "sed" | "awk" | "gawk" | "mawk" => {
+            let pattern =
+                explicit.or_else(|| (!operands.is_empty()).then(|| operands.remove(0)))?;
+            let action = match program {
+                "sed" | "awk" | "gawk" | "mawk" => ShellAction::Read,
+                _ => ShellAction::Search,
+            };
+            let pat = (program != "sed").then(|| pattern.to_owned());
+            (action, pat)
+        }
+        "cat" | "head" | "tail" | "nl" | "wc" | "cut" => (ShellAction::Read, None),
+        "find" => {
+            return Some(ShellTarget {
+                action: ShellAction::Tree,
+                pattern: None,
+                paths: qualify_with_cd(find_paths(words), current_dir.as_deref()),
+            });
+        }
+        "fd" => {
+            if !operands.is_empty() {
+                operands.remove(0);
+            }
+            (ShellAction::Tree, None)
+        }
+        _ => return None,
+    };
+    let mut paths = if operands.is_empty() {
+        inputs
+    } else {
+        operands.iter().map(|p| (*p).to_owned()).collect()
+    };
+    if paths.is_empty() {
+        if action == ShellAction::Read || piped {
+            return None;
+        }
+        paths.push(".".to_owned());
+    }
+    Some(ShellTarget {
+        action,
+        pattern,
+        paths: qualify_with_cd(paths, current_dir.as_deref()),
+    })
+}
+
+/// Every command of `command` that reads, searches, or walks files (`git grep` and unknown programs never match;
+/// `acdd` matches only for `wrapper` tools). Tracks `cd <dir>` across chained segments.
+pub(super) fn targets(command: &str, wrapper: bool) -> Vec<ShellTarget> {
+    let mut current_dir: Option<String> = None;
+    segments(command)
+        .into_iter()
+        .filter_map(|seg| {
+            classify_segment(seg.piped, &seg.words, seg.inputs, wrapper, &mut current_dir)
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -282,6 +396,25 @@ mod tests {
             ("cat -- -x", vec![read(&["-x"])]),
             ("acdd read src/a.rs", vec![]),
             ("echo 'é|ü' ; cat ü.rs", vec![read(&["ü.rs"])]),
+            (
+                "awk '/foo/ {print}' src/a.rs",
+                vec![t(ShellAction::Read, Some("/foo/ {print}"), &["src/a.rs"])],
+            ),
+            ("cargo test | awk '{print $1}'", vec![]),
+            ("nl -ba src/a.rs", vec![read(&["src/a.rs"])]),
+            (
+                "find src -name '*.rs'",
+                vec![t(ShellAction::Tree, None, &["src"])],
+            ),
+            ("fd main src", vec![t(ShellAction::Tree, None, &["src"])]),
+            (
+                "cd .worktrees/wt1 && rg foo src/",
+                vec![search("foo", &[".worktrees/wt1/src/"])],
+            ),
+            (
+                "cd .worktrees/wt1 && find . -name '*.rs'",
+                vec![t(ShellAction::Tree, None, &[".worktrees/wt1"])],
+            ),
         ];
         for (command, expected) in rows {
             assert_eq!(targets(command, false), expected, "{command}");

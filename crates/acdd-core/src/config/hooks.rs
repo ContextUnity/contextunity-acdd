@@ -43,6 +43,43 @@ pub struct ToolMatcherConfig {
     pub kind: ToolMatcherKind,
 }
 
+/// Debounce policy applied by the shared `DebounceGuard` layer (`hooks.debounce`).
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct HookDebounceConfig {
+    /// Master switch for the shared debounce guard (active when a `session_id` is present).
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Minimum seconds between repeated reminders for the same `(session, rule_id, scope)` key.
+    #[serde(default = "default_cooldown_secs")]
+    pub cooldown_secs: u64,
+    /// Emit again on every Nth hit after the first even inside `cooldown_secs` (`0` = cooldown only).
+    #[serde(default = "default_every_n_hits")]
+    pub every_n_hits: u32,
+    /// Escalate an advisory verdict to `Block` once hits reach this threshold (`0` = never escalate).
+    #[serde(default)]
+    pub escalate_after: u32,
+}
+
+fn default_cooldown_secs() -> u64 {
+    90
+}
+
+fn default_every_n_hits() -> u32 {
+    3
+}
+
+impl Default for HookDebounceConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            cooldown_secs: default_cooldown_secs(),
+            every_n_hits: default_every_n_hits(),
+            escalate_after: 0,
+        }
+    }
+}
+
 /// PreToolUse hook settings (`hooks:` in `acdd.yaml`).
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -59,6 +96,9 @@ pub struct HooksConfig {
     /// Extra tool matchers beyond the built-in table.
     #[serde(default)]
     pub matchers: Vec<ToolMatcherConfig>,
+    /// Shared debounce guard settings applied to non-bypass hook verdicts.
+    #[serde(default)]
+    pub debounce: HookDebounceConfig,
 }
 
 fn default_true() -> bool {
@@ -72,6 +112,7 @@ impl Default for HooksConfig {
             mode: HookMode::Block,
             scope_guard: true,
             matchers: Vec::new(),
+            debounce: HookDebounceConfig::default(),
         }
     }
 }

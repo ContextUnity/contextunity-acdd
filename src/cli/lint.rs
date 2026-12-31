@@ -201,9 +201,17 @@ fn live_edit(ctx: &CliCodeCtx<'_>, args: LintArgs) -> Result<LintOutput> {
     {
         live_paths.insert(0, t.to_owned());
     }
+    let mut checkout_root = ctx.root.to_path_buf();
     let mut tool_result = None;
+    let mut session_id = None;
+    let mut scope_key = "primary".to_owned();
     if live_paths.is_empty() {
-        (live_paths, tool_result) = super::hooks::live_edit_input(ctx.root, ctx.adapter);
+        let input = super::hooks::live_edit_input(ctx.root, ctx.adapter);
+        checkout_root = input.checkout_root;
+        live_paths = input.paths;
+        tool_result = input.result;
+        session_id = input.session_id;
+        scope_key = input.scope_key;
     }
     let policy = acdd_core::path_policy::WorkspacePathPolicy::default();
     let snapshot = ctx.services.open_strict_readonly_codemap()?;
@@ -211,7 +219,7 @@ fn live_edit(ctx: &CliCodeCtx<'_>, args: LintArgs) -> Result<LintOutput> {
     let report = acdd_index::db::evaluate_edit_pulse(
         reader,
         &db_lint::EditPulseRequest {
-            workspace_root: ctx.root,
+            workspace_root: &checkout_root,
             paths: &live_paths,
             architecture: Some(ctx.services.lint()),
             policy: &policy,
@@ -221,13 +229,20 @@ fn live_edit(ctx: &CliCodeCtx<'_>, args: LintArgs) -> Result<LintOutput> {
         },
     )?;
     let (val, text) = rendered(ctx, serde_json::to_value(&report)?);
-    let text =
-        match (args.harness, text) {
-            (Some(kind), Some(advisory)) if !advisory.is_empty() => Some(
-                super::hooks::encode_post(kind, &advisory, tool_result.as_deref()),
-            ),
-            (_, text) => text,
-        };
+    let text = match (args.harness, text) {
+        (Some(kind), Some(advisory)) if !advisory.is_empty() => {
+            let key = format!("{scope_key}:{}", live_paths.join(","));
+            super::hooks::guard_post_edit(
+                ctx.root,
+                ctx.adapter,
+                session_id.as_deref(),
+                &key,
+                advisory,
+            )
+            .map(|msg| super::hooks::encode_post(kind, &msg, tool_result.as_deref()))
+        }
+        (_, text) => text,
+    };
     Ok((val, text))
 }
 

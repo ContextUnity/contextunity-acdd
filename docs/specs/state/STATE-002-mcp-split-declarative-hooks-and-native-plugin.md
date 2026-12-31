@@ -273,19 +273,23 @@ tags:
 scope:
   - crates/acdd-core/src/config/hooks.rs
   - src/cli/hooks/mod.rs
+  - src/cli/hooks/context.rs
+  - src/cli/hooks/guard.rs
   - src/cli/hooks/protocol.rs
   - src/cli/hooks/shell.rs
   - src/cli/hooks/policy.rs
   - tests/acdd/mod.rs
   - tests/acdd/hooks/git_guards/
 invariants:
-  - 'INV-HOOKS-FAST-DECLARATIVE: `hooks.yaml` validates strictly via `acdd validate` (zero requirement when absent), resolves `role > workflow > acdd.yaml > defaults` from a digest-keyed policy cache and `.acdd/run/active-claim.json` micro-cache (`< 2 ms` `--release`, zero DB opens/network round-trips), denies `acdd approve|reject` in harness sessions, and fails closed on unrecognized indirect `git` shell forms.'
+  - 'INV-HOOKS-FAST-DECLARATIVE: `hooks.yaml` validates strictly via `acdd validate` (zero requirement when absent), resolves `role > workflow > acdd.yaml > defaults` from a digest-keyed policy cache and `.acdd/run/active-claim.json` micro-cache (`< 2 ms` `--release`, zero DB opens/network round-trips), routes all hooks through the 3-stage `HookPipeline` (`ContextResolver` -> pluggable domain `HookDetector` -> `DebounceGuard`), denies `acdd approve|reject` in harness sessions, and fails closed on unrecognized indirect `git` shell forms.'
 acceptance_criteria:
-  - 'AC-2: `acdd validate` fails on unknown `hooks.yaml` fields or rule IDs; `pre-tool` evaluates admitted scope and `Membrane` guards from `.acdd/run/active-claim.json` without opening a DB connection; adversarial shell tests verify `cd`/`git -C` tracking plus fail-closed `ask`/`deny` on `eval`, `sh -c`, `git -c alias`, `GIT_DIR=`, `command git`, `xargs git`, subshells, and heredocs; `--release` benchmark verifies `< 2 ms` cached evaluation.'
+  - 'AC-2: `acdd validate` fails on unknown `hooks.yaml` fields or rule IDs; `pre-tool` evaluates admitted scope and `Membrane` guards from `.acdd/run/active-claim.json` without opening a DB connection; `HookPipeline` resolves worktree targets (including `.worktrees/<name>/...` paths and `cd` segments), degrades gracefully on overlay drift without noisy build prompts, and enforces declarative `DebounceGuard` policies (`cooldown_sec`, `every_n_hits`, `escalate_after`, `once_per_turn`, `bypass`) across all hook phases; adversarial shell tests verify `cd`/`git -C` tracking plus fail-closed `ask`/`deny` on `eval`, `sh -c`, `git -c alias`, `GIT_DIR=`, `command git`, `xargs git`, subshells, and heredocs; `--release` benchmark verifies `< 2 ms` cached evaluation.'
 status: planned
 subtasks:
   - subtask_ref: hooks-yaml-schema-cache-and-validate
-    title: "Extend crates/acdd-core/src/config/hooks.rs for hooks.yaml validation, mode: block|advisory|allow, precedence, digest-keyed caching, and active-claim.json micro-cache reads"
+    title: "Extend crates/acdd-core/src/config/hooks.rs for hooks.yaml validation, mode: block|advisory|allow, precedence, declarative debounce policies, digest-keyed caching, and active-claim.json micro-cache reads"
+  - subtask_ref: hook-pipeline-context-detectors-and-debounce-guard
+    title: "Wire the 3-stage HookPipeline (ContextResolver for universal session_id + worktree resolution, pluggable typed domain HookDetectors, and shared DebounceGuard over .acdd/run/hook-guard/<session>.json) with graceful index-drift fallback across PreToolUse, PostToolUse, PreInvocation, and live-edit"
   - subtask_ref: fail-closed-git-shell-tokenizer-and-self-approve-deny
     title: "Implement cd/git -C and indirect-git fail-closed shell tokenization in shell.rs + policy.rs and deny acdd approve|reject in harness PreToolUse"
 ```
@@ -314,6 +318,8 @@ status: planned
 subtasks:
   - subtask_ref: post-tool-mention-envelope
     title: "Read unread node/worker @mentions and optional typed control directives in src/cli/hooks/post_tool.rs and attach compact piggyback context"
+  - subtask_ref: universal-session-binding-and-rust-hook-migration
+    title: "Normalize harness session_id (AGY/Claude/Codex/Cursor/OpenCode/omp/Kilo) into session->(run,node,worker,role) bindings with configurable auditIntervalMinutes + post-compact gate-context inject in src/cli/hooks/, retiring temporary .agents/hooks/*.sh bash prototypes"
   - subtask_ref: post-tool-mention-tests
     title: "Add 1-RTT PostToolUse @mention delivery and deduplication tests in tests/acdd/hooks/mentions/"
 ```

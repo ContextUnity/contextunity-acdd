@@ -4,28 +4,30 @@
 //! their primary root from `.git`/`commondir` files), and every failure (malformed envelope, unknown tool, missing
 //! index) allows silently.
 
+mod context;
 mod decision;
+mod guard;
 mod install;
 mod matchers;
 mod protocol;
+mod security;
 mod shell;
 
 use acdd_core::config::hooks::{HookMode, ToolMatcherKind as Kind};
 use acdd_core::config::{Adapter, ACDD_CONFIG_FILE};
-use acdd_core::fs::confined_io::checked_child;
-use acdd_core::path_policy::resolve_relative_path;
 use acdd_index::db::LockedCodeMapSession;
 use acdd_index::lint_config::LintConfig;
 use acdd_index::scanner::{is_rel_path_ignored, IgnoreCache};
 use clap::{Args, Subcommand};
 use decision::Surface;
+use guard::{GuardPolicyKind, GuardedVerdict, RuleClass};
 pub use install::HooksTarget;
 pub(super) use install::{render as render_install, run as install_hooks};
 pub(super) use protocol::encode_post;
 pub use protocol::HarnessKind;
 use protocol::{HookDecision, HookPhase, ToolCall};
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Arguments of `acdd hook`.
 #[derive(Args, Debug)]
@@ -97,46 +99,6 @@ pub(super) fn run(
     Ok(())
 }
 
-/// Workspace-relative path (`""` is the root) of `raw` resolved against the envelope `cwd` (the checkout root
-/// when absent); `None` when it leaves the checkout or crosses a symlink.
-fn resolve_target(
-    target_root: &Path,
-    canonical: &Path,
-    cwd: Option<&str>,
-    raw: &str,
-) -> Option<String> {
-    let inside = |path: &Path| {
-        let owned;
-        let rel = match path
-            .strip_prefix(target_root)
-            .or_else(|_| path.strip_prefix(canonical))
-        {
-            Ok(rel) => rel,
-            Err(_) => {
-                // allow-discard: best-effort hook target resolution falls back to parent canonicalization
-                owned = acdd_core::fs::canonicalize_path(path).ok().or_else(|| {
-                    // allow-discard: non-resolvable parent yields None for hook skip
-                    let parent = acdd_core::fs::canonicalize_path(path.parent()?).ok()?;
-                    Some(parent.join(path.file_name()?))
-                })?;
-                owned.strip_prefix(canonical).ok()?
-            }
-        };
-        Some(rel.to_string_lossy().replace('\\', "/"))
-    };
-    let base = match cwd.map(Path::new).filter(|c| c.is_absolute()) {
-        Some(cwd) => inside(cwd)?,
-        None => String::new(),
-    };
-    let raw_path = Path::new(raw);
-    let rel = if raw_path.is_absolute() {
-        resolve_relative_path("", &inside(raw_path)?)?
-    } else {
-        resolve_relative_path(&base, raw)?
-    };
-    (rel.is_empty() || checked_child(target_root, Path::new(&rel)).is_ok()).then_some(rel)
-}
-
 fn evaluate(
     env: &HookEnv<'_>,
     call: &ToolCall,
@@ -145,31 +107,140 @@ fn evaluate(
 ) -> Option<HookDecision> {
     let hooks = &env.adapter.hooks;
     let kind = matchers::classify(&call.tool, &hooks.matchers)?;
+    if let Some(verdict) = security::evaluate(call, kind) {
+        return Some(guard::apply(
+            env.root,
+            call.session_id.as_deref(),
+            &hooks.debounce,
+            guard::now_epoch_secs(),
+            verdict,
+        ));
+    }
     // allow-discard: hook evaluation returns None if target root cannot be canonicalized
     let canonical = acdd_core::fs::canonicalize_path(env.target_root).ok()?;
     let cache = std::cell::RefCell::new(IgnoreCache::default());
-    let ignored = |rel: &str| {
-        is_rel_path_ignored(&canonical, rel, Some(env.adapter), &mut cache.borrow_mut())
+    let ignored_in = |checkout_canonical: &Path, rel: &str| {
+        is_rel_path_ignored(
+            checkout_canonical,
+            rel,
+            Some(env.adapter),
+            &mut cache.borrow_mut(),
+        )
     };
-    let resolve = |raw: &str| resolve_target(env.target_root, &canonical, call.cwd.as_deref(), raw);
+    let resolve =
+        |raw: &str| context::resolve_within(env.target_root, &canonical, call.cwd.as_deref(), raw);
+    let ignored = |rel: &str| ignored_in(&canonical, rel);
     if kind == Kind::Write {
-        return hooks
+        let verdict = hooks
             .scope_guard
-            .then(|| evaluate_write(env, call, mode, surface, &resolve, &ignored))?;
+            .then(|| evaluate_write(env, call, mode, surface, &resolve, &ignored))??;
+        return Some(guard::apply(
+            env.root,
+            call.session_id.as_deref(),
+            &hooks.debounce,
+            guard::now_epoch_secs(),
+            verdict,
+        ));
     }
-    let admitted = |raw: &str| resolve(raw).filter(|rel| !ignored(rel));
+
+    // Stage 1 (ContextResolver): resolve targets with linked `.worktrees/<name>` re-rooting.
+    let checkout_slot: std::cell::RefCell<Option<(PathBuf, Option<String>)>> =
+        std::cell::RefCell::new(None);
+    let admitted = |raw: &str| {
+        let resolved = context::resolve_target(
+            env.root,
+            env.target_root,
+            &canonical,
+            call.cwd.as_deref(),
+            raw,
+        )?;
+        let target_canonical = if resolved.worktree_label.is_some() {
+            // allow-discard: skip target if linked worktree cannot be canonicalized
+            acdd_core::fs::canonicalize_path(&resolved.checkout_root).ok()?
+        } else {
+            canonical.clone()
+        };
+        if ignored_in(&target_canonical, &resolved.rel_path) {
+            return None;
+        }
+        let mut slot = checkout_slot.borrow_mut();
+        if slot.is_none() || resolved.worktree_label.is_some() {
+            *slot = Some((resolved.checkout_root, resolved.worktree_label));
+        }
+        Some(resolved.rel_path)
+    };
+
     let intents = decision::intents(call, kind, &admitted);
     if intents.is_empty() {
         return None;
     }
+    let (resolved_checkout, worktree_label) = checkout_slot
+        .into_inner()
+        .unwrap_or_else(|| (env.target_root.to_path_buf(), None));
+    let scope_key = worktree_label.as_deref().unwrap_or("primary").to_owned();
+
+    // Stage 2 (Detectors): query live index snapshot, or degrade gracefully to `acdd.yaml` facts when a primary
+    // index exists but the linked worktree overlay is stale/unreadable; unindexed repos stay fail-open.
     let (paths, searches) = decision::plan(&intents);
-    let snapshot = open_snapshot(env)?;
-    let facts = snapshot.reader().hook_facts(&paths, &searches).ok()?; // allow-discard: hook fails open on unreadable index
-    Some(decision::decide(&intents, &facts, surface, mode))
+    let snapshot_facts = open_snapshot_for(env, &resolved_checkout).and_then(|snap| {
+        // allow-discard: hook degrades to acdd.yaml facts if overlay query fails
+        snap.reader().hook_facts(&paths, &searches).ok()
+    });
+    let (facts, index_degraded) = match snapshot_facts {
+        Some(facts) => (facts, false),
+        None if env.db.is_file() => (
+            context::fallback_facts(&resolved_checkout, env.adapter, &paths),
+            true,
+        ),
+        None => return None,
+    };
+
+    let verdict = decision::decide_guarded(&intents, &facts, surface, mode, &scope_key)?;
+    let now = guard::now_epoch_secs();
+
+    // Stage 3 (DebounceGuard): apply shared anti-spam/escalation layer, plus at most one low-frequency index note.
+    let final_decision = guard::apply(
+        env.root,
+        call.session_id.as_deref(),
+        &hooks.debounce,
+        now,
+        verdict,
+    );
+    if !index_degraded || final_decision == HookDecision::Allow {
+        return Some(final_decision);
+    }
+    let note = guard::apply(
+        env.root,
+        call.session_id.as_deref(),
+        &hooks.debounce,
+        now,
+        GuardedVerdict {
+            rule_id: "index.degraded",
+            rule_class: RuleClass::Guidance,
+            scope_key,
+            policy: GuardPolicyKind::Diagnostic { cooldown_secs: 300 },
+            decision: HookDecision::Advisory(
+                "Index overlay is stale; run `acdd reload` when convenient.".into(),
+            ),
+        },
+    );
+    Some(match (final_decision, note) {
+        (HookDecision::Advisory(msg), HookDecision::Advisory(hint)) => {
+            HookDecision::Advisory(format!("{msg} ({hint})"))
+        }
+        (HookDecision::Block(msg), HookDecision::Advisory(hint)) => {
+            HookDecision::Block(format!("{msg} ({hint})"))
+        }
+        (d, _) => d,
+    })
 }
 
 fn open_snapshot(env: &HookEnv<'_>) -> Option<LockedCodeMapSession> {
-    crate::state_bridge::open_strict_readonly_code_snapshot(env.root, env.target_root, Some(env.db))
+    open_snapshot_for(env, env.target_root)
+}
+
+fn open_snapshot_for(env: &HookEnv<'_>, checkout_root: &Path) -> Option<LockedCodeMapSession> {
+    crate::state_bridge::open_strict_readonly_code_snapshot(env.root, checkout_root, Some(env.db))
 }
 
 /// Scope verdict for the call's write targets under the claim active in the target checkout; without a readable
@@ -181,7 +252,7 @@ fn evaluate_write(
     surface: Surface,
     resolve: &dyn Fn(&str) -> Option<String>,
     ignored: &dyn Fn(&str) -> bool,
-) -> Option<HookDecision> {
+) -> Option<GuardedVerdict> {
     let targets: Vec<String> = call
         .path
         .iter()
@@ -225,7 +296,7 @@ fn evaluate_write(
         &writable,
         protected,
     );
-    admitted
+    let decision = admitted
         .iter()
         .map(|(path, writable)| {
             let shield = shields.get(path).cloned();
@@ -237,13 +308,40 @@ fn evaluate_write(
             }
             (a, b) => a.max(b),
         })
-        .filter(|d| *d != HookDecision::Allow)
+        .filter(|d| *d != HookDecision::Allow)?;
+    let (rule_id, guard_policy) = match decision {
+        HookDecision::Block(_) => ("state.scope_guard", GuardPolicyKind::Bypass),
+        HookDecision::Advisory(_) => ("state.pre_edit_shield", GuardPolicyKind::Debounce),
+        HookDecision::Allow => return None,
+    };
+    Some(GuardedVerdict {
+        rule_id,
+        rule_class: RuleClass::Guidance,
+        scope_key: node.to_string(),
+        policy: guard_policy,
+        decision,
+    })
 }
 
-/// Workspace-relative edit targets and tool result text of the PostToolUse envelope on stdin (`acdd lint
-/// --live-edit` without paths); no targets for hooks switched off, empty or malformed input, non-edit tools, and
-/// targets outside the checkout.
-pub(super) fn live_edit_input(root: &Path, adapter: &Adapter) -> (Vec<String>, Option<String>) {
+/// Decoded `PostToolUse` envelope for `acdd lint --live-edit`.
+pub(super) struct LiveEditInput {
+    pub checkout_root: PathBuf,
+    pub paths: Vec<String>,
+    pub result: Option<String>,
+    pub session_id: Option<String>,
+    pub scope_key: String,
+}
+
+/// Workspace-relative edit targets, owning checkout root (with `.worktrees/<name>` re-rooting), session ID, and
+/// tool result text of the PostToolUse envelope on stdin (`acdd lint --live-edit` without paths).
+pub(super) fn live_edit_input(root: &Path, adapter: &Adapter) -> LiveEditInput {
+    let empty = || LiveEditInput {
+        checkout_root: root.to_path_buf(),
+        paths: Vec::new(),
+        result: None,
+        session_id: None,
+        scope_key: "primary".to_owned(),
+    };
     let call = (adapter.hooks.enabled && is_active(root))
         .then(|| io::read_to_string(io::stdin()).ok())
         .flatten()
@@ -253,14 +351,56 @@ pub(super) fn live_edit_input(root: &Path, adapter: &Adapter) -> (Vec<String>, O
             matchers::classify(&call.tool, &adapter.hooks.matchers) == Some(Kind::Write)
         });
     let (Some(call), Ok(canonical)) = (call, acdd_core::fs::canonicalize_path(root)) else {
-        return (Vec::new(), None);
+        return empty();
     };
-    let paths = call
-        .path
-        .iter()
-        .chain(&call.patch_paths)
-        .filter_map(|raw| resolve_target(root, &canonical, call.cwd.as_deref(), raw))
-        .filter(|rel| !rel.is_empty())
-        .collect();
-    (paths, call.result)
+    let mut checkout_root = root.to_path_buf();
+    let mut scope_key = "primary".to_owned();
+    let mut paths = Vec::new();
+    for raw in call.path.iter().chain(&call.patch_paths) {
+        if let Some(resolved) =
+            context::resolve_target(root, root, &canonical, call.cwd.as_deref(), raw)
+        {
+            if !resolved.rel_path.is_empty() {
+                if let Some(label) = resolved.worktree_label {
+                    checkout_root = resolved.checkout_root;
+                    scope_key = label;
+                }
+                paths.push(resolved.rel_path);
+            }
+        }
+    }
+    LiveEditInput {
+        checkout_root,
+        paths,
+        result: call.result,
+        session_id: call.session_id,
+        scope_key,
+    }
+}
+
+/// Applies the shared `DebounceGuard` to a `PostToolUse` live-edit advisory before harness encoding.
+pub(super) fn guard_post_edit(
+    state_root: &Path,
+    adapter: &Adapter,
+    session_id: Option<&str>,
+    scope_key: &str,
+    advisory: String,
+) -> Option<String> {
+    let verdict = GuardedVerdict {
+        rule_id: "lint.live_edit",
+        rule_class: RuleClass::Guidance,
+        scope_key: scope_key.to_owned(),
+        policy: GuardPolicyKind::Debounce,
+        decision: HookDecision::Advisory(advisory),
+    };
+    match guard::apply(
+        state_root,
+        session_id,
+        &adapter.hooks.debounce,
+        guard::now_epoch_secs(),
+        verdict,
+    ) {
+        HookDecision::Advisory(msg) | HookDecision::Block(msg) => Some(msg),
+        HookDecision::Allow => None,
+    }
 }

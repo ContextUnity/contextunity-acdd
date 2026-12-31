@@ -34,7 +34,7 @@ commands:
       "tests/mcp**": "cargo clippy -q {scope_target} --all-features -- -D warnings && cargo test -q {scope_target} --features test-support {test_filter}"
       "tests/query_context**": "cargo clippy -q {scope_target} --all-features -- -D warnings && cargo test -q {scope_target} --features test-support {test_filter}"
       "tests/common/**": "cargo clippy -q {scope_target} --all-features -- -D warnings && cargo test -q {scope_target} --features test-support {test_filter}"
-      "**": "cargo clippy -q {scope_target} --all-features -- -D warnings && cargo test -q {scope_target} {test_filter}"
+      "**": "cargo clippy -q {scope_target} --all-features -- -D warnings && cargo test -q {scope_target} --all-features {test_filter}"
     post_command: "cargo test -q --test commitment_integrity"
     test_filter: "{test}"
     description: "Run strict Rust checks, the scoped test suite across all 6 workspace crates, and commitment_integrity boundary fences."

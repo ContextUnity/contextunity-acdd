@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "acdd hook pre-tool --harness antigravity"
+            "command": "acdd hook pre-tool --harness antigravity --surface mcp"
           }
         ]
       }
@@ -20,6 +20,27 @@
             "command": "acdd lint --live-edit --harness antigravity"
           }
         ]
+      }
+    ]
+  },
+  "acdd-guard": {
+    "PostToolUse": [
+      {
+        "matcher": "acdd_claim|acdd_state|acdd_blackboard|run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "./hooks/bind-session.sh",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "./hooks/pre-invocation-guard.sh",
+        "timeout": 5
       }
     ]
   }

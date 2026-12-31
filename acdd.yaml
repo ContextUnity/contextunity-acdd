@@ -179,3 +179,7 @@ response:
     enabled_by_default: false
     leading_lines: 5
     max_body_lines: 35
+hooks:
+  enabled: true
+  mode: advisory
+  scope_guard: true

@@ -1,0 +1,12 @@
+{
+  "defaultMode": "advisory",
+  "enforceWorktreePrefix": "/home/oleksii/ContextUnity/contextunity-acdd/.worktrees/test-pre-invocation-guard",
+  "notifyCoordinator": true,
+  "auditIntervalMinutes": 15,
+  "warnMinutes": 30,
+  "hardMinutes": 60,
+  "warnInvocations": 35,
+  "hardInvocations": 60,
+  "warnTokens": 1500000,
+  "hardTokens": 3000000
+}

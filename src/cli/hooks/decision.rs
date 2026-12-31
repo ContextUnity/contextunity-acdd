@@ -1,5 +1,6 @@
 //! Pure PreToolUse decision: intent extraction, fact plan, and verdict with concrete, encoded ACDD commands.
 
+use super::guard::{GuardPolicyKind, GuardedVerdict, RuleClass};
 use super::protocol::{HookDecision, ToolCall};
 use super::shell::{self, quote, ShellAction};
 use acdd_core::config::hooks::{HookMode, ToolMatcherKind as Kind};
@@ -83,6 +84,7 @@ pub(super) fn intents(
                             path,
                             pattern: target.pattern.clone(),
                         },
+                        ShellAction::Tree => Intent::Tree { path },
                         _ => Intent::Read {
                             path,
                             limit: None,
@@ -217,18 +219,47 @@ fn suggestion(intent: &Intent, facts: &HookFacts, surface: Surface) -> Option<St
     }
 }
 
+/// Typed rule identifier for one intercepted `Intent`.
+pub(super) fn rule_id(intent: &Intent) -> &'static str {
+    match intent {
+        Intent::Search { .. } => "code.raw_search",
+        Intent::Read { .. } => "code.raw_read",
+        Intent::Tree { .. } => "code.raw_tree",
+        Intent::DirectAcdd { .. } => "code.direct_acdd",
+    }
+}
+
+/// Verdict for the intercepted read/search/shell `intents` against the batched index `facts`, wrapped as a
+/// [`GuardedVerdict`] ready for the shared `DebounceGuard` layer.
+pub(super) fn decide_guarded(
+    intents: &[Intent],
+    facts: &HookFacts,
+    surface: Surface,
+    mode: HookMode,
+    scope_key: &str,
+) -> Option<GuardedVerdict> {
+    intents.iter().find_map(|intent| {
+        let message = suggestion(intent, facts, surface)?;
+        Some(GuardedVerdict {
+            rule_id: rule_id(intent),
+            rule_class: RuleClass::Guidance,
+            scope_key: scope_key.to_owned(),
+            policy: GuardPolicyKind::Debounce,
+            decision: verdict(mode, message),
+        })
+    })
+}
+
 /// Verdict for the intercepted read/search/shell `intents` against the batched index `facts`: the first one
 /// ACDD can serve better.
+#[cfg(test)]
 pub(super) fn decide(
     intents: &[Intent],
     facts: &HookFacts,
     surface: Surface,
     mode: HookMode,
 ) -> HookDecision {
-    intents
-        .iter()
-        .find_map(|intent| suggestion(intent, facts, surface))
-        .map_or(HookDecision::Allow, |message| verdict(mode, message))
+    decide_guarded(intents, facts, surface, mode, "").map_or(HookDecision::Allow, |v| v.decision)
 }
 
 /// Verdict for a write of `path` under the active claim `node`; `shield` carries in-scope pre-edit lines.

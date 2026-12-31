@@ -763,6 +763,11 @@ fn cli_pre_tool_hook_decision_matrix_is_silent_when_off_and_never_writes_state()
         (&[], hook_tool("Bash", r#"{"command":"cat /tmp/x"}"#), None),
         (&[], hook_tool("Bash", r#"{"command":"cat .acdd/tmp/x"}"#), None),
         (&[], hook_tool("Read", r#"{"file_path":"../outside.rs"}"#), None),
+        // SecurityFence: always blocks (`deny`) even under `--mode advisory` and for paths outside the repo.
+        (&["--mode", "advisory"], hook_tool("Bash", r#"{"command":"gopass ls"}"#), Some(r#""permissionDecision":"deny""#)),
+        (&["--mode", "advisory"], hook_tool("ctx_shell", r#"{"command":"gopass show prod/api"}"#), Some(r#""permissionDecision":"deny""#)),
+        (&["--mode", "advisory"], hook_tool("ctx_read", r#"{"path":"~/.local/share/gopass/stores/root/a.gpg"}"#), Some(r#""permissionDecision":"deny""#)),
+        (&["--mode", "advisory"], hook_tool("read_file", r#"{"Path":"/home/u/.gnupg/secring.gpg"}"#), Some(r#""permissionDecision":"deny""#)),
         (&[], hook_tool("Edit", r#"{"file_path":"src/big.rs"}"#), None),
         (&[], hook_tool("UnknownTool", r#"{"path":"src"}"#), None),
         (&[], "not json".to_owned(), None),
@@ -911,6 +916,22 @@ fn cli_pre_tool_hook_decision_matrix_is_silent_when_off_and_never_writes_state()
         let out = run_hook(cold.root(), &[], &[], envelope);
         assert!(out.status.success() && out.stdout.is_empty(), "{envelope}");
     }
+    // SecurityFence still blocks in an index-less workspace under `--mode advisory` without creating `.acdd`.
+    assert_hook_rows(
+        cold.root(),
+        &[
+            (
+                &["--mode", "advisory"],
+                hook_tool("Bash", r#"{"command":"gopass ls"}"#),
+                Some(r#""permissionDecision":"deny""#),
+            ),
+            (
+                &["--mode", "advisory"],
+                hook_tool("read_file", r#"{"Path":"/home/u/.gnupg/secring.gpg"}"#),
+                Some(r#""permissionDecision":"deny""#),
+            ),
+        ],
+    );
     let absent = run_hook(Workspace::new().root(), &[], &[], &big);
     assert!(absent.status.success() && absent.stdout.is_empty());
     assert!(
@@ -999,4 +1020,67 @@ fn cli_pre_tool_hook_decision_matrix_is_silent_when_off_and_never_writes_state()
         "linked-worktree and separate-gitdir hooks must not spawn Git: {:?}",
         std::fs::read_to_string(&calls)
     );
+
+    // Stage 1-3 HookPipeline from primary root: `.worktrees/linked/...` re-rooting (even when `.worktrees/` is
+    // gitignored), extended shell detectors (`awk`, `find`, `cd ... && rg`), and shared `DebounceGuard` per session.
+    ws.write(".gitignore", ".worktrees/\n");
+    let primary_wt_rows: Vec<(&[&str], String, Option<&str>)> = vec![
+        (
+            &["--surface", "mcp", "--mode", "advisory"],
+            hook_tool("Bash", r#"{"command":"awk '/f0/ {print}' src/big.rs"}"#),
+            Some("acdd_read(path=\\\"src/big.rs\\\""),
+        ),
+        (
+            &["--surface", "mcp", "--mode", "advisory"],
+            hook_tool("Bash", r#"{"command":"find src -name '*.rs'"}"#),
+            Some("code_map_overview()"),
+        ),
+        (
+            &["--surface", "mcp", "--mode", "advisory"],
+            hook_tool(
+                "Bash",
+                r#"{"command":"cd .worktrees/linked && rg small_symbol src"}"#,
+            ),
+            Some("small_symbol"),
+        ),
+        (
+            &[
+                "--harness",
+                "antigravity",
+                "--surface",
+                "mcp",
+                "--mode",
+                "advisory",
+            ],
+            format!(
+                r#"{{"hookEventName":"PreToolUse","cwd":"{root_str}","toolCall":{{"name":"read_file","args":{{"Path":"{root_str}/.worktrees/linked/src/big.rs"}}}}}}"#
+            ),
+            Some("acdd_read(path=\\\"src/big.rs\\\""),
+        ),
+    ];
+    assert_hook_rows(ws.root(), &primary_wt_rows);
+
+    // Shared DebounceGuard with session_id: hit 1 emits, hits 2-3 suppress, hit 4 re-emits (default every_n_hits=3).
+    let sess_awk = format!(
+        r#"{{"hookEventName":"PreToolUse","conversationId":"sess-debounce-test","cwd":"{root_str}","toolCall":{{"name":"run_command","args":{{"CommandLine":"awk '/f0/' src/big.rs"}}}}}}"#
+    );
+    let mut emitted = Vec::new();
+    for _ in 0..4 {
+        let out = run_hook(
+            ws.root(),
+            &[],
+            &[
+                "--harness",
+                "antigravity",
+                "--surface",
+                "mcp",
+                "--mode",
+                "advisory",
+            ],
+            &sess_awk,
+        );
+        assert!(out.status.success());
+        emitted.push(!out.stdout.is_empty());
+    }
+    assert_eq!(emitted, vec![true, false, false, true]);
 }
