@@ -29,7 +29,7 @@ ACDD treats architectural documentation as a multi-resolution hierarchy where hu
 | **PRD / Spec (`AC-*`)** | Product / Architect | Defines `Goal`, `Non-goals`, edge cases, and testable acceptance criteria. |
 | **C4 Level 1 & 2 + SAD** | Architect (`docs/architecture/`) | Captures external actors, system context (`C1`), container/crate boundaries (`C2`), data flows, and `INV-*` invariants. |
 | **ADRs** | Architecture Owner (`docs/adr/`) | Records durable present-tense architectural trade-offs and superseded boundaries ([ADR index](../adr/README.md)). |
-| **C4 Level 3 & 4** | Source index (`acdd-index`) | Derived from AST parsing and symbol linking (`code_map_overview`, `code_map_inspect`, `code_map_impact`, `code_map_query`); refresh the index after source changes. |
+| **C4 Level 3 & 4** | Source index (`acdd-code`) | Derived from AST parsing and symbol linking (`code_map_overview`, `code_map_inspect`, `code_map_impact`, `code_map_query`); refresh the index after source changes. |
 
 Static Markdown documentation stops at **C4 Level 1–2** and invariant definitions (`INV-*`). Detailed call graphs, dependency edges, and symbol signatures come directly from the SQLite code map (`governs` and `cites_doc` edges linking documentation claims to uniquely resolved declarations).
 
@@ -47,7 +47,7 @@ flowchart LR
   PL --> Verify
   MS --> Graph["Design & Seam Gate<br/>(SAD / C1-C2 / ADR + build seam)"]
   Graph --> Verify
-  Verify --> C34["Live C3/C4 Graph & Traceability<br/>(acdd-index + governs/cites_doc)"]
+  Verify --> C34["Live C3/C4 Graph & Traceability<br/>(acdd-code + governs/cites_doc)"]
 ```
 
 - **Small (`S`) -> Ephemeral / Root-Only Run**: Single-purpose runs (`acdd start --goal ...` with `--workflow` referencing custom or copied `audit` / `spec_planning` workflows in `.acdd/workflows/`) using `inherit: audit`, `inherit: base`, or `inherit: none` and `save: none` (or `save: { readonly: { report: ".acdd/reports/{run_id}.md" } }` when emitting reports).
@@ -57,7 +57,7 @@ flowchart LR
 ## Governance invariants
 
 > [!IMPORTANT]
-> Invariant: Live source indexes (`acdd-index`) remain the sole authority for C4 Level 3–4 component and code dependency graphs; static architecture documents declare C1–C2 boundaries and `INV-*` rules without duplicating mutable symbol catalogs. [`extract_with_details_with_zones`](../../crates/acdd-index/src/docs/mod.rs)
+> Invariant: Live source indexes (`acdd-code`) remain the sole authority for C4 Level 3–4 component and code dependency graphs; static architecture documents declare C1–C2 boundaries and `INV-*` rules without duplicating mutable symbol catalogs. [`extract_with_details_with_zones`](../../crates/acdd-code/src/docs/mod.rs)
 
 > [!IMPORTANT]
 > Invariant: Pre-task `blueprint_synthesis` gates persist per-task architectural slices (`proof.tasks[<task_ref>]`) in `gate_artifacts` / `ClaimResp.pre_task_slice` before task claims unlock, isolating each task's context to its own contract slice. [`build_claim_context`](../../crates/acdd-state/src/context/mod.rs)

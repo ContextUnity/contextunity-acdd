@@ -5,7 +5,7 @@ Read [root instructions](../../AGENTS.md), [source router](../../src/AGENTS.md),
 ## Local Rules & Ownership
 
 - Reinforce the crate's **Constitution (`core_pure`) & Border (`core_host`)** metaphor ([ADR 0023](../../docs/adr/0023-two-plane-domain-extensions-first-class-audit-and-reconcile-loop.md)): keep immutable workspace laws, contracts, policies, IDs, errors, and spec schemas strictly IO-free in `core_pure`, and confine OS/FS/Git/process boundary primitives to `core_host`.
-- Enforce `INV-CORE-LEAF`: keep `crates/acdd-core` a strict leaf crate. Add zero workspace or heavy runtime dependencies (`acdd-index`, `acdd-state`, `rusqlite`, `tree-sitter`, `chrono`, `rayon`, `zstd`, `hashbrown`, `clap`, `rmcp`, `tokio`).
+- Enforce `INV-CORE-LEAF`: keep `crates/acdd-core` a strict leaf crate. Add zero workspace or heavy runtime dependencies (`acdd-code`, `acdd-state`, `rusqlite`, `tree-sitter`, `chrono`, `rayon`, `zstd`, `hashbrown`, `clap`, `rmcp`, `tokio`).
 - Route shared workspace primitives through their single owners here:
   - `config/` (including `limits.rs`, `specs.rs`, `env.rs` `AcddEnv`), `path_policy` (`CompiledGlobSet`), `ports/{domain,composite}`, `contracts/{ids,model,schema,swarm}`, `response`, `fs/` (`walk`, `ConfinedDir`), `markdown`, `platform/{lock,sys,telemetry,failpoint}` (`Clock`), and `format`.
   - `contracts/guard/`: pure IO-free guard PDP and diff-scan contracts (zero `std::fs`, `std::process`, `std::net`, `std::env`, or `core_host` imports; keeps `crates/acdd-core/src/` at `15/15`):
@@ -14,7 +14,7 @@ Read [root instructions](../../AGENTS.md), [source router](../../src/AGENTS.md),
     - `effect.rs`: `guard_enum!` macro, `GuardEffect`, and validated `GuardRuleId`.
     - `unicode.rs`: `HiddenUnicodeKind` (`BidiControl`, `ZeroWidth`, `TagCharacter`, `InvalidUtf8InTextClaim`) and `scan_hidden_unicode` (mid-file `U+FEFF` rejected while permitting leading BOM).
     - `diff.rs`: `GuardDiffChangeKind`, `GuardDiffFindingKind`, `GuardDiffEntry`, `GuardDiffInput`, `GuardDiffFinding`, `GuardDiffReport` (`schema_version: 1`), and `scan_guard_diff` (protected control-plane paths via `path_policy`, hidden HTML comments, hook-bypass directives, obfuscated blobs in `skills/**`, byte-budget fail-closed checks).
-  - `spec/`: canonical frontmatter extraction (`frontmatter`), `SpecDocument` parsing/rendering (`spec/document`), drafting (`draft`), confined workspace/archive discovery (`discovery`), static dependency validation (`deps`, `validate`), static roadmap DAG (`roadmap/`), and narrowed runtime overlay role ports (`overlay`: `SpecNumberSource`, `DepRuntimeLookup`, `RoadmapRuntimeReader`, and composite `SpecRuntimeOverlay`). `acdd-index` enters `spec/` exclusively through `src/spec/frontmatter.rs` (`ARCH-INDEX-SPEC-ENTRY`).
+  - `spec/`: canonical frontmatter extraction (`frontmatter`), `SpecDocument` parsing/rendering (`spec/document`), drafting (`draft`), confined workspace/archive discovery (`discovery`), static dependency validation (`deps`, `validate`), static roadmap DAG (`roadmap/`), and narrowed runtime overlay role ports (`overlay`: `SpecNumberSource`, `DepRuntimeLookup`, `RoadmapRuntimeReader`, and composite `SpecRuntimeOverlay`). `acdd-code` enters `spec/` exclusively through `src/spec/frontmatter.rs` (`ARCH-INDEX-SPEC-ENTRY`).
   - `errors`: sole `AcddError` + `ErrorCode` (zero `anyhow` in `acdd-core`).
   - `file_roles`: sole file-role classifier (test, bench, archive, generated, documentation).
   - `subsystems`: `SubsystemId`, `SubsystemPreset`.

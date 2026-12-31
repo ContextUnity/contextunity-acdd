@@ -162,7 +162,7 @@ default `min_lines` (minimum AST statement count) to **5** when the argument is 
 `acdd query run duplicates --min-lines` flag still defaults to **10** unless set
 explicitly. **`exact`** whole-symbol groups hash the callable's normalized AST
 statement fingerprint sequence (`StatementFingerprint` extracted in
-`crates/acdd-index/src/ast/fingerprints.rs`, skipping pure delimiter/comment trivia,
+`crates/acdd-code/src/ast/fingerprints.rs`, skipping pure delimiter/comment trivia,
 normalizing local identifiers for Type-2 clones, and collapsing multi-line formatting
 within a statement; tests are excluded by default unless the target scope is a test
 path). **`similar`** near-clones cluster callables across names with `>= 0.80`
@@ -320,7 +320,7 @@ A task that changes observable behavior, public interfaces, workflows, configura
 
 ## Compiled language profiles
 
-`acdd-index` selects tree-sitter language grammars at compile time through Cargo features (with built-in `sql` always enabled):
+`acdd-code` selects tree-sitter language grammars at compile time through Cargo features (with built-in `sql` always enabled):
 
 - **Default build (`default` feature set)**: `lang-html` (`html` for `.html`, `.htm`, `.j2`), `lang-yaml` (`yaml`), `lang-toml` (`toml`), `lang-bash` (`bash` for `.sh`, `.bash`, `.zsh`), `lang-css` (`css` for `.css`), `lang-json` (`json` for `.json`), `lang-python` (`python`), `lang-rust` (`rust`), `lang-typescript` (`typescript`, `javascript`, `tsx`, `jsx`), `lang-vue` (`vue`), `lang-proto` (`proto`), plus built-in `sql`.
 - **Optional Tier-2 profiles (`all-languages` or individual `lang-*` features)**: `lang-go` (`go`), `lang-java` (`java`), `lang-csharp` (`csharp`), `lang-kotlin` (`kotlin`), `lang-php` (`php`), `lang-ruby` (`ruby`), `lang-c` (`c`), `lang-cpp` (`cpp`). Build with `--features all-languages` or `--features lang-<id>` to index repositories using those languages.

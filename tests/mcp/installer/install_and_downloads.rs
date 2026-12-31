@@ -334,6 +334,15 @@ fn run_verified_release_install(fallback: bool, aliased: bool) {
         fs::metadata(&binary).unwrap().permissions().mode() & 0o111,
         0
     );
+    let sibling_code = installer.home.join(".local/bin/acdd-code");
+    assert!(
+        fs::read(&sibling_code).unwrap() == release_fixture().sibling_code,
+        "installed acdd-code differs from the verified release sibling executable"
+    );
+    assert_ne!(
+        fs::metadata(&sibling_code).unwrap().permissions().mode() & 0o111,
+        0
+    );
     let version = Command::new(&binary).arg("--version").output().unwrap();
     assert!(version.status.success());
     let mut version_ref_cmd = Command::new(env!("CARGO_BIN_EXE_acdd"));
@@ -509,6 +518,23 @@ fn incomplete_and_failed_http_downloads_preserve_installation_and_cleanup() {
         teardown.is_ok(),
         "release HTTP origin thread failed: {teardown:?}"
     );
+    // An archive omitting required sibling `acdd-code` fails closed without writing binaries or config.
+    let mut missing_sib = InstallerHarness::new(ReleaseIntegrity::MissingSiblingCode);
+    let out = missing_sib.run(None);
+    assert!(
+        !out.status.success(),
+        "missing acdd-code archive unexpectedly succeeded"
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stderr)
+            .contains("Archive has no regular acdd-code executable"),
+        "expected fail-closed acdd-code error, got: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!missing_sib.installed_binary().exists());
+    assert!(!missing_sib.home.join(".local/bin/acdd-code").exists());
+    assert!(!missing_sib.project.join(".mcp.json").exists());
+    assert!(missing_sib.try_teardown().is_ok());
 }
 
 #[test]

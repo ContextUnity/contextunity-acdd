@@ -13,7 +13,7 @@ Accepted. Extended for `v0.10` by [ADR 0018](0018-five-binary-six-crate-workspac
 
 ## Context
 
-Hardcoding AST seam checks, documentation link checks, or language-specific heuristics directly inside `crates/acdd-state` couples the state machine to `crates/acdd-index` and forces engine edits whenever a new verification domain (OpenAPI diffs, SQL migration lints, policy checks) is added. The state engine needs a narrow, fail-closed Service Provider Interface (SPI) in `acdd-core` that supports gate checks, context injection, in-process actions, and optional MCP/CLI plugin tools.
+Hardcoding AST seam checks, documentation link checks, or language-specific heuristics directly inside `crates/acdd-state` couples the state machine to `crates/acdd-code` and forces engine edits whenever a new verification domain (OpenAPI diffs, SQL migration lints, policy checks) is added. The state engine needs a narrow, fail-closed Service Provider Interface (SPI) in `acdd-core` that supports gate checks, context injection, in-process actions, and optional MCP/CLI plugin tools.
 
 ## Decision
 
@@ -45,6 +45,6 @@ Hardcoding AST seam checks, documentation link checks, or language-specific heur
 
 ## Consequences
 
-- `acdd-state` remains 100% domain-agnostic with zero dependency on `acdd-index` or external domain libraries.
+- `acdd-state` remains 100% domain-agnostic with zero dependency on `acdd-code` or external domain libraries.
 - The 17 static MCP tools retain compile-time `#[tool]` schemas while `<domain>_<name>` plugin tools scale cleanly through `acdd tool <domain>_<name>` and MCP `list_tools` / `call_tool`.
 - Every workflow reference to `call:`, `checks:`, `context:`, and plugin tools is verified fail-closed by `acdd validate`.

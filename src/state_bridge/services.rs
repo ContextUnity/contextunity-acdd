@@ -288,6 +288,11 @@ impl WorkspaceServices {
         &self.target_root
     }
 
+    /// Borrow the optional explicit code-map DB override (`--db` / `ACDD_DB`).
+    pub fn code_db(&self) -> Option<&Path> {
+        self.code_db.as_deref()
+    }
+
     /// Borrow the loaded workspace `Adapter` configuration.
     pub fn adapter(&self) -> &Adapter {
         &self.adapter

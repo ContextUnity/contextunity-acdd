@@ -31,7 +31,7 @@ classifies unshadowed `$fetch` with declared `nuxt` activation. These are extern
 classifications, not local handler edges. Module-specific helper rules retain
 their declared-package activation; configured export and result contracts below
 add exact persisted-module proof. See the
-[bundled manifests on GitHub](https://github.com/ContextUnity/contextunity-acdd/tree/main/crates/acdd-index/src/languages/manifests)
+[bundled manifests on GitHub](https://github.com/ContextUnity/contextunity-acdd/tree/main/crates/acdd-code/src/languages/manifests)
 for the compiled Nuxt and Vue/Pinia definitions.
 
 ## Vue components and Pinia stores

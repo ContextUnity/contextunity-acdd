@@ -113,6 +113,7 @@ fn serve_frames<R: BufRead, W: Write>(
 ) -> Result<()> {
     let looping = matches!(mode, ServeMode::Loop);
     while let Some(req) = read_next_request(reader, writer, looping)? {
+        let is_handshake = matches!(req, CodeRequest::Handshake { .. });
         let resp = if matches!(mode, ServeMode::HookOnly)
             && !matches!(
                 req,
@@ -127,12 +128,13 @@ fn serve_frames<R: BufRead, W: Write>(
                 .call(&req)
                 .unwrap_or_else(|err| CodeResponse::from_error(&err))
         };
+        let handshake_failed = is_handshake && matches!(resp, CodeResponse::Error { .. });
         let sent = match write_ndjson_frame(writer, &resp, MAX_CODE_RPC_FRAME_BYTES) {
             Ok(()) => Ok(()),
             Err(err) if looping && err.code == ErrorCode::StorageError => return Ok(()),
             Err(err) => write_err_frame(writer, &err),
         };
-        if !looping {
+        if !looping || handshake_failed {
             return sent;
         }
         if sent.is_err() {
@@ -150,6 +152,9 @@ fn write_err_frame<W: Write>(writer: &mut W, err: &AcddError) -> Result<()> {
     )?;
     Ok(())
 }
+
+/// Runs in-memory rule example evaluation and returns `(json_payload, error_count)`.
+pub(super) use lint_handlers::run_lint_eval;
 
 /// Executes one typed [`CodeRequest`] deterministically without panicking.
 #[must_use]
@@ -271,6 +276,41 @@ mod tests {
         assert!(matches!(lines[1], CodeResponse::Handshake { .. }));
         assert!(matches!(lines[2], CodeResponse::Error { .. }));
         assert!(matches!(lines[3], CodeResponse::OverlayMeta { .. }));
+
+        // Handshake version skew terminates stdio-serve immediately without dispatching subsequent frames.
+        let skewed_loop = format!(
+            "{}\n{}\n",
+            serde_json::to_string(&CodeRequest::Handshake {
+                client: CodeHandshake {
+                    protocol_version: cur.protocol_version,
+                    engine_schema_version: cur.engine_schema_version.saturating_sub(1),
+                },
+            })
+            .unwrap(),
+            serde_json::to_string(&CodeRequest::OverlayMeta {}).unwrap(),
+        );
+        let mut skew_out = Vec::new();
+        serve_frames(
+            &provider,
+            &mut Cursor::new(skewed_loop),
+            &mut skew_out,
+            ServeMode::Loop,
+        )
+        .expect("skewed loop terminates cleanly");
+        let skew_lines: Vec<CodeResponse> = std::str::from_utf8(&skew_out)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("typed line"))
+            .collect();
+        assert_eq!(
+            skew_lines.len(),
+            1,
+            "post-skew request must never execute: {skew_lines:?}"
+        );
+        assert!(matches!(
+            &skew_lines[0],
+            CodeResponse::Error { code, .. } if code == "CODE_PROVIDER_VERSION_SKEW"
+        ));
 
         // Closed typed wire DTO discrimination & fail-closed deserialization
         use acdd_core::ports::code_client::{DeltaReport, LintSummary};

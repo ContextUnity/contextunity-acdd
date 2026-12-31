@@ -778,3 +778,141 @@ fn sibling_delegation_resolves_table_and_fails_closed_when_missing() {
     );
     drop(mcp_client);
 }
+
+#[test]
+fn lint_eval_and_standalone_acdd_code_lint_contract() {
+    let ws = Workspace::new();
+    ws.write("src/lib.rs", "pub fn ok() -> i32 { 1 }\n");
+    ws.write(
+        ".acdd/lint/rules.yaml",
+        concat!(
+            "rules:\n",
+            "  - id: ARCH-TEST-EVAL-PASS\n",
+            "    kind: forbid_dependency\n",
+            "    severity: error\n",
+            "    from:\n",
+            "      paths: [\"src/**\"]\n",
+            "    to:\n",
+            "      external_symbols: [\"std::fs\"]\n",
+            "    message: \"avoid std::fs\"\n",
+            "    examples:\n",
+            "      fail:\n",
+            "        - path: \"src/bad.rs\"\n",
+            "          code: \"use std::fs; pub fn bad() { let _ = fs::read_to_string(\\\"a\\\"); }\\n\"\n",
+            "      pass:\n",
+            "        - path: \"src/good.rs\"\n",
+            "          code: \"pub fn good() -> i32 { 1 }\\n\"\n",
+        ),
+    );
+    let build_out = run_cli(&ws, &["build"]);
+    assert_succeeded(&build_out, "build ws");
+
+    // 1. Passing `acdd lint eval` succeeds with rendered lint_eval payload.
+    let eval_pass = run_cli(
+        &ws,
+        &[
+            "--format",
+            "json",
+            "lint",
+            "eval",
+            "--rule",
+            "ARCH-TEST-EVAL-PASS",
+        ],
+    );
+    assert_succeeded(&eval_pass, "acdd lint eval pass");
+    let pass_val: Value = serde_json::from_slice(&eval_pass.stdout).expect("eval pass json");
+    assert_eq!(pass_val["mode"], "lint_eval");
+    assert_eq!(pass_val["summary"]["errors"], 0, "{pass_val}");
+
+    // 2. Failing `acdd lint eval` returns the rendered report with exit 1 (NOT STORAGE_ERROR).
+    ws.write(
+        ".acdd/lint/rules.yaml",
+        concat!(
+            "rules:\n",
+            "  - id: ARCH-TEST-EVAL-FAIL\n",
+            "    kind: forbid_dependency\n",
+            "    severity: error\n",
+            "    from:\n",
+            "      paths: [\"src/**\"]\n",
+            "    to:\n",
+            "      external_symbols: [\"std::fs\"]\n",
+            "    message: \"avoid std::fs\"\n",
+            "    examples:\n",
+            "      fail:\n",
+            "        - path: \"src/not_bad.rs\"\n",
+            "          code: \"pub fn ok() -> i32 { 1 }\\n\"\n",
+        ),
+    );
+    let eval_fail = run_cli(
+        &ws,
+        &[
+            "--format",
+            "json",
+            "lint",
+            "eval",
+            "--rule",
+            "ARCH-TEST-EVAL-FAIL",
+        ],
+    );
+    assert_eq!(
+        eval_fail.status.code(),
+        Some(1),
+        "failing eval must exit 1, stderr: {}",
+        stderr(&eval_fail)
+    );
+    assert!(
+        !stderr(&eval_fail).contains("STORAGE_ERROR"),
+        "failing eval must not fail with STORAGE_ERROR: {}",
+        stderr(&eval_fail)
+    );
+    let fail_val: Value = serde_json::from_slice(&eval_fail.stdout).expect("eval fail json");
+    assert_eq!(fail_val["mode"], "lint_eval");
+    assert_eq!(fail_val["summary"]["errors"], 1, "{fail_val}");
+
+    // 3. Explicit foreign `--db` fails closed with exit 2 and DB_WORKSPACE_ROOT_MISMATCH.
+    let foreign = Workspace::new();
+    foreign.write("src/b.rs", "pub fn b() {}\n");
+    let foreign_db = foreign.path("index.sqlite");
+    let foreign_build = run_cli(&foreign, &["--db", foreign_db.to_str().unwrap(), "build"]);
+    assert_succeeded(&foreign_build, "build foreign");
+    let before = std::fs::read(&foreign_db).expect("read foreign db");
+    let foreign_eval = run_cli(&ws, &["--db", foreign_db.to_str().unwrap(), "lint", "eval"]);
+    assert_eq!(
+        foreign_eval.status.code(),
+        Some(2),
+        "foreign --db lint eval must exit 2: {}",
+        stderr(&foreign_eval)
+    );
+    assert_failed_with(
+        &foreign_eval,
+        "DB_WORKSPACE_ROOT_MISMATCH",
+        "foreign lint eval",
+    );
+    assert_eq!(std::fs::read(&foreign_db).expect("read after"), before);
+
+    // 4. Direct sibling `acdd-code` supports `lint eval` and `lint --categories all --severity error`.
+    let acdd_code_bin = std::path::Path::new(env!("CARGO_BIN_EXE_acdd"))
+        .parent()
+        .expect("bin dir")
+        .join(format!("acdd-code{}", std::env::consts::EXE_SUFFIX));
+    if acdd_code_bin.is_file() {
+        let mut cmd_all = std::process::Command::new(&acdd_code_bin);
+        crate::common::isolate_acdd_env(&mut cmd_all)
+            .arg("-C")
+            .arg(ws.root())
+            .args(["lint", "--categories", "all", "--severity", "error"]);
+        let out_all = cmd_all.output().expect("acdd-code lint --categories all");
+        assert_succeeded(&out_all, "acdd-code lint --categories all --severity error");
+
+        let mut cmd_eval = std::process::Command::new(&acdd_code_bin);
+        crate::common::isolate_acdd_env(&mut cmd_eval)
+            .arg("-C")
+            .arg(ws.root())
+            .args(["lint", "eval", "--rule", "ARCH-TEST-EVAL-FAIL"]);
+        let out_eval = cmd_eval.output().expect("acdd-code lint eval");
+        assert_eq!(out_eval.status.code(), Some(1), "{}", stderr(&out_eval));
+        let direct_val: Value = serde_json::from_slice(&out_eval.stdout).expect("direct eval json");
+        assert_eq!(direct_val["mode"], "lint_eval");
+        assert_eq!(direct_val["summary"]["errors"], 1, "{direct_val}");
+    }
+}

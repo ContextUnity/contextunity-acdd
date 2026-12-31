@@ -124,7 +124,7 @@ pub struct CanonicalOwnerCard {
 /// Preloaded architecture rules and optional per-path governance cache for zero-N+1 lookups.
 #[derive(Clone, Debug)]
 pub struct PreloadedGovernance {
-    pub(crate) arch_rules: ValidatedArchitectureRules,
+    matchers: std::sync::Arc<PreparedGovernanceMatchers>,
     file_langs: BTreeMap<String, String>,
     summaries: BTreeMap<String, FileGovernanceSummary>,
 }
@@ -138,6 +138,7 @@ pub fn preload_governance(
     include_summaries: bool,
 ) -> Result<PreloadedGovernance> {
     let arch_rules = load_governance(conn, lint)?;
+    let matchers = std::sync::Arc::new(PreparedGovernanceMatchers::new(&arch_rules));
     let norm_paths: Vec<String> = paths
         .iter()
         .filter_map(|p| acdd_core::path_policy::normalize_rel_path(p))
@@ -183,8 +184,7 @@ pub fn preload_governance(
             let mut headroom = structural_headroom(conn, &arch_rules, &norm_paths)?;
             let policy = WorkspacePathPolicy::default();
             for p in &norm_paths {
-                let (zones, arch_rules_for_file) = zones_and_rules_for_file_inner(
-                    &arch_rules,
+                let (zones, arch_rules_for_file) = matchers.zones_and_rules_for_file(
                     p,
                     file_langs.get(p).map(String::as_str),
                     RuleSide::Source,
@@ -217,7 +217,7 @@ pub fn preload_governance(
         }
     }
     Ok(PreloadedGovernance {
-        arch_rules,
+        matchers,
         file_langs,
         summaries,
     })
@@ -234,7 +234,8 @@ impl PreloadedGovernance {
             return (Vec::new(), Vec::new());
         };
         let lang = file_lang.or_else(|| self.file_langs.get(&norm).map(String::as_str));
-        zones_and_rules_for_file_inner(&self.arch_rules, &norm, lang, RuleSide::Source)
+        self.matchers
+            .zones_and_rules_for_file(&norm, lang, RuleSide::Source)
     }
 
     /// Attaches persisted lint counts to the precomputed summaries (paths without counts keep `None`).
@@ -268,39 +269,127 @@ pub(crate) enum RuleSide {
     Any,
 }
 
-pub(crate) fn zones_and_rules_for_file_inner(
-    validated: &ValidatedArchitectureRules,
-    rel_path: &str,
-    file_lang: Option<&str>,
-    side: RuleSide,
-) -> (Vec<String>, Vec<String>) {
-    let norm = rel_path.trim().trim_matches('/');
-    if norm.is_empty() {
-        return (Vec::new(), Vec::new());
+struct PreparedSelector {
+    exclude_paths: CompiledGlobSet,
+    paths: CompiledGlobSet,
+    zones: Vec<String>,
+    languages: Vec<String>,
+    has_path_scope: bool,
+}
+
+impl PreparedSelector {
+    fn new(selector: &crate::lint_contract::ZoneSelector) -> Self {
+        Self {
+            exclude_paths: CompiledGlobSet::new(&selector.exclude_paths),
+            paths: CompiledGlobSet::new(&selector.paths),
+            zones: selector.zones.clone(),
+            languages: selector.languages.clone(),
+            has_path_scope: selector.has_path_scope(),
+        }
     }
-    let arch = &validated.arch;
-    let zones: BTreeSet<String> = arch
-        .zones
-        .iter()
-        .filter(|(_, globs)| CompiledGlobSet::new(globs.as_slice()).matches(norm))
-        .map(|(name, _)| name.clone())
-        .collect();
-    let matches = |s: &Option<crate::lint_contract::ZoneSelector>| {
-        s.as_ref()
-            .is_some_and(|s| selector_matches_file(s, norm, &arch.zones, file_lang))
-    };
-    let rules: BTreeSet<String> = validated
-        .rules
-        .iter()
-        .filter(|rule| {
-            matches(&rule.from)
-                || (side == RuleSide::Any && matches(&rule.to))
-                || CompiledGlobSet::new(&rule.owner_paths).matches(norm)
-                || rule.zones.iter().any(|z| zones.contains(z))
-        })
-        .map(|r| r.id.clone())
-        .collect();
-    (zones.into_iter().collect(), rules.into_iter().collect())
+
+    fn matches(
+        &self,
+        norm: &str,
+        matched_zones: &BTreeSet<String>,
+        file_lang: Option<&str>,
+    ) -> bool {
+        if self.exclude_paths.matches(norm) {
+            return false;
+        }
+        if !self.languages.is_empty()
+            && !file_lang.is_some_and(|lang| {
+                self.languages
+                    .iter()
+                    .any(|allowed| allowed.eq_ignore_ascii_case(lang))
+            })
+        {
+            return false;
+        }
+        !self.has_path_scope
+            || self.paths.matches(norm)
+            || self.zones.iter().any(|z| matched_zones.contains(z))
+    }
+}
+
+struct PreparedRuleMatcher {
+    id: String,
+    from: Option<PreparedSelector>,
+    to: Option<PreparedSelector>,
+    owner_paths: CompiledGlobSet,
+    zones: Vec<String>,
+}
+
+/// Precompiled zone and rule glob matchers reused across multi-file governance scans (AUD-001-12).
+pub(crate) struct PreparedGovernanceMatchers {
+    zones: Vec<(String, CompiledGlobSet)>,
+    rules: Vec<PreparedRuleMatcher>,
+}
+
+impl std::fmt::Debug for PreparedGovernanceMatchers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreparedGovernanceMatchers")
+            .field("zones", &self.zones.len())
+            .field("rules", &self.rules.len())
+            .finish()
+    }
+}
+
+impl PreparedGovernanceMatchers {
+    pub(crate) fn new(validated: &ValidatedArchitectureRules) -> Self {
+        let zones = validated
+            .arch
+            .zones
+            .iter()
+            .map(|(name, globs)| (name.clone(), CompiledGlobSet::new(globs.as_slice())))
+            .collect();
+        let rules = validated
+            .rules
+            .iter()
+            .map(|rule| PreparedRuleMatcher {
+                id: rule.id.clone(),
+                from: rule.from.as_ref().map(PreparedSelector::new),
+                to: rule.to.as_ref().map(PreparedSelector::new),
+                owner_paths: CompiledGlobSet::new(&rule.owner_paths),
+                zones: rule.zones.clone(),
+            })
+            .collect();
+        Self { zones, rules }
+    }
+
+    pub(crate) fn zones_and_rules_for_file(
+        &self,
+        rel_path: &str,
+        file_lang: Option<&str>,
+        side: RuleSide,
+    ) -> (Vec<String>, Vec<String>) {
+        let norm = rel_path.trim().trim_matches('/');
+        if norm.is_empty() {
+            return (Vec::new(), Vec::new());
+        }
+        let zones: BTreeSet<String> = self
+            .zones
+            .iter()
+            .filter(|(_, globs)| globs.matches(norm))
+            .map(|(name, _)| name.clone())
+            .collect();
+        let matches = |s: &Option<PreparedSelector>| {
+            s.as_ref()
+                .is_some_and(|sel| sel.matches(norm, &zones, file_lang))
+        };
+        let rules: BTreeSet<String> = self
+            .rules
+            .iter()
+            .filter(|rule| {
+                matches(&rule.from)
+                    || (side == RuleSide::Any && matches(&rule.to))
+                    || rule.owner_paths.matches(norm)
+                    || rule.zones.iter().any(|z| zones.contains(z))
+            })
+            .map(|r| r.id.clone())
+            .collect();
+        (zones.into_iter().collect(), rules.into_iter().collect())
+    }
 }
 
 /// Production-line and parent-directory headroom of one file.
@@ -412,10 +501,10 @@ pub(crate) fn zones_and_rules_for_scope(
     if files.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
+    let matchers = PreparedGovernanceMatchers::new(validated);
     let (mut zones, mut rules) = (BTreeSet::new(), BTreeSet::new());
     for (path, lang) in files {
-        let (fz, fr) = zones_and_rules_for_file_inner(
-            validated,
+        let (fz, fr) = matchers.zones_and_rules_for_file(
             &path,
             (!lang.is_empty()).then_some(&lang),
             RuleSide::Any,

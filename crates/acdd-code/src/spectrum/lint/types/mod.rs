@@ -13,6 +13,7 @@ use crate::spectrum::traversal::duplicates::workspace_dependency_registry;
 use crate::store::lattice::LintLattice;
 use acdd_core::contracts::facts::{FileRole, UnresolvedReason};
 pub(crate) use acdd_core::file_roles::{classify_path, is_test_line, TestLineSpans};
+use acdd_core::git::GitError;
 use anyhow::{Context as _, Result};
 #[cfg(test)]
 pub(crate) use local_facts::load_local_facts_bundle;
@@ -75,7 +76,6 @@ impl AnalysisGapIndex {
 #[derive(Clone, Copy)]
 pub(crate) enum ArchSourceProvider<'a> {
     Disk(Option<&'a std::path::Path>),
-    #[cfg(any(test, feature = "test-support"))]
     InMemory(&'a BTreeMap<String, String>),
 }
 
@@ -84,7 +84,6 @@ impl<'a> ArchSourceProvider<'a> {
     pub(crate) fn root(&self) -> Option<&'a std::path::Path> {
         match *self {
             Self::Disk(root) => root,
-            #[cfg(any(test, feature = "test-support"))]
             Self::InMemory(_) => None,
         }
     }
@@ -98,7 +97,6 @@ impl<'a> ArchSourceProvider<'a> {
         path: &str,
     ) -> Result<std::borrow::Cow<'s, str>> {
         match self {
-            #[cfg(any(test, feature = "test-support"))]
             Self::InMemory(map) => Ok(std::borrow::Cow::Borrowed(
                 map.get(path)
                     .map(String::as_str)
@@ -129,7 +127,7 @@ pub(crate) fn read_staged_blobs<'p>(
     let blobs = acdd_core::git::read_git_blobs_at_paths_batch(root, &specs, &[]) // allow-discard: staged blob read failure treated as missing
         .unwrap_or_default()
         .into_iter()
-        .map(|b| b.map_err(drop));
+        .map(|b: Result<Option<String>, GitError>| b.map_err(drop));
     rels.iter().copied().zip(blobs).collect()
 }
 

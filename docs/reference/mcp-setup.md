@@ -23,7 +23,7 @@ What `install.sh` requires and verifies:
 - **Zero compiler dependencies**: uses POSIX `sh`, `tar` (gzip), `curl` or `wget`, and `sha256sum` or `shasum` (no Rust, Python, Node, or `jq` needed).
 - **Supported platforms**: Linux (`x86_64`, `aarch64`) and macOS (`x86_64`, `arm64`).
 - **SHA-256 verification**: verifies the archive against `SHA256SUMS` before extracting; unsupported platforms or checksum mismatches abort immediately.
-- **Atomic binary placement**: stages and atomically renames the executable into `~/.local/bin/acdd` (prints a notice if `~/.local/bin` is not yet on `PATH`).
+- **Atomic binary placement**: stages and atomically renames both `~/.local/bin/acdd` and sibling `~/.local/bin/acdd-code` (failing closed if `acdd-code` is missing from the archive; prints a notice if `~/.local/bin` is not yet on `PATH`).
 - **Companion agent skills**: runs bundled `skills/install.sh`, syncing the 5 companion skills into `~/.agents/skills` (overridable via `AGENTS_SKILLS_DIR`) and symlinking them into detected Claude, Codex, Gemini/Antigravity, and Cursor skill folders (`--copy` and `--dry-run` are also supported).
 - **Safe `.mcp.json` update**: sets the ACDD `command` and `type` fields in `$PWD/.mcp.json` while preserving other servers and custom `args`, `env`, or `cwd` fields (rejects malformed JSON or symlinked config files without overwriting).
 - **Live MCP reload**: when updating an existing install, runs `acdd reload` (`SIGHUP`) so active `acdd serve` sessions reload in place while keeping their stdio pipes open.
@@ -49,12 +49,13 @@ ACDD_RELEASE_BASE_URL="https://github.com/ContextUnity/contextunity-acdd/release
 
 ```sh
 cargo install --path . --locked
+cargo install --path crates/acdd-code --locked
 ./skills/install.sh
-command -v acdd
+command -v acdd acdd-code
 ```
 
-- **Toolchain**: requires stable Rust and a C compiler (`gcc` or `clang`) for bundled SQLite and Tree-sitter grammars.
-- **Optional languages**: append `--features all-languages` to compile Go, Java, C#, Kotlin, PHP, Ruby, C, and C++ profiles alongside the default languages.
+- **Toolchain**: requires stable Rust and a C compiler (`gcc` or `clang`) for bundled SQLite and Tree-sitter grammars in `acdd-code`.
+- **Optional languages**: pass `--features all-languages` to `cargo install --path crates/acdd-code --locked --features all-languages` to compile Go, Java, C#, Kotlin, PHP, Ruby, C, and C++ profiles alongside the default languages (or `--no-default-features --features lang-rust` for a single-language `acdd-code` build).
 
 ## Configure a client
 

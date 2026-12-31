@@ -13,6 +13,10 @@
 Start every code, symbol, architecture, and Markdown documentation lookup with ACDD.
 
 - **Rule**: Use registered ACDD MCP tools first. All 17 `contextunity-acdd` MCP tools (`acdd_*`, `code_map_*`, `get_doc`, `ast_grep_search`) accept `worktree: ".worktrees/<name>"` — pass `worktree` when targeting a worktree instead of falling back to CLI `-C` or full-file `read_file`.
+- **Builder execution discipline**:
+  - Use `acdd_read` / `acdd read` for indexed code (with `ctx_read` fallback only for unindexed files) instead of full-file `read_file`.
+  - Batch all planned edits across touched files before running `cargo`.
+  - Run scoped `cargo test -q <filter>` (never unfiltered workspace `cargo test`) during `build` and `quick_fix`.
 - **Exception**: Use the `acdd` CLI directly in these cases:
   - MCP is absent, for example in `swarm` workers.
   - A worktree changes `acdd.yaml`, `.acdd/lint/`, or workflow schemas ahead of `~/.local/bin/acdd`.
@@ -112,6 +116,7 @@ Run these checks before you submit `build` or pass `review` / `integration_revie
 For `integration_review`, run the queries workspace-wide without `path`/`target`.
 Builders eliminate and independent reviewers reject introduced `>= 5`-line clones, `phantom_tested` dead code, `dead_tails`, `dangling_calls`, and lint errors.
 Every new inherent struct method or constructor requires a live non-test production caller in the same task; gate test-only constructors behind `#[cfg(any(test, feature = "test-support"))]`.
+In dual `[lib]` + `[[bin]]` crates (such as `crates/acdd-code/src/cli/**`), import library symbols in binary handlers via explicit `use <crate_name>::...;` paths (for example `use acdd_code::...;`) so cross-target production liveness resolves cleanly without false-positive `dead_tails`.
 Keep existing test function names stable during `build` and `quick_fix` so `syntax.weakened_assertion` never fires false `(test removed)` diagnostics.
 Do not use temporary exclusion lists.
 
@@ -125,7 +130,7 @@ Do not use temporary exclusion lists.
 - Follow the active `WorkflowDef` (`.acdd/workflows/default.yaml`) and `ClaimResp` (`contract` and `guidance`) for gate sequence, proof policy, roles, models, and contours.
 - `acdd_state` is active-run-only. Use CLI `acdd roadmap` / `acdd draft` for spec planning and drafting.
 - Repository roles in `.acdd/workflows/default.yaml` (`code`) use `mode: subagent` without shell `runner:` commands. Coordinators MUST NOT call `acdd run` (`WORKFLOW_RUNNER_REQUIRED`).
-- Orchestrate gates explicitly via `claim`/`verify`/`submit`. Complete `blueprint_synthesis.synthesize` -> `blueprint_synthesis.review` before you claim tasks. Task reviews run sequentially: `build` -> `arch_review` -> `impl_review` -> `deliver` (with `minor_defect` on `impl_review` routing to `quick_fix -> deliver` and `on_exhausted: rearchitect`). After tasks complete, `reconcile` runs before `run_tests` (`tasks -> reconcile -> run_tests`).
+- Orchestrate gates explicitly via `claim`/`verify`/`submit`. Complete `blueprint_synthesis.synthesize` -> `blueprint_synthesis.review` before you claim tasks. Task reviews run sequentially: `build` -> `arch_review` -> `impl_review` -> `deliver` (with `minor_defect` on `impl_review` routing to `quick_fix -> deliver` and `on_exhausted: rearchitect`). `rearchitect` is a **read-only architectural diagnosis and spec-amendment role** — coordinators must never ask `rearchitect` to edit production code. After tasks complete, `reconcile` runs before `run_tests` (`tasks -> reconcile -> run_tests`).
 - Task builds and reviews run scoped seam tests and strict Clippy. They do not force the full suite. Follow [TESTS.md](TESTS.md) for verification commands and counts.
 - The workflow registers `rust-check-and-test` as strict Clippy, scoped tests (`{scope_target}` + `{test_filter}`), and `cargo test --test commitment_integrity`.
 - For automated gates (`build`), run these commands against the same claimed worktree, without manual evidence assembly:

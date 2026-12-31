@@ -143,7 +143,7 @@ pub struct EffectiveSetting {
 #[derive(Debug, Clone, Copy)]
 pub struct ResolvedRule<'a> {
     pub decl: &'static RuleDecl,
-    pub(super) over: Option<&'a RuleOverride>,
+    pub(crate) over: Option<&'a RuleOverride>,
 }
 
 impl<'a> ResolvedRule<'a> {
@@ -179,11 +179,6 @@ impl<'a> ResolvedRule<'a> {
     /// Effective value of a count option; an option that is neither configured nor defaulted is unbounded.
     pub fn limit(&self, name: RuleOption) -> usize {
         self.count(name).unwrap_or(usize::MAX)
-    }
-
-    /// Repository-declared examples of this rule.
-    pub fn examples(&self) -> Option<&'a RuleExamples> {
-        self.over.and_then(|o| o.examples.as_ref())
     }
 
     /// Configured name-list option (empty when unset).

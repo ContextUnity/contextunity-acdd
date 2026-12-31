@@ -24,7 +24,7 @@ Method-call linking (for example resolving `user.save()` to `User.save`) require
 
 ### 2. Bounded Local Branch Joins (`MAX_CANDIDATE_BRANCH_JOINS = 8`)
 
-In [`crates/acdd-index/src/linker/value_flow/mod.rs`](../../crates/acdd-index/src/linker/value_flow/mod.rs):
+In [`crates/acdd-code/src/linker/value_flow/mod.rs`](../../crates/acdd-code/src/linker/value_flow/mod.rs):
 
 - **Exact (`calls`) vs. Possible (`possible_calls`)**:
   - When every enumerated local exit path proves the same single declaration identity, emit an exact `calls` edge (`resolved`).
@@ -44,14 +44,14 @@ In [`crates/acdd-index/src/linker/value_flow/mod.rs`](../../crates/acdd-index/sr
 
 ### 4. Declarative Extraction, Activation Gating, and Canonical Ownership
 
-- **Layer 2 Facade & Declarative Syntax Selectors**: `crates/acdd-index/src/languages/mod.rs` serves as the Layer 2 language facade. Profiles opt into declarative extraction via `SyntaxGrammarSpec` with typed `DeclarationRole`, `ImportKind`, `CallForm`, and `Visibility` mappings alongside `typed_bindings`, `constructors`, `member_calls`, `heritage`, and `conditionals` selectors compiled once per grammar (`CompiledSyntaxGrammar`).
-- **Shared Value-Flow Collector Core & Language-Agnostic Callback/Destructuring Contracts**: `crates/acdd-index/src/languages/support/value_flow_core.rs` owns `ScopeFrameFlags`, `ScopeState`, `ValueFlowCollectorCore` (including struct, tuple, and variant destructuring, monotonic mutable reassignment preservation, plus `push_callback_param`), and `GenericScopeAnalysis`, driving `ast/visitor/` single-pass cursor traversal without per-node regexes, allocations, or duplicate AST walks. Shared `evaluate_tracked` resolves `ValueExpr::CallbackParam` against indexed `CallableSignature` parameter types, evaluates declarative `ReceiverTypeRule.call_returns` and cross-module `external_aliases` uniformly across compiled languages, and links polymorphic trait/interface dispatch via a two-tier contract (deterministic `calls`/`references` to the contract declaration plus bounded `1..=8` `possible_calls` with `resolved` `trait_object_dispatch` coverage when the implementer set is closed).
-- **Canonical Manifest & Activation Ownership**: `languages::dependency_registry::parser::{ManifestParser, MANIFEST_PARSERS, ModulePrefix}` owns ecosystem manifest discovery and module-prefix parsing; `languages::manifests::semantic::{ActivationCondition, ActivationMatch, SyntaxActivationKeys, FileActivationSignals}` owns two-tier workspace vs. per-file syntax activation. Observed `FileActivationSignals` persist on `Facts.activation_signals` (`ACDD-LOCAL-FACTS\0\x05` in `typed_facts/mod.rs`) and gate `LanguageContext::is_syntax_rule_active` / `LanguageContext::syntax_rules_for_signals` and `ImplicitReceivers` evaluation at link time.
+- **Layer 2 Facade & Declarative Syntax Selectors**: `crates/acdd-code/src/languages/mod.rs` serves as the Layer 2 language facade. Profiles opt into declarative extraction via `SyntaxGrammarSpec` with typed `DeclarationRole`, `ImportKind`, `CallForm`, and `Visibility` mappings alongside `typed_bindings`, `constructors`, `member_calls`, `heritage`, and `conditionals` selectors compiled once per grammar (`CompiledSyntaxGrammar`).
+- **Shared Value-Flow Collector Core & Language-Agnostic Callback/Destructuring Contracts**: `crates/acdd-code/src/languages/support/value_flow_core.rs` owns `ScopeFrameFlags`, `ScopeState`, `ValueFlowCollectorCore` (including struct, tuple, and variant destructuring, monotonic mutable reassignment preservation, plus `push_callback_param`), and `GenericScopeAnalysis`, driving `ast/visitor/` single-pass cursor traversal without per-node regexes, allocations, or duplicate AST walks. Shared `evaluate_tracked` resolves `ValueExpr::CallbackParam` against indexed `CallableSignature` parameter types, evaluates declarative `ReceiverTypeRule.call_returns` and cross-module `external_aliases` uniformly across compiled languages, and links polymorphic trait/interface dispatch via a two-tier contract (deterministic `calls`/`references` to the contract declaration plus bounded `1..=8` `possible_calls` with `resolved` `trait_object_dispatch` coverage when the implementer set is closed).
+- **Canonical Manifest & Activation Ownership**: `languages::dependency_registry::parser::{ManifestParser, MANIFEST_PARSERS, ModulePrefix}` owns ecosystem manifest discovery and module-prefix parsing; `languages::manifests::semantic::{ActivationCondition, ActivationMatch, SyntaxActivationKeys, FileActivationSignals}` owns two-tier workspace vs. per-file syntax activation. Observed `FileActivationSignals` persist on `Facts.activation_signals` (`ACDD-LOCAL-FACTS\0\x05` in `semantic/typed_facts/mod.rs`) and gate `LanguageContext::is_syntax_rule_active` / `LanguageContext::syntax_rules_for_signals` and `ImplicitReceivers` evaluation at link time.
 - **Data-Driven Linker Dispatch**: Crate-private `ProfileLinker::linker()` exposes per-profile `LanguageLinker` implementations (keeping `LanguageProfile` public while eliminating hardcoded language switches from `linker/indexing.rs` and `linker/resolution/mod.rs`), while `FileContext` stores per-language extractor state in typed `LanguageFileState` and `GENERIC_LINKER` handles multi-file same-package declarations, wildcard/static imports, external import aliases, and `ModulePrefix` normalization.
 
 ### 5. Typed Graph Tag Boundary
 
-`acdd-index::models::tags` owns closed one-byte `Copy` enums for `NodeKind`, `LanguageId`, `EdgeKind`, `EdgeConfidence`, `CoverageStatus`, and `ReferenceKind`. `Node` and `CompactEdge` use these types internally while stable wire names preserve the serialized and public-graph contract. Compact graph conversion parses public strings fail-closed; unsupported tags return an error instead of being retained as an unknown compact enum value.
+`acdd-code::models::tags` owns closed one-byte `Copy` enums for `NodeKind`, `LanguageId`, `EdgeKind`, `EdgeConfidence`, `CoverageStatus`, and `ReferenceKind`. `Node` and `CompactEdge` use these types internally while stable wire names preserve the serialized and public-graph contract. Compact graph conversion parses public strings fail-closed; unsupported tags return an error instead of being retained as an unknown compact enum value.
 
 ## Consequences
 
@@ -65,20 +65,20 @@ In [`crates/acdd-index/src/linker/value_flow/mod.rs`](../../crates/acdd-index/sr
   severity: error
   kind: boundary_entry
   to:
-    paths: ["crates/acdd-index/src/languages/support/**"]
+    paths: ["crates/acdd-code/src/languages/support/**"]
   entrypoints:
-    - "crates/acdd-index/src/languages/support/mod.rs"
-    - "crates/acdd-index/src/languages/support/value_flow_core.rs"
-    - "crates/acdd-index/src/languages/support/c_family.rs"
+    - "crates/acdd-code/src/languages/support/mod.rs"
+    - "crates/acdd-code/src/languages/support/value_flow_core.rs"
+    - "crates/acdd-code/src/languages/support/c_family.rs"
   message: "Callers must enter languages/support through its public facade modules"
 
 - id: ARCH-L2-SUPPORT-NO-DB-OR-LINKER
   severity: error
   kind: forbid_dependency
   from:
-    paths: ["crates/acdd-index/src/languages/support/**"]
+    paths: ["crates/acdd-code/src/languages/support/**"]
   to:
     zones: [index_db]
-    paths: ["crates/acdd-index/src/linker/**"]
-  message: "Shared extractor support must not depend on db or linker layers"
+    paths: ["crates/acdd-code/src/linker/**"]
+  message: "Shared extractor support must not depend on store, spectrum, or linker layers"
 ```

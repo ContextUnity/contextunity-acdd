@@ -11,7 +11,6 @@ use crate::usecases::config::StateEngineConfig;
 use acdd_core::contracts::ids::{CommitOid, TreeOid};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::file_roles::{classify_path, is_test_line};
-use acdd_core::git::read_git_blobs_at_paths_batch;
 use acdd_core::path_policy::{normalize_rel_path, WorkspacePathPolicy};
 use acdd_core::ports::{BudgetFactsReq, BudgetTestFacts, CompositeDomainProvider};
 use std::collections::BTreeMap;
@@ -19,25 +18,6 @@ use std::path::Path;
 
 use super::freshness::SubmitPreflight;
 use super::post_save::list_all_blackboard_items;
-
-/// `GIT_ALTERNATE_OBJECT_DIRECTORIES` environment entry (when set) that lets Git read an unpublished candidate's objects.
-fn alternate_objects_env(alt_dir: Option<&str>) -> Vec<(&'static str, &str)> {
-    alt_dir
-        .map(|dir| ("GIT_ALTERNATE_OBJECT_DIRECTORIES", dir))
-        .into_iter()
-        .collect()
-}
-
-/// Blobs at `(rev, path)` pairs read in one `git cat-file --batch`, also resolving `alt_object_dir` objects.
-pub fn git_blobs_at_paths(
-    wt: &Path,
-    specs: &[(&str, &str)],
-    alt_object_dir: Option<&Path>,
-) -> Result<Vec<Result<Option<String>, acdd_core::git::GitError>>, acdd_core::git::GitError> {
-    let alt_dir = alt_object_dir.map(crate::git_ops::temp_index::format_git_alternate_object_dir);
-    let env = alternate_objects_env(alt_dir.as_deref());
-    read_git_blobs_at_paths_batch(wt, specs, &env)
-}
 
 /// Run `--no-renames` `git diff -z <sub> <from> <to>` with optional alternate objects via `git_ops`.
 pub fn git_diff_z(

@@ -16,19 +16,20 @@ pub mod discovery;
 mod traverse;
 mod walk;
 use crate::models::FileEntry;
+#[cfg(any(test, feature = "test-support"))]
 use acdd_core::config::paths::check_root_scope;
 pub use acdd_core::config::paths::resolve_file_path;
 use acdd_core::config::resolve_memory_budget_bytes;
+pub use acdd_core::config::schema::Adapter;
 use acdd_core::config::schema::ScannerLimits;
 #[cfg(test)]
 use acdd_core::config::schema::SpecConfig;
-pub use acdd_core::config::schema::{Adapter, LinkedWorkspace};
 use admission::{admit_cached_entry, admit_cold_path, AdmissionOutcome};
 pub use admission::{diff_inventory_paths, watched_paths, SkippedFile};
 pub use traverse::{workspace_files, workspace_files_ignoring, PathPatterns, WalkOptions};
-pub(crate) use walk::is_doc_language;
-pub use walk::{dependency_manifests_for_build, is_rel_path_ignored, IgnoreCache};
+pub use walk::{dependency_manifests_for_build, is_rel_path_ignored};
 use walk::{error, language, walk_candidate_paths, WatchedEntries};
+pub(crate) use walk::{is_doc_language, IgnoreCache};
 
 #[derive(Debug, Clone, Serialize)]
 /// Inventory counts, selected entries, and watched-path observations from a scan.
@@ -246,6 +247,7 @@ pub(crate) fn bounded_batch_size(
 }
 
 /// Scans a workspace using the supplied adapter configuration.
+#[cfg(any(test, feature = "test-support"))]
 pub fn scan_with_adapter(root: &Path, adapter: &Adapter) -> std::io::Result<ScanReport> {
     check_root_scope(root, adapter.limits.allow_broad_root)?;
     scan_reusing(root, adapter, &[])
@@ -498,7 +500,7 @@ pub fn load_workspace(
 }
 
 /// Load the lint configuration under `lint_dirs`; the empty stand-in when the `lint` feature is not compiled.
-pub fn load_lint_config(
+fn load_lint_config(
     root: &Path,
     lint_dirs: &[String],
 ) -> Result<crate::lint_contract::ArchitectureConfig, acdd_core::errors::AcddError> {

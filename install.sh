@@ -58,7 +58,8 @@ asset=contextunity-acdd-$arch-$os.tar.gz
 case $HOME in /*) ;; *) fail 'HOME must be an absolute path' ;; esac
 bin_dir=$HOME/.local/bin
 binary=$bin_dir/acdd
-sibling_bins="acdd-code acdd-cas acdd-gw acdd-ui"
+required_sibling_bins="acdd-code"
+optional_sibling_bins="acdd-cas acdd-gw acdd-ui"
 [ ! -e "$binary" ] || [ -f "$binary" ] || fail 'Executable destination must be a regular file, not a directory or special file'
 config=$PWD/.mcp.json
 [ ! -L "$config" ] || fail 'Refusing symlink .mcp.json'
@@ -93,7 +94,12 @@ mkdir "$tmp/release"
 tar -xzf "$tmp/$asset" -C "$tmp/release"
 [ -f "$tmp/release/acdd" ] && [ ! -L "$tmp/release/acdd" ] || fail 'Archive has no regular executable'
 [ -f "$tmp/release/skills/install.sh" ] || fail 'Archive has no companion skill installer'
-for sib in $sibling_bins; do
+for sib in $required_sibling_bins; do
+    [ -f "$tmp/release/$sib" ] && [ ! -L "$tmp/release/$sib" ] || fail "Archive has no regular $sib executable"
+    sib_dest="$bin_dir/$sib"
+    [ ! -e "$sib_dest" ] || [ -f "$sib_dest" ] || fail "Executable destination $sib must be a regular file, not a directory or special file"
+done
+for sib in $optional_sibling_bins; do
     if [ -f "$tmp/release/$sib" ] && [ ! -L "$tmp/release/$sib" ]; then
         sib_dest="$bin_dir/$sib"
         [ ! -e "$sib_dest" ] || [ -f "$sib_dest" ] || fail "Executable destination $sib must be a regular file, not a directory or special file"
@@ -218,7 +224,7 @@ sh "$tmp/release/skills/install.sh"
 config_stage=$(mktemp "$PWD/.acdd-client.XXXXXXXX")
 cp "$tmp/client.new" "$config_stage"
 mv -f "$binary_stage" "$binary"; binary_stage=
-for sib in $sibling_bins; do
+for sib in $required_sibling_bins $optional_sibling_bins; do
     if [ -f "$tmp/release/$sib" ] && [ ! -L "$tmp/release/$sib" ]; then
         sib_stage=$(mktemp "$bin_dir/.$sib.XXXXXXXX")
         cp "$tmp/release/$sib" "$sib_stage"

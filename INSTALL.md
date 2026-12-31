@@ -65,7 +65,7 @@ The installer performs the following operations atomically:
    - `x86_64-apple-darwin` (macOS Intel)
    - `aarch64-apple-darwin` (macOS Apple Silicon M-series)
 2. **Cryptographic Checksum Verification**: Downloads `SHA256SUMS` alongside the target archive, computing the actual SHA-256 digest using `sha256sum` or `shasum -a 256`. If the checksum does not match or the archive entry is missing, the installer halts immediately (fails closed).
-3. **Atomic Binary Installation**: Extracts the pre-compiled, stripped binary into a temporary file in `~/.local/bin/` with `0755` permissions and atomically moves it to `~/.local/bin/acdd`.
+3. **Atomic Binary Installation**: Extracts the pre-compiled, stripped `acdd` and sibling `acdd-code` binaries into temporary files in `~/.local/bin/` with `0755` permissions and atomically moves them to `~/.local/bin/acdd` and `~/.local/bin/acdd-code` (failing closed if either executable is missing from the archive).
 4. **Agent Skills Hub Sync**: Executes the companion `skills/install.sh` script, copying companion skills to `~/.agents/skills/` and symlinking them into detected agent directories (`.gemini`, `.codex`, `.claude`, `.cursor`).
 5. **Project MCP Configuration**: Updates or creates `$PWD/.mcp.json` using an embedded RFC 8259-compliant AWK parser, adding the `acdd` stdio server entry while preserving all other servers, formatting, and custom fields.
 6. **Live Process Reload**: If updating an existing installation, runs `acdd reload` to notify active MCP server sessions without requiring manual restarts.
@@ -96,23 +96,24 @@ ACDD_RELEASE_BASE_URL="https://github.com/ContextUnity/contextunity-acdd/release
 
 ### Building from Source
 
-Clone the repository and install the binary into your Cargo binary directory (`~/.cargo/bin`):
+Clone the repository and install both the slim `acdd` control-plane binary and its sibling `acdd-code` indexer/linter binary into your Cargo binary directory (`~/.cargo/bin`):
 
 ```bash
 git clone https://github.com/ContextUnity/contextunity-acdd.git
 cd contextunity-acdd
 
-# Standard build with default languages (Python, Rust, TypeScript, JavaScript, Vue, HTML, Bash, CSS, JSON, Protobuf, YAML, TOML, SQL)
+# 1. Install slim control-plane binary (`acdd`)
 cargo install --path . --locked
 
-# Extended build with all supported languages (+ Go, Java, C#, Kotlin, PHP, Ruby, C, C++)
-cargo install --path . --locked --features all-languages
+# 2. Install sibling code indexer & linter binary (`acdd-code`) with default languages
+#    (Python, Rust, TypeScript, JavaScript, Vue, HTML, Bash, CSS, JSON, Protobuf, YAML, TOML, SQL)
+cargo install --path crates/acdd-code --locked
 
-# Minimal single-language build without the lint subsystem (`acdd lint` / `code_map_lint` answer FEATURE_NOT_COMPILED)
-cargo install --path . --locked --no-default-features --features lang-rust
+# Extended `acdd-code` build with all supported languages (+ Go, Java, C#, Kotlin, PHP, Ruby, C, C++)
+cargo install --path crates/acdd-code --locked --features all-languages
 
-# The same single-language build with lint
-cargo install --path . --locked --no-default-features --features lang-rust,lint
+# Minimal single-language `acdd-code` build (lint is always compiled into `acdd-code`)
+cargo install --path crates/acdd-code --locked --no-default-features --features lang-rust
 ```
 
 Ensure `~/.cargo/bin` is in your shell `PATH`:
@@ -120,6 +121,7 @@ Ensure `~/.cargo/bin` is in your shell `PATH`:
 ```bash
 export PATH="$HOME/.cargo/bin:$PATH"
 acdd --version
+acdd-code --help
 ```
 
 ### Connecting to AI Agent Clients (MCP stdio)

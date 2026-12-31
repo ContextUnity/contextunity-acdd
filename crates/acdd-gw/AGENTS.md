@@ -5,7 +5,7 @@ Read [root instructions](../../AGENTS.md), [ADR 0001](../../docs/adr/0001-crate-
 ## Local Rules & Ownership
 
 - Keep `acdd-gw` strictly free of `rusqlite` and SQL dependencies.
-- Depend on `acdd-core`, `acdd-cas`, and frozen gateway dependencies; never pull `acdd-state`, `acdd-index`, or `tree-sitter`.
+- Depend on `acdd-core`, `acdd-cas`, and frozen gateway dependencies; never pull `acdd-state`, `acdd-code`, or `tree-sitter`.
 - Confine `unsafe` to `src/{sandbox,keyring,exec,service}/**` and `src/net/peercred.rs`.
 - Confine subprocess spawning to `src/{sandbox,exec,tool,service,daemon}/**`.
 - Confine `rmcp` protocol types to `src/ingress/http_mcp.rs` and `clap` parsing to `src/cli/**`.

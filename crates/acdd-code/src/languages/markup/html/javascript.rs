@@ -39,7 +39,10 @@ impl ScriptExtraction<'_> {
 
     pub(super) fn facts_and_flows_mut(
         &mut self,
-    ) -> (&mut Facts, Option<&mut crate::semantic::typed_facts::FlowStore>) {
+    ) -> (
+        &mut Facts,
+        Option<&mut crate::semantic::typed_facts::FlowStore>,
+    ) {
         (self.facts, self.flows.as_deref_mut())
     }
 
@@ -141,7 +144,10 @@ fn namespace_island_facts(
     ids
 }
 
-fn materialize_embedded_flows(facts: &mut Facts, island_flows: &crate::semantic::typed_facts::FlowStore) {
+fn materialize_embedded_flows(
+    facts: &mut Facts,
+    island_flows: &crate::semantic::typed_facts::FlowStore,
+) {
     for node in facts.nodes_mut() {
         if let Some(state) = island_flows.state(node) {
             *node.detail_entry_mut(crate::models::details::NodeDetailKey::VALUE_FLOW) =

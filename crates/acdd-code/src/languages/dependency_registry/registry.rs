@@ -19,8 +19,7 @@ use std::{
 
 pub(crate) type ManifestSnapshots = BTreeMap<String, sha2::digest::Output<Sha256>>;
 
-/// A manifest's UTF-8 contents at a canonical workspace-relative path.
-#[cfg(any(test, feature = "test-support"))]
+/// A manifest's UTF-8 contents at a canonical workspace-relative path (used by `acdd-code lint eval`).
 #[derive(Clone, Copy, Debug)]
 pub struct ManifestSource<'a> {
     /// A dependency filename or `.acdd/frameworks/<identity>.{toml,yaml,yml}`.
@@ -30,7 +29,6 @@ pub struct ManifestSource<'a> {
 }
 
 /// An explicit manifest inventory isolated to one workspace.
-#[cfg(any(test, feature = "test-support"))]
 pub struct WorkspaceManifestSources<'a> {
     /// Empty for the primary workspace; otherwise an opaque linked-workspace name.
     pub name: &'a str,

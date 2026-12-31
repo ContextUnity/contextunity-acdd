@@ -14,7 +14,7 @@ commands:
     by_pattern:
       "crates/acdd-code/src/languages/**": "cargo clippy -q --package acdd-code --all-targets --all-features -- -D warnings && cargo test -q --package acdd-code --lib && cargo test -q --package acdd-code --test languages --test linker --features test-support {test_filter}"
       "crates/acdd-code/src/linker/**": "cargo clippy -q --package acdd-code --all-targets --all-features -- -D warnings && cargo test -q --package acdd-code --lib && cargo test -q --package acdd-code --test languages --test linker --features test-support {test_filter}"
-      "crates/acdd-code/**": "cargo clippy -q --package acdd-code --all-targets --all-features -- -D warnings && cargo test -q {scope_target} {test_filter}"
+      "crates/acdd-code/**": "cargo clippy -q --package acdd-code --all-targets --all-features -- -D warnings && cargo test -q {scope_target} --features test-support {test_filter}"
       "crates/acdd/**": "cargo clippy -q --package acdd --all-targets --all-features -- -D warnings && cargo test -q {scope_target} {test_filter}"
       "crates/acdd-cas/**": "cargo clippy -q --package acdd-cas --all-targets -- -D warnings && cargo test -q {scope_target} {test_filter}"
       "crates/acdd-gw/**": "cargo clippy -q --package acdd-gw --all-targets -- -D warnings && cargo test -q {scope_target} {test_filter}"
@@ -30,7 +30,7 @@ commands:
       "tests/linker**": "cargo clippy -q {scope_target} --all-features -- -D warnings && cargo test -q {scope_target} --features test-support {test_filter}"
       "tests/receivers/**": "cargo clippy -q {scope_target} --all-features -- -D warnings && cargo test -q {scope_target} --features test-support {test_filter}"
       "tests/mcp**": "cargo clippy -q {scope_target} --all-features -- -D warnings && cargo test -q {scope_target} --features test-support {test_filter}"
-      "tests/query_context**": "cargo clippy -q {scope_target} --all-features -- -D warnings && cargo test -q {scope_target} --features test-support {test_filter}"
+      "tests/query_context**": "cargo clippy -q --package acdd-code --all-targets --all-features -- -D warnings && cargo test -q --package acdd-code --test query_context --features test-support {test_filter}"
       "tests/common/**": "cargo clippy -q {scope_target} --all-features -- -D warnings && cargo test -q {scope_target} --features test-support {test_filter}"
       "**": "cargo clippy -q {scope_target} --all-features -- -D warnings && cargo test -q {scope_target} --all-features {test_filter}"
     post_command: "cargo test -q --test commitment_integrity"

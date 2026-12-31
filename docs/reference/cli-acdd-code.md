@@ -31,7 +31,7 @@ acdd-code [-C|--root <DIR>] [--db <PATH>] <COMMAND>
 | `build` | `[-o\|--output <PATH>]` | Build `.acdd/code-map.sqlite` and emit `.acdd/codemap-metrics.json`. |
 | `overview` | `[--path <PATH>]` | Emit workspace or scoped overview payload (`parse_errors` and `parse_gaps` split). |
 | `analyze` | `<MODE> [TARGET] [--to <TO>]` | Run a bounded graph analysis mode (`summary`, `hotspots`, `boundary`, `path`, `entrypoints`, `diff_impact`, `cochange`, `file_domains`, `score`). |
-| `lint` | `[--categories <CAT>...] [--path <PATH>] [--live-edit <PATH>]` | Run unified architectural, documentation, syntax (`syntax.parse` / `syntax.parse_gap`), duplicate, dead-tail, and cycle checks; `--live-edit` runs the single-file edit pulse (cannot combine with `--categories`). |
+| `lint` | `[--categories <CAT>]... [--path <PATH>] [--live-edit <PATH>]` | Run unified architectural, documentation, syntax (`syntax.parse` / `syntax.parse_gap`), duplicate, dead-tail, and cycle checks; repeat `--categories <CAT>` for multiple categories (`--live-edit` runs the single-file edit pulse and cannot combine with `--categories`). |
 | `query export` | `[--format json\|graphml] [--scope <SCOPE>] [--seed <SEED>] [--max-depth <N>]` | Export the deterministic Spectrum Architecture Map (`max-depth` defaults to `4`). |
 | `stdio-oneshot` | — | Read one typed NDJSON `CodeRequest` from stdin and write one `CodeResponse` to stdout. |
 | `stdio-serve` | — | Serve sequential typed NDJSON `CodeRequest` frames over stdio until EOF. |

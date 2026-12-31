@@ -90,7 +90,7 @@ Accepted. Extended for `v0.10` by [ADR 0020](0020-local-swarm-authority-and-thre
 
 ## Consequences
 
-- **Minimal engine footprint:** Reuses `acdd-spec`, `SpecConfig`, `docs_domain` ranking, `acdd-index` `changed_symbols`, and `acdd context` (~150–250 net production LOC total across `SpecConfig.ignore`, declarative `retrospective` spec, and diff-aware ranking).
+- **Minimal engine footprint:** Reuses `acdd-core::spec`, `SpecConfig`, `docs_domain` ranking, `acdd-code` `changed_symbols`, and `acdd context` (~150–250 net production LOC total across `SpecConfig.ignore`, declarative `retrospective` spec, and diff-aware ranking).
 - **Workflow-agnostic:** Non-code workflows (`documentation`, `planning`) get identical retrospective capture, file-diff memory matching, and instruction preservation without enabling `modules.code`.
 - **Zero read-path telemetry overhead:** Tool-usage quality is synthesized by the retrospective agent rather than writing per-call logs on every read-only query.
 

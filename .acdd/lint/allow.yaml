@@ -1,9 +1,5 @@
 version: 1
 entries:
-- rule_id: PERF-L2-HOTPATH-NO-REGEX-NEW-QUALIFIED
-  path: crates/acdd-code/src/reader/search.rs
-  caller: crates.acdd-code.src.reader.search.SearchMatcher.new
-  reason: Pre-existing dynamic user regex compilation in SearchMatcher::new relocated from acdd-index; transitional bridge until Wave 7 updates docs/architecture/indexing.md rule exclusion.
 - rule_id: perf.no_io_in_loop
   path: crates/acdd-core/src/git/mod.rs
   symbol: std::fs::read
@@ -76,3 +72,131 @@ entries:
   target: crates/acdd-code/src/cli/provider/domain/lint_checks.rs
   caller: compute_live_digest
   reason: compute_live_digest hashes each scoped lint source file once to bind the lint receipt; each file is distinct and there is no batch read API.
+- rule_id: dead_tails.unused_public_api
+  path: crates/acdd-cas/src/lib.rs
+  symbol: crates.acdd-cas.src.lib.BlobEntry
+  reason: CAS-001 Wave 1 library crate public API contract awaiting CAS-002 wiring.
+- rule_id: dead_tails.unused_public_api
+  path: crates/acdd-cas/src/lib.rs
+  symbol: crates.acdd-cas.src.lib.BlobStore
+  reason: CAS-001 Wave 1 library crate public API contract awaiting CAS-002 wiring.
+- rule_id: dead_tails.unused_public_api
+  path: crates/acdd-cas/src/lib.rs
+  symbol: crates.acdd-cas.src.lib.CURRENT_SCRUBBER_VERSION
+  reason: CAS-001 Wave 1 library crate public API contract awaiting CAS-002 wiring.
+- rule_id: dead_tails.unused_public_api
+  path: crates/acdd-cas/src/lib.rs
+  symbol: crates.acdd-cas.src.lib.CasContentClass
+  reason: CAS-001 Wave 1 library crate public API contract awaiting CAS-002 wiring.
+- rule_id: dead_tails.unused_public_api
+  path: crates/acdd-cas/src/lib.rs
+  symbol: crates.acdd-cas.src.lib.CasDigest
+  reason: CAS-001 Wave 1 library crate public API contract awaiting CAS-002 wiring.
+- rule_id: dead_tails.unused_public_api
+  path: crates/acdd-cas/src/lib.rs
+  symbol: crates.acdd-cas.src.lib.CasError
+  reason: CAS-001 Wave 1 library crate public API contract awaiting CAS-002 wiring.
+- rule_id: dead_tails.unused_public_api
+  path: crates/acdd-cas/src/lib.rs
+  symbol: crates.acdd-cas.src.lib.CasLayout
+  reason: CAS-001 Wave 1 library crate public API contract awaiting CAS-002 wiring.
+- rule_id: dead_tails.unused_public_api
+  path: crates/acdd-cas/src/lib.rs
+  symbol: crates.acdd-cas.src.lib.GATE_RECEIPT_V1_SCHEMA
+  reason: CAS-001 Wave 1 library crate public API contract awaiting CAS-002 wiring.
+- rule_id: dead_tails.unused_public_api
+  path: crates/acdd-cas/src/lib.rs
+  symbol: crates.acdd-cas.src.lib.GateReceiptV1
+  reason: CAS-001 Wave 1 library crate public API contract awaiting CAS-002 wiring.
+- rule_id: dead_tails.unused_public_api
+  path: crates/acdd-cas/src/lib.rs
+  symbol: crates.acdd-cas.src.lib.GcEngine
+  reason: CAS-001 Wave 1 library crate public API contract awaiting CAS-002 wiring.
+- rule_id: dead_tails.unused_public_api
+  path: crates/acdd-cas/src/lib.rs
+  symbol: crates.acdd-cas.src.lib.GcPolicy
+  reason: CAS-001 Wave 1 library crate public API contract awaiting CAS-002 wiring.
+- rule_id: dead_tails.unused_public_api
+  path: crates/acdd-cas/src/lib.rs
+  symbol: crates.acdd-cas.src.lib.GcReport
+  reason: CAS-001 Wave 1 library crate public API contract awaiting CAS-002 wiring.
+- rule_id: dead_tails.unused_public_api
+  path: crates/acdd-cas/src/lib.rs
+  symbol: crates.acdd-cas.src.lib.LeaseDir
+  reason: CAS-001 Wave 1 library crate public API contract awaiting CAS-002 wiring.
+- rule_id: dead_tails.unused_public_api
+  path: crates/acdd-cas/src/lib.rs
+  symbol: crates.acdd-cas.src.lib.LeaseId
+  reason: CAS-001 Wave 1 library crate public API contract awaiting CAS-002 wiring.
+- rule_id: dead_tails.unused_public_api
+  path: crates/acdd-cas/src/lib.rs
+  symbol: crates.acdd-cas.src.lib.LeaseMetadata
+  reason: CAS-001 Wave 1 library crate public API contract awaiting CAS-002 wiring.
+- rule_id: dead_tails.unused_public_api
+  path: crates/acdd-cas/src/lib.rs
+  symbol: crates.acdd-cas.src.lib.LeaseReapReport
+  reason: CAS-001 Wave 1 library crate public API contract awaiting CAS-002 wiring.
+- rule_id: dead_tails.unused_public_api
+  path: crates/acdd-cas/src/lib.rs
+  symbol: crates.acdd-cas.src.lib.LeaseReaper
+  reason: CAS-001 Wave 1 library crate public API contract awaiting CAS-002 wiring.
+- rule_id: dead_tails.unused_public_api
+  path: crates/acdd-cas/src/lib.rs
+  symbol: crates.acdd-cas.src.lib.LiveLogTailer
+  reason: CAS-001 Wave 1 library crate public API contract awaiting CAS-002 wiring.
+- rule_id: dead_tails.unused_public_api
+  path: crates/acdd-cas/src/lib.rs
+  symbol: crates.acdd-cas.src.lib.MaterializeMode
+  reason: CAS-001 Wave 1 library crate public API contract awaiting CAS-002 wiring.
+- rule_id: dead_tails.unused_public_api
+  path: crates/acdd-cas/src/lib.rs
+  symbol: crates.acdd-cas.src.lib.PinEntry
+  reason: CAS-001 Wave 1 library crate public API contract awaiting CAS-002 wiring.
+- rule_id: dead_tails.unused_public_api
+  path: crates/acdd-cas/src/lib.rs
+  symbol: crates.acdd-cas.src.lib.PinKind
+  reason: CAS-001 Wave 1 library crate public API contract awaiting CAS-002 wiring.
+- rule_id: dead_tails.unused_public_api
+  path: crates/acdd-cas/src/lib.rs
+  symbol: crates.acdd-cas.src.lib.PutOutcome
+  reason: CAS-001 Wave 1 library crate public API contract awaiting CAS-002 wiring.
+- rule_id: dead_tails.unused_public_api
+  path: crates/acdd-cas/src/lib.rs
+  symbol: crates.acdd-cas.src.lib.ReceiptStore
+  reason: CAS-001 Wave 1 library crate public API contract awaiting CAS-002 wiring.
+- rule_id: dead_tails.unused_public_api
+  path: crates/acdd-cas/src/lib.rs
+  symbol: crates.acdd-cas.src.lib.ScrubberVersion
+  reason: CAS-001 Wave 1 library crate public API contract awaiting CAS-002 wiring.
+- rule_id: dead_tails.unused_public_api
+  path: crates/acdd-cas/src/lib.rs
+  symbol: crates.acdd-cas.src.lib.SealedStream
+  reason: CAS-001 Wave 1 library crate public API contract awaiting CAS-002 wiring.
+- rule_id: dead_tails.unused_public_api
+  path: crates/acdd-cas/src/lib.rs
+  symbol: crates.acdd-cas.src.lib.ShredPolicy
+  reason: CAS-001 Wave 1 library crate public API contract awaiting CAS-002 wiring.
+- rule_id: dead_tails.unused_public_api
+  path: crates/acdd-cas/src/lib.rs
+  symbol: crates.acdd-cas.src.lib.StreamMode
+  reason: CAS-001 Wave 1 library crate public API contract awaiting CAS-002 wiring.
+- rule_id: dead_tails.unused_public_api
+  path: crates/acdd-cas/src/lib.rs
+  symbol: crates.acdd-cas.src.lib.StreamSealer
+  reason: CAS-001 Wave 1 library crate public API contract awaiting CAS-002 wiring.
+- rule_id: dead_tails.unused_public_api
+  path: crates/acdd-cas/src/lib.rs
+  symbol: crates.acdd-cas.src.lib.TranscriptStreams
+  reason: CAS-001 Wave 1 library crate public API contract awaiting CAS-002 wiring.
+- rule_id: dead_tails.unused_public_api
+  path: crates/acdd-cas/src/lib.rs
+  symbol: crates.acdd-cas.src.lib.TranscriptTrack
+  reason: CAS-001 Wave 1 library crate public API contract awaiting CAS-002 wiring.
+- rule_id: dead_tails.unused_public_api
+  path: crates/acdd-cas/src/lib.rs
+  symbol: crates.acdd-cas.src.lib.materialize_tail_chunks
+  reason: CAS-001 Wave 1 library crate public API contract awaiting CAS-002 wiring.
+- rule_id: dead_tails.unused_public_api
+  path: crates/acdd-core/src/contracts/limits.rs
+  symbol: crates.acdd-core.src.contracts.limits.sqlite.SNAPSHOT_BUSY_TIMEOUT_MS
+  reason: Governed by INV-LIMITS-SINGLE-OWNER in acdd-core (outside CODE-001 owners); consumed by open_strict_readonly_snapshot in crates/acdd-code/src/store/reader/open.rs.

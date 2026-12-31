@@ -672,30 +672,34 @@ fn extract_file_impl(
     let javascript_profile = javascript_profile();
     let mut global_scope = None;
     if let Some(profile) = javascript_profile {
-        with_warm_parser("javascript", tree_sitter_javascript::LANGUAGE.into(), |parser| {
-            let mut context = javascript::ScriptExtraction {
-                profile,
-                parser,
-                path,
-                source,
-                module,
-                global_scope: &mut global_scope,
-                facts,
-                flows,
-                rules,
-                file_role,
-                tree_extract,
-            };
-            extract_embedded_scripts(
-                &mut context,
-                tree.root_node(),
-                path,
-                source,
-                module,
-                activation_keys,
-                &html_request_rules,
-            )
-        })??;
+        with_warm_parser(
+            "javascript",
+            tree_sitter_javascript::LANGUAGE.into(),
+            |parser| {
+                let mut context = javascript::ScriptExtraction {
+                    profile,
+                    parser,
+                    path,
+                    source,
+                    module,
+                    global_scope: &mut global_scope,
+                    facts,
+                    flows,
+                    rules,
+                    file_role,
+                    tree_extract,
+                };
+                extract_embedded_scripts(
+                    &mut context,
+                    tree.root_node(),
+                    path,
+                    source,
+                    module,
+                    activation_keys,
+                    &html_request_rules,
+                )
+            },
+        )??;
     } else {
         let mut pending = vec![tree.root_node()];
         while let Some(node) = pending.pop() {

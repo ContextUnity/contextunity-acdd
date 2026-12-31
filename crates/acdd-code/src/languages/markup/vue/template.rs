@@ -63,10 +63,11 @@ pub(super) fn extract(
     flows: Option<&mut crate::semantic::typed_facts::FlowStore>,
 ) -> Result<()> {
     let masked = TemplateMasker::mask(source, |_| {}, None);
-    let tree = crate::languages::with_warm_parser("html", tree_sitter_html::LANGUAGE.into(), |html| {
-        html.parse(masked.as_ref(), None)
-    })?
-    .context("Vue template parse cancelled")?;
+    let tree =
+        crate::languages::with_warm_parser("html", tree_sitter_html::LANGUAGE.into(), |html| {
+            html.parse(masked.as_ref(), None)
+        })?
+        .context("Vue template parse cancelled")?;
     let owner = format!("module:{path}");
     let mut components = std::collections::HashMap::new();
     for alias in facts

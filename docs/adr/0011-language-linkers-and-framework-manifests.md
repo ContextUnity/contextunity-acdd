@@ -19,9 +19,9 @@ Supporting multi-language imports, third-party package classification, template 
 
 ### 1. `LanguageProfile`, `TemplateMasker`, and `LanguageLinker` Seams
 
-- **`LanguageProfile`**: Owns grammar bindings, file extensions, comment boundaries, and AST extraction per language (`crates/acdd-index/src/languages/`).
+- **`LanguageProfile`**: Owns grammar bindings, file extensions, comment boundaries, and AST extraction per language (`crates/acdd-code/src/languages/`).
 - **`TemplateMasker`**: Masks `{% ... %}`, `{{ ... }}`, and `{# ... #}` template directives byte-for-byte with spaces (preserving newlines and offsets) before HTML/JS parsing while retaining template relations (`include`, `extends`, Vue interpolations).
-- **`LanguageLinker`**: Performs language-owned import, scope, and receiver resolution (`crates/acdd-index/src/linker/`), keeping framework behavior strictly data-driven rather than adding framework-specific code branches.
+- **`LanguageLinker`**: Performs language-owned import, scope, and receiver resolution (`crates/acdd-code/src/linker/`), keeping framework behavior strictly data-driven rather than adding framework-specific code branches.
 - **Visibility and dispatch**: `LanguageProfile` remains public for host and profile consumers. `LanguageLinker` and `FileRelationContext` are crate-private and are reached through the language-profile dispatch seam, so private linker details do not leak through public interfaces.
 - **Language-owned member resolution**: `LanguageLinker` supplies lifetime-preserving semantic and import state plus hooks for member/property lookup, dereference targets, polymorphic implementors, candidate filtering, implicit receiver admission, and computed calls. Universal linker phases invoke those hooks instead of carrying per-language context fields or branching on language names. Tier-2 object-oriented profiles use the shared class-member and inheritance index.
 - **Composition root**: Linker `mod.rs` and `indexing.rs` construct language states in stack-lifetime dependency order and inject them through borrowed language-state traits.
@@ -45,7 +45,7 @@ Supporting multi-language imports, third-party package classification, template 
 
 ### 4. Modular `ManifestParser` Plugins and Two-Tier `ActivationCondition`
 
-- `crates/acdd-index/src/languages/dependency_registry/` replaces the monolithic registry with trait-isolated `ManifestParser` plugins (`parsers/{cargo,npm,python,go,jvm,php,csharp,ruby,c_cpp}.rs`) keyed by a closed `Ecosystem` enum (`Rust`, `JavaScript`, `Python`, `Go`, `Jvm`, `Php`, `CSharp`, `Ruby`, `CCpp`) returning typed `ParsedManifest` and workspace-relative `ModulePrefix` records (`go.mod`, `composer.json` PSR-4, `.csproj` `RootNamespace`).
+- `crates/acdd-code/src/languages/dependency_registry/` replaces the monolithic registry with trait-isolated `ManifestParser` plugins (`parsers/{cargo,npm,python,go,jvm,php,csharp,ruby,c_cpp}.rs`) keyed by a closed `Ecosystem` enum (`Rust`, `JavaScript`, `Python`, `Go`, `Jvm`, `Php`, `CSharp`, `Ruby`, `CCpp`) returning typed `ParsedManifest` and workspace-relative `ModulePrefix` records (`go.mod`, `composer.json` PSR-4, `.csproj` `RootNamespace`).
 - `ActivationCondition` in `manifests/semantic.rs` replaces single-variant `Activation` with `Package`, `SyntaxAttribute`, `SyntaxAttributePrefix`, `FileExtension`, and `Any` (bounded nesting depth `<= 4`), preserving `{ kind = "package", name = "..." }` wire compatibility.
 - Workspace-level package checks and file-level extension/syntax checks split into two tiers via `ActivationMatch` (`Active`, `Inactive`, `Deferred`): `LanguageContext` precomputes `SyntaxActivationKeys` once per scope and evaluates `is_syntax_rule_active(rule, path, signals)` against `FileActivationSignals` in $O(1)$ without per-AST-node I/O or regex compilation.
 
@@ -62,10 +62,10 @@ Supporting multi-language imports, third-party package classification, template 
   severity: error
   kind: must_implement
   from:
-    paths: ["crates/acdd-index/src/languages/dependency_registry/parsers/*.rs"]
-    exclude_paths: ["crates/acdd-index/src/languages/dependency_registry/parsers/mod.rs"]
+    paths: ["crates/acdd-code/src/languages/dependency_registry/parsers/*.rs"]
+    exclude_paths: ["crates/acdd-code/src/languages/dependency_registry/parsers/mod.rs"]
   to:
-    paths: ["crates/acdd-index/src/languages/dependency_registry/parser.rs"]
+    paths: ["crates/acdd-code/src/languages/dependency_registry/parser.rs"]
     symbols: ["ManifestParser"]
   message: "Every ecosystem parser module must implement ManifestParser"
 
@@ -74,10 +74,10 @@ Supporting multi-language imports, third-party package classification, template 
   kind: forbid_dependency
   from:
     paths:
-      - "crates/acdd-index/src/languages/manifests/**"
-      - "crates/acdd-index/src/languages/dependency_registry/**"
+      - "crates/acdd-code/src/languages/manifests/**"
+      - "crates/acdd-code/src/languages/dependency_registry/**"
   to:
     zones: [index_db]
-    paths: ["crates/acdd-index/src/linker/resolution/**"]
-  message: "Framework manifests and dependency parsers must remain decoupled from db and linker/resolution"
+    paths: ["crates/acdd-code/src/linker/resolution/**"]
+  message: "Framework manifests and dependency parsers must remain decoupled from store, spectrum, and linker/resolution"
 ```

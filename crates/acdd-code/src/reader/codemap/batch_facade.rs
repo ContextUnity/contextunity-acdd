@@ -19,7 +19,6 @@ impl CodeMapReader {
     }
 
     /// Fail closed with `DB_WORKSPACE_ROOT_MISMATCH` when an existing explicit database belongs to another workspace.
-    #[cfg(any(test, feature = "test-support"))]
     pub fn ensure_workspace_identity(db_path: &Path, root: &Path) -> Result<(), IndexError> {
         crate::store::reader::ensure_workspace_identity(db_path, root)
             .map_err(IndexError::from_anyhow)

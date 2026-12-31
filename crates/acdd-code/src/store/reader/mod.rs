@@ -29,17 +29,65 @@ pub(crate) use inspect::inspect_paged_with_path;
 pub use inspect::{inspect_paged_with_path, InspectBase};
 pub(crate) use inspect::{skipped_files, skipped_files_from};
 pub(crate) use linked_facts::{ExpectedIdentity, LinkedLocalFactsIndex};
+#[cfg(any(test, feature = "test-support"))]
+pub use open::open_strict_readonly_snapshot;
 pub use open::{
     check_rebuild_needed, inventory_snapshot, open, open_locked, open_raw_confined_readonly,
     open_with_diagnostics, read_policy, validate_database_header,
 };
-#[cfg(any(test, feature = "test-support"))]
-pub use open::{ensure_workspace_identity, open_strict_readonly_snapshot};
 pub use selectors::{directory_path, indexed_path_suggestions, path_bounds};
 pub(crate) use selectors::{select_detail_with_path, strip_selector_uri_prefix};
 #[cfg(any(test, feature = "test-support"))]
 pub use sql::rows;
 pub use types::*;
+
+/// Fails closed with `DB_WORKSPACE_ROOT_MISMATCH` when an existing explicit database belongs to another workspace.
+///
+/// Missing, unreadable, or non-openable files and legacy databases without metadata are left to the
+/// normal admission path, which owns their diagnostics (e.g. `TASK_DATABASE_COLLISION`).
+pub(crate) fn ensure_workspace_identity(
+    path: &std::path::Path,
+    root: &std::path::Path,
+) -> anyhow::Result<()> {
+    let opened = std::fs::symlink_metadata(path)
+        .map_err(anyhow::Error::from)
+        .and_then(|metadata| {
+            anyhow::ensure!(metadata.is_file(), "database must be a regular file");
+            validate_database_header(path)?;
+            let lock = crate::store::cache::shared_lock(path)?;
+            Ok((lock, open_raw_confined_readonly(path)?))
+        });
+    let Ok((_generation_lock, conn)) = opened else {
+        return Ok(());
+    };
+    let has_meta: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='metadata')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_meta {
+        return Ok(());
+    }
+    let stored = crate::store::commitments::read_metadata(
+        &conn,
+        crate::store::commitments::MetadataKey::WorkspaceRoot,
+    )?;
+    if std::path::Path::new(&stored) != acdd_core::fs::canonicalize_path(root)? {
+        return Err(acdd_core::errors::AcddError::new(
+            acdd_core::errors::ErrorCode::DbWorkspaceRootMismatch,
+            format!(
+                "database '{}' was built for workspace '{stored}', not '{}'",
+                path.display(),
+                root.display()
+            ),
+        )
+        .with_hint(
+            "pass the database built for this workspace, or omit --db to use the default index",
+        )
+        .into());
+    }
+    Ok(())
+}
 
 #[cfg(test)]
 mod tests {

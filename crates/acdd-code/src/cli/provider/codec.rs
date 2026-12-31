@@ -270,6 +270,8 @@ pub(super) fn storage_err(err: impl std::fmt::Display) -> AcddError {
     let msg = err.to_string();
     let code = if msg.contains("FEATURE_DISABLED:") {
         ErrorCode::FeatureDisabled
+    } else if msg.contains("DB_WORKSPACE_ROOT_MISMATCH") {
+        ErrorCode::DbWorkspaceRootMismatch
     } else {
         ErrorCode::StorageError
     };

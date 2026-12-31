@@ -24,7 +24,7 @@ What `install.sh` sets up automatically:
 - **Companion Agent Skills (`~/.agents/skills/`)**: 5 `SKILL.md` playbooks automatically symlinked into your detected coding agents (`~/.claude/skills`, `~/.codex/skills`, `~/.gemini/config/skills`, `~/.cursor/skills`).
 - **`.mcp.json` registration**: wires `"contextunity-acdd": { "command": "acdd", "args": ["serve"] }` in your current project directory.
 
-> **Built from source (`cargo install --path . --locked`)?** Run `./skills/install.sh` once from the cloned repo to install and symlink the 5 companion skills.
+> **Built from source (`cargo install --path . --locked && cargo install --path crates/acdd-code --locked`)?** Run `./skills/install.sh` once from the cloned repo to install and symlink the 5 companion skills.
 
 Confirm `~/.local/bin` is on your `PATH`:
 

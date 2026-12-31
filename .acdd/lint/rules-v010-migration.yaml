@@ -74,7 +74,7 @@ rules:
             pub struct Outside { #[serde(alias = "x")] pub y: usize }
 
   - id: ARCH-V010-CORE-NO-LEGACY-CONFIG-OR-IDS
-    severity: warn
+    severity: error
     kind: ast_pattern
     from:
       zones: [core, index, host_cli, host_mcp, host_state_bridge]

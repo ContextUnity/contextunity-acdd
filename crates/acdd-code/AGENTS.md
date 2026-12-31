@@ -4,7 +4,7 @@ Read [root instructions](../../AGENTS.md), [source router](../../src/AGENTS.md),
 
 ## Optical Crystallography Submodule Ownership Map
 
-The crate follows an acyclic top-level DAG (`13/15` entries in Wave 0, reserving `main.rs` + `cli/` for Wave 3):
+The crate follows an acyclic top-level DAG (`15/15` top-level `src/` entries, including `main.rs` + `cli/`):
 
 | Stage / Zone | Module | Role & Key Ownership Boundaries |
 |---|---|---|
@@ -18,15 +18,17 @@ The crate follows an acyclic top-level DAG (`13/15` entries in Wave 0, reserving
 | `code_ast_engine` | `ast/{mod,parse,route_includes,search,visitor}` | Single-pass AST extraction & search |
 | `code_linker` | `linker/` | Cross-file symbol/bond resolution (language-free universal linker) |
 | `code_pipeline` | `pipeline/` | Cold/delta build orchestration (`CodeMapStore`, atomic staging, `effective_file_role_classifier`) |
-| `code_store` | `store/` | SQLite Lattice (sole `rusqlite` owner) via `LatticeView`/`LintLattice`/`AnalyzeLattice` (`SqliteLattice` + `InMemoryLattice`), `commitments/`, `facade/`, `reader/`, `symbols/`, `writer/`, `schema.rs`, `source.rs`, `cache.rs`, `paging.rs`, `ast_search.rs`, `test_scope.rs` |
-| `code_spectrum` | `spectrum/` | Read-only Spectrum analysis (`analyze/`, `traversal/` incl. `test_discovery.rs`, `lint/{runner/,docs/,arch/,catalog/,design_depth/,hygiene/,syntax/,types/}` evaluators with `#![forbid(unsafe_code)]`; zero `rusqlite` imports) |
+| `code_store` | `store/` | SQLite Lattice (sole `rusqlite` owner) via `LatticeView`/`LintLattice`/`AnalyzeLattice` (`SqliteLattice` + `InMemoryLattice`), `commitments/`, `facade/`, `lattice/`, `reader/`, `symbols/`, `writer/`, `metrics.rs`, `schema.rs`, `source.rs`, `cache.rs`, `paging.rs`, `ast_search.rs`, `test_scope.rs` |
+| `code_spectrum` | `spectrum/` | Read-only Spectrum analysis (`analyze/`, `csr.rs`, `map.rs`, `traversal/` incl. `test_discovery.rs`, `lint/{runner/,docs/,arch/,catalog/,design_depth/,hygiene/,syntax/,types/}` evaluators; zero `unsafe`, zero `rusqlite` imports) |
 | `code_reader` | `reader/` | Spectrometer & Assay Bench (`<= 11/15`): `codemap/` (`CodeMapReader`, `LockedCodeMapSession`, facade impls), `diagnostics.rs`, `governance.rs`, `edit_pulse/`, `eval.rs`, `shields.rs`, `search.rs`, `hints.rs`, `inline_budget.rs`, `env.rs` |
+| `code_cli` | `cli/`, `main.rs` | Standalone `[[bin]] acdd-code` entrypoint, clap command surface (`build`, `overview`, `analyze`, `lint`, `query export`, `stdio-oneshot`, `stdio-serve`, `hook-probe`), and typed NDJSON `CodeProvider` handlers (`cli/provider/`) |
 
 ## Local Rules & Invariants
 
 - Depend only on `acdd-core` within the workspace. Never depend on `acdd-state` or `src/`.
 - Reuse `acdd_core::{config, errors, file_roles, format, fs, git, markdown, path_policy, platform}` (`INV-SINGLE-OWNER`, `INV-GIT-SINGLE-OWNER`).
-- Keep `lint_contract/` and `spectrum/lint/` free of `unsafe` (`#![forbid(unsafe_code)]`).
+- Keep `lint_contract/` (`#![forbid(unsafe_code)]`) and `spectrum/lint/` free of `unsafe`.
+- In `[[bin]]` handlers under `src/cli/**`, reference `acdd-code` library items via explicit `use acdd_code::...;` imports so cross-target production liveness resolves cleanly without false-positive `dead_tails`.
 - Confine `rusqlite` usage strictly inside `store/` and `reader/codemap/` (never `lint_contract/`, `models/`, `semantic/`, `ast/`, `linker/`, or `spectrum/`).
 - No Cargo `feature = "lint"` inside `acdd-code`; keep `lang-*`, `all-languages`, and `test-support` feature cells green.
 - Confine `rayon` to top-level parallel owners (`PERF-RAYON-CONFINED`); avoid manual `TreeCursor` descent outside `ast/walk.rs` (`PERF-AST-NO-MANUAL-CURSOR-DESCENT`).

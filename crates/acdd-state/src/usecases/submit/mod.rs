@@ -7,7 +7,7 @@ mod budget;
 mod commit_message;
 mod evaluation;
 mod freshness;
-pub use budget::{compute_scoped_prod_net_loc, git_blobs_at_paths, git_diff_z, parse_numstat};
+pub use budget::{compute_scoped_prod_net_loc, git_diff_z, parse_numstat};
 pub(crate) use budget::{is_unbound_budget_approval, live_budget_status, BudgetTarget};
 #[cfg(any(test, feature = "test-support"))]
 pub use freshness::lint_diff_changed_paths;

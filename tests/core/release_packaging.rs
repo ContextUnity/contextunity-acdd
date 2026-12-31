@@ -47,6 +47,8 @@ fn release_package_step_produces_installable_archive_and_checksum() {
     let binary = workspace.path(format!("target/{target}/release/acdd"));
     fs::create_dir_all(binary.parent().unwrap()).unwrap();
     fs::copy(env!("CARGO_BIN_EXE_acdd"), &binary).unwrap();
+    let code_binary = workspace.path(format!("target/{target}/release/acdd-code"));
+    fs::copy(env!("CARGO_BIN_EXE_acdd"), &code_binary).unwrap();
     let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut companions = Vec::new();
     for entry in walkdir::WalkDir::new(repo.join("skills")).follow_links(true) {
@@ -93,6 +95,10 @@ fn release_package_step_produces_installable_archive_and_checksum() {
         .unwrap();
     assert!(output.status.success(), "archived executable runs");
     assert!(String::from_utf8_lossy(&output.stdout).contains("acdd"));
+    assert!(
+        unpacked.join("acdd-code").is_file(),
+        "archived acdd-code binary is packaged"
+    );
     for (relative, expected) in companions {
         assert_eq!(
             fs::read(unpacked.join(&relative)).unwrap(),

@@ -344,7 +344,7 @@ jobs:
         with:
           key: release-${{ matrix.target }}
       - name: Build stripped release
-        run: cargo build --release --locked --target "$TARGET"
+        run: cargo build --release --locked --target "$TARGET" -p acdd -p acdd-code
       - name: Package executable and companion skills
         id: package
         run: |
@@ -352,11 +352,12 @@ jobs:
           staging=$(mktemp -d)
           trap 'rm -rf "$staging"' EXIT
           cp "target/$TARGET/release/acdd" "$staging/"
+          cp "target/$TARGET/release/acdd-code" "$staging/"
           cp -R skills "$staging/skills"
           test -f "$staging/skills/install.sh"
           mkdir -p dist
           archive="contextunity-acdd-$TARGET.tar.gz"
-          tar -czf "dist/$archive" -C "$staging" acdd skills
+          tar -czf "dist/$archive" -C "$staging" acdd acdd-code skills
           cd dist
           if command -v sha256sum >/dev/null 2>&1; then
             sha256sum "$archive" > SHA256SUMS

@@ -12,11 +12,11 @@ use crate::languages::manifests::semantic::{
 };
 use crate::languages::types::SyntaxContext;
 use crate::models::Facts;
+use crate::semantic::typed_facts::FlowStore;
 use crate::semantic::types::{
     model::{ValueExpr, ValueFlowFacts},
     primitives::{SourcePosition, StaticString},
 };
-use crate::semantic::typed_facts::FlowStore;
 use std::collections::HashMap;
 
 pub(super) mod configuration;

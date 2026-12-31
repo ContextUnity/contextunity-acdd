@@ -46,7 +46,8 @@ lint_guard:
 finding_id: AUD-001-02
 category: security
 severity: critical
-status: active
+status: completed
+verified_in: CODE-001-standalone-acdd-code-extraction-and-linter-unification
 discovered_at: "2026-12-28"
 owner_spec: CODE-001-standalone-acdd-code-extraction-and-linter-unification
 owner_task: split-lint-and-types-monoliths-and-stage-rules
@@ -95,7 +96,8 @@ lint_guard:
 finding_id: AUD-001-04
 category: architecture
 severity: high
-status: active
+status: completed
+verified_in: CODE-001-standalone-acdd-code-extraction-and-linter-unification
 discovered_at: "2026-12-28"
 owner_spec: CODE-001-standalone-acdd-code-extraction-and-linter-unification
 owner_task: split-lint-and-types-monoliths-and-stage-rules
@@ -127,7 +129,8 @@ lint_guard:
 finding_id: AUD-001-05
 category: architecture
 severity: high
-status: active
+status: completed
+verified_in: CODE-001-standalone-acdd-code-extraction-and-linter-unification
 discovered_at: "2026-12-28"
 owner_spec: CODE-001-standalone-acdd-code-extraction-and-linter-unification
 owner_task: split-lint-and-types-monoliths-and-stage-rules
@@ -144,8 +147,23 @@ locations:
 summary: "languages/profile/ imports linker/ types while linker/ and ast/ import languages/, creating a 3-way cyclic dependency across stages."
 remediation: "Move ReferenceLinker/TypeLinker/ValueFlowLinker and profile_owners linker wiring out of languages/profile/ into linker/, pass language lookup into docs/, and enforce the acyclic 6-stage Optical Crystallography DAG in .acdd/lint/rules-code.yaml."
 lint_guard:
-  kind: planned_rule
-  detail: "CODE-001 encodes the acyclic 6-stage Optical Crystallography zone DAG in .acdd/lint/rules-code.yaml (building on existing ARCH-ZONE-DAG-ACYCLIC)."
+  kind: rule
+  rules:
+    - ARCH-CODE-DAG-MODELS-SEMANTIC
+    - ARCH-CODE-DAG-LINT-CONTRACT
+    - ARCH-CODE-DAG-SYNTAX-PRIMITIVES
+    - ARCH-CODE-DAG-LANGUAGE-CONTRACTS
+    - ARCH-CODE-DAG-AST-HELPERS
+    - ARCH-CODE-DAG-PROFILES-AND-DISCOVERY
+    - ARCH-CODE-DAG-AST-ENGINE
+    - ARCH-CODE-DAG-LINKER
+    - ARCH-CODE-DAG-STORE-LOWER
+    - ARCH-CODE-DAG-STORE-TO-READER-BRIDGE
+    - ARCH-CODE-DAG-PIPELINE
+    - ARCH-CODE-DAG-SPECTRUM
+    - ARCH-CODE-DAG-SPECTRUM-READER
+    - ARCH-CODE-DAG-READER
+  detail: "Enforced at error severity with 0 violations in .acdd/lint/rules-code.yaml alongside ARCH-ZONE-DAG-ACYCLIC."
 ```
 
 ### finding: retired-lint-feature-and-crate-allow-dead-code
@@ -154,7 +172,8 @@ lint_guard:
 finding_id: AUD-001-06
 category: hygiene
 severity: high
-status: active
+status: completed
+verified_in: CODE-001-standalone-acdd-code-extraction-and-linter-unification
 discovered_at: "2026-12-28"
 owner_spec: CODE-001-standalone-acdd-code-extraction-and-linter-unification
 owner_task: merge-index-and-lint-into-acdd-code
@@ -205,7 +224,8 @@ lint_guard:
 finding_id: AUD-001-08
 category: reliability
 severity: high
-status: active
+status: completed
+verified_in: CODE-001-standalone-acdd-code-extraction-and-linter-unification
 discovered_at: "2026-12-28"
 owner_spec: CODE-001-standalone-acdd-code-extraction-and-linter-unification
 owner_task: split-lint-and-types-monoliths-and-stage-rules
@@ -315,7 +335,8 @@ lint_guard:
 finding_id: AUD-001-12
 category: performance
 severity: medium
-status: active
+status: completed
+verified_in: CODE-001-standalone-acdd-code-extraction-and-linter-unification
 discovered_at: "2026-12-28"
 owner_spec: CODE-001-standalone-acdd-code-extraction-and-linter-unification
 owner_task: split-lint-and-types-monoliths-and-stage-rules
@@ -330,12 +351,12 @@ locations:
   - crates/acdd-index/src/db/reader/governance.rs:432
   - crates/acdd-index/src/reader/search.rs:73
 summary: "glob_matches recompiles CompiledGlob on every file/node in LintScope::in_scope, node_matches_symbols, and governance.rs; reader/search.rs compiles user regexes with default 10 MiB NFA/DFA limits."
-remediation: "Precompile globs once in scope.rs, rules.rs, and governance.rs (CODE-001) and cap RegexBuilder::size_limit/dfa_size_limit in reader/search.rs (CODE-002)."
+remediation: "Precompile globs once in scope.rs, rules.rs, and governance.rs (completed in CODE-001 with PreparedGovernanceMatchers); reader/search.rs RegexBuilder size/DFA limits remain scheduled for CODE-002."
 lint_guard:
   kind: rule
   rules:
     - ARCH-V010-CODE-NO-AD-HOC-GLOB-MATCHES
-  detail: "Forbids ad-hoc glob_matches() inside lint/ and reader/ traversal paths; RegexBuilder limits are asserted by reader/search.rs unit tests."
+  detail: "Enforced at error severity with 0 violations across lint/ and reader/ traversal paths; RegexBuilder limits are tracked for CODE-002."
 ```
 
 ### finding: language-profile-bugs-and-build-digest-churn

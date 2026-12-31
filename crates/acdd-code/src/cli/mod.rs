@@ -4,7 +4,7 @@ pub mod provider;
 
 use acdd_core::config::resolve_code_db_path;
 use acdd_core::contracts::facts::AnalyzeMode;
-use acdd_core::ports::code_client::{CodeRequest, CodeResponse};
+use acdd_core::ports::code_client::{CodeLintOp, CodeRequest, CodeResponse, LintSeverityWire};
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -47,12 +47,16 @@ enum Command {
     },
     /// Run architectural/syntax/docs lint checks.
     Lint {
-        #[arg(long)]
+        #[command(subcommand)]
+        subcommand: Option<LintCommand>,
+        #[arg(long, value_delimiter = ',')]
         categories: Vec<String>,
         #[arg(long)]
         path: Option<String>,
         #[arg(long)]
         live_edit: Option<String>,
+        #[arg(long)]
+        severity: Option<String>,
     },
     /// Run a code-map query subcommand.
     Query {
@@ -65,6 +69,16 @@ enum Command {
     StdioServe,
     /// Fast-path single NDJSON `HookProbe` request/response over stdio.
     HookProbe,
+}
+
+#[derive(Debug, Subcommand)]
+enum LintCommand {
+    /// Evaluate per-rule fail/pass/skip example fixtures strictly in memory.
+    Eval {
+        /// Filter evaluation to exact rule IDs.
+        #[arg(long = "rule", alias = "rules", value_delimiter = ',')]
+        rule: Option<Vec<String>>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -93,6 +107,7 @@ pub fn run_from_env() -> ExitCode {
             return ExitCode::from(u8::try_from(err.exit_code()).unwrap_or(2));
         }
     };
+    let explicit_db = cli.db.is_some();
     let db = cli
         .db
         .unwrap_or_else(|| resolve_code_db_path(&cli.root, None));
@@ -100,6 +115,19 @@ pub fn run_from_env() -> ExitCode {
         Command::StdioOneshot => provider::serve_stdio(&cli.root, &db, false),
         Command::StdioServe => provider::serve_stdio_loop(&cli.root, &db),
         Command::HookProbe => provider::serve_stdio(&cli.root, &db, true),
+        Command::Lint {
+            subcommand: Some(LintCommand::Eval { rule }),
+            ..
+        } => match provider::run_lint_eval(&cli.root, &db, explicit_db, rule.as_deref()) {
+            Ok((json, errors)) => match print_raw(&json) {
+                Ok(()) if errors > 0 => return ExitCode::FAILURE,
+                other => other,
+            },
+            Err(err) => {
+                eprintln!("{err}");
+                return ExitCode::from(u8::try_from(err.exit_code()).unwrap_or(1));
+            }
+        },
         Command::Query {
             query:
                 QueryCommand::Export {
@@ -126,7 +154,15 @@ pub fn run_from_env() -> ExitCode {
                 }
             };
             let resp = provider::dispatch_request(&cli.root, &db, &req);
-            let is_err = matches!(resp, CodeResponse::Error { .. });
+            let is_err = matches!(resp, CodeResponse::Error { .. })
+                || matches!(
+                    &resp,
+                    CodeResponse::Lint(s) if s.errors > 0
+                )
+                || matches!(
+                    &resp,
+                    CodeResponse::LintDetail { summary, .. } if summary.errors > 0
+                );
             match print_response(&resp) {
                 Ok(()) if is_err => return ExitCode::FAILURE,
                 other => other,
@@ -156,9 +192,11 @@ fn command_to_request(cmd: Command) -> Result<CodeRequest, String> {
             Ok(CodeRequest::Analyze { mode, target, to })
         }
         Command::Lint {
+            subcommand: None,
             categories,
             path,
             live_edit,
+            severity,
         } => match live_edit {
             Some(live_path) => {
                 if !categories.is_empty() {
@@ -170,13 +208,48 @@ fn command_to_request(cmd: Command) -> Result<CodeRequest, String> {
                     adapter: None,
                 })
             }
-            None => Ok(CodeRequest::Lint {
-                categories,
-                path,
-                live_edit: None,
-            }),
+            None => {
+                if let Some(sev) = severity {
+                    let minimum_severity = match sev.trim() {
+                        "warn" => Some(LintSeverityWire::Warn),
+                        "error" => Some(LintSeverityWire::Error),
+                        other => {
+                            return Err(format!(
+                                "invalid --severity '{other}'; expected 'warn' or 'error'"
+                            ));
+                        }
+                    };
+                    Ok(CodeRequest::LintDetail {
+                        lint_op: CodeLintOp::Report,
+                        categories,
+                        path,
+                        rule_id: None,
+                        allow_path: None,
+                        rule_ids: Vec::new(),
+                        minimum_severity,
+                        diff_paths: None,
+                        baseline_ref: None,
+                        staged: false,
+                        no_baseline: false,
+                        no_cache: false,
+                        limit: None,
+                        offset: None,
+                        generation: None,
+                    })
+                } else {
+                    Ok(CodeRequest::Lint {
+                        categories,
+                        path,
+                        live_edit: None,
+                    })
+                }
+            }
         },
-        Command::Query { .. }
+        Command::Lint {
+            subcommand: Some(_),
+            ..
+        }
+        | Command::Query { .. }
         | Command::StdioOneshot
         | Command::StdioServe
         | Command::HookProbe => Err("internal dispatch error".to_owned()),

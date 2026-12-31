@@ -32,7 +32,7 @@ Serving concurrent MCP JSON-RPC queries and CLI reads alongside cold index rebui
 
 ### 3. State DB `NOFOLLOW`, macOS WAL, and `DELETE` Backups
 
-- All SQLite opens across `acdd-index` and `acdd-state` ([`crates/acdd-state/src/store/sqlite/mod.rs`](../../crates/acdd-state/src/store/sqlite/mod.rs)) validate symlink-free ancestors (`confined_database_open_path` / `confined_database_create_path`) and pass `SQLITE_OPEN_NOFOLLOW` (complementing `O_NOFOLLOW` on lock/cache files).
+- All SQLite opens across `acdd-code` and `acdd-state` ([`crates/acdd-state/src/store/sqlite/mod.rs`](../../crates/acdd-state/src/store/sqlite/mod.rs)) validate symlink-free ancestors (`confined_database_open_path` / `confined_database_create_path`) and pass `SQLITE_OPEN_NOFOLLOW` (complementing `O_NOFOLLOW` on lock/cache files).
 - Read-only state queries handle read-only filesystems or restricted permissions cleanly by falling back to `SQLITE_OPEN_READ_ONLY | SQLITE_OPEN_NOFOLLOW` with `PRAGMA query_only = ON;` without creating missing files or directories.
 - State backups (`<git_common_dir>/acdd/state.bak.sqlite` under `backup.lock`, [`backup.rs`](../../crates/acdd-state/src/store/sqlite/backup.rs)) run `rusqlite::backup::Backup` into a staged temp file, finalize with `PRAGMA journal_mode = DELETE;` so backups are self-contained single files without lingering `-wal`/`-shm` sidecars across macOS/Linux, and publish via atomic `rename`.
 

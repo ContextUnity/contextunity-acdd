@@ -23,7 +23,7 @@ Accepted. Collection layout is refined by [ADR 0021](0021-operator-ui-separation
 
 ### 1. Three clear pillars: `doc`, `spec`, `workflow` (over `index` / `spec` / `state`)
 
-- **`doc`** (`acdd.yaml` `docs:`): Documentation indexed and linked to code symbols by `acdd-index`.
+- **`doc`** (`acdd.yaml` `docs:`): Documentation indexed and linked to code symbols by `acdd-code`.
 - **`spec`** (`acdd.yaml` `specs:` + `.acdd/specs/*.yaml` via `specs_dirs:`, owned by `crates/acdd-spec`): Single registry of Spec definitions, paths, numbering (`prefixes`/`digits`), default `workflow:`, `roadmap: true | false`, `fields`, and `items`.
 - **`workflow`** (`.acdd/workflows/default.yaml` + `.acdd/workflows/*.yaml` via `workflows_dirs:`, owned by `crates/acdd-state/src/workflow/`): Gate execution pipelines (`inherit`, `roles`/`agents`, `paths`, `commands`, `proofs`, `guidance`, `gates`). Embedded workflows stay minimal (`base`, `code`, `documentation`); `audit`, `spec_planning`, and `hotfix` live as ready-to-copy templates under `skills/acdd/references/acdd-workflow-examples/`.
 
@@ -171,7 +171,7 @@ No hidden magic bridges `specs:` to `paths:`:
 | File / Dir | Section | Single Responsibility |
 |---|---|---|
 | `acdd.yaml` | `preset:` | Active MCP/CLI subsystem preset (`full`, `index`, `spec`, `state`, `minimal`) |
-| `acdd.yaml` | `docs:` | Directories `acdd-index` scans and links to code symbols (`code-map.sqlite` doc edges, including planned specs for blast-radius inspection) |
+| `acdd.yaml` | `docs:` | Directories `acdd-code` scans and links to code symbols (`code-map.sqlite` doc edges, including planned specs for blast-radius inspection) |
 | `acdd.yaml` | `specs:` (+ `specs_dirs:`) | Single owner of Spec definitions, paths, numbering (`prefixes`/`digits`), default `workflow:`, `roadmap: true \| false`, `fields`, and `items` |
 | `acdd.yaml` | `roadmap:` | Workspace CLI roadmap presentation (`badges`, `group_by`, `color`) alongside `response:` |
 | `acdd.yaml` | `workflows_dirs:` | Search directories for custom workflows (default `[".acdd/workflows"]`) |
@@ -185,6 +185,6 @@ No hidden magic bridges `specs:` to `paths:`:
 
 - Clean, self-explanatory vocabulary (`doc`, `spec`, `workflow`) over three workspace layers (`index`, `spec`, `state`) and symmetric `.acdd/{specs,workflows,frameworks}/` layout.
 - Zero duplicate `specs:` or `roadmap:` keys across `acdd.yaml` and workflow files, and zero hidden `specs → paths` magic.
-- `acdd validate`, `acdd roadmap`, `acdd draft`, and `acdd-index` read one authoritative spec registry (`crates/acdd-spec` + `acdd.yaml` `specs:`) regardless of which workflow is selected.
+- `acdd validate`, `acdd roadmap`, `acdd draft`, and `acdd-code` read one authoritative spec registry (`crates/acdd-core/src/spec/` + `acdd.yaml` `specs:`) regardless of which workflow is selected.
 - Any workflow can accept `0..N` attached input specs (`acdd start [SPEC ...]`) and validate `0..M` output specs (`docs.specs`), while multi-workflow chaining uses pause-and-call child runs (`parent_run_id` / `waiting_on_run_id` in [STATE-003](../specs/state/STATE-003-reactive-zero-daemon-core-and-child-runs.md)) rather than nested workflow YAML merging.
 - Repository memory ([AC-006](../specs/archive/AC-006-universal-repository-memory-synthesis.md)) is the built-in `memory` Spec (`items.rules`) written by the single-role `memory_synthesis` gate template (`scope: [specs.memories]`) and delivered via `context: [specs.memories]`.

@@ -22,7 +22,7 @@ Read [root instructions](../../AGENTS.md), [source router](../../src/AGENTS.md),
 ## Local Rules & Ownership
 
 - Enforce `INV-STATE-NO-INDEX`, `INV-STATE-PURE-MACHINE`, `INV-STATE-IMPULSE-SINGLE-REDUCER`, `INV-STATE-STORE-CONFINED`, `INV-STATE-SQLITE-CONFINED`, and `INV-STATE-SINGLE-VALIDATOR`:
-  - Depend only on `acdd-core`. Never depend on `acdd-lint`, including dev-dependencies.
+  - Depend only on `acdd-core`. Never depend on `acdd-code`, including dev-dependencies.
   - Keep `src/machine/` free of filesystem, SQLite, Git, clock, and subprocess calls.
   - Keep `store-sqlite` as the optional Cargo feature seam (`INV-STATE-STORE-CONFINED`): `--no-default-features` must compile cleanly without `rusqlite`, returning `ErrorCode::FeatureDisabled` from `StateStoreFactory`.
   - Confine `rusqlite` strictly to `src/store/sqlite/` (`INV-STATE-SQLITE-CONFINED`).

@@ -37,6 +37,7 @@ pub(super) const TARGETS: [(&str, &str, &str); 4] = [
 #[derive(Clone, Copy, Debug)]
 pub(super) enum ReleaseIntegrity {
     Verified,
+    MissingSiblingCode,
     Mismatch,
     MissingAssetEntry,
     Truncated,
@@ -105,7 +106,9 @@ fn reusable_listener(address: std::net::SocketAddrV4) -> TcpListener {
 
 pub(super) struct ReleaseFixture {
     pub(super) archive: Vec<u8>,
+    pub(super) archive_missing_code: Vec<u8>,
     pub(super) binary: Vec<u8>,
+    pub(super) sibling_code: Vec<u8>,
     pub(super) binary_digest: Vec<u8>,
 }
 
@@ -116,6 +119,17 @@ pub(super) fn release_fixture() -> &'static ReleaseFixture {
         let binary = workspace.path("acdd");
         fs::copy(env!("CARGO_BIN_EXE_acdd"), &binary).unwrap();
         setup_output(Command::new("strip").arg(&binary));
+        let sibling_code_src = Path::new(env!("CARGO_BIN_EXE_acdd"))
+            .parent()
+            .expect("acdd bin parent")
+            .join(format!("acdd-code{}", std::env::consts::EXE_SUFFIX));
+        let sibling_code = workspace.path("acdd-code");
+        if sibling_code_src.is_file() {
+            fs::copy(&sibling_code_src, &sibling_code).unwrap();
+            setup_output(Command::new("strip").arg(&sibling_code));
+        } else {
+            fs::copy(&binary, &sibling_code).unwrap();
+        }
         let archive = workspace.path("release.tar.gz");
         setup_output(
             Command::new("tar")
@@ -124,16 +138,32 @@ pub(super) fn release_fixture() -> &'static ReleaseFixture {
                 .arg(&archive)
                 .arg("-C")
                 .arg(workspace.root())
+                .args(["acdd", "acdd-code"])
+                .arg("-C")
+                .arg(env!("CARGO_MANIFEST_DIR"))
+                .arg("skills"),
+        );
+        let archive_missing_code = workspace.path("release-missing-code.tar.gz");
+        setup_output(
+            Command::new("tar")
+                .env("GZIP", "-1")
+                .args(["-hczf"])
+                .arg(&archive_missing_code)
+                .arg("-C")
+                .arg(workspace.root())
                 .arg("acdd")
                 .arg("-C")
                 .arg(env!("CARGO_MANIFEST_DIR"))
                 .arg("skills"),
         );
         let binary = fs::read(binary).unwrap();
+        let sibling_code = fs::read(sibling_code).unwrap();
         let binary_digest = Sha256::digest(&binary).to_vec();
         ReleaseFixture {
             archive: fs::read(archive).unwrap(),
+            archive_missing_code: fs::read(archive_missing_code).unwrap(),
             binary,
+            sibling_code,
             binary_digest,
         }
     })
@@ -268,6 +298,8 @@ impl InstallerHarness {
                     fs::read(path).unwrap()
                 })
                 .clone()
+        } else if matches!(integrity, ReleaseIntegrity::MissingSiblingCode) {
+            release.archive_missing_code.clone()
         } else {
             release.archive.clone()
         };

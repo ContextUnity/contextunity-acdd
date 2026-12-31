@@ -255,11 +255,7 @@ use std::sync::{mpsc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-/// Canonical executable basename for the standalone code-provider binary.
-#[cfg(windows)]
-const CODE_PROVIDER_BIN: &str = "acdd-code.exe";
-/// Canonical executable basename for the standalone code-provider binary.
-#[cfg(not(windows))]
+/// Canonical executable name for the standalone code-provider binary.
 const CODE_PROVIDER_BIN: &str = "acdd-code";
 
 const MAX_STDERR_BYTES: u64 = 4096;
@@ -333,9 +329,30 @@ pub(crate) fn discover_code_provider_binary() -> Result<PathBuf, AcddError> {
     resolve_binary_in(exe_dir.as_deref(), std::env::var_os("PATH").as_deref())
 }
 
-fn sibling_in_exe_dir(dir: &Path) -> Option<PathBuf> {
-    let sibling = dir.join(CODE_PROVIDER_BIN);
-    if sibling.is_file() {
+fn is_executable_file(candidate: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(candidate) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+fn sibling_in_exe_dir(dir: &Path, filename: &str) -> Option<PathBuf> {
+    if !dir.is_absolute() {
+        return None;
+    }
+    let sibling = dir.join(filename);
+    if is_executable_file(&sibling) {
         return Some(sibling);
     }
     let profile_dir = match dir.file_name().and_then(OsStr::to_str) {
@@ -348,31 +365,46 @@ fn sibling_in_exe_dir(dir: &Path) -> Option<PathBuf> {
             .and_then(Path::parent),
         _ => None,
     }?;
-    let candidate = profile_dir.join(CODE_PROVIDER_BIN);
-    candidate.is_file().then_some(candidate)
+    let candidate = profile_dir.join(filename);
+    is_executable_file(&candidate).then_some(candidate)
 }
 
-fn resolve_binary_in(
-    exe_dir: Option<&Path>,
-    path_var: Option<&OsStr>,
+/// Canonical sibling binary resolver: checks executable beside `current_exe_dir` first,
+/// then searches only absolute, non-empty `path_env` entries (never relative `./<binary>`).
+pub(crate) fn resolve_sibling_binary(
+    binary: &str,
+    current_exe_dir: Option<&Path>,
+    path_env: Option<&OsStr>,
 ) -> Result<PathBuf, AcddError> {
-    if let Some(found) = exe_dir.and_then(sibling_in_exe_dir) {
+    let filename = format!("{binary}{}", std::env::consts::EXE_SUFFIX);
+    if let Some(found) = current_exe_dir.and_then(|dir| sibling_in_exe_dir(dir, &filename)) {
         return Ok(found);
     }
-    if let Some(paths) = path_var {
+    if let Some(paths) = path_env {
         for dir in std::env::split_paths(paths) {
-            let candidate = dir.join(CODE_PROVIDER_BIN);
-            if candidate.is_file() {
+            if dir.as_os_str().is_empty() || !dir.is_absolute() {
+                continue;
+            }
+            let candidate = dir.join(&filename);
+            if is_executable_file(&candidate) {
                 return Ok(candidate);
             }
         }
     }
     Err(AcddError::new(
         ErrorCode::SiblingBinaryMissing,
-        format!(
-            "sibling binary '{CODE_PROVIDER_BIN}' not found next to executable or on PATH; install acdd-code alongside acdd"
-        ),
-    ))
+        format!("sibling binary '{binary}' was not found beside the current executable or on PATH"),
+    )
+    .with_hint(format!(
+        "install '{filename}' next to `acdd` or ensure it is executable on PATH"
+    )))
+}
+
+fn resolve_binary_in(
+    exe_dir: Option<&Path>,
+    path_var: Option<&OsStr>,
+) -> Result<PathBuf, AcddError> {
+    resolve_sibling_binary(CODE_PROVIDER_BIN, exe_dir, path_var)
 }
 
 fn map_provider_error(code: &str, message: &str) -> AcddError {
@@ -380,14 +412,19 @@ fn map_provider_error(code: &str, message: &str) -> AcddError {
     AcddError::new(err_code, message.to_owned())
 }
 
-/// Runs `acdd-code --root <root> lint eval` as a confined subprocess and returns its raw JSON stdout.
+/// Runs `acdd-code --root <root> [--db <db>] lint eval` as a confined subprocess and returns its raw JSON stdout.
 pub(crate) fn run_code_lint_eval(
     root: &Path,
+    explicit_db: Option<&Path>,
     rules: Option<&[String]>,
 ) -> Result<Vec<u8>, AcddError> {
     let binary = discover_code_provider_binary()?;
     let mut cmd = Command::new(&binary);
-    cmd.arg("--root").arg(root).arg("lint").arg("eval");
+    cmd.arg("--root").arg(root);
+    if let Some(db) = explicit_db {
+        cmd.arg("--db").arg(db);
+    }
+    cmd.arg("lint").arg("eval");
     if let Some(rules) = rules.filter(|r| !r.is_empty()) {
         cmd.arg("--rule").arg(rules.join(","));
     }
@@ -397,14 +434,32 @@ pub(crate) fn run_code_lint_eval(
             format!("failed to spawn '{}': {err}", binary.display()),
         )
     })?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        return Err(AcddError::new(
-            ErrorCode::StorageError,
-            format!("acdd-code lint eval failed: {}", stderr.trim()),
-        ));
+    if out.status.success() {
+        return Ok(out.stdout);
     }
-    Ok(out.stdout)
+    if out.status.code() == Some(1)
+        && !out.stdout.is_empty()
+        && serde_json::from_slice::<serde_json::Value>(&out.stdout).is_ok()
+    {
+        return Ok(out.stdout);
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let trimmed = stderr.trim();
+    let code = if trimmed.contains("DB_WORKSPACE_ROOT_MISMATCH") {
+        ErrorCode::DbWorkspaceRootMismatch
+    } else if trimmed.contains("FEATURE_DISABLED:") {
+        ErrorCode::FeatureDisabled
+    } else {
+        ErrorCode::StorageError
+    };
+    Err(AcddError::new(
+        code,
+        if trimmed.is_empty() {
+            format!("acdd-code lint eval failed with status {}", out.status)
+        } else {
+            trimmed.to_owned()
+        },
+    ))
 }
 
 fn reap_and_stderr(child: &mut Child, stderr_h: Option<JoinHandle<String>>) -> String {
@@ -471,7 +526,7 @@ impl SubprocessCodeProvider {
             root,
             db,
             explicit_binary: None,
-            timeout: Duration::from_secs(120),
+            timeout: acdd_core::contracts::limits::QueryBudgetClass::WorkspaceScan.duration(),
             verified_handshake: Mutex::new(None),
         }
     }
@@ -484,7 +539,7 @@ impl SubprocessCodeProvider {
             root,
             db,
             explicit_binary: Some(binary),
-            timeout: Duration::from_secs(120),
+            timeout: acdd_core::contracts::limits::QueryBudgetClass::WorkspaceScan.duration(),
             verified_handshake: Mutex::new(None),
         }
     }
@@ -678,6 +733,24 @@ impl SubprocessCodeProvider {
             .and_then(|h| h.join().ok())
             .filter(|s| !s.trim().is_empty())
             .map_or_else(String::new, |s| format!("; stderr: {}", s.trim()));
+        if let Ok(frames) = frames_res {
+            if !frames.is_empty()
+                && (write_err.is_none()
+                    || matches!(frames.first(), Some(CodeResponse::Error { .. })))
+            {
+                return Ok(frames);
+            }
+            if let Some(err) = write_err {
+                return Err(AcddError::new(
+                    err.code,
+                    format!("{}{stderr_suffix}", err.message),
+                ));
+            }
+            return Err(AcddError::new(
+                ErrorCode::StorageError,
+                format!("acdd-code exited ({status}) with empty response{stderr_suffix}"),
+            ));
+        }
         if let Some(err) = write_err {
             return Err(AcddError::new(
                 err.code,
@@ -719,6 +792,10 @@ impl CodeProviderClient for SubprocessCodeProvider {
             .and_then(|g| *g)
             .is_some();
         let binary = self.resolve_binary()?;
+        let is_readonly_fast_path = matches!(
+            request,
+            CodeRequest::EditPulse { .. } | CodeRequest::HookProbe { .. }
+        );
         let resp = if already_verified {
             let subcommand = if matches!(request, CodeRequest::HookProbe { .. }) {
                 "hook-probe"
@@ -726,7 +803,7 @@ impl CodeProviderClient for SubprocessCodeProvider {
                 "stdio-oneshot"
             };
             self.run_oneshot(&binary, subcommand, request)?
-        } else {
+        } else if is_readonly_fast_path {
             let expected = CodeHandshake::current()?;
             let hs_req = CodeRequest::Handshake { client: expected };
             let mut frames = self.run_frames(&binary, "stdio-serve", &[&hs_req, request])?;
@@ -753,6 +830,9 @@ impl CodeProviderClient for SubprocessCodeProvider {
                     "acdd-code stdio-serve exited after handshake without answering request",
                 )
             })?
+        } else {
+            self.verify_handshake()?;
+            self.run_oneshot(&binary, "stdio-oneshot", request)?
         };
         match resp {
             CodeResponse::Error { code, message } => Err(map_provider_error(&code, &message)),
@@ -820,7 +900,10 @@ mod tests {
         drop(std::fs::remove_dir_all(&layout));
         let _layout_guard = TestDirGuard(layout.clone());
         let profile = layout.join("target/debug");
-        let bin = profile.join(CODE_PROVIDER_BIN);
+        let bin = profile.join(format!(
+            "{CODE_PROVIDER_BIN}{}",
+            std::env::consts::EXE_SUFFIX
+        ));
         let deps_dir = profile.join("deps");
         let out_dir = profile.join("build/pkg-hash/out");
         let nested_out_dir = profile.join("build/pkg/hash/out");
@@ -828,9 +911,38 @@ mod tests {
             std::fs::create_dir_all(dir).expect("mkdir");
         }
         std::fs::write(&bin, b"").expect("bin");
+        // Non-executable file must be rejected on Unix before chmod +x.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                resolve_binary_in(Some(&deps_dir), Some(OsStr::new("/usr/bin:/bin")))
+                    .unwrap_err()
+                    .code,
+                ErrorCode::SiblingBinaryMissing
+            );
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
         for dir in [&deps_dir, &out_dir, &nested_out_dir] {
             let found = resolve_binary_in(Some(dir), Some(OsStr::new("/usr/bin:/bin"))).unwrap();
             assert_eq!(found, bin);
+        }
+        // Relative or empty PATH entries (and relative exe_dir) must never execute `./acdd-code`.
+        let rel_profile = Path::new("target/debug");
+        assert_eq!(
+            resolve_binary_in(Some(rel_profile), Some(OsStr::new("")))
+                .unwrap_err()
+                .code,
+            ErrorCode::SiblingBinaryMissing
+        );
+        for unsafe_path in [":", ".:", "target/debug", "./target/debug", "/nonexistent:"] {
+            assert_eq!(
+                resolve_binary_in(None, Some(OsStr::new(unsafe_path)))
+                    .unwrap_err()
+                    .code,
+                ErrorCode::SiblingBinaryMissing,
+                "unsafe PATH '{unsafe_path}' must not resolve relative binary"
+            );
         }
 
         let provider = SubprocessCodeProvider::with_binary(

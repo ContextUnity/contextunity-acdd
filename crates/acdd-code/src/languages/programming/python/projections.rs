@@ -100,7 +100,8 @@ pub(super) fn observe_import(ctx: &SyntaxContext<'_, '_>) {
                 } else {
                     field(ctx.node, ctx.source, "module_name").unwrap_or("")
                 };
-                imports.import_mask |= crate::models::interner::LinkerInterner::package_mask(module);
+                imports.import_mask |=
+                    crate::models::interner::LinkerInterner::package_mask(module);
                 // Every accepted import proof must come from one of these events.
                 // Membership only rejects unrelated head/module/export tuples; scope,
                 // order, uniqueness and provider identity remain the full proof.

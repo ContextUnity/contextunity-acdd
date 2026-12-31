@@ -349,10 +349,10 @@ guidance:
   milestone.synthesis:
     description: "ARCHITECTURAL BLUEPRINT SYNTHESIS"
     criteria:
-      - "Follow `contract-planning` strictly at seam level (no pseudocode/flags/SQL). Start with one `code_map_impact`/`acdd search` sweep; audit canonical owners (`INV-SINGLE-OWNER`), layers, and ADRs."
-      - "Decompose vertically with disjoint `scope:`, no `protected_paths`, honest `max_net_loc` (incl. DTO/RPC declarations), `builder_tier` (`fast`|`strong`), and parallel disjoint `subtasks` when `>= 2` module clusters or `> 400` LOC."
-      - "Type upstream producers before RPC adapters (or schedule explicit post-cutover `Raw*` cleanup); audit `.acdd/lint/*.yaml` exact file selectors on file-to-dir splits; sequence producers before consumers."
-      - "Satisfy `proofs.blueprint` (`consumers`, `edge_cases`, `reference_patterns`, `rejected_alternatives`) with quantified refactor baselines/targets."
+      - "Run one `code_map_impact`/`acdd search` sweep; audit canonical owners (`INV-SINGLE-OWNER`), layers, ADRs, and map `AC-*` at seam level (no pseudocode/flags/SQL)."
+      - "Slice vertically with disjoint `scope:`, no `protected_paths`, live `max_net_loc` (include DTO/schema/test LOC; split >15-20 files, multi-crate, or >10-15 RPC ops), `builder_tier` (`fast`|`strong`), and parallel disjoint `subtasks` when `>= 2` clusters or `> 400` LOC."
+      - "Type upstream producers before RPC adapters, or schedule a post-cutover cleanup task to delete `Raw*` mirrors. On `<file>.<ext>` -> `<file>/` splits, admit/widen `.acdd/lint/*.yaml` selectors."
+      - "Follow `contract-planning`: name extended owners, cardinality/fan-out bounds, producer-before-consumer order, quantified baselines, and `proofs.blueprint` fields."
   milestone.blueprint_review:
     description: "INDEPENDENT BLUEPRINT REVIEW"
     criteria:

@@ -165,8 +165,8 @@ category: contracts
 severity: high
 status: active
 discovered_at: "2026-12-28"
-owner_spec: CODE-001-standalone-acdd-code-extraction-and-linter-unification
-owner_task: subprocess-code-provider-and-state-bridges
+owner_spec: STATE-002-mcp-split-declarative-hooks-and-native-plugin
+owner_task: thin-stdio-mcp-split-from-serve
 affected_paths:
   - src/engine/
   - src/state_bridge/
@@ -181,8 +181,8 @@ locations:
   - src/cli/docs_check.rs:27-34
   - src/cli/mod.rs:443
   - src/mcp/
-summary: "31 raw json! sites in src/engine/, 62 in src/state_bridge/, 2 in src/cli/docs_check.rs, result[\"compiled_out\"] mutation in src/cli/mod.rs, and untyped Value maps in src/mcp/ & src/format/ bypass compile-time schema verification."
-remediation: "Replace with typed GuideTopicResp, InitResp, DocsCheckReport, ValidateResp (with compiled_out), ReloadReport, ToolEnvelope<T>, DedupResponse, and typed state_bridge/format DTOs across CODE-001 and STATE-002."
+summary: "CODE-001 completed the typed CodeProviderClient and code_domain RPC cutover; remaining untyped Value/json! sites across src/engine/, src/cli/hooks/, src/mcp/, src/format/, and untagged bridges remain tracked under STATE-002."
+remediation: "Replace remaining untyped Value/json! surfaces with typed GuideTopicResp, InitResp, DocsCheckReport, ValidateResp (with compiled_out), ReloadReport, ToolEnvelope<T>, DedupResponse, and typed format DTOs in STATE-002."
 lint_guard:
   kind: rule
   rules:
@@ -190,7 +190,7 @@ lint_guard:
     - ARCH-V010-NO-VALUE-IN-MCP-RESPONSES
     - ARCH-V010-NO-VALUE-IN-FORMAT
     - ARCH-V010-NO-UNTAGGED-JSON-BRIDGE
-  detail: "Four active ratchet rules guard engine, docs_check, MCP responses, formatters, and untagged JSON bridges; CODE-005 generalizes Value-boundary detection as a built-in rule."
+  detail: "Four active ratchet rules guard remaining engine/hooks, MCP responses, formatters, and untagged JSON bridges until STATE-002 burns them to 0; CODE-005 generalizes Value-boundary detection as a built-in rule."
 ```
 
 ### finding: unversioned-config-wire-and-sqlite-json-contracts
@@ -199,30 +199,54 @@ lint_guard:
 finding_id: AUD-004-06
 category: contracts
 severity: medium
-status: active
+status: completed
+verified_in: CODE-001-standalone-acdd-code-extraction-and-linter-unification
 discovered_at: "2026-12-28"
 owner_spec: CODE-001-standalone-acdd-code-extraction-and-linter-unification
 owner_task: code-provider-server-entrypoints-and-spectrum-map
 affected_paths:
-  - crates/acdd-core/src/config/
   - crates/acdd-core/src/ports/code_client.rs
-  - crates/acdd-lint/src/settings/common.rs
-  - crates/acdd-index/src/db/reader/search.rs
+  - crates/acdd-core/src/ports/code_client/
+  - crates/acdd-code/src/cli/provider/
 locations:
-  - crates/acdd-core/src/config/
   - crates/acdd-core/src/ports/code_client.rs
-  - crates/acdd-lint/src/settings/common.rs
-  - crates/acdd-index/src/db/reader/search.rs:360
-summary: "Multiple disk/wire/SQLite contracts lack explicit version/schema_version, #[serde(deny_unknown_fields)], MAX_CODE_RPC_FRAME_BYTES framing, or CHECK (json_valid(...)) constraints (workspaces.yaml, gw.yaml, OtlpCursorFile, .acdd/mesh/ Maildir, .acdd/waiters/*.json, inbox/outbox/timers, LintReport/FileEntry/AttributeRoles, EffectiveSettingValue, adapter_linked_workspaces)."
-remediation: "Enforce SchemaVersionRegistry, #[serde(deny_unknown_fields)], bounded NDJSON framing, and CHECK (json_valid(...)) across CODE-001, CODE-002, STATE-003, and GW-001..003."
+  - crates/acdd-code/src/cli/provider/
+summary: "CodeProviderClient wire contracts lacked closed typed enums, integer ENGINE_SCHEMA_VERSION handshakes, #[serde(deny_unknown_fields)], and MAX_CODE_RPC_FRAME_BYTES NDJSON framing."
+remediation: "Shipped closed typed CodeRequest/CodeResponse enums with ENGINE_SCHEMA_VERSION=23 fail-closed handshake, #[serde(deny_unknown_fields)], and MAX_CODE_RPC_FRAME_BYTES framing in CODE-001; remaining config/wire/SQLite alias and adapter-codec residue split to AUD-004-09 (CODE-002)."
 lint_guard:
   kind: rule
   rules:
     - ARCH-V010-NO-VALUE-IN-CODE-PROVIDER
     - ARCH-V010-PORTS-CAPABILITIES-NO-VALUE-SCHEMA
+  detail: "Both rules enforced at error severity with 0 violations; remaining ARCH-V010-NO-SERDE-ALIAS-OR-SKIP-WIRE and ARCH-V010-CORE-NO-VALUE-ADAPTER-CODEC sites split to AUD-004-09."
+```
+
+### finding: residual-serde-alias-and-unversioned-disk-contracts
+
+```yaml
+finding_id: AUD-004-09
+category: contracts
+severity: medium
+status: active
+discovered_at: "2026-12-28"
+owner_spec: CODE-002-two-plane-facts-valence-delta-and-kernel-staging
+owner_task: valence-shell-codec-and-universal-catalog-packing
+affected_paths:
+  - crates/acdd-core/src/config/
+  - crates/acdd-code/src/lint_contract/settings/common.rs
+  - crates/acdd-code/src/store/reader/
+locations:
+  - crates/acdd-core/src/config/
+  - crates/acdd-code/src/lint_contract/settings/common.rs
+  - crates/acdd-code/src/store/reader/
+summary: "Split from AUD-004-06 during CODE-001 polish: remaining ARCH-V010-NO-SERDE-ALIAS-OR-SKIP-WIRE (34) and ARCH-V010-CORE-NO-VALUE-ADAPTER-CODEC (1) sites plus non-CODE-001 disk/SQLite contracts (workspaces.yaml, gw.yaml, OtlpCursorFile, .acdd/mesh/, .acdd/waiters/*.json, inbox/outbox/timers, CHECK (json_valid(...)))."
+remediation: "Retire remaining serde aliases and untyped Adapter codec Value sites and enforce explicit schema_version / CHECK (json_valid(...)) across CODE-002, STATE-003, and GW-001..003."
+lint_guard:
+  kind: rule
+  rules:
     - ARCH-V010-NO-SERDE-ALIAS-OR-SKIP-WIRE
     - ARCH-V010-CORE-NO-VALUE-ADAPTER-CODEC
-  detail: "Active rules forbid Value on CodeProviderClient, ExtensionManifest/DomainCapabilities (error), and Adapter codecs plus legacy serde aliases; unknown-field and SchemaVersionSkew rejection are verified by round-trip contract tests."
+  detail: "Tracks the 34 serde-alias/skip-wire warnings and 1 core adapter-codec warning remaining after CODE-001."
 ```
 
 ### finding: legacy-index-json-and-binary-hydration-cruft

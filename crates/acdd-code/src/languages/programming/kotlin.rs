@@ -280,9 +280,11 @@ impl LanguageProfile for Kotlin {
         if ctx.node.kind() != "import" {
             return;
         }
-        let Some(module) =
-            syntax::named(ctx.node, ctx.source, &["qualified_identifier", "identifier"])
-        else {
+        let Some(module) = syntax::named(
+            ctx.node,
+            ctx.source,
+            &["qualified_identifier", "identifier"],
+        ) else {
             return;
         };
         let mut cursor = ctx.node.walk();

@@ -303,7 +303,11 @@ fn format_lint_detail_response(
 pub(super) fn run(ctx: &CliCodeCtx<'_>, args: LintArgs) -> Result<LintOutput> {
     require_subsystem(ctx.adapter, SubsystemId::Lint)?;
     if let Some(LintCommand::Eval { rule }) = &args.subcommand {
-        let bytes = crate::state_bridge::common::run_code_lint_eval(ctx.root, rule.as_deref())?;
+        let bytes = crate::state_bridge::common::run_code_lint_eval(
+            ctx.root,
+            ctx.services.code_db(),
+            rule.as_deref(),
+        )?;
         return Ok((serde_json::from_slice(&bytes)?, None));
     }
     if args.live_edit.is_some() {

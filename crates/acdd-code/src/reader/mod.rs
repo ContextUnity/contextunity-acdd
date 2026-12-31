@@ -4,7 +4,6 @@ pub mod codemap;
 pub mod diagnostics;
 pub mod edit_pulse;
 pub mod env;
-#[cfg(any(test, feature = "test-support"))]
 pub mod eval;
 pub mod governance;
 mod hints;

@@ -31,6 +31,7 @@ tier must be unique). Git-linked worktrees resolve `<primary_worktree>/.acdd/sta
 and shared locks automatically.
 
 When invoking `acdd` from the CLI (`acdd` on `$PATH`, or a pre-built binary when testing uncommitted schema changes):
+- **Builder execution discipline**: Prefer `acdd_read` / `acdd read` on indexed code (`ctx_read` fallback only for unindexed files), batch edits before invoking `cargo`, and run scoped `cargo test -q <filter>` instead of unfiltered workspace test runs.
 - **Avoid `-C` / `cd` repetition**: Omit `-C` when your shell CWD is already the target worktree. From another directory, pass relative `-C .worktrees/<name>` (short alias for `--root`) or set `export ACDD_WORKSPACE_ROOT=<worktree> ACDD_RUN=<run>` once per compound command (`ACDD_WORKSPACE_ROOT` -> `ACDD_WORKTREE`; `ACDD_RUN` is inherited by all `--run` options).
 - **Batch read-only queries**: Combine independent `acdd query`/`acdd read`/`acdd docs` calls in one shell command instead of issuing many single-command round trips.
 
@@ -112,7 +113,7 @@ Start every codebase and documentation lookup with ACDD's structural graph and d
   production liveness first, then reports `phantom_tested`, `dead_tails` (`unreachable`),
   `dangling_calls` (`crate::*`/`super::*`/`self::*`), and—when the lint `settings:` mapping enables it—`dead_tails.unused_public_api`
   (`error` on unused/test-only `pub use` re-exports and `pub` items lacking non-test
-  cross-module production callers). Eliminate or reject new
+  cross-module production callers; in dual `[lib]` + `[[bin]]` crates, binary modules must use explicit `use <crate_name>::...;` imports so cross-target liveness resolves cleanly). Eliminate or reject new
   clones, phantom-tested dead code, dead tails, dangling calls, unused public compatibility APIs, module import cycles, and `acdd-rule` / doc-integrity lint errors.
 - **Executable `acdd-rule` blocks & rule settings**: Pair machine-enforceable `INV-*` invariants in
   docs with fenced `acdd-rule` YAML blocks (or `.acdd/lint/*.yaml` `zones`/`rules`/`settings`)
@@ -160,7 +161,7 @@ preserving `immutable: true` on non-committing gates), and `save.report` (writte
    before submitting command/check gates, targeting the same claimed worktree
    (`ClaimResp.worktree`) for both `verify` and `submit` so `execution_digest` and
    candidate trees bind (`TASK_PROOF_UNOBSERVED` otherwise).
-5. Submit via `acdd_submit` / `acdd submit` (`pass` or `reject`). For review gates, supply each `custom_evidence.contours.<name>` entry as an object (`{"applicable": true, "evidence": "..."}`), not a plain string. For large JSON proofs (`> 8 KiB`, e.g. `blueprint`), write `.acdd/tmp/<name>.json` and submit via `acdd submit <cursor> --action pass --evidence @.acdd/tmp/<name>.json`, keeping `tasks` keys as plain unquoted `task_ref` IDs (no extra inner quotes or `{}`). Note `acdd run`
+5. Submit via `acdd_submit` / `acdd submit` (`pass` or `reject`). Note that `rearchitect` is a strictly **read-only architectural diagnosis and spec-amendment role** — coordinators must never ask `rearchitect` to edit production code. For review gates, supply each `custom_evidence.contours.<name>` entry as an object (`{"applicable": true, "evidence": "..."}`), not a plain string. For large JSON proofs (`> 8 KiB`, e.g. `blueprint`), write `.acdd/tmp/<name>.json` and submit via `acdd submit <cursor> --action pass --evidence @.acdd/tmp/<name>.json`, keeping `tasks` keys as plain unquoted `task_ref` IDs (no extra inner quotes or `{}`). Note `acdd run`
    requires shell `runner:` commands on roles (`WORKFLOW_RUNNER_REQUIRED` when roles
    use `mode: subagent` without `runner:`); subagent orchestration coordinates
    explicit `claim` / `verify` / `submit` steps. On `TASK_CANDIDATE_MISMATCH`,

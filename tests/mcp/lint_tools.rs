@@ -78,18 +78,28 @@ fn stored_syntax_lint_covers_compiled_profiles_without_mutating_index() {
     assert_eq!(result["offset"], 0);
     assert_eq!(result["limit"], 100);
     assert_eq!(result["summary"]["total"], result["total"]);
-    assert_eq!(result["summary"]["errors"], result["total"]);
-    assert_eq!(result["summary"]["warnings"], 0);
+    assert_eq!(
+        result["summary"]["errors"].as_u64().unwrap()
+            + result["summary"]["warnings"].as_u64().unwrap(),
+        result["summary"]["total"].as_u64().unwrap(),
+        "errors + warnings should equal total: {result}"
+    );
     assert!(
         !items.is_empty() || expected_diagnostics.is_empty(),
         "expected syntax diagnostics for compiled profiles: {result}"
     );
     for item in items {
-        assert_eq!(item["rule_id"], "syntax.parse");
-        assert_eq!(item["severity"], "error");
+        let path = item["path"].as_str().unwrap();
+        if matches!(path, "src/broken.css" | "src/broken.sh") {
+            assert_eq!(item["rule_id"], "syntax.parse_gap", "{item}");
+            assert_eq!(item["severity"], "warn", "{item}");
+        } else {
+            assert_eq!(item["rule_id"], "syntax.parse", "{item}");
+            assert_eq!(item["severity"], "error", "{item}");
+        }
         assert!(item["rule_id"].as_str().unwrap().starts_with("syntax."));
-        assert_ne!(item["path"], "README.md");
-        assert_ne!(item["path"], "src/broken.sql");
+        assert_ne!(path, "README.md");
+        assert_ne!(path, "src/broken.sql");
         assert!(item["line"].as_u64().unwrap() >= 1);
         assert!(!item["message"].as_str().unwrap().is_empty());
     }

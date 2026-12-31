@@ -55,7 +55,6 @@ pub fn effective_file_role_classifier(
 }
 
 /// Typed facts of one in-memory source, extracted exactly as an index build extracts a file (in-memory rule evals).
-#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn extract_source_facts(
     file: &crate::models::FileEntry,
     source: &str,

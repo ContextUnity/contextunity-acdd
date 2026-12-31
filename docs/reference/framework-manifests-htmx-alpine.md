@@ -46,7 +46,7 @@ members such as `$root.querySelector` and `$el.addEventListener` as external
 runtime behavior when eligible. This classification supplies no local callback
 target. Ordinary local bindings and unsupported magic members retain their normal
 resolution guards. See the
-[bundled manifests on GitHub](https://github.com/ContextUnity/contextunity-acdd/tree/main/crates/acdd-index/src/languages/manifests)
+[bundled manifests on GitHub](https://github.com/ContextUnity/contextunity-acdd/tree/main/crates/acdd-code/src/languages/manifests)
 for the compiled HTMX request rules.
 
 ## Overrides and incremental indexing

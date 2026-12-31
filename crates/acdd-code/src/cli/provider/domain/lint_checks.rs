@@ -231,7 +231,9 @@ fn collect_ratchet_diagnostics(
     adapter: &Adapter,
     lint: &ArchitectureConfig,
 ) -> Vec<String> {
-    if req.changed_paths.is_empty() {
+    if req.changed_paths.is_empty()
+        || (req.admitted_scope.is_empty() && req.changed_paths.len() > 64)
+    {
         return Vec::new();
     }
     let pulse = EditPulseRequest {

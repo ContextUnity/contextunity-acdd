@@ -2,7 +2,7 @@
 
 use acdd_core::errors::{AcddError, ErrorCode};
 use clap::Subcommand;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command as ProcessCommand;
 
 /// Flattened delegation subcommands forwarded to sibling workspace binaries.
@@ -85,54 +85,7 @@ pub(crate) fn lookup_target(subcommand: &str) -> Option<(&'static str, bool)> {
 }
 
 /// Resolve `binary` beside `current_exe_dir` before searching `path_env`.
-pub(crate) fn resolve_sibling_binary(
-    binary: &str,
-    current_exe_dir: Option<&Path>,
-    path_env: Option<&std::ffi::OsStr>,
-) -> Result<PathBuf, AcddError> {
-    let filename = format!("{binary}{}", std::env::consts::EXE_SUFFIX);
-    let has_exec = |candidate: &Path| {
-        let Ok(meta) = std::fs::metadata(candidate) else {
-            return false;
-        };
-        if !meta.is_file() {
-            return false;
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            meta.permissions().mode() & 0o111 != 0
-        }
-        #[cfg(not(unix))]
-        {
-            true
-        }
-    };
-    if let Some(dir) = current_exe_dir.filter(|d| d.is_absolute()) {
-        let candidate = dir.join(&filename);
-        if has_exec(&candidate) {
-            return Ok(candidate);
-        }
-    }
-    if let Some(paths) = path_env {
-        for dir in std::env::split_paths(paths) {
-            if dir.as_os_str().is_empty() || !dir.is_absolute() {
-                continue;
-            }
-            let candidate = dir.join(&filename);
-            if has_exec(&candidate) {
-                return Ok(candidate);
-            }
-        }
-    }
-    Err(AcddError::new(
-        ErrorCode::SiblingBinaryMissing,
-        format!("sibling binary '{binary}' was not found beside the current executable or on PATH"),
-    )
-    .with_hint(format!(
-        "install '{filename}' next to `acdd` or ensure it is executable on PATH"
-    )))
-}
+pub(crate) use crate::state_bridge::common::resolve_sibling_binary;
 
 /// Check `argv[1]` against `DELEGATION_TABLE` before Clap parses global flags.
 pub(crate) fn try_delegate_from_env() -> Option<anyhow::Result<i32>> {

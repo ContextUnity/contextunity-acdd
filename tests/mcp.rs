@@ -492,7 +492,7 @@ mod binary_identity_guard {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn call_tool_sync(
         server: &acdd::mcp::server::Server,
         name: &str,

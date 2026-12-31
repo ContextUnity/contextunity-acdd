@@ -1,5 +1,4 @@
 use super::parsers::{is_dependency_manifest_filename, is_lockfile_filename, MANIFEST_PARSERS};
-#[cfg(any(test, feature = "test-support"))]
 use super::registry::WorkspaceManifestSources;
 use super::registry::{
     join_workspace_root, read_confined_manifest_string, DependencyRegistry, ManifestEntrypoint,
@@ -33,7 +32,7 @@ impl DependencyRegistry {
     ///
     /// Rejects duplicate workspaces, invalid or duplicate paths, unsupported filenames,
     /// oversized inputs, and invalid framework rules or cross-workspace policies.
-    #[cfg(any(test, feature = "test-support"))]
+    /// Compiled unconditionally (not `test-support`-gated) because `acdd-code lint eval` calls it.
     pub fn try_collect_from_sources<'a>(
         workspaces: impl IntoIterator<Item = WorkspaceManifestSources<'a>>,
     ) -> Result<Self> {

@@ -116,11 +116,16 @@ struct EvalCx<'a> {
     link_fn: EditPulseLinkFn,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 /// Evaluate all `examples` fixtures of repository rules and built-in rules strictly in memory via [`InMemoryLattice`].
 ///
 /// A built-in rule runs its repository-declared `settings:` examples and its embedded examples (built here, from its
 /// resolved settings, and only for enabled rules), with or without a code map.
 pub fn eval_rules(request: &RuleEvalRequest<'_>) -> Result<Value> {
+    eval_rules_value(request)
+}
+
+fn eval_rules_value(request: &RuleEvalRequest<'_>) -> Result<Value> {
     let conn_opt = request.reader.map(|r| r.conn());
     let arch_owned = rules::resolve_architecture(request.architecture).into_owned();
     let loaded = match conn_opt {
@@ -168,6 +173,17 @@ pub fn eval_rules(request: &RuleEvalRequest<'_>) -> Result<Value> {
     }))
 }
 
+/// Evaluates rule example fixtures and returns `(serialized_json, error_count)` without exposing raw JSON values to RPC handlers.
+pub fn eval_rules_json(request: &RuleEvalRequest<'_>) -> Result<(String, u64)> {
+    let value = eval_rules_value(request)?;
+    let errors = value
+        .pointer("/summary/errors")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let encoded = serde_json::to_string(&value)?;
+    Ok((encoded, errors))
+}
+
 /// A rule with its example sets (declared, then embedded), or the reason its embedded examples do not apply.
 type Plan<'a> = (Target<'a>, Vec<RuleExamples>, Option<String>);
 
@@ -197,7 +213,12 @@ fn example_plans<'a>(
         if !rule.enabled() || !selected(id.as_str()) {
             continue;
         }
-        let mut examples: Vec<RuleExamples> = rule.examples().into_iter().cloned().collect();
+        let mut examples: Vec<RuleExamples> = rule
+            .over
+            .and_then(|o| o.examples.as_ref())
+            .into_iter()
+            .cloned()
+            .collect();
         let mut reason = None;
         match embedded_examples(arch, id, &declares) {
             Some(Ok(embedded)) => examples.push(embedded),

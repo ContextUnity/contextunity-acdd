@@ -25,12 +25,12 @@ The workspace is structured as **five library crates** plus **one root host bina
   src/cli (clap) ─────────┐
   src/mcp (17 static      ├──► src/state_bridge/ (WorkspaceServices, CodeDomainProvider, DocsDomainProvider)
        + plugin tools)    │        │                          │
-  src/format/ (Markdown)  │        ▼                          ▼
-  src/engine/ (guide,init)└──► crates/acdd-state          crates/acdd-index
-                                ├── machine/ (100% Pure)   ├── db/ (rusqlite confined: CodeMapReader,
-                                ├── usecases/               │       LockedCodeMapSession, IndexError)
-                                ├── git_ops/, runner/       ├── pipeline/ (CodeMapStore), reader/
-                                └── store/sqlite/           └── ast/, docs*, linker/, languages/
+  src/format/ (Markdown)  │        ▼                          ▼ (NDJSON CodeProviderClient)
+  src/engine/ (guide,init)└──► crates/acdd-state          crates/acdd-code ([[bin]] acdd-code)
+                                ├── machine/ (100% Pure)   ├── store/ (rusqlite confined: LatticeView)
+                                ├── usecases/               ├── spectrum/ (analyze, lint, traversal, map)
+                                ├── git_ops/, runner/       ├── reader/ (CodeMapReader, edit_pulse, eval)
+                                └── store/sqlite/           └── ast/, docs/, linker/, languages/, lint_contract/, cli/
                                        │                      │
                                        └────┬────────┬────────┘
                                             ▼        ▼
@@ -39,24 +39,23 @@ The workspace is structured as **five library crates** plus **one root host bina
                           fs, git, lock, response, spec, subsystems, telemetry)
 ```
 
-- **`crates/acdd-core`**: Strict leaf crate containing decoded identifier newtypes (`ids`), canonical `ErrorCode` / `AcddError` (`errors`), normalized `WorkspacePathPolicy` predicates (`path_policy`), self-contained `SchemaDef` (`schema`), `DomainProvider` SPI (`ports`), workspace `Adapter` configuration (`config`), subsystem toggles (`subsystems`), response budgets (`response`), confined filesystem/lock/Git wrappers (`fs`, `lock`, `git`), pure-Rust walking and Markdown link parsing (`ignore`, `walkdir`, `pulldown-cmark`) plus confined CoW reflink primitives (`rustix`, `libc`), Linux cgroup memory calculation (`sys`), telemetry wire DTOs (`telemetry`), and canonical specification tooling (`spec/`: frontmatter, `SpecDocument`, drafting, discovery, static deps/validation, roadmap DAG, and narrowed runtime overlay role ports in [`overlay.rs`](../../crates/acdd-core/src/spec/overlay.rs)).
+- **`crates/acdd-core`**: Strict leaf crate containing decoded identifier newtypes (`ids`), canonical `ErrorCode` / `AcddError` (`errors`), normalized `WorkspacePathPolicy` predicates (`path_policy`), self-contained `SchemaDef` (`schema`), `DomainProvider` SPI and closed typed `CodeProviderClient` wire DTOs (`ports`), workspace `Adapter` configuration (`config`), subsystem toggles (`subsystems`), response budgets (`response`), confined filesystem/lock/Git wrappers (`fs`, `lock`, `git`), pure-Rust walking and Markdown link parsing (`ignore`, `walkdir`, `pulldown-cmark`) plus confined CoW reflink primitives (`rustix`, `libc`), Linux cgroup memory calculation (`sys`), telemetry wire DTOs (`telemetry`), and canonical specification tooling (`spec/`: frontmatter, `SpecDocument`, drafting, discovery, static deps/validation, roadmap DAG, and narrowed runtime overlay role ports in [`overlay.rs`](../../crates/acdd-core/src/spec/overlay.rs)).
 - **`crates/acdd-cas` / `crates/acdd-gw` / `crates/acdd-ui`**: Scaffolded sibling organ crates (ADR 0018/0019). `acdd-gw` and `acdd-ui` declare zero `rusqlite` or SQL dependencies, and `acdd-ui` uses pure-Rust Web Push without OpenSSL linkage.
-- **`crates/acdd-lint`**: Depends strictly on `acdd-core` plus `serde`, `serde_json`, `serde_yaml`, and `schemars`, forbids `unsafe` code, and owns lint contracts and configuration: rule, selector, settings, allow-file, `.acdd/lint` loading, `acdd-rule` block validation, and the rule-entry position scanner (`INV-LINT-CONTRACT-CRATE`, [ADR 0016](0016-subsystem-boundaries-lint-contract-crate-and-compile-time-features.md)). `acdd-core` and `acdd-state` never depend on it.
-- **`crates/acdd-index`**: Depends on `acdd-core`, `acdd-lint`, and `acdd_core::spec::frontmatter` (`crates/acdd-core/src/spec/frontmatter.rs`). Owns Tree-sitter extraction and structural AST search (`ast`), language profiles and declarative framework manifests (`languages`), cross-file linking (`linker`), documentation section/invariant extraction and link checking (`docs/{mod,links}.rs`), Merkle commitment sealing (`commitments`), compact graph/fact encoding (`models`, `typed_facts`, `interner`), cold/delta indexing pipeline (`pipeline` exposing `CodeMapStore`), layered file reader (`reader`), and `code-map.sqlite` storage (`db` confining all `rusqlite` usage behind `CodeMapReader`, `LockedCodeMapSession`, and `IndexError`).
+- **`crates/acdd-code` (`[lib]` + `[[bin]] acdd-code`)**: Depends strictly on `acdd-core` (reading specifications exclusively via `crates/acdd-core/src/spec/frontmatter.rs`). Unifies AST extraction and structural AST search (`ast`), language profiles and declarative framework manifests (`languages`), cross-file linking (`linker`), documentation section/invariant extraction and link checking (`docs/{mod,links}.rs`), lint contracts (`lint_contract/` with `#![forbid(unsafe_code)]`, [ADR 0016](0016-subsystem-boundaries-lint-contract-crate-and-compile-time-features.md)), compact graph/fact encoding (`models`, `semantic`), cold/delta indexing pipeline (`pipeline` exposing `CodeMapStore`), SQLite lattice and Merkle commitments (`store` confining all `rusqlite` usage), read-only analysis and unified linter (`spectrum`), layered reader and spectrometer (`reader` exposing `CodeMapReader`, `LockedCodeMapSession`, and `edit_pulse`), and standalone NDJSON provider CLI (`cli/`).
 - **`crates/acdd-state`**: Depends on `acdd-core`. Owns `WorkflowDef` (`version: 2`), the pure state-transition core (`machine/`), application use cases (`usecases/`, supplying SQLite `StateRuntimeOverlay`, worktree resolution, and trace retention), budgeted `ClaimResp` assembly (`context`), Git snapshot/commit/integration operations (`git_ops/`), wave/runner execution (`runner/`), `StateBackend` persistence (`store/`), and `RunHarness` (`harness`).
-- **`src/` (`acdd`)**: Host crate wiring `acdd-core`, `acdd-index`, and `acdd-state` without direct `rusqlite`, `tree-sitter`, or `pulldown-cmark` dependencies. Owns `src/state_bridge/` (`WorkspaceServices` facade, `CodeDomainProvider`, `DocsDomainProvider`, `SpecDomainProvider`), `src/engine/` (`guide`, `init`), `src/format/` (pure Markdown/JSON presentation), `src/telemetry.rs`, `src/cli/`, and `src/mcp/`. Integration tests that require `test-support` declare `[[test]] required-features = ["test-support"]` (and `["test-support", "failpoints"]` for `acdd-state`'s `state_integration`), never cyclic `path = "."` self `dev-dependencies`.
+- **`src/` (`acdd`)**: Slim host crate wiring `acdd-core` and `acdd-state` with zero `acdd-code`, `rusqlite`, `tree-sitter*`, `petgraph`, or `pulldown-cmark` dependencies (`INV-SLIM-ACDD-ZERO-TREESITTER`), delegating code-map and lint operations to sibling `acdd-code` over typed NDJSON `CodeProviderClient`. Owns `src/state_bridge/` (`WorkspaceServices` facade, `CodeDomainProvider`, `DocsDomainProvider`, `SpecDomainProvider`), `src/engine/` (`guide`, `init`), `src/format/` (pure Markdown/JSON presentation), `src/telemetry.rs`, `src/cli/`, and `src/mcp/`. Integration tests that require `test-support` declare `[[test]] required-features = ["test-support"]` (and `["test-support", "failpoints"]` for `acdd-state`'s `state_integration`), never cyclic `path = "."` self `dev-dependencies`.
 
 ### Core Leaf Isolation
 
 > [!IMPORTANT]
-> Invariant: `crates/acdd-core` (including `src/spec/`) is a strict leaf crate, `crates/acdd-state` remains isolated from `crates/acdd-index` and host `src/`, and host `src/` remains free of `rusqlite`, `tree-sitter`, and `pulldown-cmark`.
-> - INV-CORE-LEAF: `crates/acdd-core` (including `src/spec/`) never depends on `acdd-lint`, `acdd-index`, `acdd-state`, `rusqlite`, `tree-sitter`, `zstd`, `rayon`, `hashbrown`, `clap`, `rmcp`, or `tokio`. [`filter_subsystem_tools`](../../crates/acdd-core/src/subsystems.rs)
-> - INV-SPEC-CRATE-BOUNDARY: `crates/acdd-core/src/spec/**` stays free of `acdd-index`, `acdd-state`, SQLite, regex, `walkdir`, `ignore`, `pulldown-cmark`, or async runtimes; `crates/acdd-index` enters `crates/acdd-core/src/spec/` exclusively through `crates/acdd-core/src/spec/frontmatter.rs`. [`SpecRuntimeOverlay`](../../crates/acdd-core/src/spec/overlay.rs)
-> - INV-STATE-NO-INDEX: `crates/acdd-state` depends only on `acdd-core`, never on `acdd-index`, `acdd-lint`, `src/`, `tree-sitter`, `clap`, `rmcp`, or `tokio`. [`execute_on_dyn`](../../crates/acdd-state/src/usecases/mod.rs)
+> Invariant: `crates/acdd-core` (including `src/spec/`) is a strict leaf crate, `crates/acdd-state` remains isolated from `crates/acdd-code` and host `src/`, and host `src/` remains free of `acdd-code`, `rusqlite`, `tree-sitter`, and `pulldown-cmark`.
+> - INV-CORE-LEAF: `crates/acdd-core` (including `src/spec/`) never depends on `acdd-code`, `acdd-state`, `rusqlite`, `tree-sitter`, `zstd`, `rayon`, `hashbrown`, `clap`, `rmcp`, or `tokio`. [`filter_subsystem_tools`](../../crates/acdd-core/src/subsystems.rs)
+> - INV-SPEC-CRATE-BOUNDARY: `crates/acdd-core/src/spec/**` stays free of `acdd-code`, `acdd-state`, SQLite, regex, `walkdir`, `ignore`, `pulldown-cmark`, or async runtimes; `crates/acdd-code` enters `crates/acdd-core/src/spec/` exclusively through `crates/acdd-core/src/spec/frontmatter.rs`. [`SpecRuntimeOverlay`](../../crates/acdd-core/src/spec/overlay.rs)
+> - INV-STATE-NO-INDEX: `crates/acdd-state` depends only on `acdd-core`, never on `acdd-code`, `src/`, `tree-sitter`, `clap`, `rmcp`, or `tokio`. [`execute_on_dyn`](../../crates/acdd-state/src/usecases/mod.rs)
 > - INV-STATE-BRIDGE-BOUNDARY: `src/state_bridge/` is imported by `src/cli/` and `src/mcp/`, and never by `src/engine/` or any workspace library crate (`crates/*`); proxy re-export modules (`src/core/*`, `src/db/*`) are banned. [`build_domain_providers`](../../src/state_bridge/services.rs)
-> - INV-HOST-SQLITE-CONFINED: Production code in `src/` never imports `rusqlite` or opens `SqliteStateReader` directly; code-map access goes through [`CodeMapReader`](../../crates/acdd-index/src/db/facade/codemap.rs) / `CodeMapStore`, and state/trace access goes through `acdd-state::usecases`.
-> - INV-HOST-PARSER-FREE: Production code in `src/` never depends on `tree-sitter` or `pulldown-cmark`; AST matching lives in `crates/acdd-index` and Markdown link verification lives in `crates/acdd-core`. [`PreparedAstMatcher`](../../crates/acdd-index/src/ast/search/mod.rs) [`collect_link_errors`](../../crates/acdd-core/src/markdown.rs)
-> - INV-WORKSPACE-SERVICES-SINGLE-OWNER: [`WorkspaceServices`](../../src/state_bridge/services.rs) is the single host composition root for adapter loading, path confinement, `CodeMapReader` lifecycle, `DomainProvider` assembly, and `acdd-state` dispatch across CLI and MCP.
+> - INV-HOST-SQLITE-CONFINED: Production code in `src/` never imports `rusqlite` or opens `SqliteStateReader` directly; code-map access goes through `CodeProviderClient` backed by [`CodeMapReader`](../../crates/acdd-code/src/reader/codemap/facade.rs) / `CodeMapStore` inside `acdd-code`, and state/trace access goes through `acdd-state::usecases`.
+> - INV-HOST-PARSER-FREE: Production code in `src/` never depends on `tree-sitter` or `pulldown-cmark`; AST matching lives in `crates/acdd-code` and Markdown link verification lives in `crates/acdd-core`. [`PreparedAstMatcher`](../../crates/acdd-code/src/ast/search/mod.rs) [`collect_link_errors`](../../crates/acdd-core/src/markdown.rs)
+> - INV-WORKSPACE-SERVICES-SINGLE-OWNER: [`WorkspaceServices`](../../src/state_bridge/services.rs) is the single host composition root for adapter loading, path confinement, `CodeProviderClient` lifecycle, `DomainProvider` assembly, and `acdd-state` dispatch across CLI and MCP.
 
 ```acdd-rule
 id: INV-CORE-LEAF
@@ -67,7 +66,7 @@ from:
   zones: [core]
 to:
   zones: [lint, index, state, host_format, host_engine, host_state_bridge, host_telemetry, host_cli, host_mcp]
-  external_symbols: ["acdd_lint", "acdd_index", "acdd_state", "rusqlite", "tree_sitter", "tokio", "rmcp", "clap", "rayon", "zstd", "hashbrown", "petgraph", "chrono"]
+  external_symbols: ["acdd_code", "acdd_lint", "acdd_index", "acdd_state", "rusqlite", "tree_sitter", "tokio", "rmcp", "clap", "rayon", "zstd", "hashbrown", "petgraph", "chrono"]
 include_tests: true
 ```
 
@@ -80,7 +79,7 @@ from:
   paths: ["crates/acdd-core/src/spec/**"]
 to:
   zones: [lint, index, state, host_format, host_engine, host_state_bridge, host_telemetry, host_cli, host_mcp]
-  external_symbols: ["acdd_index", "acdd_state", "rusqlite", "tree_sitter", "zstd", "rayon", "hashbrown", "petgraph", "pulldown_cmark", "walkdir", "ignore", "clap", "rmcp", "tokio", "libc", "regex"]
+  external_symbols: ["acdd_code", "acdd_index", "acdd_state", "rusqlite", "tree_sitter", "zstd", "rayon", "hashbrown", "petgraph", "pulldown_cmark", "walkdir", "ignore", "clap", "rmcp", "tokio", "libc", "regex"]
 include_tests: true
 ```
 
@@ -93,7 +92,7 @@ from:
   zones: [state]
 to:
   zones: [core]
-forbid_external_symbols: ["acdd_index", "acdd_lint", "tree_sitter", "tokio", "rmcp", "clap", "rayon", "zstd", "hashbrown", "petgraph"]
+forbid_external_symbols: ["acdd_code", "acdd_index", "acdd_lint", "tree_sitter", "tokio", "rmcp", "clap", "rayon", "zstd", "hashbrown", "petgraph"]
 ```
 
 ```acdd-rule
@@ -126,7 +125,7 @@ Split modules strictly when responsibilities diverge (for example protocol ingre
 ### 4. Typed Graph Tags and Canonical Errors
 
 - `acdd-core::errors::AcddError` is the sole canonical structured diagnostic type across all workspace crates (`StateError` is removed); `ErrorCode`, its wire names, and CLI exit-code mapping remain stable, with `ACDD_WORKFLOW_SCHEMA_INVALID` separated from `ACDD_SPEC_SCHEMA_INVALID`.
-- `acdd-index::models::tags` owns the closed `Copy` enums for node kinds, language IDs, edge kinds, edge confidence, coverage status, and reference kinds. Each enum uses a one-byte representation and exposes its stable wire names through the existing parse and formatting helpers.
+- `acdd-code::models::tags` owns the closed `Copy` enums for node kinds, language IDs, edge kinds, edge confidence, coverage status, and reference kinds. Each enum uses a one-byte representation and exposes its stable wire names through the existing parse and formatting helpers.
 - Public edge tags remain strings at the compatibility boundary. Conversion into compact typed graph storage is fallible and rejects unknown tags instead of inventing enum values.
 
 ## Consequences

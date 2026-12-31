@@ -3,10 +3,13 @@
 use super::codec::{
     open_reader, open_snapshot_if_present, paged_with_gen, rpc_schema_err, storage_err,
 };
+use acdd_code::linker::link_compact_with_typed_registry;
 use acdd_code::lint_contract::{EffectiveSettingValue, LintCategory, LintSeverity};
-use acdd_code::reader::codemap::evaluate_edit_pulse;
+use acdd_code::reader::codemap::{evaluate_edit_pulse, CodeMapReader};
 use acdd_code::reader::edit_pulse::EditPulseRequest;
+use acdd_code::reader::eval::{eval_rules_json, RuleEvalRequest};
 use acdd_code::reader::shields;
+use acdd_code::scanner::load_workspace;
 use acdd_code::spectrum::lint::{allow, rule_catalog, LintDiffContext, LintRequest, ReportReuse};
 use acdd_core::contracts::ids::RuleId;
 use acdd_core::errors::{AcddError, ErrorCode};
@@ -42,13 +45,26 @@ fn lint_page_into_detail(op: CodeLintOp, page: LintPageView) -> CodeResponse {
 }
 
 fn parse_lint_categories(categories: &[String]) -> Result<Vec<LintCategory>, AcddError> {
-    categories
-        .iter()
-        .map(|c| {
-            c.parse::<LintCategory>()
-                .map_err(|err| rpc_schema_err(format!("invalid lint category '{c}': {err}")))
-        })
-        .collect()
+    let mut out = Vec::new();
+    for raw in categories {
+        for item in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            if item == "all" {
+                for &cat in LintCategory::ALL {
+                    if !out.contains(&cat) {
+                        out.push(cat);
+                    }
+                }
+            } else {
+                let parsed = item.parse::<LintCategory>().map_err(|err| {
+                    rpc_schema_err(format!("invalid lint category '{item}': {err}"))
+                })?;
+                if !out.contains(&parsed) {
+                    out.push(parsed);
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn effective_categories(
@@ -116,6 +132,33 @@ fn merge_skipped_categories(resp: &mut CodeResponse, extra: Vec<LintSkippedCateg
     }
 }
 
+pub(crate) fn run_lint_eval(
+    root: &Path,
+    db: &Path,
+    explicit_db: bool,
+    rules: Option<&[String]>,
+) -> Result<(String, u64), AcddError> {
+    if explicit_db {
+        if let Err(err) = CodeMapReader::ensure_workspace_identity(db, root) {
+            if let acdd_code::store::IndexError::Storage(ref inner) = err {
+                if let Some(acdd_err) = inner.downcast_ref::<AcddError>() {
+                    return Err(acdd_err.clone());
+                }
+            }
+            return Err(storage_err(err));
+        }
+    }
+    let (_adapter, lint_cfg) = load_workspace(root, None)?;
+    let snap = open_snapshot_if_present(db, root)?;
+    eval_rules_json(&RuleEvalRequest {
+        reader: snap.reader.as_ref(),
+        architecture: Some(&lint_cfg),
+        rule_ids: rules.filter(|r| !r.is_empty()),
+        link_fn: link_compact_with_typed_registry,
+    })
+    .map_err(storage_err)
+}
+
 pub(super) fn handle_lint(
     root: &Path,
     db: &Path,
@@ -129,7 +172,7 @@ pub(super) fn handle_lint(
         ));
     }
     let parsed_cats = parse_lint_categories(categories)?;
-    let (adapter, lint_cfg) = acdd_code::scanner::load_workspace(root, None)?;
+    let (adapter, lint_cfg) = load_workspace(root, None)?;
     let docs_enabled = adapter.modules.is_enabled(SubsystemId::Docs.as_str());
     let (cats, _) = effective_categories(&parsed_cats, None, docs_enabled)?;
     let reader = open_reader(db, root)?;
@@ -441,7 +484,7 @@ pub(super) fn handle_lint_detail(
     args: LintDetailArgs<'_>,
 ) -> Result<CodeResponse, AcddError> {
     let parsed_cats = parse_lint_categories(args.categories)?;
-    let (adapter, lint_cfg) = acdd_code::scanner::load_workspace(root, None)?;
+    let (adapter, lint_cfg) = load_workspace(root, None)?;
     let docs_enabled = adapter.modules.is_enabled(SubsystemId::Docs.as_str());
     let effective_rule_ids = combine_rule_ids(args.rule_id, args.rule_ids);
     let rule_ids_opt = (!effective_rule_ids.is_empty()).then_some(effective_rule_ids.as_slice());
@@ -479,7 +522,7 @@ pub(super) fn handle_edit_pulse(
                 .map_err(storage_err)?;
             (adapter, lint_cfg)
         }
-        None => acdd_code::scanner::load_workspace(root, None)?,
+        None => load_workspace(root, None)?,
     };
     let reader = open_snapshot_if_present(db, root)?.reader;
     let policy = WorkspacePathPolicy::default();
@@ -522,7 +565,7 @@ pub(super) fn handle_pre_edit_shields(
     paths: &[String],
     protected: &[String],
 ) -> Result<CodeResponse, AcddError> {
-    let (_, lint_cfg) = acdd_code::scanner::load_workspace(root, None)?;
+    let (_, lint_cfg) = load_workspace(root, None)?;
     let reader = open_reader(db, root)?;
     let map = shields::outline_pre_edit_shields(&reader, &lint_cfg, paths, protected);
     Ok(CodeResponse::PreEditShields { shields: map })

@@ -1759,3 +1759,45 @@ rules:
           code: |
             use rayon::prelude::*;
             pub fn owner(items: &[u8]) -> usize { items.par_iter().count() }
+
+  - id: PERF-NO-THREAD-SLEEP-IN-PROD-HOTPATH
+    severity: error
+    kind: ast_pattern
+    from:
+      paths: ["src/**", "crates/**"]
+      exclude_paths:
+        - "src/state_bridge/common.rs"
+        - "crates/acdd-core/src/git/exec.rs"
+        - "crates/acdd-core/src/platform/lock.rs"
+        - "crates/acdd-state/src/store/traits.rs"
+        - "crates/acdd-state/src/store/sqlite/mod.rs"
+        - "crates/acdd-gw/src/exec/process_tree.rs"
+        - "crates/acdd-gw/src/exec/oneshot.rs"
+        - "**/tests/**"
+      languages: ["rust"]
+    ast_pattern:
+      any_of:
+        - "std::thread::sleep($$$ARGS)"
+        - "thread::sleep($$$ARGS)"
+    include_tests: false
+    message: "Blocking std::thread::sleep calls are forbidden in production hot paths outside explicit backoff, lock-poll, and process-wait owners"
+    fix: "Use event/condvar notification, non-blocking poll loops in an admitted wait owner, or route retries through an existing backoff helper."
+    examples:
+      fail:
+        - name: qualified_sleep
+          path: "crates/acdd-code/src/pipeline/sample.rs"
+          code: |
+            pub fn bad() { std::thread::sleep(std::time::Duration::from_millis(5)); }
+        - name: short_sleep
+          path: "src/cli/sample.rs"
+          code: |
+            use std::thread;
+            pub fn bad() { thread::sleep(std::time::Duration::from_millis(5)); }
+      pass:
+        - path: "crates/acdd-code/src/pipeline/sample.rs"
+          code: |
+            pub fn good() -> usize { 1 }
+      skip:
+        - path: "crates/acdd-core/src/platform/lock.rs"
+          code: |
+            pub fn backoff() { std::thread::sleep(std::time::Duration::from_millis(1)); }

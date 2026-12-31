@@ -1,4 +1,5 @@
 //! Unified language-agnostic architectural, graph hygiene, syntax, and documentation lint engine.
+#![forbid(unsafe_code)]
 
 pub mod allow;
 pub(crate) mod arch;

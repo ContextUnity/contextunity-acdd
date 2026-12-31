@@ -150,7 +150,6 @@ fn intern_path_id(path_ids: &mut HashMap<String, i64>, path: &str) -> i64 {
 impl InMemoryLattice {
     /// Builds an in-memory lattice from extracted `catalog` facts and their linked `graph`,
     /// encoding `local_facts` strictly for every indexed file.
-    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn from_catalog(
         files: &[(String, String, bool)],
         catalog: &BTreeMap<String, TypedFacts>,

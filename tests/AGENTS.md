@@ -33,46 +33,43 @@ Load the `test-suite-rules` skill before you author, review, or refactor any tes
 Every `.rs` file directly under `tests/` is a separate Cargo test binary.
 
 - Do NOT create new top-level `tests/<name>.rs` binaries.
-- Register new test modules under one of the seven canonical domain binaries (`acdd.rs`, `core.rs`,
-  `languages.rs`, `linker.rs`, `mcp.rs`, `query_context.rs`, `commitment_integrity.rs`).
-- Exception: place `acdd-state` integration suites in crate-local
-  `crates/acdd-state/tests/state_integration.rs` (`cargo test -p acdd-state --features test-support,failpoints`).
+- Register new host test modules under one of the four root domain binaries (`acdd.rs`, `core.rs`, `mcp.rs`, `commitment_integrity.rs`).
+- Place code-plane integration suites in `crates/acdd-code/tests/` (`core.rs`, `languages.rs`, `linker.rs`, `query_context.rs`, `commitment_integrity.rs`; `cargo test -p acdd-code --features test-support`).
+- Place `acdd-state` integration suites in crate-local `crates/acdd-state/tests/state_integration.rs` (`cargo test -p acdd-state --features test-support,failpoints`).
 
 Use coherent domain modules:
 
 - `crates/acdd-state/tests/state_integration.rs`: `acdd-state` integration suite (profile resolution, machine transitions, git ops, runner, and usecases E2E). The Git failpoint crash-recovery matrix runs when passing `--features test-support,failpoints` (or `--all-features`).
+- `crates/acdd-code/tests/{core,languages,linker,query_context,commitment_integrity}.rs`: code-plane storage/delta/provider RPC parity, language extraction and framework manifests, cross-file linker and receivers, query/impact/search context, and Merkle commitment integrity (`cargo test -p acdd-code --features test-support`).
 - `tests/acdd.rs` (`tests/acdd/`): unified CLI/bridge `acdd-state` + `acdd-core` `RunHarness` suite (`< 15s`: fixtures matrix, profiles/inheritance, lifecycle/state, blackboard, verification/Git, runner/waves)
-- `tests/core.rs` (`tests/core/`, `tests/incremental/`): storage, adapters, scanner limits, `acdd_core::git` worktree helpers, docs checks, release packaging, delta indexing and scopes
-- `tests/languages.rs` (`tests/languages/`, `tests/framework_manifests/`): extraction, language semantics, packs and manifests
-- `tests/linker.rs` (`tests/linker/`, `tests/receivers/`): linking and receivers
-- `tests/mcp.rs` (`tests/mcp/`, `tests/mcp_context/`): MCP protocol, CLI roots, and tools
-- `tests/query_context.rs` (`tests/query_context/`): query options, impact context, linked workspaces, and search
-- `tests/commitment_integrity.rs`: Merkle / commitment integrity
-- `tests/common/`: shared workspace, SQLite, MCP harness substrate
+- `tests/core.rs` (`tests/core/`): host adapters, `acdd_core::git` worktree helpers, docs checks, and release packaging
+- `tests/mcp.rs` (`tests/mcp/`): MCP protocol, CLI roots, and tools
+- `tests/commitment_integrity.rs`: host/workspace boundary and commitment integrity fences
+- `tests/common/`: shared workspace and MCP harness substrate
 
 Subtree `AGENTS.md` files own local partitioning:
 
 - [`tests/acdd/AGENTS.md`](acdd/AGENTS.md)
-- [`tests/framework_manifests/AGENTS.md`](framework_manifests/AGENTS.md)
-- [`tests/languages/html/AGENTS.md`](languages/html/AGENTS.md)
-- [`tests/languages/profiles/AGENTS.md`](languages/profiles/AGENTS.md)
-- [`tests/languages/python/frameworks/AGENTS.md`](languages/python/frameworks/AGENTS.md)
-- [`tests/languages/rust/AGENTS.md`](languages/rust/AGENTS.md)
-- [`tests/languages/typescript/dom/AGENTS.md`](languages/typescript/dom/AGENTS.md)
-- [`tests/languages/typescript/frameworks/AGENTS.md`](languages/typescript/frameworks/AGENTS.md)
-- [`tests/receivers/AGENTS.md`](receivers/AGENTS.md)
-- [`tests/receivers/rust/AGENTS.md`](receivers/rust/AGENTS.md)
-- [`tests/receivers/python/AGENTS.md`](receivers/python/AGENTS.md)
+- [`crates/acdd-code/tests/framework_manifests/AGENTS.md`](../crates/acdd-code/tests/framework_manifests/AGENTS.md)
+- [`crates/acdd-code/tests/languages/html/AGENTS.md`](../crates/acdd-code/tests/languages/html/AGENTS.md)
+- [`crates/acdd-code/tests/languages/profiles/AGENTS.md`](../crates/acdd-code/tests/languages/profiles/AGENTS.md)
+- [`crates/acdd-code/tests/languages/python/frameworks/AGENTS.md`](../crates/acdd-code/tests/languages/python/frameworks/AGENTS.md)
+- [`crates/acdd-code/tests/languages/rust/AGENTS.md`](../crates/acdd-code/tests/languages/rust/AGENTS.md)
+- [`crates/acdd-code/tests/languages/typescript/dom/AGENTS.md`](../crates/acdd-code/tests/languages/typescript/dom/AGENTS.md)
+- [`crates/acdd-code/tests/languages/typescript/frameworks/AGENTS.md`](../crates/acdd-code/tests/languages/typescript/frameworks/AGENTS.md)
+- [`crates/acdd-code/tests/receivers/AGENTS.md`](../crates/acdd-code/tests/receivers/AGENTS.md)
+- [`crates/acdd-code/tests/receivers/rust/AGENTS.md`](../crates/acdd-code/tests/receivers/rust/AGENTS.md)
+- [`crates/acdd-code/tests/receivers/python/AGENTS.md`](../crates/acdd-code/tests/receivers/python/AGENTS.md)
 
 Focused commands:
 
 ```bash
-cargo test --test languages --features test-support manifests::<module>::
-cargo test --test languages --features test-support html::<module>::
-cargo test --test languages --features test-support typescript::frameworks::<module>::
-cargo test --test linker --features test-support rust::
-cargo test --test linker --features test-support python::
-cargo test --test linker --features test-support value_flow::
+cargo test -p acdd-code --test languages --features test-support manifests::<module>::
+cargo test -p acdd-code --test languages --features test-support html::<module>::
+cargo test -p acdd-code --test languages --features test-support typescript::frameworks::<module>::
+cargo test -p acdd-code --test linker --features test-support rust::
+cargo test -p acdd-code --test linker --features test-support python::
+cargo test -p acdd-code --test linker --features test-support value_flow::
 ```
 
 Use tables for permutations. Put shared setup in `tests/common/` or the suite

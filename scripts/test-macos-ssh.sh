@@ -16,7 +16,7 @@ Usage: test-macos-ssh.sh [OPTIONS] [-- EXTRA_TEST_ARGS...]
 
 Run Clippy and Rust tests on the remote macOS SSH host against the current workspace.
 With no target/scope options, runs full workspace verification:
-  cargo clippy --workspace --all-targets --all-features -- -D warnings && cargo test --workspace --all-targets --features acdd/test-support,acdd/failpoints,acdd-state/test-support,acdd-state/failpoints
+  cargo clippy --workspace --all-targets --all-features -- -D warnings && cargo test --workspace --all-targets --features acdd/test-support,acdd/failpoints,acdd-code/test-support,acdd-state/test-support,acdd-state/failpoints
 
 Options:
   --scope <path>      Resolve a workspace file/dir path to its Cargo target args (repeatable),
@@ -487,7 +487,7 @@ for tgt in "${targets[@]}"; do
     tgt_padded=" ${tgt_words[*]} "
     case "$tgt_padded" in
         *" --workspace "*)
-            test_cmd+=(--features acdd/test-support,acdd/failpoints,acdd-state/test-support,acdd-state/failpoints)
+            test_cmd+=(--features acdd/test-support,acdd/failpoints,acdd-code/test-support,acdd-state/test-support,acdd-state/failpoints)
             ;;
         *" --package acdd-state "*)
             case "$tgt_padded" in
@@ -503,9 +503,16 @@ for tgt in "${targets[@]}"; do
                     ;;
             esac
             ;;
-        *" --package acdd-core "*|*" --package acdd-code "*)
+        *" --package acdd-core "*)
             case "$tgt_padded" in
                 *" --all-targets "*)
+                    test_cmd+=(--features test-support)
+                    ;;
+            esac
+            ;;
+        *" --package acdd-code "*)
+            case "$tgt_padded" in
+                *" --test commitment_integrity "*|*" --test core "*|*" --test languages "*|*" --test linker "*|*" --test query_context "*|*" --all-targets "*)
                     test_cmd+=(--features test-support)
                     ;;
             esac

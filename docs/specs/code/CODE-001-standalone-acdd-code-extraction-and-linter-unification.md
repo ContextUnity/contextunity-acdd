@@ -51,6 +51,9 @@ owners:
   - .acdd/lint/rules-code.yaml
   - .acdd/lint/rules-v010-migration.yaml
   - .acdd/workflows/default.yaml
+  - crates/acdd-state/src/workflow/embedded/code.yaml
+  - crates/acdd-state/src/usecases/submit/budget.rs
+  - crates/acdd-state/src/usecases/submit/mod.rs
   - .github/workflows/ci.yml
   - scripts/check-full-repo.sh
   - scripts/test-macos-ssh.sh

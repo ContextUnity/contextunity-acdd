@@ -1,9 +1,7 @@
 //! The revision ratchet rules compare current sources against: a Git ref in live lint, baseline files in examples.
 
-#[cfg(any(test, feature = "test-support"))]
 use crate::lint_contract::RuleExampleFile;
 use crate::spectrum::lint::types::LintDiffContext;
-#[cfg(any(test, feature = "test-support"))]
 use acdd_core::path_policy::normalize_rel_path;
 use std::path::Path;
 
@@ -14,7 +12,6 @@ pub(crate) enum BaselineSource<'a> {
     /// Blobs of the workspace's Git ref (`HEAD` when unset).
     Git(&'a Path, Option<&'a str>),
     /// Baseline files of an example fixture; a path without one is new.
-    #[cfg(any(test, feature = "test-support"))]
     Files(&'a [RuleExampleFile]),
 }
 
@@ -31,7 +28,6 @@ impl BaselineSource<'_> {
     /// or a revision Git cannot resolve. `None` when they can.
     pub(crate) fn unavailable(&self, diff: Option<&LintDiffContext<'_>>) -> Option<String> {
         match *self {
-            #[cfg(any(test, feature = "test-support"))]
             Self::Files(_) => None,
             Self::None => Some("no baseline revision".to_owned()),
             Self::Git(..) if diff.is_none_or(|d| d.baseline_ref.is_none()) => {
@@ -59,7 +55,6 @@ impl BaselineSource<'_> {
                     })
                     .collect()
             }
-            #[cfg(any(test, feature = "test-support"))]
             Self::Files(files) => files
                 .iter()
                 .filter_map(|f| Some((normalize_rel_path(&f.path)?, None)))
@@ -73,7 +68,6 @@ impl BaselineSource<'_> {
         match *self {
             Self::None => false,
             Self::Git(root, git_ref) => load_git_blobs(root, git_ref, paths, on_source),
-            #[cfg(any(test, feature = "test-support"))]
             Self::Files(files) => {
                 let mut on_source = on_source;
                 for &path in paths {

@@ -7,7 +7,7 @@ For operator CLI usage, schemas, exit codes, and lease lifecycle semantics, see 
 ## Local Rules & Ownership
 
 - Keep `acdd-cas` focused on content-addressable chunk storage, pre-hash secret scrubbing, CoW overlays, `GateReceiptV1` manifests, GC leases, and pin-aware garbage collection.
-- Depend only on `acdd-core` and frozen CAS dependencies; never pull `acdd-state`, `acdd-index`, `rusqlite`, or `tree-sitter`.
+- Depend only on `acdd-core` and frozen CAS dependencies; never pull `acdd-state`, `acdd-code`, `rusqlite`, or `tree-sitter`.
 - Keep `#![forbid(unsafe_code)]` at both crate roots (`src/lib.rs`, `src/main.rs`); delegate OS CoW reflinks and confined filesystem/lock primitives to `acdd-core`.
 - Confine `clap` parsing to `src/cli/**` (`ARCH-CLAP-SINGLE-OWNER`), return `std::process::ExitCode` from `main`, and never call `std::process::exit`.
 - Keep internal dependencies strictly acyclic: `error`/`digest` -> `layout` -> `blob`/`scrub`/`lease` -> `stream`/`receipt` -> `pin` -> `gc`.

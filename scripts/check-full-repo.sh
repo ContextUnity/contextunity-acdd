@@ -128,7 +128,7 @@ cargo fmt --all -- --check
 # hook formats each staged file with `rustfmt --edition 2021`, so check every tracked file alike.
 git ls-files -z -- '*.rs' | xargs -0 rustfmt --edition 2021 --check --
 TMPDIR="$run_tmp" cargo test -q --test commitment_integrity
-TMPDIR="$run_tmp" cargo test -q --package acdd-code --test commitment_integrity
+TMPDIR="$run_tmp" cargo test -q --package acdd-code --test commitment_integrity --features test-support
 cargo clippy -q --workspace --all-targets --all-features -- -D warnings
 cargo check -q -p acdd-code --no-default-features
 for feat in "lang-rust" "lang-python"; do
@@ -142,7 +142,7 @@ validate_out="$(cargo run -q -- validate 2>&1)" || {
 
 # Phase 2: run Linux full workspace tests (streaming to stdout) concurrently
 # with remote macOS SSH verification (captured in memory via anonymous pipe).
-TMPDIR="$run_tmp" cargo test -q --workspace --all-targets --features acdd/test-support,acdd/failpoints,acdd-state/test-support,acdd-state/failpoints -- --test-threads="$full_test_threads" &
+TMPDIR="$run_tmp" cargo test -q --workspace --all-targets --features acdd/test-support,acdd/failpoints,acdd-code/test-support,acdd-state/test-support,acdd-state/failpoints -- --test-threads="$full_test_threads" &
 linux_pid=$!
 
 macos_rc=0

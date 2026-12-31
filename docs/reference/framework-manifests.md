@@ -11,7 +11,7 @@ Framework manifests supply declarative linking rules (routes, dependency injecti
 
 ## Bundled manifests
 
-Built-in packs live under per-language subdirectories in [`crates/acdd-index/src/languages/manifests/`](https://github.com/ContextUnity/contextunity-acdd/tree/main/crates/acdd-index/src/languages/manifests) (`rust/`, `python/`, `typescript/`, `web/`) and are discovered recursively at compile time by `build_manifests.rs` (using each unique file stem as the pack ID, rejecting symlinks including the root and failing on duplicate file-stem identities):
+Built-in packs live under per-language subdirectories in [`crates/acdd-code/src/languages/manifests/`](https://github.com/ContextUnity/contextunity-acdd/tree/main/crates/acdd-code/src/languages/manifests) (`rust/`, `python/`, `typescript/`, `web/`) and are discovered recursively at compile time by `build_manifests.rs` (using each unique file stem as the pack ID, rejecting symlinks including the root and failing on duplicate file-stem identities):
 
 - **Included packs**:
   - **Rust (`manifests/rust/`)**: `rust-std`, `rust-cargo`, `sqlx`, `clap`, `rmcp`, `axum`, `actix`.
