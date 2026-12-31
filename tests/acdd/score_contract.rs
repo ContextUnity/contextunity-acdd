@@ -1,5 +1,6 @@
 use super::support::git_cmd;
 use acdd::state_bridge::build_domain_providers;
+use acdd_code::pipeline;
 use acdd_core::{
     config::Adapter,
     fs::temp::ScopedTempDir,
@@ -7,7 +8,6 @@ use acdd_core::{
     path_policy::WorkspacePathPolicy,
     ports::{DomainCheckOutcome, DomainCheckReq, FreshnessObservation},
 };
-use acdd_index::pipeline;
 use serde_json::{json, Map, Value};
 use std::{fs, path::Path, process::Command};
 
@@ -249,7 +249,7 @@ fn score_baseline_materialization_domain_check_cli_and_rule_suggestions() {
         }
         if let Some(setting) = s.get("setting") {
             let sid = setting["id"].as_str().unwrap().to_owned();
-            if let Ok(builtin) = sid.parse::<acdd_lint::BuiltinRuleId>() {
+            if let Ok(builtin) = sid.parse::<acdd_code::lint_contract::BuiltinRuleId>() {
                 let default_sev = format!("{}", builtin.decl().severity);
                 if setting["severity"].as_str() != Some(default_sev.as_str()) {
                     tightened_any = true;
@@ -1202,7 +1202,7 @@ fn cold_build_emits_link_wait_and_ci_scripts_guard_acdd_temp_prefixes() {
     std::fs::create_dir_all(dir.path().join("src")).unwrap();
     std::fs::write(dir.path().join("src/lib.rs"), "pub fn f() -> i32 { 1 }\n").unwrap();
     let db = dir.path().join(".acdd/code-map.sqlite");
-    let report = acdd_index::pipeline::build(dir.path(), &db, None).unwrap();
+    let report = acdd_code::pipeline::build(dir.path(), &db, None).unwrap();
     let link_wait = report["link_wait_ms"]
         .as_f64()
         .expect("link_wait_ms emitted");

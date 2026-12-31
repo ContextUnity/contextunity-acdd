@@ -10,19 +10,19 @@ use super::common::{
     collect_deleted_scoped_files, collect_git_diff_paths, effective_baseline_ref,
     is_interface_like_kind, is_non_symbol_container, CodeDomainProvider, ScopedCodeSnapshot,
 };
+use acdd_code::languages;
+use acdd_code::models::tags::NodeKind;
+use acdd_code::models::{Facts, Node, NodeDetailFlags};
+use acdd_code::store::symbols::normalize_sig;
+use acdd_code::store::symbols::{self, SearchSignatureHit};
+use acdd_code::store::test_scope::public_callable_nodes;
+use acdd_code::{reader::codemap::CodeMapReader, store::LiveSourceOverlay};
 use acdd_core::contracts::facts::TestRole;
 use acdd_core::fs::confined_io::checked_child;
 use acdd_core::git::read_git_blob_utf8;
 use acdd_core::path_policy::WorkspacePathPolicy;
 use acdd_core::ports::DomainContextReq;
 use acdd_core::response::{QueryOptions, ResponsePolicy};
-use acdd_index::db::symbols::normalize_sig;
-use acdd_index::db::symbols::{self, SearchSignatureHit};
-use acdd_index::db::test_scope::public_callable_nodes;
-use acdd_index::db::{CodeMapReader, LiveSourceOverlay};
-use acdd_index::languages;
-use acdd_index::models::tags::NodeKind;
-use acdd_index::models::{Facts, Node, NodeDetailFlags};
 use acdd_state::context::budget::pack_json_lens;
 use anyhow::Result;
 use serde_json::{json, Value};
@@ -178,7 +178,11 @@ impl CodeDomainProvider {
         let files = Self::effective_context_files(req);
         let adapter =
             resolve_worktree_config(&self.root, &req.worktree, &self.config, &self.lint)?.adapter;
-        let mut overlay = LiveSourceOverlay::new(&req.worktree, &adapter);
+        let mut overlay = LiveSourceOverlay::with_roles(
+            &req.worktree,
+            &adapter,
+            acdd_code::pipeline::effective_file_role_classifier(&req.worktree, &adapter),
+        );
         let live_digests: BTreeMap<String, String> = files
             .iter()
             .filter(|rel| languages::for_path(Path::new(rel)).is_some())

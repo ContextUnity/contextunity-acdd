@@ -304,7 +304,7 @@ fn same_server_refreshes_linked_workspace_mutations_and_cold_parity() {
     let after = snapshot(&server).unwrap();
     let cold = ws.path(".acdd/cold-spellings.sqlite");
     crate::harness::with_build_permit(|| ws.build_to(&cold));
-    let conn = db::reader::open(&cold, ws.root()).unwrap();
+    let conn = acdd_code::store::reader::open(&cold, ws.root()).unwrap();
     let mut statement = conn
         .prepare("SELECT path FROM files ORDER BY path")
         .unwrap();
@@ -331,7 +331,7 @@ fn same_server_refreshes_linked_workspace_mutations_and_cold_parity() {
         )
         .unwrap();
     assert_eq!(after["output_root"], cold_root);
-    acdd_index::db::commitments::verify(&conn).unwrap();
+    acdd_code::store::commitments::verify(&conn).unwrap();
     drop(statement);
     drop(conn);
     fs::remove_file(cold).unwrap();
@@ -434,20 +434,22 @@ fn external_delta_invalidates_cached_connection_without_another_write() {
     let server = in_process_server(&ws);
     snapshot(&server).unwrap();
     ws.write("main.rs", "pub fn after() {}\n");
-    let delta = acdd_index::pipeline::delta_with_selection(
+    let delta = acdd_code::pipeline::delta_with_selection(
         ws.root(),
         &server.db,
         &[PathBuf::from("main.rs")],
         None,
-        Some(&ws.path(".acdd/extraction-cache")),
     )
     .unwrap();
-    let identity = db::cache::identity(&server.db).unwrap();
+    let identity = acdd_code::store::cache::identity(&server.db).unwrap();
     let after = snapshot(&server).unwrap();
     assert_eq!(after["nodes"][0]["name"], "after");
     assert_eq!(after["output_root"], delta["output_root"]);
     assert_eq!(after["freshness"]["refresh"], "none");
-    assert_eq!(identity, db::cache::identity(&server.db).unwrap());
+    assert_eq!(
+        identity,
+        acdd_code::store::cache::identity(&server.db).unwrap()
+    );
 }
 
 #[cfg(unix)]
@@ -472,10 +474,10 @@ fn assert_cold_rebuild_reader_coordination(active: bool) {
                 None,
             )
             .unwrap();
-            let opts = acdd_index::db::traversal::GraphQueryOptions {
+            let opts = acdd_code::spectrum::traversal::GraphQueryOptions {
                 lint: None,
                 depth: 1,
-                direction: acdd_index::db::traversal::ImpactDirection::Inbound,
+                direction: acdd_code::spectrum::traversal::ImpactDirection::Inbound,
                 coverage: acdd_core::response::CoverageOptions::default(),
                 page: &page,
             };
@@ -505,7 +507,7 @@ fn assert_cold_rebuild_reader_coordination(active: bool) {
     let (boundary_tx, boundary_rx) = mpsc::channel();
     let (done_tx, done_rx) = mpsc::channel();
     let builder = std::thread::spawn(move || {
-        use acdd_index::pipeline::{build_with_selection_and_guard, hooks::PipelineTestHooks};
+        use acdd_code::pipeline::{build_with_selection_and_guard, hooks::PipelineTestHooks};
         let hooks = PipelineTestHooks::before_generation_lock(move |_| {
             #[expect(
                 clippy::let_underscore_must_use,
@@ -513,9 +515,8 @@ fn assert_cold_rebuild_reader_coordination(active: bool) {
             )]
             let _ = boundary_tx.send(());
         });
-        let cache_dir = root.join(".acdd/extraction-cache");
-        let result =
-            build_with_selection_and_guard(&root, &db, None, Some(&cache_dir), Some(hooks), None);
+        let _cache_dir = root.join(".acdd/extraction-cache");
+        let result = build_with_selection_and_guard(&root, &db, None, Some(hooks), None);
         #[expect(
             clippy::let_underscore_must_use,
             reason = "the test thread may already have stopped waiting after observing the boundary"
@@ -605,7 +606,7 @@ fn unchanged_warm_reads_and_metadata_only_touch_do_not_rewrite_database() {
         })
         .unwrap();
     assert_eq!(response["timeout"], 1234);
-    let identity = db::cache::identity(&server.db).unwrap();
+    let identity = acdd_code::store::cache::identity(&server.db).unwrap();
     let bytes = fs::read(&server.db).unwrap();
     let mut elapsed = Vec::new();
     for _ in 0..5 {
@@ -627,7 +628,10 @@ fn unchanged_warm_reads_and_metadata_only_touch_do_not_rewrite_database() {
     assert_eq!(touched["output_root"], before["output_root"]);
     assert_eq!(touched["corpus_hash"], before["corpus_hash"]);
     assert_eq!(touched["freshness"]["refresh"], "none");
-    assert_eq!(identity, db::cache::identity(&server.db).unwrap());
+    assert_eq!(
+        identity,
+        acdd_code::store::cache::identity(&server.db).unwrap()
+    );
     assert_eq!(bytes, fs::read(&server.db).unwrap());
     eprintln!("64-file warm source inventory scans (ms): {elapsed:?}");
 }

@@ -4,11 +4,11 @@
 )]
 
 use crate::format::OutputFormat;
+#[cfg(feature = "lint")]
+use acdd_code::lint_contract::{LintCategory, LintSeverity};
 use acdd_core::response::{
     Detail, QueryOptions, ResponsePolicy, SourceOptions, SymbolClassification,
 };
-#[cfg(feature = "lint")]
-use acdd_lint::{LintCategory, LintSeverity};
 // Without the `lint` feature `code_map_lint` keeps its input shape and answers `FEATURE_NOT_COMPILED`.
 #[cfg(not(feature = "lint"))]
 type LintCategory = String;
@@ -65,7 +65,7 @@ fn resolve_selector_alias<'a>(
 }
 
 fn analyze_mode_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-    let modes: Vec<&str> = acdd_index::db::analyze::AnalyzeMode::ALL
+    let modes: Vec<&str> = acdd_code::spectrum::analyze::AnalyzeMode::ALL
         .iter()
         .map(|m| m.as_str())
         .collect();
@@ -243,7 +243,7 @@ pub enum LinesInput {
 /// Layered code/config reader request.
 pub struct Snippet {
     #[serde(flatten)]
-    pub read: acdd_index::reader::ReadRequest,
+    pub read: acdd_code::reader::ReadRequest,
     #[schemars(skip)]
     pub symbol: Option<String>,
     #[schemars(skip)]
@@ -318,13 +318,13 @@ impl Snippet {
             start_line = start_line.or(Some(1));
             line_count = line_count.or(Some(end.saturating_sub(start) + 1));
         }
-        let strip = |p: String| acdd_index::reader::strip_root_path(&p, root).unwrap_or(p);
+        let strip = |p: String| acdd_code::reader::strip_root_path(&p, root).unwrap_or(p);
         let path = path.map(strip);
         let paths = read
             .paths
             .as_ref()
             .map(|ps| ps.iter().cloned().map(strip).collect());
-        self.read = acdd_index::reader::ReadRequest {
+        self.read = acdd_code::reader::ReadRequest {
             selector,
             path,
             paths,
@@ -430,7 +430,7 @@ impl SearchSymbols {
         )
     }
 
-    pub(super) fn resolve_scope(&self) -> anyhow::Result<acdd_index::db::symbols::SearchScope> {
+    pub(super) fn resolve_scope(&self) -> anyhow::Result<acdd_code::store::symbols::SearchScope> {
         match self
             .scope
             .as_deref()
@@ -439,9 +439,9 @@ impl SearchSymbols {
         {
             Some(raw) => raw.parse(),
             None if self.doc_type.is_some() || self.component.is_some() || self.include_excerpt => {
-                Ok(acdd_index::db::symbols::SearchScope::Docs)
+                Ok(acdd_code::store::symbols::SearchScope::Docs)
             }
-            None => Ok(acdd_index::db::symbols::SearchScope::Code),
+            None => Ok(acdd_code::store::symbols::SearchScope::Code),
         }
     }
 }

@@ -159,30 +159,30 @@ fn three_crate_wiring_and_state_bridge_providers_seam() {
     );
 
     // acdd-index: commitments, language registry, route index, schema DDL, and AST extractor
-    assert!(acdd_index::commitments::DOMAINS.contains(&"nodes"));
+    assert!(acdd_code::store::commitments::DOMAINS.contains(&"nodes"));
     let mut leaves = std::collections::BTreeMap::new();
     leaves.insert("src/lib.rs".to_string(), "a1b2c3d4".to_string());
-    let agg = acdd_index::commitments::aggregate_domain_digest("nodes", &leaves);
+    let agg = acdd_code::store::commitments::core::aggregate_domain_digest("nodes", &leaves);
     assert!(!agg.is_empty());
-    let merkle_root = acdd_index::commitments::compute_merkle_root(
+    let merkle_root = acdd_code::store::commitments::core::compute_merkle_root(
         &[("nodes".to_string(), agg)],
         &[("schema_version".to_string(), "15".to_string())],
     );
     assert_eq!(merkle_root.len(), 64);
 
-    assert!(acdd_index::languages::profiles().any(|p| p.id() == "rust"));
-    assert!(acdd_index::languages::by_id("rust").is_some());
+    assert!(acdd_code::languages::profiles().any(|p| p.id() == "rust"));
+    assert!(acdd_code::languages::by_id("rust").is_some());
 
     let mem_conn = rusqlite::Connection::open_in_memory().unwrap();
     mem_conn
-        .execute_batch(acdd_index::db::schema::SCHEMA_DDL)
+        .execute_batch(acdd_code::store::schema::SCHEMA_DDL)
         .unwrap();
     let table_count: i64 = mem_conn
         .query_row("SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('nodes', 'edges', 'metadata', 'resolution_coverage')", [], |r| r.get(0))
         .unwrap();
     assert_eq!(table_count, 4);
 
-    // acdd-state + host state_bridge::build_domain_providers + acdd_index::ast::extract_typed
+    // acdd-state + host state_bridge::build_domain_providers + acdd_code::ast::extract_typed
     let ws = crate::common::Workspace::new();
     let backend =
         acdd_state::store::sqlite::SqliteStateBackend::open(ws.path("test-state-store.sqlite"))
@@ -205,7 +205,7 @@ fn three_crate_wiring_and_state_bridge_providers_seam() {
 
     #[cfg(feature = "lang-rust")]
     {
-        let facts = acdd_index::ast::extract_typed(
+        let facts = acdd_code::ast::extract_typed(
             "tests/seam.rs",
             "rust",
             "#[test] fn sample_seam() { assert!(true); }",

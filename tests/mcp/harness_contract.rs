@@ -101,10 +101,10 @@ fn shared_mcp_harness_supports_server_rpc_and_cli_seams() {
         None,
     )
     .unwrap();
-    let opts = acdd_index::db::traversal::GraphQueryOptions {
+    let opts = acdd_code::spectrum::traversal::GraphQueryOptions {
         lint: None,
         depth: 1,
-        direction: acdd_index::db::traversal::ImpactDirection::Inbound,
+        direction: acdd_code::spectrum::traversal::ImpactDirection::Inbound,
         coverage: acdd_core::response::CoverageOptions::default(),
         page: &page,
     };
@@ -649,7 +649,7 @@ fn mcp_relative_worktrees_custom_dbs_and_extra_providers_contract() {
     );
     crate::harness::with_build_permit(|| workspace.build_to(&custom_code_db));
     crate::harness::with_build_permit(|| {
-        acdd_index::pipeline::build(&rel_wt, &wt_code_db, None).unwrap();
+        acdd_code::pipeline::build(&rel_wt, &wt_code_db, None).unwrap();
     });
 
     let server = Server::new(workspace.root().to_path_buf(), custom_code_db.clone())
@@ -678,7 +678,7 @@ fn mcp_relative_worktrees_custom_dbs_and_extra_providers_contract() {
         rel_wt.canonicalize().unwrap(),
         workspace.root().canonicalize().unwrap(),
     );
-    let adapter = acdd_index::scanner::load_adapter_with_lint(workspace.root(), None).unwrap();
+    let adapter = acdd_code::scanner::load_adapter_with_lint(workspace.root(), None).unwrap();
     for (idx, (label, wt_sel, exp_wt)) in [
         ("rel", ".worktrees/wt-rel", &canon_wt),
         ("bare", "wt-rel", &canon_wt),

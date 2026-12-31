@@ -5,12 +5,12 @@ use crate::format::OutputFormat;
 use crate::state_bridge::{
     AnalyzeDispatchInput, CodeCommand, CodeImpact, CodeQuery, WorkspaceServices,
 };
+use acdd_code::pipeline as writer;
+use acdd_code::{reader::codemap::CodeMapReader, spectrum::traversal, store::symbols};
 use acdd_core::response::{
     CoverageOptions, Detail, QueryOptions, ResponsePolicy, SourceOptions, MAX_PAGE_SIZE,
 };
 use acdd_core::subsystems::SubsystemId;
-use acdd_index::db::{reader, symbols, traversal, CodeMapReader};
-use acdd_index::pipeline as writer;
 use anyhow::{bail, Result};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -89,17 +89,16 @@ fn dispatch_delta(ctx: &CliCodeCtx<'_>, modified_files: &[PathBuf]) -> Result<Va
         false,
     )?;
     if ctx.has_explicit_db
-        && acdd_index::db::facade::overlay::boundary_entry(ctx.root, Some(ctx.db))?.is_some()
+        && acdd_code::store::facade::overlay::boundary_entry(ctx.root, Some(ctx.db))?.is_some()
     {
         writer::validate_code_map_target(ctx.root, ctx.db, adapter_path.as_deref())?;
         return writer::build(ctx.root, ctx.db, adapter_path.as_deref());
     }
-    acdd_index::pipeline::delta_with_selection(
+    acdd_code::pipeline::delta_with_selection(
         ctx.root,
         ctx.db,
         modified_files,
         adapter_path.as_deref(),
-        ctx.cache_dir,
     )
 }
 
@@ -125,7 +124,7 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
         } => {
             let mode =
                 serde_json::from_value::<acdd_core::contracts::model::ReadMode>(json!(mode))?;
-            let request = acdd_index::reader::ReadRequest {
+            let request = acdd_code::reader::ReadRequest {
                 path: path.or(path_flag),
                 paths: None,
                 mode,
@@ -196,7 +195,7 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
             } else {
                 WorkspaceServices::load_adapter(ctx.root, adapter_path.as_deref())?
             };
-            json!(acdd_index::scanner::scan_with_adapter(
+            json!(acdd_code::scanner::scan_with_adapter(
                 ctx.root,
                 &scan_adapter
             )?)
@@ -219,9 +218,7 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
                 },
         } => {
             require_subsystem(ctx.adapter, cli_group_subsystem("ast"))?;
-            let session = ctx
-                .services
-                .open_or_rebuild_codemap(ctx.explicit_config, ctx.cache_dir)?;
+            let session = ctx.services.open_or_rebuild_codemap(ctx.explicit_config)?;
             let reader = session.reader();
             let languages = reader.resolve_ast_languages(
                 ctx.root,
@@ -266,16 +263,12 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
         Command::Search(args) => dispatch_federated_search(ctx, args)?,
         Command::Query { command } => {
             require_subsystem(ctx.adapter, cli_group_subsystem("query"))?;
-            let session = ctx
-                .services
-                .open_fresh_codemap(ctx.explicit_config, ctx.cache_dir)?;
+            let session = ctx.services.open_fresh_codemap(ctx.explicit_config)?;
             dispatch_query(ctx, session.reader(), command)?
         }
         Command::Docs { command } => {
             require_subsystem(ctx.adapter, cli_group_subsystem("docs"))?;
-            let session = ctx
-                .services
-                .open_or_rebuild_codemap(ctx.explicit_config, ctx.cache_dir)?;
+            let session = ctx.services.open_or_rebuild_codemap(ctx.explicit_config)?;
             let reader = session.reader();
             match command {
                 DocsCommand::Check => unreachable!("handled prior to dispatch_code"),
@@ -286,7 +279,7 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
                     limit,
                 } => reader.search_docs_with_options(
                     &query,
-                    &reader::DocSearchOptions {
+                    &acdd_code::store::reader::DocSearchOptions {
                         doc_type: doc_type.as_deref(),
                         component: component.as_deref(),
                         include_excerpt: false,
@@ -322,15 +315,15 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
 
 fn dispatch_read_with_session(
     ctx: &CliCodeCtx<'_>,
-    request: &acdd_index::reader::ReadRequest,
+    request: &acdd_code::reader::ReadRequest,
     page: &QueryOptions,
     source: &SourceOptions,
 ) -> Result<Value> {
     let node_ctx = ctx.services.active_node_context().ok().flatten(); // allow-discard: read works without active node context
     let run_read = |reader: Option<&CodeMapReader>| {
-        acdd_index::reader::acdd_read_tool(
+        acdd_code::reader::acdd_read_tool(
             ctx.root,
-            acdd_index::reader::ReadConfig {
+            acdd_code::reader::ReadConfig {
                 adapter: ctx.adapter,
                 lint: ctx.services.lint(),
             },
@@ -347,9 +340,7 @@ fn dispatch_read_with_session(
         let locked = ctx.services.open_strict_readonly_codemap()?;
         run_read(locked.as_ref().map(|s| s.reader()))
     } else if request.requires_index(ctx.adapter)? {
-        let session = ctx
-            .services
-            .open_or_rebuild_codemap(ctx.explicit_config, ctx.cache_dir)?;
+        let session = ctx.services.open_or_rebuild_codemap(ctx.explicit_config)?;
         run_read(Some(session.reader()))
     } else if ctx.db.is_file()
         && (ctx.adapter.modules.is_subsystem_enabled(SubsystemId::Code)
@@ -521,8 +512,8 @@ fn dispatch_query(
             &selector,
             path.as_deref(),
             &symbols::SymbolExplainOptions {
-                explain: reader::ExplainOptions {
-                    direction: reader::ExplainDirection::Both,
+                explain: acdd_code::store::reader::ExplainOptions {
+                    direction: acdd_code::store::reader::ExplainDirection::Both,
                     show_doc: true,
                     page: &cli_page(100)?,
                 },
@@ -647,9 +638,7 @@ fn dispatch_federated_search(ctx: &CliCodeCtx<'_>, args: SearchArgs) -> Result<V
         _ => {}
     }
 
-    let session = ctx
-        .services
-        .open_or_rebuild_codemap(ctx.explicit_config, ctx.cache_dir)?;
+    let session = ctx.services.open_or_rebuild_codemap(ctx.explicit_config)?;
     let reader = session.reader();
     let page = cli_page(limit)?;
     let parsed_classification = classification
@@ -662,7 +651,7 @@ fn dispatch_federated_search(ctx: &CliCodeCtx<'_>, args: SearchArgs) -> Result<V
     let run_docs = || {
         reader.search_docs_with_options(
             &pattern,
-            &reader::DocSearchOptions {
+            &acdd_code::store::reader::DocSearchOptions {
                 doc_type: doc_type.as_deref(),
                 component: scoped_path,
                 include_excerpt,
@@ -751,7 +740,7 @@ fn cli_group_subsystem(group: &str) -> SubsystemId {
 /// Execute a shared [`CodeCommand`] and record whether it ran as SQL for presentation.
 fn run_code_command(
     ctx: &CliCodeCtx<'_>,
-    reader: &acdd_index::db::CodeMapReader,
+    reader: &acdd_code::reader::codemap::CodeMapReader,
     command: CodeCommand<'_>,
 ) -> Result<Value> {
     let (mode, value) = command.execute(&ctx.code_env(), reader)?;

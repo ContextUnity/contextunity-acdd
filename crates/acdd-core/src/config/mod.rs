@@ -12,6 +12,7 @@ pub mod paths;
 pub mod refs;
 pub mod schema;
 pub mod specs;
+pub mod versions;
 
 pub use crate::fs::confined_io::checked_child;
 pub use crate::fs::workspace_paths::safe_relative;

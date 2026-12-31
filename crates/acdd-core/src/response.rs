@@ -190,15 +190,6 @@ impl SymbolClassification {
             Self::Documentation => "documentation",
         }
     }
-
-    /// Stable SQL filter discriminant (`0` = production, `1` = test, `2` = documentation).
-    pub const fn sql_code(self) -> i64 {
-        match self {
-            Self::Production => 0,
-            Self::Test => 1,
-            Self::Documentation => 2,
-        }
-    }
 }
 
 impl std::fmt::Display for SymbolClassification {

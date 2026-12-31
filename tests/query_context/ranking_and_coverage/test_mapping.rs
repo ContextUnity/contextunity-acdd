@@ -184,8 +184,14 @@ fn test_mapping_marks_direct_evidence_and_keeps_case_to_target_orientation() {
     let workspace = mapping_fixture();
     let conn = workspace.open();
     let node = |selector: &str| crate::common::select_node(&conn, selector).unwrap();
-    let inbound =
-        symbols::tests_paged_with_path(&conn, "target", None, "inbound", &options(10)).unwrap();
+    let inbound = acdd_code::spectrum::traversal::tests_paged_with_path(
+        &conn,
+        "target",
+        None,
+        "inbound",
+        &options(10),
+    )
+    .unwrap();
     let items = inbound["nodes"]["items"].as_array().unwrap();
     let direct = items
         .iter()
@@ -203,9 +209,14 @@ fn test_mapping_marks_direct_evidence_and_keeps_case_to_target_orientation() {
         failures.push(format!("verified indirect relation: {indirect}"));
     }
     assert!(indirect["connection"].get("path").is_none());
-    let outbound =
-        symbols::tests_paged_with_path(&conn, "test_direct", None, "outbound", &options(10))
-            .unwrap();
+    let outbound = acdd_code::spectrum::traversal::tests_paged_with_path(
+        &conn,
+        "test_direct",
+        None,
+        "outbound",
+        &options(10),
+    )
+    .unwrap();
     let target = outbound["nodes"]["items"]
         .as_array()
         .unwrap()
@@ -215,8 +226,10 @@ fn test_mapping_marks_direct_evidence_and_keeps_case_to_target_orientation() {
     assert_eq!(target["connection"]["relation"], "direct");
     let mut full = options(10);
     full.detail = Detail::Full;
-    let full_inbound =
-        symbols::tests_paged_with_path(&conn, "target", None, "inbound", &full).unwrap();
+    let full_inbound = acdd_code::spectrum::traversal::tests_paged_with_path(
+        &conn, "target", None, "inbound", &full,
+    )
+    .unwrap();
     let direct = full_inbound["nodes"]["items"]
         .as_array()
         .unwrap()
@@ -300,8 +313,10 @@ fn test_mapping_does_not_invent_transitive_paths_and_hydrates_exact_call_paths()
                 ],
             ),
         ] {
-            let found =
-                symbols::tests_paged_with_path(&conn, selector, None, "inbound", &query).unwrap();
+            let found = acdd_code::spectrum::traversal::tests_paged_with_path(
+                &conn, selector, None, "inbound", &query,
+            )
+            .unwrap();
             let expected = Value::Array(
                 path.iter()
                     .map(|selector| node(selector)["id"].clone())
@@ -463,7 +478,7 @@ fn test_mapping_assigns_test_roles_and_language_profile_call_paths() {
                 .map(|selector| node(selector)["id"].clone())
                 .collect(),
         );
-        let found = symbols::tests_paged_with_path(
+        let found = acdd_code::spectrum::traversal::tests_paged_with_path(
             &conn,
             path.last().unwrap(),
             None,
@@ -532,8 +547,14 @@ fn test_mapping_declared_public_surface_and_non_verified_evidence_boundaries() {
         "surface.py:possible_only",
         "surface.py:untouched",
     ] {
-        let found = symbols::tests_paged_with_path(&conn, selector, None, "inbound", &options(100))
-            .unwrap();
+        let found = acdd_code::spectrum::traversal::tests_paged_with_path(
+            &conn,
+            selector,
+            None,
+            "inbound",
+            &options(100),
+        )
+        .unwrap();
         if found["nodes"]["items"]
             .as_array()
             .unwrap()
@@ -545,7 +566,7 @@ fn test_mapping_declared_public_surface_and_non_verified_evidence_boundaries() {
             ));
         }
     }
-    let shadowed = symbols::tests_paged_with_path(
+    let shadowed = acdd_code::spectrum::traversal::tests_paged_with_path(
         &conn,
         "src/visibility.ts:false_covered",
         None,
@@ -648,9 +669,14 @@ fn test_mapping_uses_lexical_fallback_when_no_test_edges_exist() {
     );
     workspace.build();
     let conn = workspace.open();
-    let inbound =
-        symbols::tests_paged_with_path(&conn, "ChannelSyncEntry", None, "inbound", &options(10))
-            .unwrap();
+    let inbound = acdd_code::spectrum::traversal::tests_paged_with_path(
+        &conn,
+        "ChannelSyncEntry",
+        None,
+        "inbound",
+        &options(10),
+    )
+    .unwrap();
     assert_eq!(inbound["discovery_method"], "lexical_fallback");
     assert_eq!(inbound["nodes"]["total"], 1);
     assert_eq!(
@@ -702,8 +728,14 @@ fn test_mapping_places_direct_evidence_before_earlier_transitive_tests() {
     );
     workspace.build();
     let conn = workspace.open();
-    let first =
-        symbols::tests_paged_with_path(&conn, "target", None, "inbound", &options(1)).unwrap();
+    let first = acdd_code::spectrum::traversal::tests_paged_with_path(
+        &conn,
+        "target",
+        None,
+        "inbound",
+        &options(1),
+    )
+    .unwrap();
     assert_eq!(first["nodes"]["items"][0]["name"], "test_direct");
     assert_eq!(
         first["nodes"]["items"][0]["connection"]["relation"],
@@ -713,7 +745,10 @@ fn test_mapping_places_direct_evidence_before_earlier_transitive_tests() {
     let mut next = options(1);
     next.offset = 1;
     next.generation = Some(first["nodes"]["generation"].as_str().unwrap().to_owned());
-    let second = symbols::tests_paged_with_path(&conn, "target", None, "inbound", &next).unwrap();
+    let second = acdd_code::spectrum::traversal::tests_paged_with_path(
+        &conn, "target", None, "inbound", &next,
+    )
+    .unwrap();
     assert_eq!(second["nodes"]["items"][0]["name"], "test_indirect");
     assert_eq!(
         second["nodes"]["items"][0]["connection"]["relation"],
@@ -813,8 +848,14 @@ fn analyze_cycles_option_and_explain_direction_filtering() {
 fn tests_reports_unresolved_references_in_symbol_scope() {
     let workspace = navigation_workspace();
     let conn = workspace.open();
-    let res =
-        symbols::tests_paged_with_path(&conn, "test_one", None, "inbound", &options(10)).unwrap();
+    let res = acdd_code::spectrum::traversal::tests_paged_with_path(
+        &conn,
+        "test_one",
+        None,
+        "inbound",
+        &options(10),
+    )
+    .unwrap();
     assert!(res["unresolved_references"].as_u64().unwrap() >= 1);
     assert!(res["scope"]
         .as_str()

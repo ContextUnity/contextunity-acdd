@@ -2,8 +2,8 @@
 mod python_ranking {
     use crate::common::Workspace;
     use crate::harness::WorkspaceSnapshot;
+    use acdd_code::store::{reader, symbols};
     use acdd_core::response::{Detail, QueryOptions, ResponsePolicy};
-    use acdd_index::db::{reader, symbols};
     use rusqlite::Connection;
     use serde_json::{json, Value};
     use std::sync::OnceLock;

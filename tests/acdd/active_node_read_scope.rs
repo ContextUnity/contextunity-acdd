@@ -1,11 +1,11 @@
 use crate::common::Workspace;
 use acdd::state_bridge::services::{active_node_context, WorkspaceServices};
+use acdd_code::reader::{acdd_read_tool, ReadRequest};
 use acdd_core::config::Adapter;
 use acdd_core::contracts::ids::WorkerId;
 use acdd_core::contracts::model::ReadMode;
 use acdd_core::ports::CompositeDomainProvider;
 use acdd_core::response::{QueryOptions, SourceOptions};
-use acdd_index::reader::{acdd_read_tool, ReadRequest};
 use acdd_state::usecases::{
     ClaimReq, ClearReq, StartReq, StateCommand, StateCommandOutput, StateEngine, StateEngineConfig,
 };
@@ -128,7 +128,7 @@ fn read_with_state_module_resolves_active_node_scope_delta_and_hints() {
             .flatten();
         acdd_read_tool(
             &root,
-            acdd_index::reader::ReadConfig {
+            acdd_code::reader::ReadConfig {
                 adapter: &adapter,
                 lint: &Default::default(),
             },

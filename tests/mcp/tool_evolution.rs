@@ -2,7 +2,7 @@
 
 use crate::cli::run_cli;
 pub(super) use crate::common::Workspace;
-use acdd_index::db::reader;
+use acdd_code::store::reader;
 use serde_json::Value;
 use std::fs;
 

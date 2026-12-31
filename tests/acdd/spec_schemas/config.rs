@@ -3,6 +3,7 @@
 use super::super::support::init_git_repo_on_branch;
 use crate::common::cli::run_acdd_with_root;
 use acdd::state_bridge::build_domain_providers;
+use acdd_code::docs::extract_with_details_with_zones;
 use acdd_core::config::schema::{RoadmapColorMode, RoadmapDisplayConfig, RoadmapGroupBy};
 use acdd_core::config::specs::RoadmapBadgeKey;
 use acdd_core::config::{
@@ -12,7 +13,6 @@ use acdd_core::errors::ErrorCode;
 use acdd_core::format::hash::sha256_hex;
 use acdd_core::fs::temp::ScopedTempDir;
 use acdd_core::spec::effective_spec_collections;
-use acdd_index::docs::extract_with_details_with_zones;
 use acdd_state::validate::{validate_document, validate_workspace};
 use acdd_state::workflow::schema::parse_workflow;
 use std::collections::BTreeMap;
@@ -132,7 +132,7 @@ roadmap:
     )
     .unwrap();
 
-    let (adapter, lint) = acdd_index::scanner::load_workspace(root, None)
+    let (adapter, lint) = acdd_code::scanner::load_workspace(root, None)
         .expect("valid acdd.yaml + specs_dirs + lint_dirs");
     assert_eq!(adapter.specs_dirs, vec![".acdd/specs"]);
     assert_eq!(adapter.lint_dirs, vec![".acdd/lint"]);
@@ -188,11 +188,11 @@ roadmap:
 
     assert!(lint
         .settings
-        .rule(acdd_lint::BuiltinRuleId::DeadTailsUnusedPublicApi)
+        .rule(acdd_code::lint_contract::BuiltinRuleId::DeadTailsUnusedPublicApi)
         .enabled());
     assert_eq!(
         lint.settings
-            .rule(acdd_lint::BuiltinRuleId::SyntaxCognitiveComplexityExceeded)
+            .rule(acdd_code::lint_contract::BuiltinRuleId::SyntaxCognitiveComplexityExceeded)
             .invariant(),
         Some("INV-BOUNDED-STRUCTURAL-COMPLEXITY")
     );
@@ -201,7 +201,7 @@ roadmap:
     assert!(!adapter.digest.is_empty());
 
     // Persisted policy roundtrip preserves specs, specs_dirs, lint_dirs, roadmap, and architecture.
-    let persisted = policy(root, &adapter);
+    let persisted = serde_json::to_value(policy(root, &adapter)).expect("serialize policy");
     let restored = read_policy_from_value(root, &persisted).expect("roundtrip adapter policy");
     assert_eq!(restored.specs, adapter.specs);
     assert_eq!(restored.specs_dirs, adapter.specs_dirs);
@@ -271,7 +271,8 @@ roadmap:
         load_adapter_report(repo_root, None).expect("live repo acdd.yaml + .acdd/lint");
     assert!(repo_report.linked_workspace_errors.is_empty());
     let repo_lint =
-        acdd_lint::load_architecture(repo_root, &repo_report.adapter.lint_dirs).unwrap();
+        acdd_code::lint_contract::load_architecture(repo_root, &repo_report.adapter.lint_dirs)
+            .unwrap();
     assert!(!repo_lint.zones.is_empty());
     assert!(!repo_lint.rules.is_empty());
 }
@@ -347,7 +348,7 @@ fn acdd_yaml_specs_lint_and_workflow_fail_closed_matrix() {
     fs::write(root.join("acdd.yaml"), drifted).unwrap();
     let hint = load_adapter(root, None).unwrap_err().to_string();
     assert!(hint.contains("profile -> workflow"), "{hint}");
-    assert!(acdd_index::scanner::load_workspace(root, None).is_ok());
+    assert!(acdd_code::scanner::load_workspace(root, None).is_ok());
     init_git_repo_on_branch(root, "main");
     fs::write(root.join("src/lib.rs"), "pub fn base() -> i32 { 2 }\n").unwrap();
     for args in [
@@ -361,7 +362,7 @@ fn acdd_yaml_specs_lint_and_workflow_fail_closed_matrix() {
         assert!(out.status.success(), "{args:?}: {stderr}");
     }
     fs::write(root.join("acdd.yaml"), format!("roots: 5\n{drifted}")).unwrap();
-    assert!(acdd_index::scanner::load_workspace(root, None).is_err());
+    assert!(acdd_code::scanner::load_workspace(root, None).is_err());
 
     // 3. .acdd/lint/*.yaml collision matrix (duplicate zone, duplicate rule.id, conflicting scalar, traversal).
     fs::write(root.join("acdd.yaml"), "roots: [.]\n").unwrap();
@@ -390,7 +391,7 @@ fn acdd_yaml_specs_lint_and_workflow_fail_closed_matrix() {
     for &(label, a_yaml, b_yaml) in lint_collision_cases {
         fs::write(root.join(".acdd/lint/a.yaml"), a_yaml).unwrap();
         fs::write(root.join(".acdd/lint/b.yaml"), b_yaml).unwrap();
-        let err = acdd_index::scanner::load_workspace(root, None).unwrap_err();
+        let err = acdd_code::scanner::load_workspace(root, None).unwrap_err();
         assert_eq!(err.code, ErrorCode::WorkflowSchemaInvalid, "{label}: {err}");
     }
     fs::remove_file(root.join(".acdd/lint/a.yaml")).unwrap();
@@ -438,7 +439,7 @@ fn acdd_yaml_specs_lint_and_workflow_fail_closed_matrix() {
         .unwrap();
         fs::write(root.join("acdd.yaml"), "roots: [.]\n").unwrap();
         assert_eq!(
-            acdd_index::scanner::load_workspace(root, None)
+            acdd_code::scanner::load_workspace(root, None)
                 .unwrap_err()
                 .code,
             ErrorCode::WorkflowSchemaInvalid
@@ -467,7 +468,7 @@ fn acdd_yaml_specs_lint_and_workflow_fail_closed_matrix() {
 
 #[test]
 fn explicit_adapter_state_db_collision_is_refused_even_when_root_config_is_clean() {
-    use acdd_index::pipeline::{build, validate_code_map_target};
+    use acdd_code::pipeline::{build, validate_code_map_target};
     let dir = ScopedTempDir::create("acdd_cfg_collision").unwrap();
     let root = dir.path();
     fs::create_dir_all(root.join("src")).unwrap();

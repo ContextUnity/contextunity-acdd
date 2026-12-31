@@ -1,0 +1,801 @@
+use super::context::{
+    languages, Context, Imported, LanguageMemberLookup, Node, SemanticResolver, SourcePosition,
+    Symbol, SymbolRole, TypeTarget,
+};
+use super::return_projection::ReturnProjection;
+use crate::languages::profile::ProfileLinker;
+use crate::languages::types::syntax_for_language;
+
+impl<'a> Context<'a> {
+    fn resolve_lexical_factory_result(
+        &self,
+        owner: &'a Node,
+        callee: &str,
+        callee_id: crate::models::interner::SymbolId,
+        at: SourcePosition,
+    ) -> Option<Option<TypeTarget<'a>>> {
+        let mut scope = owner.qualname.as_str();
+        loop {
+            for lexical in self.nodes_in_path(scope, &owner.path) {
+                if let Some(found) =
+                    self.resolve_lexical_factory_at(owner, lexical, callee, callee_id, at)
+                {
+                    return Some(found);
+                }
+            }
+            scope = scope.rsplit_once('.')?.0;
+        }
+    }
+
+    fn resolve_lexical_factory_at(
+        &self,
+        owner: &'a Node,
+        lexical: &'a Node,
+        callee: &str,
+        callee_id: crate::models::interner::SymbolId,
+        at: SourcePosition,
+    ) -> Option<Option<TypeTarget<'a>>> {
+        let Some(lexical_id) = self.lookup_symbol(&lexical.id) else {
+            return Some(Some(TypeTarget::Unknown));
+        };
+        let imported = self.factory_imports.get(&(lexical_id, callee_id));
+        if matches!(imported, Some(None))
+            || (imported.is_some() && self.factory_bindings.contains_key(&(lexical_id, callee_id)))
+        {
+            return Some(Some(TypeTarget::Unknown));
+        }
+        let (provider, binding) = if let Some(Some((provider, binding, position))) = imported {
+            if *position >= at {
+                return Some(Some(TypeTarget::Unknown));
+            }
+            (*provider, *binding)
+        } else {
+            (lexical, callee_id)
+        };
+        if let Some(value) = self.factory_value(provider, binding, owner) {
+            return Some(Some(value));
+        }
+        (imported.is_some() || self.factory_declares(lexical, callee)).then_some(None)
+    }
+
+    fn resolve_receiver_rule_member(
+        &self,
+        owner: &'a Node,
+        receiver: &TypeTarget<'a>,
+        origin: &TypeTarget<'a>,
+        pack: &str,
+        rule: &crate::languages::manifests::syntax::ReceiverTypeRule,
+        member: &str,
+    ) -> Option<TypeTarget<'a>> {
+        if !rule.members.iter().any(|allowed| allowed == member) {
+            return None;
+        }
+        let spec = rule.member_returns.get(member)?;
+        Some(self.project_return_node(
+            spec.compiled(),
+            &ReturnProjection {
+                owner,
+                pack: Some(pack),
+                receiver: Some(receiver),
+                origin,
+                import_line: 0,
+                is_dom_pack: pack == "web",
+            },
+            0,
+        ))
+    }
+
+    fn resolve_configured_receiver_member(
+        &self,
+        owner: &'a Node,
+        receiver: &TypeTarget<'a>,
+        authority: &super::super::value_flow::ConfiguredReceiverAuthority,
+        origin: &TypeTarget<'a>,
+        member: &str,
+    ) -> Option<TypeTarget<'a>> {
+        use super::super::value_flow::ConfiguredReceiverAuthority as Authority;
+        match authority {
+            Authority::Nominal {
+                pack,
+                receiver: nominal,
+                ..
+            } => self.resolve_receiver_rule_member(
+                owner,
+                receiver,
+                origin,
+                pack,
+                &nominal.rule,
+                member,
+            ),
+            Authority::Hierarchy { pack, rule } => {
+                if !rule.members.iter().any(|allowed| allowed == member) {
+                    return None;
+                }
+                let policy = rule.returns.get(member)?;
+                let import_line = match origin {
+                    TypeTarget::External { import_line, .. } => *import_line,
+                    _ => 0,
+                };
+                self.project_hierarchy_policy(owner, receiver, pack, policy, import_line)
+            }
+        }
+    }
+}
+
+impl<'a> SemanticResolver<'a> for Context<'a> {
+    fn unshadowed_global(&self, owner: &'a Node, name: &str, at: SourcePosition) -> bool {
+        Context::unshadowed_global(self, owner, name, at)
+    }
+    fn configured_result_member(
+        &self,
+        result: &super::super::value_flow::ConfiguredCallResult,
+        member: &str,
+    ) -> bool {
+        self.lookup_symbol(member)
+            .is_some_and(|member| result.members.contains(&member))
+    }
+
+    fn resolve_member_result(
+        &self,
+        receiver: &TypeTarget<'a>,
+        member: &str,
+        owner: &'a Node,
+        _at: SourcePosition,
+    ) -> Option<TypeTarget<'a>> {
+        use super::super::value_flow::ConfiguredReceiverAuthority as Authority;
+        if let Some(result) = languages::by_id(owner.language.as_str()).and_then(|profile| {
+            profile
+                .linker()
+                .special_member_result(self, receiver, member, owner)
+        }) {
+            return result;
+        }
+        if let Some(next) = languages::by_id(owner.language.as_str())
+            .and_then(|profile| profile.linker().member_receiver(receiver, member))
+        {
+            return next.and_then(|target| self.resolve_member_result(target, member, owner, _at));
+        }
+        match receiver {
+            TypeTarget::Builtin(name) => {
+                let lookup_name = crate::languages::by_id(owner.language.as_str())
+                    .map_or(name.as_str(), |profile| {
+                        profile.linker().normalize_builtin_receiver(name)
+                    });
+                let (pack, _rule_id, rule) =
+                    self.receiver_rule_with_meta(&owner.path, lookup_name)?;
+                self.resolve_receiver_rule_member(owner, receiver, receiver, pack, rule, member)
+            }
+            TypeTarget::Collection { base, .. } => {
+                if let Some((pack, authority)) =
+                    self.hierarchy_authority_for_base(&owner.path, base)
+                {
+                    if let Authority::Hierarchy { rule, .. } = authority.as_ref() {
+                        if rule.members.iter().any(|allowed| allowed == member) {
+                            if let Some(policy) = rule.returns.get(member) {
+                                return self
+                                    .project_hierarchy_policy(owner, receiver, &pack, policy, 0);
+                            }
+                        }
+                    }
+                }
+                let (pack, _rule_id, rule) = self.receiver_rule_with_meta(&owner.path, base)?;
+                self.resolve_receiver_rule_member(owner, receiver, receiver, pack, rule, member)
+            }
+            TypeTarget::ConfiguredReceiver {
+                authority, origin, ..
+            } => self.resolve_configured_receiver_member(
+                owner,
+                receiver,
+                authority.as_ref(),
+                origin.as_ref(),
+                member,
+            ),
+            TypeTarget::Local(class) => {
+                let language = class.language.as_str();
+                let (pack, _row, policy) =
+                    self.member_state(language)?.return_policy(class, member)?;
+                let crate::languages::profile::member_index::LanguageMemberResult::External {
+                    module,
+                    import_line: line,
+                    ..
+                } = self.lookup_language_member(language, class, member, false, owner)
+                else {
+                    return None;
+                };
+                let origin = TypeTarget::External {
+                    module: module.to_owned(),
+                    import_line: line,
+                };
+                self.project_hierarchy_policy_with_origin(
+                    owner, receiver, pack, policy, line, &origin,
+                )
+            }
+            _ => None,
+        }
+    }
+
+    fn resolve_call_result(
+        &self,
+        owner: &'a Node,
+        callee: &str,
+        site: Option<&crate::semantic::types::model::CallSiteEvidence>,
+        at: SourcePosition,
+        fallback: Option<TypeTarget<'a>>,
+    ) -> Option<TypeTarget<'a>> {
+        if let Some(site) = site {
+            match self.resolve_argument_factory_call(owner, callee, site, at) {
+                Some(Some(TypeTarget::ConfiguredReceiver {
+                    authority,
+                    origin,
+                    evidence,
+                    ..
+                })) => {
+                    return Some(TypeTarget::ConfiguredReceiver {
+                        authority,
+                        origin,
+                        fallback: fallback.map(Box::new),
+                        evidence,
+                    });
+                }
+                Some(Some(other)) => return Some(other),
+                Some(None) => return fallback,
+                None => {}
+            }
+        }
+        let syntax = syntax_for_language(owner.language.as_str());
+        let head = syntax.split_first(callee).map_or(callee, |(head, _)| head);
+        let imported_head = self.imported_alias_in_scope(owner, head, at);
+        let unshadowed = !matches!(
+            self.resolve_symbol(owner, head, at, SymbolRole::Callable),
+            Symbol::Callable(_)
+        ) && (self.unshadowed_global(owner, head, at) || imported_head.is_some());
+        if !unshadowed {
+            return fallback;
+        }
+        let external_member = syntax.split_last(callee).and_then(|(alias, member)| {
+            let imported = if alias == head {
+                imported_head
+            } else {
+                self.imported_alias_in_scope(owner, alias, at)
+            };
+            match imported {
+                Some(Imported::External(module, _, _, _)) => Some((module.as_str(), member)),
+                _ => None,
+            }
+        });
+        let origin = TypeTarget::External {
+            module: callee.to_owned(),
+            import_line: site.map_or(at.line, |site| site.position.line),
+        };
+        for (pack, _rule_id, rule) in self.receiver_types_with_meta_for_path(&owner.path)? {
+            let spec = rule.call_returns.get(callee).or_else(|| {
+                let (ext_module, member) = external_member?;
+                rule.module
+                    .as_deref()
+                    .is_some_and(|rule_mod| rule_mod == ext_module)
+                    .then(|| rule.call_returns.get(member))
+                    .flatten()
+            });
+            if let Some(spec) = spec {
+                return Some(self.project_return_node(
+                    spec.compiled(),
+                    &ReturnProjection {
+                        owner,
+                        pack: Some(pack),
+                        receiver: None,
+                        origin: &origin,
+                        import_line: 0,
+                        is_dom_pack: pack == "web",
+                    },
+                    0,
+                ));
+            }
+        }
+        fallback
+    }
+    fn property_type(&self, scope: &'a Node, receiver: &str, member: &str) -> Option<String> {
+        self.property_type_for_path(&scope.path, receiver, member)
+    }
+    fn resolve_external_factory(
+        &self,
+        owner: &'a Node,
+        callee: &str,
+        at: SourcePosition,
+    ) -> Option<TypeTarget<'a>> {
+        if owner.kind == crate::models::tags::NodeKind::Module
+            && self
+                .lookup_symbol(&owner.id)
+                .and_then(|owner| self.flows.and_then(|flows| flows.get(&owner)))
+                .is_some_and(|state| {
+                    matches!(
+                        state,
+                        crate::semantic::typed_facts::FlowState::Valid { facts, .. }
+                            if facts.component_macros().any(|fact| {
+                                fact.callee == callee
+                                    && fact.role == crate::semantic::types::framework_facts::ComponentMacroRole::Props
+                                    && fact.position <= at
+                            })
+                    )
+                })
+        {
+            return Some(TypeTarget::Local(owner));
+        }
+        if let Some(result) = self.resolve_factory_result(owner, callee, at) {
+            return Some(result);
+        }
+        languages::by_id(owner.language.as_str()).and_then(|profile| {
+            profile
+                .linker()
+                .external_factory_result(self, owner, callee, at)
+        })
+    }
+    fn resolve_factory_result(
+        &self,
+        owner: &'a Node,
+        callee: &str,
+        at: SourcePosition,
+    ) -> Option<TypeTarget<'a>> {
+        if !languages::by_id(owner.language.as_str())
+            .is_some_and(|profile| profile.linker().tracks_factory_results())
+            || callee.contains('.')
+        {
+            return None;
+        }
+        let callee_id = self.lookup_symbol(callee)?;
+        if !self.factory_callees.contains(&callee_id) {
+            return None;
+        }
+        if let Some(resolved) = self.resolve_lexical_factory_result(owner, callee, callee_id, at) {
+            return resolved;
+        }
+        if let Some(result) = self.implicit_factory_result(owner, callee) {
+            return Some(result);
+        }
+        let path = self.lookup_path(&owner.path)?;
+        let callee = self.lookup_symbol(callee)?;
+        let mut results = self
+            .result_scopes
+            .get(&path)
+            .into_iter()
+            .flatten()
+            .filter_map(|scope| scope.calls.get(&callee));
+        let result = results.next()?;
+        if !self.configured_unshadowed(owner, self.interner.resolve_symbol(callee)) {
+            return None;
+        }
+        if results.next().is_some() {
+            return Some(TypeTarget::Ambiguous);
+        }
+        Some(TypeTarget::ResultObject(result.clone()))
+    }
+
+    fn deref_target(&self, receiver: &'a Node) -> Option<&'a Node> {
+        LanguageMemberLookup::new(self).deref_target(receiver.language.as_str(), receiver)
+    }
+
+    fn value_flow(
+        &self,
+        node: &'a Node,
+    ) -> Option<&'a crate::semantic::types::model::ValueFlowFacts> {
+        let node_id = self.lookup_symbol(&node.id)?;
+        match self.flows?.get(&node_id).copied()? {
+            crate::semantic::typed_facts::FlowState::Valid { facts, .. } => Some(facts),
+            crate::semantic::typed_facts::FlowState::Invalid(_) => None,
+        }
+    }
+
+    fn invalid_value_flow(&self, node: &'a Node) -> bool {
+        self.lookup_symbol(&node.id).is_some_and(|node_id| {
+            self.flows.is_some_and(|flows| {
+                matches!(
+                    flows.get(&node_id),
+                    Some(crate::semantic::typed_facts::FlowState::Invalid(_))
+                )
+            })
+        })
+    }
+
+    fn has_typed_flows(&self) -> bool {
+        self.flows.is_some()
+    }
+
+    fn raw_value_flow(&self, node: &'a Node) -> Option<&'a serde_json::Value> {
+        let node_id = self.lookup_symbol(&node.id)?;
+        match self.flows?.get(&node_id).copied()? {
+            crate::semantic::typed_facts::FlowState::Invalid(value) => Some(value),
+            crate::semantic::typed_facts::FlowState::Valid { .. } => None,
+        }
+    }
+    fn resolve_applied(
+        &self,
+        owner: &'a Node,
+        base: &str,
+        args: &[crate::semantic::types::primitives::TypeExpr],
+        at: SourcePosition,
+    ) -> TypeTarget<'a> {
+        let clean_base = base.rsplit_once('.').map_or(base, |(_, name)| name);
+        let nominal = self.resolve_symbol(owner, base, at, SymbolRole::Type);
+        let linker = languages::by_id(owner.language.as_str()).map(|profile| profile.linker());
+        if let Some(target) = linker
+            .and_then(|linker| linker.resolve_applied_type(self, owner, (base, args), &nominal, at))
+        {
+            return target;
+        }
+        let target = match nominal {
+            Symbol::Type(TypeTarget::External {
+                module,
+                import_line,
+            }) if self
+                .receiver_type(&owner.path, &module)
+                .is_some_and(|receiver| receiver.generic) =>
+            {
+                TypeTarget::External {
+                    module,
+                    import_line,
+                }
+            }
+            Symbol::Type(TypeTarget::Builtin(name))
+                if languages::by_id(owner.language.as_str())
+                    .is_some_and(|profile| profile.builtin_generic(&name)) =>
+            {
+                TypeTarget::Builtin(name)
+            }
+            Symbol::Type(TypeTarget::External { module, .. })
+                if languages::by_id(owner.language.as_str()).is_some_and(|profile| {
+                    profile
+                        .linker()
+                        .external_generic_base(&module, clean_base, profile)
+                }) =>
+            {
+                TypeTarget::Builtin(clean_base.to_string())
+            }
+            _ => TypeTarget::Unknown,
+        };
+        // Annotated platform sequences keep their element type for element writes.
+        match (target, args.first()) {
+            (TypeTarget::Builtin(name), Some(item)) if TypeTarget::sequence_base(&name, linker) => {
+                let limits = super::super::value_flow::SemanticLimits::default();
+                let item = super::super::value_flow::resolve_type(owner, item, at, self, limits);
+                TypeTarget::collection(base, item)
+            }
+            (target, _) => target,
+        }
+    }
+    fn resolve_payload(
+        &self,
+        owner: &'a Node,
+        expression: &crate::semantic::types::primitives::TypeExpr,
+        at: SourcePosition,
+    ) -> TypeTarget<'a> {
+        let crate::semantic::types::primitives::TypeExpr::Applied { base, args } = expression
+        else {
+            return TypeTarget::Unknown;
+        };
+        if args.is_empty() {
+            return TypeTarget::Unknown;
+        }
+        let wrapper = self.resolve_applied(owner, base, args, at);
+        if let Some(payload) = languages::by_id(owner.language.as_str())
+            .and_then(|profile| profile.linker().value_payload(&wrapper))
+        {
+            return payload;
+        }
+        let admitted = languages::by_id(owner.language.as_str()).is_some_and(|profile| {
+            profile
+                .linker()
+                .admits_type_payload(owner, &wrapper, args.len())
+        });
+        if !admitted {
+            return TypeTarget::Unknown;
+        }
+        super::super::value_flow::resolve_type(
+            owner,
+            &args[0],
+            at,
+            self,
+            super::super::value_flow::SemanticLimits::default(),
+        )
+    }
+    fn resolve_member(
+        &self,
+        receiver: &TypeTarget<'a>,
+        member: &str,
+        owner: &'a Node,
+        at: SourcePosition,
+    ) -> Symbol<'a> {
+        self.resolve_member_with_mode(receiver, member, owner, at, false)
+    }
+    fn resolve_associated_member(
+        &self,
+        receiver: &TypeTarget<'a>,
+        member: &str,
+        owner: &'a Node,
+        at: SourcePosition,
+    ) -> Symbol<'a> {
+        self.resolve_member_with_mode(receiver, member, owner, at, true)
+    }
+    fn resolve_super_member(&self, owner: &'a Node, member: &str) -> Symbol<'a> {
+        languages::by_id(owner.language.as_str()).map_or(Symbol::Unknown, |profile| {
+            profile.linker().resolve_super_member(self, owner, member)
+        })
+    }
+    fn callable_signature(
+        &self,
+        node: &'a Node,
+    ) -> Option<&'a crate::semantic::types::model::CallableSignature> {
+        self.value_flow(node)?.callable_signature.as_ref()
+    }
+    fn resolve_symbol(
+        &self,
+        owner: &'a Node,
+        name: &str,
+        at: SourcePosition,
+        role: SymbolRole,
+    ) -> Symbol<'a> {
+        Context::resolve_symbol(self, owner, name, at, role)
+    }
+    fn resolve_import_module(
+        &self,
+        owner: &'a Node,
+        name: &str,
+        at: SourcePosition,
+    ) -> Option<&'a Node> {
+        let (head, _) = name.split_once('.').unwrap_or((name, ""));
+        let allow_before = languages::by_id(owner.language.as_str())
+            .is_some_and(|profile| profile.linker().import_visible_before_position(owner));
+        let head_id = self.lookup_symbol(head)?;
+        let mut scope = owner.qualname.as_str();
+        loop {
+            for node in self.nodes_in_path(scope, &owner.path) {
+                let Some(Imported::Nodes(targets, position, _)) = self
+                    .lookup_symbol(&node.id)
+                    .and_then(|node_id| self.imports.get(&node_id))
+                    .and_then(|aliases| aliases.get(&head_id))
+                else {
+                    continue;
+                };
+                if *position > at && !allow_before {
+                    continue;
+                }
+                if let [target] = targets.as_slice() {
+                    if target.kind == crate::models::tags::NodeKind::Module {
+                        return Some(*target);
+                    }
+                }
+            }
+            let Some((parent, _)) = scope.rsplit_once('.') else {
+                break;
+            };
+            scope = parent;
+        }
+        None
+    }
+}
+
+impl<'a> Context<'a> {
+    fn resolve_member_with_mode(
+        &self,
+        receiver: &TypeTarget<'a>,
+        member: &str,
+        owner: &'a Node,
+        at: SourcePosition,
+        associated: bool,
+    ) -> Symbol<'a> {
+        if let Some(next) = languages::by_id(owner.language.as_str())
+            .and_then(|profile| profile.linker().member_receiver(receiver, member))
+        {
+            return next.map_or(Symbol::Unknown, |target| {
+                self.resolve_member_with_mode(target, member, owner, at, associated)
+            });
+        }
+        match receiver {
+            TypeTarget::ConfiguredReceiver {
+                authority,
+                fallback,
+                ..
+            } => {
+                if let super::super::value_flow::ConfiguredReceiverAuthority::Nominal {
+                    receiver: nominal,
+                    ..
+                } = authority.as_ref()
+                {
+                    if let Some(name) = nominal.rule.properties.get(member) {
+                        return Symbol::Type(
+                            self.resolve_nominal_target(owner, name, receiver, false),
+                        );
+                    }
+                }
+                if let Some(target) =
+                    languages::by_id(owner.language.as_str()).and_then(|profile| {
+                        profile
+                            .linker()
+                            .synthetic_property_result(owner, receiver, member)
+                    })
+                {
+                    return Symbol::Type(target);
+                }
+                fallback.as_deref().map_or(Symbol::Unknown, |fallback| {
+                    self.resolve_member_with_mode(fallback, member, owner, at, associated)
+                })
+            }
+            TypeTarget::Builtin(receiver) => self
+                .property_type_for_path(&owner.path, receiver, member)
+                .map_or(Symbol::Unknown, |name| {
+                    Symbol::Type(TypeTarget::Builtin(name))
+                }),
+            TypeTarget::Local(node) => self.member(node, member, associated, owner),
+            TypeTarget::Object(members) => match members.get(member) {
+                Some(node) => Symbol::Callable(node),
+                None => Symbol::Unknown,
+            },
+            TypeTarget::ClassType(inner)
+                if languages::by_id(owner.language.as_str()).is_some_and(|profile| {
+                    profile.linker().class_type_uses_associated_lookup()
+                }) =>
+            {
+                self.resolve_member_with_mode(inner, member, owner, at, associated)
+            }
+            TypeTarget::External { .. }
+                if languages::by_id(owner.language.as_str())
+                    .is_some_and(|profile| profile.linker().external_field_projection()) =>
+            {
+                self.resolve_member_result(receiver, member, owner, at)
+                    .map_or(Symbol::Unknown, Symbol::Type)
+            }
+            _ => Symbol::Unknown,
+        }
+    }
+
+    fn same_nominal_authority(
+        a: &super::super::value_flow::ConfiguredReceiverAuthority,
+        b: &super::super::value_flow::ConfiguredReceiverAuthority,
+    ) -> bool {
+        matches!(
+            (a, b),
+            (
+                super::super::value_flow::ConfiguredReceiverAuthority::Nominal {
+                    pack: pack_a,
+                    rule_id: rule_a,
+                    ..
+                },
+                super::super::value_flow::ConfiguredReceiverAuthority::Nominal {
+                    pack: pack_b,
+                    rule_id: rule_b,
+                    ..
+                },
+            ) if pack_a == pack_b && rule_a == rule_b
+        )
+    }
+
+    fn resolve_argument_factory_call(
+        &self,
+        owner: &'a Node,
+        callee: &str,
+        site: &crate::semantic::types::model::CallSiteEvidence,
+        at: SourcePosition,
+    ) -> Option<Option<TypeTarget<'a>>> {
+        use crate::semantic::types::model::StaticArgument;
+        let (global, _member) = callee.split_once('.')?;
+        let path = self.lookup_path(&owner.path)?;
+        let mappings = self.argument_factories.get(&path)?;
+        let callee_id = self.lookup_symbol(callee)?;
+        let mut selected: Option<
+            std::sync::Arc<super::super::value_flow::ConfiguredReceiverAuthority>,
+        > = None;
+        for (argument, literal) in site.arguments.iter().enumerate() {
+            let StaticArgument::String { value } = literal else {
+                continue;
+            };
+            let Some(value_id) = self.lookup_symbol(value) else {
+                continue;
+            };
+            for candidate in mappings
+                .get(&(callee_id, argument, value_id))
+                .into_iter()
+                .flatten()
+            {
+                if let Some(previous) = &selected {
+                    if !Self::same_nominal_authority(previous.as_ref(), candidate.as_ref()) {
+                        return Some(None);
+                    }
+                    continue;
+                }
+                if !self.unshadowed_global(owner, global, at) {
+                    return None;
+                }
+                selected = Some(candidate.clone());
+            }
+        }
+        selected.map(|authority| {
+            Some(TypeTarget::ConfiguredReceiver {
+                authority,
+                origin: Box::new(TypeTarget::External {
+                    module: callee.to_owned(),
+                    import_line: site.position.line,
+                }),
+                fallback: None,
+                evidence: format!("{}:{}", self.dependencies.digest(), owner.path),
+            })
+        })
+    }
+
+    fn imported_alias_in_scope(
+        &self,
+        owner: &'a Node,
+        head: &str,
+        at: SourcePosition,
+    ) -> Option<&Imported<'a>> {
+        let mut scope = owner.qualname.as_str();
+        loop {
+            let mut shadowed = false;
+            for node in self.nodes_in_path(scope, &owner.path) {
+                if let Some(imported) = self.imported_alias(node, head) {
+                    return Some(imported);
+                }
+                shadowed |= node.binding_names().any(|candidate| candidate == head)
+                    || node.rebinding_names().any(|candidate| candidate == head)
+                    || self.value_flow(node).is_some_and(|flow| {
+                        flow.bindings
+                            .iter()
+                            .any(|binding| binding.name == head && binding.position <= at)
+                    });
+            }
+            if shadowed {
+                return None;
+            }
+            let (parent, _) = scope.rsplit_once('.')?;
+            scope = parent;
+        }
+    }
+
+    fn resolve_nominal_target(
+        &self,
+        owner: &'a Node,
+        name: &str,
+        origin: &TypeTarget<'a>,
+        is_dom_pack: bool,
+    ) -> TypeTarget<'a> {
+        if !is_dom_pack {
+            if let Some((pack, rule_id, nominal)) = self.receiver_rule_with_meta(&owner.path, name)
+            {
+                if pack != "web" {
+                    return TypeTarget::ConfiguredReceiver {
+                        authority: std::sync::Arc::new(
+                            super::super::value_flow::ConfiguredReceiverAuthority::Nominal {
+                                pack: pack.to_owned(),
+                                rule_id: rule_id.clone(),
+                                receiver: std::sync::Arc::new(
+                                    super::super::value_flow::ConfiguredNominalReceiver {
+                                        rule: nominal.clone(),
+                                    },
+                                ),
+                            },
+                        ),
+                        origin: Box::new(origin.clone()),
+                        fallback: None,
+                        evidence: format!("{}:{}", self.dependencies.digest(), owner.path),
+                    };
+                }
+            }
+        }
+        TypeTarget::Builtin(name.to_owned())
+    }
+
+    pub(in crate::linker) fn project_hierarchy_policy(
+        &self,
+        owner: &'a Node,
+        receiver: &TypeTarget<'a>,
+        pack: &str,
+        policy: &languages::manifests::ReturnPolicy,
+        import_line: usize,
+    ) -> Option<TypeTarget<'a>> {
+        self.project_hierarchy_policy_with_origin(
+            owner,
+            receiver,
+            pack,
+            policy,
+            import_line,
+            receiver,
+        )
+    }
+}

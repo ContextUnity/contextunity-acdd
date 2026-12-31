@@ -1,5 +1,5 @@
 use super::*;
-use acdd_index::db::lint::edit_pulse::RatchetKind;
+use acdd_code::reader::edit_pulse::RatchetKind;
 
 /// Baseline-vs-live ratchets: growth past the configured limits (moves credited like the lint ratchet, inline tests
 /// excluded), new public callables (including those of new files), and new files.
@@ -84,7 +84,7 @@ fn live_edit_pulse_ratchets_compare_live_facts_with_the_git_baseline() {
         // Derive-generated methods are not authored public surface; the inline test module adds no production lines.
         &format!("pub fn known() {{}}\nfn private_one() {{}}\nfn private_two() {{}}\npub fn added() {{}}\n#[derive(Clone, Debug, PartialEq)]\npub struct Added;\n#[cfg(test)]\nmod tests {{\n{tests}}}\n"),
     );
-    let arch = acdd_lint::lint_file::architecture_from_lint_yaml(&[(
+    let arch = acdd_code::lint_contract::lint_file::architecture_from_lint_yaml(&[(
         "t.yaml",
         "settings:\n  syntax.file_prod_lines_exceeded:\n    enabled: true\n    max_file_prod_lines: 10\n  syntax.cognitive_complexity_exceeded:\n    max_cognitive_complexity: 2\n",
     )])
@@ -111,7 +111,7 @@ fn live_edit_pulse_ratchets_compare_live_facts_with_the_git_baseline() {
                 policy: &policy,
                 git_baseline: baseline,
                 adapter: None,
-                link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+                link_fn: Some(acdd_code::linker::link_compact_with_typed_registry),
             },
         )
         .unwrap();

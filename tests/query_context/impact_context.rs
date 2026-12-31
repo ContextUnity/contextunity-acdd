@@ -1,9 +1,9 @@
 use crate::Workspace;
+use acdd_code::{spectrum::traversal, store::schema::SCHEMA_DDL};
 use acdd_core::{
     format::hash::stable_hash64,
     response::{Detail, QueryOptions, ResponsePolicy},
 };
-use acdd_index::db::{schema::SCHEMA_DDL, traversal};
 use anyhow::Result;
 use rusqlite::{params, Connection};
 fn database() -> Result<Connection> {
@@ -498,8 +498,8 @@ fn dead_tails_classifies_cross_crate_liveness_chains_phantom_tested_and_dangling
         )?;
     }
 
-    let crate_b_facts = acdd_index::typed_facts::TypedFacts::default();
-    let facts_blob = acdd_index::typed_facts::encode_facts(&crate_b_facts)?;
+    let crate_b_facts = acdd_code::semantic::typed_facts::TypedFacts::default();
+    let facts_blob = acdd_code::semantic::typed_facts::encode_facts(&crate_b_facts)?;
     conn.execute(
         "INSERT INTO local_facts(path,source_digest,language,is_test,generated,facts_blob)
          VALUES('crates/b/src/lib.rs','fixture-digest','rust',0,0,?1)",

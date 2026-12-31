@@ -1,13 +1,13 @@
 use super::support::{git_cmd, init_git_repo_on_branch, pass_review_json, TestProvider};
 use crate::common::Workspace;
 use acdd::state_bridge::build_domain_providers;
+use acdd_code::spectrum::analyze::collect_untouched_cochange_siblings;
+use acdd_code::store::reader;
 use acdd_core::contracts::ids::{GateId, RunId, WorkerId};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::ports::{
     CompositeDomainProvider, DomainCheckOutcome, DomainCheckReq, FreshnessObservation,
 };
-use acdd_index::db::analyze::collect_untouched_cochange_siblings;
-use acdd_index::db::reader;
 use acdd_state::context::{render_claim_prompt_markdown, ClaimResp};
 use acdd_state::types::{NodeStatus, RunStatus, SubmitAction};
 use acdd_state::usecases::dto::{ClaimReq, StartReq, SubmitReq, VerifyReq};
@@ -1398,7 +1398,7 @@ pub fn new_masked_clone(x: i32) -> i32 {
 
 #[test]
 fn lint_severity_alias_and_rule_owner_categories_matrix() {
-    use acdd_lint::{LintCategory as C, LintSeverity as S};
+    use acdd_code::lint_contract::{LintCategory as C, LintSeverity as S};
     for (raw, expected) in [("warn", S::Warn), ("warning", S::Warn), ("error", S::Error)] {
         assert_eq!(raw.parse::<S>().unwrap(), expected, "{raw}");
         assert_eq!(

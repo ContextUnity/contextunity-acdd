@@ -1,5 +1,9 @@
 version: 1
 entries:
+- rule_id: PERF-L2-HOTPATH-NO-REGEX-NEW-QUALIFIED
+  path: crates/acdd-code/src/reader/search.rs
+  caller: crates.acdd-code.src.reader.search.SearchMatcher.new
+  reason: Pre-existing dynamic user regex compilation in SearchMatcher::new relocated from acdd-index; transitional bridge until Wave 7 updates docs/architecture/indexing.md rule exclusion.
 - rule_id: perf.no_io_in_loop
   path: crates/acdd-core/src/git/mod.rs
   symbol: std::fs::read
@@ -13,27 +17,27 @@ entries:
   caller: cgroup_v2_available_memory_bytes
   reason: cgroup_v2_available_memory_bytes walks ancestor cgroup v2 directories up to root reading memory.max and memory.current virtual sysfs files per level; bounded by cgroup hierarchy depth and virtual sysfs files have no batch syscall.
 - rule_id: perf.no_io_in_loop
-  path: crates/acdd-index/build.rs
+  path: crates/acdd-code/build.rs
   symbol: std::fs::read
-  target: crates/acdd-index/build.rs
+  target: crates/acdd-code/build.rs
   caller: emit_language_profile_digest
   reason: emit_language_profile_digest hashes each language profile source file once at build time; a build script reading its fixed input list is not a runtime hot path.
 - rule_id: perf.no_io_in_loop
-  path: crates/acdd-index/build_vocabularies.rs
+  path: crates/acdd-code/build_vocabularies.rs
   symbol: std::fs::read_to_string
-  target: crates/acdd-index/build_vocabularies.rs
+  target: crates/acdd-code/build_vocabularies.rs
   caller: generate_vocabularies_to
   reason: generate_vocabularies_to reads each vocabulary source file once at build time; a build script reading its fixed input list is not a runtime hot path.
 - rule_id: perf.no_io_in_loop
-  path: crates/acdd-index/src/reader/mod.rs
+  path: crates/acdd-code/src/reader/mod.rs
   symbol: File::open
-  target: crates/acdd-index/src/reader/mod.rs
+  target: crates/acdd-code/src/reader/mod.rs
   caller: read_batch
   reason: read_batch serves one bounded batch of caller-selected files and must open each distinct file to read its requested slice; there is no multi-file read syscall to batch into.
 - rule_id: perf.no_io_in_loop
-  path: crates/acdd-index/src/reader/search.rs
+  path: crates/acdd-code/src/reader/search.rs
   symbol: File::open
-  target: crates/acdd-index/src/reader/search.rs
+  target: crates/acdd-code/src/reader/search.rs
   caller: search_directory_or_glob
   reason: search_directory_or_glob scans each admitted candidate file once, opening it to sniff its binary prefix and read its text; the scan is bounded by the admitted file set and has no batch read API.
 - rule_id: perf.no_io_in_loop

@@ -3,8 +3,8 @@ use crate::common::{assertions, mcp_client::invalidate_mcp_connection_cache, Wor
 use crate::harness::McpTestHarness;
 use crate::sqlite_fixture::TaskClaimsFixture;
 use acdd::format::OutputFormat;
+use acdd_code::{scanner, spectrum::traversal};
 use acdd_core::response::{ResponsePolicy, MAX_OUTPUT_BYTES};
-use acdd_index::{db::traversal, scanner};
 use serde_json::{json, Value};
 use std::{fs, time::Duration};
 

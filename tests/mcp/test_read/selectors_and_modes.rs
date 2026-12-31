@@ -160,7 +160,7 @@ fn acdd_read_validates_ranges_and_argument_names_at_the_mcp_seam() {
         ("src/lib.rs", "pub fn value() {}\n"),
         ("test.txt", "hello\n"),
     ]);
-    let disabled_build = acdd_index::pipeline::build(
+    let disabled_build = acdd_code::pipeline::build(
         workspace.root(),
         &workspace.path(".acdd/code-map.sqlite"),
         None,

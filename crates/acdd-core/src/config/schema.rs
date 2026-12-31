@@ -301,10 +301,6 @@ pub struct Adapter {
     pub owners: BTreeMap<String, String>,
     /// Path/symbol alias mappings (`aliases:`).
     pub aliases: BTreeMap<String, String>,
-    /// Milestone directories for task discovery; Markdown documents remain indexed.
-    pub milestones: Vec<String>,
-    /// Plan directories for task discovery; Markdown documents remain indexed.
-    pub plans: Vec<String>,
     /// Configured spec collections (`specs:`).
     pub specs: BTreeMap<String, SpecConfig>,
     /// Directories searched for external spec schema files (`specs_dirs:`).
@@ -382,8 +378,6 @@ impl Default for Adapter {
             linked_workspaces: Vec::new(),
             owners: BTreeMap::new(),
             aliases: BTreeMap::new(),
-            milestones: vec!["docs/milestones".into()],
-            plans: vec!["docs/plans".into()],
             specs: default_specs(),
             specs_dirs: default_specs_dirs(),
             workflows_dirs: default_workflows_dirs(),

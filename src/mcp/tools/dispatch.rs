@@ -4,13 +4,13 @@ use super::super::{
 };
 use super::state_tools::operation_kind;
 use crate::format::{OperationKind, OutputFormat};
+use acdd_code::scanner;
 use acdd_core::contracts::ids::NodeCursor;
 use acdd_core::contracts::schema::AdditionalPropertiesDef;
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::ports::{DomainToolDef, DomainToolOutput, DomainToolReq};
 use acdd_core::response::ResponsePolicy;
 use acdd_core::subsystems::{SubsystemId, ToolId};
-use acdd_index::scanner;
 use rmcp::model::{CallToolResult, ContentBlock, Tool, ToolAnnotations};
 use serde_json::Value;
 use std::path::{Path, PathBuf};

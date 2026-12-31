@@ -1,8 +1,8 @@
 //! Structural lint precision guards: each row pairs an exempted shape with the sibling that must still report.
 
 use super::*;
-use acdd_index::db::lint::{run_lint_with_diff, LintRequest};
-use acdd_lint::LintCategory;
+use acdd_code::lint_contract::LintCategory;
+use acdd_code::spectrum::lint::{run_lint_with_diff, LintRequest};
 
 /// Builds `ws` and returns the findings of `categories` under its own lint configuration.
 fn lint_items(ws: &Workspace, categories: &[LintCategory]) -> Vec<Value> {
@@ -326,7 +326,7 @@ fn minified_bundles_and_config_data_fact_budgets_enforce_degradation_and_parity(
     assert_eq!(budget_paths, ["locales/en.json"], "{items:#?}");
 
     // Incremental delta on minified bundle + over-budget JSON matches a fresh cold build output_root.
-    acdd_index::db::commitments::verify(&conn).expect("cold seal matches");
+    acdd_code::store::commitments::verify(&conn).expect("cold seal matches");
     let cold_root: String = conn
         .query_row(
             "SELECT value FROM metadata WHERE key = 'output_root'",
@@ -338,7 +338,7 @@ fn minified_bundles_and_config_data_fact_budgets_enforce_degradation_and_parity(
     let delta = ws.delta(&["vendor/dense.js", "locales/en.json"]);
     assert!(delta.get("changed_files").is_some(), "{delta}");
     let delta_conn = ws.open();
-    acdd_index::db::commitments::verify(&delta_conn).expect("delta seal matches");
+    acdd_code::store::commitments::verify(&delta_conn).expect("delta seal matches");
     let delta_root: String = delta_conn
         .query_row(
             "SELECT value FROM metadata WHERE key = 'output_root'",

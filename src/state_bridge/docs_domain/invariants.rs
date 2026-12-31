@@ -5,12 +5,11 @@ use super::super::common::{
 };
 use super::ranking::is_archived_doc_rel;
 use super::walk::collect_matching_worktree_files_where;
+use acdd_code::reader::codemap::CodeMapReader;
 use acdd_core::config::SpecConfig;
 use acdd_core::file_roles::FileRoleClassifier;
 use acdd_core::fs::{workspace_paths::is_doc_path, ConfinedDir};
 use acdd_core::path_policy::CompiledGlobSet;
-use acdd_index::db::CodeMapReader;
-use acdd_index::lint_config::LintConfig;
 use anyhow::Result;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -104,7 +103,7 @@ pub(super) fn collect_fallback_db_invariants(
 #[cfg(feature = "lint")]
 pub(super) fn enforced_invariant_ids(
     reader: Option<&CodeMapReader>,
-    arch: &LintConfig,
+    arch: &acdd_code::lint_contract::ArchitectureConfig,
 ) -> anyhow::Result<BTreeSet<String>> {
     if let Some(reader) = reader {
         return Ok(reader.enforced_invariant_ids(arch)?);
@@ -121,7 +120,7 @@ pub(super) fn enforced_invariant_ids(
 #[cfg(not(feature = "lint"))]
 pub(super) fn enforced_invariant_ids(
     _: Option<&CodeMapReader>,
-    _: &LintConfig,
+    _: &acdd_code::lint_contract::ArchitectureConfig,
 ) -> anyhow::Result<BTreeSet<String>> {
     Ok(BTreeSet::new())
 }

@@ -1,5 +1,5 @@
+use acdd_code::{ast, pipeline, scanner, store::ast_search};
 use acdd_core::response::{Detail, QueryOptions, ResponsePolicy};
-use acdd_index::{ast, db::ast_search, pipeline, scanner};
 use anyhow::Result;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -45,7 +45,7 @@ fn test_prefilter_empty_candidate_fallback() {
     )
     .unwrap();
     let database = build_isolated(root.path());
-    let conn = acdd_index::db::reader::open(&database, root.path()).unwrap();
+    let conn = acdd_code::store::reader::open(&database, root.path()).unwrap();
     let pattern = "x = $EXPR";
     assert_eq!(
         ast::pattern_symbol_name(pattern, "python").unwrap(),
@@ -92,7 +92,7 @@ fn public_rust_candidate_selection() {
     )
     .unwrap();
     let database = build_isolated(root.path());
-    let conn = acdd_index::db::reader::open(&database, root.path()).unwrap();
+    let conn = acdd_code::store::reader::open(&database, root.path()).unwrap();
     let options = QueryOptions::resolve(
         &ResponsePolicy::default(),
         Some(10),
@@ -188,11 +188,10 @@ fn public_pattern_diagnostics() {
                 &database,
                 &[std::path::PathBuf::from("src/lib.rs")],
                 None,
-                Some(&root.path().join(".acdd/extraction-cache")),
             )
             .unwrap();
         }
-        let conn = acdd_index::db::reader::open(&database, root.path()).unwrap();
+        let conn = acdd_code::store::reader::open(&database, root.path()).unwrap();
         let mut cases = vec![(
             "public_ast_search_reports_structured_tree_sitter_pattern_diagnostics",
             "rust",
@@ -219,7 +218,7 @@ fn public_pattern_diagnostics() {
             assert_eq!(diagnostic["language"], language);
             assert!(diagnostic["span"].is_object());
             if language == "rust" {
-                let mut parser = acdd_index::languages::require(language)
+                let mut parser = acdd_code::languages::require(language)
                     .unwrap()
                     .create_parser(path)
                     .unwrap();
@@ -255,7 +254,7 @@ fn upfront_ast_validation_accepts_tsx_grammar_patterns() {
     )
     .unwrap();
     let database = build_isolated(root.path());
-    let conn = acdd_index::db::reader::open(&database, root.path()).unwrap();
+    let conn = acdd_code::store::reader::open(&database, root.path()).unwrap();
     let options =
         QueryOptions::resolve(&ResponsePolicy::default(), Some(10), 0, None, None).unwrap();
     for path in [None, Some("src/view.tsx")] {
@@ -300,8 +299,8 @@ fn upfront_ast_validation_accepts_tsx_grammar_patterns() {
 ))]
 #[test]
 fn prefiltered_ast_search_matches_full_scan_with_100_percent_recall() {
-    use acdd_index::ast::search::PreparedAstMatcher;
-    use acdd_index::db::reader;
+    use acdd_code::ast::search::PreparedAstMatcher;
+    use acdd_code::store::reader;
     use std::time::Instant;
 
     let root = acdd_core::fs::temp::ScopedTempDir::create("acdd-ast-prefilter-recall").unwrap();

@@ -1,5 +1,5 @@
 use crate::common::Workspace;
-use acdd_index::scanner;
+use acdd_code::scanner;
 use std::fs;
 use std::process::Command;
 

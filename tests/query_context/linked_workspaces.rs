@@ -1,7 +1,7 @@
 use acdd::mcp::server::Server;
+use acdd_code::scanner;
+use acdd_code::store::reader;
 use acdd_core::response::{QueryOptions, ResponsePolicy};
-use acdd_index::db::reader;
-use acdd_index::scanner;
 use std::fs;
 
 fn page(limit: usize) -> QueryOptions {
@@ -108,7 +108,7 @@ linked_workspaces:
     )
     .unwrap();
     let page_100 = page(100);
-    let inspect_opts = acdd_index::db::symbols::InspectOptions {
+    let inspect_opts = acdd_code::store::symbols::InspectOptions {
         show_doc: false,
         source: &src_opts,
         coverage: acdd_core::response::CoverageOptions::default(),
@@ -321,8 +321,8 @@ linked_workspaces:
 
 #[test]
 fn test_linked_workspaces_lint_flag_and_discovery_matrix() {
-    use acdd_index::db::{lint::LintRequest, symbols::SearchOptions};
-    use acdd_lint::{LintCategory, LintSeverity};
+    use acdd_code::lint_contract::{LintCategory, LintSeverity};
+    use acdd_code::{spectrum::lint::LintRequest, store::symbols::SearchOptions};
     use serde_json::{json, Value};
 
     let ws_main = crate::common::Workspace::new();
@@ -374,7 +374,7 @@ fn test_linked_workspaces_lint_flag_and_discovery_matrix() {
         "zones:\n  caller_zone: [\"**/caller.py\"]\n  callee_zone: [\"**/callee.py\"]\nrules:\n  - id: FORBID-CALLER-CALLEE\n    severity: warn\n    kind: forbid_dependency\n    from: { zones: [\"caller_zone\"] }\n    to: { zones: [\"callee_zone\"] }\n",
     );
     // Hosts pass the live lint configuration; the code map no longer persists it.
-    let lint = acdd_index::scanner::load_workspace(ws_main.root(), None)
+    let lint = acdd_code::scanner::load_workspace(ws_main.root(), None)
         .unwrap()
         .1;
 
@@ -620,8 +620,8 @@ fn test_linked_workspaces_lint_flag_and_discovery_matrix() {
 
 #[test]
 fn test_linked_workspace_local_facts_reuse_commitment_parity_and_fail_closed() {
-    use acdd_index::db::reader as db_reader;
-    use acdd_index::pipeline;
+    use acdd_code::pipeline;
+    use acdd_code::store::reader as db_reader;
     use rusqlite::Connection;
 
     let temp_dir = acdd_core::fs::temp::ScopedTempDir::create("acdd-linked-reuse").unwrap();
@@ -870,8 +870,8 @@ fn test_linked_workspace_local_facts_reuse_commitment_parity_and_fail_closed() {
 
 #[test]
 fn registry_ownership_parity_across_dead_tails_query_full_and_isolated_lint() {
-    use acdd_index::db::lint::{run_lint_with_diff, LintRequest};
-    use acdd_index::db::traversal;
+    use acdd_code::spectrum::lint::{run_lint_with_diff, LintRequest};
+    use acdd_code::spectrum::traversal;
     use std::collections::BTreeSet;
 
     let temp_dir = acdd_core::fs::temp::ScopedTempDir::create("acdd-reg-owner").unwrap();
@@ -919,11 +919,11 @@ class LinkedCross(PrimaryPlugin):\n    def on_linked_cross(self):\n        retur
     .unwrap();
 
     let db_path = ws_main.join(".acdd/code-map.sqlite");
-    acdd_index::pipeline::build(&ws_main, &db_path, None).expect("build indexed workspace");
+    acdd_code::pipeline::build(&ws_main, &db_path, None).expect("build indexed workspace");
     let conn = rusqlite::Connection::open(&db_path).expect("open db");
     let opts = page(100);
 
-    let run_dead_tail_names = |categories: &[acdd_lint::LintCategory],
+    let run_dead_tail_names = |categories: &[acdd_code::lint_contract::LintCategory],
                                rule_ids: Option<&[String]>,
                                root: Option<&std::path::Path>| {
         let req = LintRequest {
@@ -971,19 +971,23 @@ class LinkedCross(PrimaryPlugin):\n    def on_linked_cross(self):\n        retur
     ];
     let combined_dead = run_dead_tail_names(
         &[
-            acdd_lint::LintCategory::Arch,
-            acdd_lint::LintCategory::DeadTails,
+            acdd_code::lint_contract::LintCategory::Arch,
+            acdd_code::lint_contract::LintCategory::DeadTails,
         ],
         Some(&combined_ids),
         Some(&ws_main),
     );
     let isolated_ids = vec!["dead_tails.unreachable".to_owned()];
     let isolated_dead = run_dead_tail_names(
-        &[acdd_lint::LintCategory::DeadTails],
+        &[acdd_code::lint_contract::LintCategory::DeadTails],
         Some(&isolated_ids),
         Some(&ws_main),
     );
-    let full_dead = run_dead_tail_names(acdd_lint::LintCategory::ALL, None, Some(&ws_main));
+    let full_dead = run_dead_tail_names(
+        acdd_code::lint_contract::LintCategory::ALL,
+        None,
+        Some(&ws_main),
+    );
 
     let has_suffix = |set: &BTreeSet<String>, suffix: &str| set.iter().any(|s| s.ends_with(suffix));
     for (label, set) in [
@@ -1018,7 +1022,7 @@ class LinkedCross(PrimaryPlugin):\n    def on_linked_cross(self):\n        retur
     let full_stub_req = LintRequest {
         target: None,
         paths: None,
-        categories: Some(&[acdd_lint::LintCategory::Syntax]),
+        categories: Some(&[acdd_code::lint_contract::LintCategory::Syntax]),
         rule_ids: Some(&stub_rule),
         minimum_severity: None,
         architecture: None,
@@ -1041,16 +1045,16 @@ class LinkedCross(PrimaryPlugin):\n    def on_linked_cross(self):\n        retur
         "full lint must report reachable stub on primary pack entrypoint: {full_stub_report}"
     );
     let policy = acdd_core::path_policy::WorkspacePathPolicy::default();
-    let pulse = acdd_index::db::evaluate_edit_pulse(
+    let pulse = acdd_code::reader::codemap::evaluate_edit_pulse(
         None,
-        &acdd_index::db::lint::EditPulseRequest {
+        &acdd_code::spectrum::lint::EditPulseRequest {
             workspace_root: &ws_main,
             paths: &[String::from("app/mod.py")],
             architecture: None,
             policy: &policy,
             git_baseline: None,
             adapter: None,
-            link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+            link_fn: Some(acdd_code::linker::link_compact_with_typed_registry),
         },
     )
     .expect("edit pulse without pyproject.toml");
@@ -1069,7 +1073,7 @@ class LinkedCross(PrimaryPlugin):\n    def on_linked_cross(self):\n        retur
 
 #[test]
 fn standalone_worktree_db_bypasses_overlay_drift_while_overlay_stays_fail_closed() {
-    use acdd_index::db::facade::overlay;
+    use acdd_code::store::facade::overlay;
     use std::path::Path;
     use std::process::Command;
 
@@ -1310,14 +1314,14 @@ fn linked_worktree_overlay_skip_only_lifecycle_and_directory_coverage() {
 
     // Composed overlay DB must pass full commitments::verify after skip-only refresh (D1).
     let overlay_path =
-        acdd_index::db::facade::overlay::overlay_path_for_worktree(&primary, &wt).unwrap();
+        acdd_code::store::facade::overlay::overlay_path_for_worktree(&primary, &wt).unwrap();
     let composed_path = overlay_path.with_file_name(format!(
         "{}.composed.sqlite",
         overlay_path.file_name().unwrap().to_string_lossy()
     ));
     assert!(composed_path.is_file(), "composed overlay DB missing");
     let composed_conn = rusqlite::Connection::open(&composed_path).unwrap();
-    acdd_index::db::commitments::verify(&composed_conn).unwrap();
+    acdd_code::store::commitments::verify(&composed_conn).unwrap();
     drop(composed_conn);
 
     // Repeat read is a no-op with identical skipped entry.
@@ -1362,7 +1366,7 @@ fn linked_worktree_overlay_skip_only_lifecycle_and_directory_coverage() {
     let server = Server::new(primary.clone(), primary.join(".acdd/code-map.sqlite"));
     let p_mcp_ov = server
         .read(|r| {
-            r.overview_with_options(&acdd_index::db::reader::OverviewOptions {
+            r.overview_with_options(&acdd_code::store::reader::OverviewOptions {
                 page: &page(20),
                 aspects: None,
                 lint: None,

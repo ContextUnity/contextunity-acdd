@@ -42,7 +42,7 @@ pub(crate) const DEFAULT_WORKFLOWS_DIR: &str = ".acdd/workflows";
 /// Default directory searched for externalized lint/architecture rules (`lint_dirs`).
 pub const DEFAULT_LINT_DIR: &str = ".acdd/lint";
 /// Default directory searched for framework definitions (`frameworks_dirs`).
-pub(crate) const DEFAULT_FRAMEWORKS_DIR: &str = ".acdd/frameworks";
+pub const DEFAULT_FRAMEWORKS_DIR: &str = ".acdd/frameworks";
 
 /// Current engine schema version stored in database metadata.
 pub const ENGINE_SCHEMA_VERSION: &str = "22";

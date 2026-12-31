@@ -3,12 +3,13 @@
 use super::types::{
     AdmissionGuard, CachedConnection, ConnectionSlot, Freshness, Server, ADMITTING_SLOT,
 };
-use acdd_core::platform::telemetry::unix_epoch_ms;
-use acdd_index::{
-    db::{cache, cache::Identity, facade::deferred_tx::ReaderTx, reader::idle, CodeMapReader},
+use acdd_code::{
     pipeline::SourceSnapshotMismatch,
+    reader::codemap::{deferred_tx::ReaderTx, CodeMapReader},
     scanner,
+    store::{cache, cache::Identity, reader::idle},
 };
+use acdd_core::platform::telemetry::unix_epoch_ms;
 use anyhow::Result;
 use std::{
     collections::BTreeSet,
@@ -42,11 +43,10 @@ impl Server {
             .as_ref()
             .and_then(|settings| settings.config.as_deref());
         let adapter = selected.or(adapter);
-        acdd_index::pipeline::build_with_selection_and_guard(
+        acdd_code::pipeline::build_with_selection_and_guard(
             root,
             &self.db,
             adapter,
-            None,
             None,
             Some(&guard),
         )
@@ -55,14 +55,13 @@ impl Server {
     fn delta(&self, root: &std::path::Path, modified: &[PathBuf]) -> Result<serde_json::Value> {
         self.ensure_current_binary_before_rebuild()?;
         let guard = || self.ensure_current_binary_before_rebuild();
-        acdd_index::pipeline::delta_with_selection_and_guard(
+        acdd_code::pipeline::delta_with_selection_and_guard(
             root,
             &self.db,
             modified,
             self.invocation
                 .as_ref()
                 .and_then(|settings| settings.config.as_deref()),
-            None,
             Some(&guard),
         )
     }
@@ -92,7 +91,7 @@ impl Server {
         if !std::fs::symlink_metadata(&self.db).is_ok_and(|metadata| metadata.is_file()) {
             return None;
         }
-        cache::identity(&self.db) // allow-discard: cache miss forces fresh reader open
+        acdd_code::store::cache::identity(&self.db) // allow-discard: acdd_code::store::cache miss forces fresh reader open
             .ok()
             .filter(|identity| *identity == cached.identity)
     }
@@ -155,7 +154,8 @@ impl Server {
         root: &Path,
         request_adapter: &scanner::Adapter,
     ) -> Result<Option<Freshness>> {
-        let Some(primary) = acdd_index::db::facade::overlay::boundary_entry(root, Some(&self.db))?
+        let Some(primary) =
+            acdd_code::store::facade::overlay::boundary_entry(root, Some(&self.db))?
         else {
             return Ok(None);
         };
@@ -204,7 +204,7 @@ impl Server {
             let watched = scanner::watched_paths(&previous, &previous_skipped, []);
             let scan = scanner::scan_reusing_watching(&root, adapter, &previous, &watched)?;
             let manifests =
-                acdd_index::languages::dependency_registry::DependencyRegistry::try_collect_with_paths(
+                acdd_code::languages::dependency_registry::DependencyRegistry::try_collect_with_paths(
                     &root,
                     Some(adapter),
                     &scan.dependency_manifests,
@@ -299,7 +299,7 @@ impl Server {
         }
         if overlay_path.is_file() {
             // allow-discard: treat unreadable overlay identity as cache miss forcing refresh
-            cache::identity(overlay_path)
+            acdd_code::store::cache::identity(overlay_path)
                 .ok()
                 .is_some_and(|id| id == *cached_identity)
         } else {
@@ -326,7 +326,7 @@ impl Server {
             .as_ref()
             .and_then(|settings| settings.config.as_deref());
         let overlay_path =
-            acdd_index::db::facade::overlay::overlay_path_for_worktree(primary, root)?;
+            acdd_code::store::facade::overlay::overlay_path_for_worktree(primary, root)?;
         let cache_key_db = if overlay_path.is_file() {
             overlay_path.clone()
         } else {
@@ -361,7 +361,6 @@ impl Server {
             &self.db,
             adapter,
             selected,
-            None,
             None,
             Some(&guard),
         )?;

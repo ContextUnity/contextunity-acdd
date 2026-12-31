@@ -34,7 +34,7 @@ impl CodeDomainProvider {
             };
             if classifier.classify(&rel).is_test() {
                 facts.test_files.insert(rel);
-            } else if let Some(lang) = acdd_index::languages::for_path(Path::new(&rel)) {
+            } else if let Some(lang) = acdd_code::languages::for_path(Path::new(&rel)) {
                 sources.push((rel, lang.id()));
             }
         }
@@ -51,7 +51,7 @@ impl CodeDomainProvider {
                     .and_then(|blob| blob.ok().flatten())
                     .and_then(|src| {
                         // allow-discard: unparseable file contributes no test spans
-                        acdd_index::db::test_scope::source_test_spans(rel, lang, &src).ok()
+                        acdd_code::store::test_scope::source_test_spans(rel, lang, &src).ok()
                     })
                     .filter(|found| !found.is_empty());
                 if let Some(found) = found {
@@ -66,7 +66,7 @@ impl CodeDomainProvider {
 impl BudgetSpansProvider for CodeDomainProvider {
     fn budget_test_facts(&self, req: &BudgetFactsReq) -> Option<BudgetTestFacts> {
         let classifier =
-            acdd_index::pipeline::workspace_file_role_classifier(&req.worktree, &self.config) // allow-discard: fall back when role classifier unavailable
+            acdd_code::pipeline::workspace_file_role_classifier(&req.worktree, &self.config) // allow-discard: fall back when role classifier unavailable
                 .ok()?;
         Self::budget_facts_with(&classifier, req)
     }

@@ -6,14 +6,16 @@ use crate::{
     mcp::server::{ReadKey, Server},
     state_bridge,
 };
+use acdd_code::scanner;
 use acdd_core::response::ResponsePolicy;
 use acdd_core::subsystems::SubsystemId;
-use acdd_index::scanner;
 use serde_json::Value;
 
 /// Strict read-only snapshot of the request worktree's code-map, resolved by the
 /// `state_bridge` owner (worktree first, primary checkout fallback).
-pub(super) fn readonly_snapshot(server: &Server) -> Option<acdd_index::db::LockedCodeMapSession> {
+pub(super) fn readonly_snapshot(
+    server: &Server,
+) -> Option<acdd_code::reader::codemap::LockedCodeMapSession> {
     state_bridge::open_strict_readonly_code_snapshot(
         server.request_workspace_root().unwrap_or(&server.root),
         &server.root,
@@ -43,10 +45,10 @@ pub(super) fn execute_acdd_read(
     .ok()
     .flatten();
     let lint = server.lint(adapter)?;
-    let read = |reader: Option<&acdd_index::db::CodeMapReader>| {
-        acdd_index::reader::acdd_read_tool_with_digest(
+    let read = |reader: Option<&acdd_code::reader::codemap::CodeMapReader>| {
+        acdd_code::reader::acdd_read_tool_with_digest(
             &server.root,
-            acdd_index::reader::ReadConfig {
+            acdd_code::reader::ReadConfig {
                 adapter,
                 lint: &lint,
             },

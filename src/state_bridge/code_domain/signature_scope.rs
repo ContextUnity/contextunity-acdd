@@ -4,16 +4,16 @@ use super::super::worktree_scope::{collect_scoped_worktree_files, index_generati
 use super::common::{
     collect_deleted_scoped_files, contains_identifier, effective_baseline_ref, CodeDomainProvider,
 };
+use acdd_code::languages;
+use acdd_code::models::tags::NodeKind;
+use acdd_code::models::{Facts, Node};
+use acdd_code::store::symbols::changed_public_signatures;
+use acdd_code::{reader::codemap::CodeMapReader, store::LiveSourceOverlay};
 use acdd_core::config::Adapter;
 use acdd_core::fs::confined_io::checked_child;
 use acdd_core::git::{git_command, read_git_blob_utf8};
 use acdd_core::path_policy::WorkspacePathPolicy;
 use acdd_core::ports::{DomainCheckOutcome, DomainCheckReq};
-use acdd_index::db::symbols::changed_public_signatures;
-use acdd_index::db::{CodeMapReader, LiveSourceOverlay};
-use acdd_index::languages;
-use acdd_index::models::tags::NodeKind;
-use acdd_index::models::{Facts, Node};
 use anyhow::Result;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -59,7 +59,11 @@ impl CodeDomainProvider {
         req: &DomainCheckReq,
     ) -> Result<(Option<CodeMapReader>, String, Vec<String>, String)> {
         let (reader, index_gen, scoped_files, adapter) = self.signature_scope_inputs(req)?;
-        let overlay = LiveSourceOverlay::new(&req.worktree, &adapter);
+        let overlay = LiveSourceOverlay::with_roles(
+            &req.worktree,
+            &adapter,
+            acdd_code::pipeline::effective_file_role_classifier(&req.worktree, &adapter),
+        );
         let mut file_hashes: BTreeMap<String, String> = BTreeMap::new();
         for rel in &scoped_files {
             if languages::for_path(Path::new(rel)).is_none() {
@@ -81,7 +85,11 @@ impl CodeDomainProvider {
         let policy = &req.path_policy;
         let baseline = effective_baseline_ref(req.baseline_ref.as_deref());
         let (conn, index_gen, scoped_files, adapter) = self.signature_scope_inputs(req)?;
-        let overlay = LiveSourceOverlay::new(&req.worktree, &adapter);
+        let overlay = LiveSourceOverlay::with_roles(
+            &req.worktree,
+            &adapter,
+            acdd_code::pipeline::effective_file_role_classifier(&req.worktree, &adapter),
+        );
         let mut violations: Vec<String> = Vec::new();
 
         // One verified live read per file binds the parsed signatures and the freshness digest.
@@ -283,7 +291,11 @@ pub(super) fn find_external_callers(
     let candidate_paths =
         collect_git_grep_candidate_paths(worktree, baseline, &missing, admitted_scope, policy);
 
-    let mut overlay = LiveSourceOverlay::new(worktree, adapter);
+    let mut overlay = LiveSourceOverlay::with_roles(
+        worktree,
+        adapter,
+        acdd_code::pipeline::effective_file_role_classifier(worktree, adapter),
+    );
     for path in candidate_paths {
         let Some(facts) = overlay.load(&path) else {
             // A baseline-matched candidate that still exists but cannot be verified (sensitive,

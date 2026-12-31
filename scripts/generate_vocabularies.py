@@ -2,7 +2,7 @@
 """Deterministic offline generator for ACDD language vocabulary SSOT tables.
 
 Generates sorted, deduplicated line-oriented data files under
-``crates/acdd-index/vocabularies/`` with pinned upstream source provenance.
+``crates/acdd-code/vocabularies/`` with pinned upstream source provenance.
 Zero network calls and zero runtime language SDK dependencies are required at
 ``cargo build`` or indexing time.
 
@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-OUT_DIR = REPO_ROOT / "crates" / "acdd-index" / "vocabularies"
+OUT_DIR = REPO_ROOT / "crates" / "acdd-code" / "vocabularies"
 
 SOURCES = {
     "python": "typeshed stdlib inventory (Python 3.8-3.14 curated union; offline snapshot)",

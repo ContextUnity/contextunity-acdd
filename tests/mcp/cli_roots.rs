@@ -1,5 +1,5 @@
 use crate::common::{cli::run_cli, Workspace};
-use acdd_index::db::reader;
+use acdd_code::store::reader;
 use std::{
     fs,
     process::{Command, Stdio},

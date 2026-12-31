@@ -2,17 +2,17 @@
 
 use super::super::inputs::SearchSymbols;
 use crate::{format::OutputFormat, state_bridge};
+use acdd_code::store::{reader, symbols};
 use acdd_core::subsystems::SubsystemId;
-use acdd_index::db::{reader, symbols};
 use serde_json::Value;
 
 pub(super) fn execute_acdd_search_read(
     root: &std::path::Path,
-    c: &acdd_index::db::CodeMapReader,
+    c: &acdd_code::reader::codemap::CodeMapReader,
     p: &SearchSymbols,
     page: &acdd_core::response::QueryOptions,
-    adapter: &acdd_index::scanner::Adapter,
-    lint: &acdd_index::lint_config::LintConfig,
+    adapter: &acdd_code::scanner::Adapter,
+    lint: &acdd_code::lint_contract::ArchitectureConfig,
     format: OutputFormat,
 ) -> anyhow::Result<Value> {
     let pattern = p.pattern()?;

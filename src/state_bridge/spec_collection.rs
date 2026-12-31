@@ -1,6 +1,7 @@
 //! Spec-collection entry discovery and frontmatter/scope summaries for docs and lint providers.
 
 use super::specs_digest::{gitignored_root_rels, is_active_collection_spec_rel};
+use acdd_code::store::reader::SymbolSelector;
 use acdd_core::config::{Adapter, SpecConfig};
 use acdd_core::contracts::ids::DocId;
 use acdd_core::errors::{AcddError, ErrorCode};
@@ -9,7 +10,6 @@ use acdd_core::fs::ConfinedDir;
 use acdd_core::path_policy::{normalize_rel_path, CompiledGlobSet};
 use acdd_core::spec::schema::resolve_spec_schema;
 use acdd_core::spec::SpecStatus;
-use acdd_index::db::reader::SymbolSelector;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};

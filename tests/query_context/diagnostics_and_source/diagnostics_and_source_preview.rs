@@ -654,7 +654,6 @@ fn continuation_rejects_a_new_index_generation() {
         &workspace.db(),
         &[PathBuf::from("code.py")],
         None,
-        Some(&workspace.path(".acdd/extraction-cache")),
     )
     .unwrap();
     let conn = reader::open(&workspace.db(), workspace.root()).unwrap();

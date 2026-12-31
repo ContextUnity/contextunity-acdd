@@ -187,7 +187,7 @@ fn ac006_end_to_end_universal_specs_lenses_roadmap_deltas_and_memory() {
     init_git_repo_on_branch(root, "main");
 
     // 1. Adapter + external .acdd/specs/*.yaml + .acdd/lint/*.yaml + workspace validation.
-    let (adapter, lint) = acdd_index::scanner::load_workspace(root, None).unwrap();
+    let (adapter, lint) = acdd_code::scanner::load_workspace(root, None).unwrap();
     assert!(adapter.specs.contains_key("milestones"));
     assert!(adapter.specs.contains_key("research"));
     assert!(adapter.specs.contains_key("memories"));

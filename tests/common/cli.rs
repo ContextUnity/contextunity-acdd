@@ -122,7 +122,9 @@ fn parse_cli_invocation<'a>(args: &[&'a str]) -> (Option<&'a str>, bool, Vec<&'a
 fn codemap_is_readonly_matched(root: &Path) -> bool {
     let db = acdd_core::config::resolve_code_db_path(root, None);
     let Ok(session) =
-        acdd_index::db::LockedCodeMapSession::open_strict_readonly_snapshot(&db, root, None)
+        acdd_code::reader::codemap::LockedCodeMapSession::open_strict_readonly_snapshot(
+            &db, root, None,
+        )
     else {
         return false;
     };
@@ -130,13 +132,13 @@ fn codemap_is_readonly_matched(root: &Path) -> bool {
     let Ok(algorithm) = reader.metadata_value("commitment_algorithm") else {
         return false;
     };
-    if algorithm != acdd_index::db::commitments::ALGORITHM {
+    if algorithm != acdd_code::store::commitments::ALGORITHM {
         return false;
     }
     let config = root.join(acdd_core::config::ACDD_CONFIG_FILE);
     let selected_config = config.is_file().then_some(config.as_path());
     let (Ok(selected), Ok(persisted)) = (
-        acdd_index::scanner::load_adapter_with_lint(root, selected_config),
+        acdd_code::scanner::load_adapter_with_lint(root, selected_config),
         reader.read_policy(root),
     ) else {
         return false;

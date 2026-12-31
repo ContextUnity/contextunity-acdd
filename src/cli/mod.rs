@@ -22,9 +22,9 @@ use crate::{
     format::{self, OperationKind, OutputFormat},
     state_bridge::InvocationSettings,
 };
+use acdd_code::pipeline as writer;
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::subsystems::{PresentationKey, SubsystemId};
-use acdd_index::pipeline as writer;
 use anyhow::{bail, Result};
 use serde_json::Value;
 use std::io;
@@ -174,7 +174,7 @@ impl Cli {
                     docs_check::check(
                         effective_root.as_deref().unwrap_or_else(|| Path::new(".")),
                         &acdd_core::config::Adapter::default(),
-                        &acdd_index::lint_config::LintConfig::default(),
+                        &acdd_code::lint_contract::ArchitectureConfig::default(),
                         OutputFormat::from(self.format),
                         output,
                     )?;
@@ -477,7 +477,6 @@ impl Cli {
             adapter,
             explicit_config: explicit_config.as_deref(),
             has_explicit_config: self.config.is_some(),
-            cache_dir,
             output_format,
             query_mode: Default::default(),
         };

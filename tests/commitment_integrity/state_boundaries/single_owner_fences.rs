@@ -46,7 +46,7 @@ fn inv_single_owner_architectural_fences() {
     for root in [
         "crates/acdd-core/src",
         "crates/acdd-state/src",
-        "crates/acdd-index/src",
+        "crates/acdd-code/src",
         "src",
     ] {
         collect_rs_files(&manifest_dir.join(root), &mut all_src_rs);
@@ -109,7 +109,7 @@ fn inv_single_owner_architectural_fences() {
             }
         }
         let check_prod_temp = rel.starts_with("src/")
-            || rel.starts_with("crates/acdd-index/src/")
+            || rel.starts_with("crates/acdd-code/src/")
             || rel.starts_with("crates/acdd-state/src/");
         if check_prod_temp && strip_cfg_test_items(&code).contains("env::temp_dir") {
             violations.push(format!(
@@ -286,11 +286,11 @@ fn contains_numeric_busy_timeout_sql(code: &str) -> bool {
 }
 
 fn is_deadline_fenced_path(rel: &str) -> bool {
-    rel.starts_with("crates/acdd-index/src/ast/")
-        || rel == "crates/acdd-index/src/db/ast_search.rs"
-        || rel == "crates/acdd-index/src/db/lint/ast_pattern.rs"
-        || rel.starts_with("crates/acdd-index/src/db/lint/edit_pulse/")
-        || rel == "crates/acdd-index/src/db/cache.rs"
+    rel.starts_with("crates/acdd-code/src/ast/")
+        || rel == "crates/acdd-code/src/store/ast_search.rs"
+        || rel == "crates/acdd-code/src/spectrum/lint/ast_pattern.rs"
+        || rel.starts_with("crates/acdd-code/src/reader/edit_pulse/")
+        || rel == "crates/acdd-code/src/store/cache.rs"
         || rel == "crates/acdd-state/src/git_ops/ref_cleanup.rs"
 }
 
@@ -380,22 +380,22 @@ fn verify_limits_ssot_fence(manifest_dir: &Path) {
 
     // Synthetic matrix proving both fail-closed detection and false-positive immunity.
     let cases = [
-        ("crates/acdd-index/src/db/x.rs", "let _ = QueryBudget::new(conn);", false),
-        ("crates/acdd-index/src/db/x.rs", "const SCORE_QUERY_BUDGET_SECS: u64 = 60;", false),
-        ("crates/acdd-index/src/db/x.rs", "let _ = QueryBudget::with_duration(conn, Duration::from_secs(60));", false),
-        ("crates/acdd-index/src/db/x.rs", "let _ = QueryBudget::with_duration(\n    conn,\n    std::time::Duration::from_secs(FOO_SECS),\n);", false),
-        ("crates/acdd-index/src/db/x.rs", "let cfg = PageRankConfig { budget: Duration::from_secs(2), ..Default::default() };", false),
-        ("crates/acdd-index/src/db/x.rs", "conn.execute_batch(\"PRAGMA busy_timeout = 5000;\");", false),
+        ("crates/acdd-code/src/store/x.rs", "let _ = QueryBudget::new(conn);", false),
+        ("crates/acdd-code/src/store/x.rs", "const SCORE_QUERY_BUDGET_SECS: u64 = 60;", false),
+        ("crates/acdd-code/src/store/x.rs", "let _ = QueryBudget::with_duration(conn, Duration::from_secs(60));", false),
+        ("crates/acdd-code/src/store/x.rs", "let _ = QueryBudget::with_duration(\n    conn,\n    std::time::Duration::from_secs(FOO_SECS),\n);", false),
+        ("crates/acdd-code/src/store/x.rs", "let cfg = PageRankConfig { budget: Duration::from_secs(2), ..Default::default() };", false),
+        ("crates/acdd-code/src/store/x.rs", "conn.execute_batch(\"PRAGMA busy_timeout = 5000;\");", false),
         ("crates/acdd-state/src/store/sqlite/x.rs", "conn.busy_timeout(Duration::from_secs(2));", false),
-        ("crates/acdd-index/src/ast/parse.rs", "parser.set_timeout_micros(2_000_000);", false),
-        ("crates/acdd-index/src/db/ast_search.rs", "let d = Instant::now() + Duration::from_secs(5);", false),
-        ("crates/acdd-index/src/db/lint/edit_pulse/rules.rs", "let d = Duration::from_millis(500);", false),
+        ("crates/acdd-code/src/ast/parse.rs", "parser.set_timeout_micros(2_000_000);", false),
+        ("crates/acdd-code/src/store/ast_search.rs", "let d = Instant::now() + Duration::from_secs(5);", false),
+        ("crates/acdd-code/src/reader/edit_pulse/rules.rs", "let d = Duration::from_millis(500);", false),
         ("crates/acdd-state/src/git_ops/ref_cleanup.rs", "const SECONDARY_LOCK_TIMEOUT: u64 = 500;", false),
-        ("crates/acdd-index/src/db/reader/open.rs", "backup.run_to_completion(32, Duration::from_millis(5), None);", true),
-        ("crates/acdd-index/src/db/facade/codemap.rs", "conn.busy_timeout(std::time::Duration::from_millis(millis)); conn.query_row(\"PRAGMA busy_timeout\", [], |r| r.get(0));", true),
+        ("crates/acdd-code/src/store/reader/open.rs", "backup.run_to_completion(32, Duration::from_millis(5), None);", true),
+        ("crates/acdd-code/src/store/facade/codemap.rs", "conn.busy_timeout(std::time::Duration::from_millis(millis)); conn.query_row(\"PRAGMA busy_timeout\", [], |r| r.get(0));", true),
         ("crates/acdd-state/src/store/sqlite/mod.rs", "//! PRAGMA busy_timeout = 5000\nfn ok() {}", true),
-        ("crates/acdd-index/src/ast/mod.rs", "#[cfg(test)]\nfn t() { let _ = Duration::from_secs(30); }", true),
-        ("crates/acdd-index/src/db/lint/catalog/test_strength_examples.rs", "let s = \"std::time::Duration::from_millis(10)\";", true),
+        ("crates/acdd-code/src/ast/mod.rs", "#[cfg(test)]\nfn t() { let _ = Duration::from_secs(30); }", true),
+        ("crates/acdd-code/src/spectrum/lint/catalog/test_strength_examples.rs", "let s = \"std::time::Duration::from_millis(10)\";", true),
     ];
     for (path, snippet, should_pass) in cases {
         let got = limits_ssot_violations_in_source(path, snippet);
@@ -408,8 +408,8 @@ fn verify_limits_ssot_fence(manifest_dir: &Path) {
 
     let mut fenced_files = Vec::new();
     for dir in [
-        "crates/acdd-index/src/db",
-        "crates/acdd-index/src/ast",
+        "crates/acdd-code/src/store",
+        "crates/acdd-code/src/ast",
         "crates/acdd-state/src/store/sqlite",
     ] {
         collect_rs_files(&manifest_dir.join(dir), &mut fenced_files);

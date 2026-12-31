@@ -1,6 +1,6 @@
 use super::*;
-use acdd_index::db::analyze::score::Scorecard;
-use acdd_index::db::analyze::{analyze_with_mode, AnalyzeMode, AnalyzeRequest};
+use acdd_code::spectrum::analyze::score::Scorecard;
+use acdd_code::spectrum::analyze::{analyze_with_mode, AnalyzeMode, AnalyzeRequest};
 
 fn score_ws(ws: &Workspace) -> Scorecard {
     let c = ws.open();
@@ -24,9 +24,9 @@ fn score_ws(ws: &Workspace) -> Scorecard {
     .unwrap()
 }
 
-fn assert_perf_unavailable_and_omitted(card: &acdd_index::db::analyze::score::Scorecard) {
-    use acdd_index::db::analyze::score::model::AxisCoverage;
-    use acdd_lint::ScoreAxisId;
+fn assert_perf_unavailable_and_omitted(card: &acdd_code::spectrum::analyze::score::Scorecard) {
+    use acdd_code::lint_contract::ScoreAxisId;
+    use acdd_code::spectrum::analyze::score::model::AxisCoverage;
     let perf = card
         .axes
         .iter()
@@ -55,9 +55,9 @@ fn assert_perf_unavailable_and_omitted(card: &acdd_index::db::analyze::score::Sc
 }
 
 /// The built-in `perf.no_io_in_loop` evaluates the Performance axis: full coverage and no violations.
-fn assert_perf_evaluated(card: &acdd_index::db::analyze::score::Scorecard) {
-    use acdd_index::db::analyze::score::model::AxisCoverage;
-    use acdd_lint::ScoreAxisId;
+fn assert_perf_evaluated(card: &acdd_code::spectrum::analyze::score::Scorecard) {
+    use acdd_code::lint_contract::ScoreAxisId;
+    use acdd_code::spectrum::analyze::score::model::AxisCoverage;
     let perf = card
         .axes
         .iter()
@@ -72,8 +72,8 @@ fn assert_perf_evaluated(card: &acdd_index::db::analyze::score::Scorecard) {
 
 #[test]
 fn analyze_score_contract_matrix() {
-    use acdd_index::db::analyze::score::model::{AxisCoverage, ScoreGrade, Scorecard};
-    use acdd_lint::ScoreAxisId;
+    use acdd_code::lint_contract::ScoreAxisId;
+    use acdd_code::spectrum::analyze::score::model::{AxisCoverage, ScoreGrade, Scorecard};
 
     // 1. Empty workspace (indexed empty root, zero files/symbols/callables) -> non-NaN, zero hotspots.
     let empty_w = Workspace::new();
@@ -109,11 +109,11 @@ fn analyze_score_contract_matrix() {
     assert_eq!(empty.ai_slop_index, 0.0);
     assert_eq!(empty.grade, ScoreGrade::A);
     assert_perf_evaluated(&empty);
-    let mut dis_lint: acdd_lint::ArchitectureConfig = serde_yaml::from_str("rules:\n  - { id: PERF-OFF, enabled: false, kind: ast_pattern, from: { paths: [\"src/**\"], languages: [\"rust\"] }, ast_pattern: \"x()\", message: \"off\" }\n").unwrap();
+    let mut dis_lint: acdd_code::lint_contract::ArchitectureConfig = serde_yaml::from_str("rules:\n  - { id: PERF-OFF, enabled: false, kind: ast_pattern, from: { paths: [\"src/**\"], languages: [\"rust\"] }, ast_pattern: \"x()\", message: \"off\" }\n").unwrap();
     dis_lint.settings = std::collections::BTreeMap::from([(
         "perf.no_io_in_loop".to_owned(),
-        acdd_lint::RuleOverride {
-            common: acdd_lint::CommonSettings {
+        acdd_code::lint_contract::RuleOverride {
+            common: acdd_code::lint_contract::CommonSettings {
                 enabled: Some(false),
                 ..Default::default()
             },
@@ -250,7 +250,7 @@ fn analyze_score_contract_matrix() {
         (doc_perf_axis.coverage, doc_perf_axis.score),
         (AxisCoverage::Full, 100.0)
     );
-    let cls_lint: acdd_lint::ArchitectureConfig = serde_yaml::from_str(
+    let cls_lint: acdd_code::lint_contract::ArchitectureConfig = serde_yaml::from_str(
         r#"rules:
   - id: PERF-CHECK-RULE
     severity: warn
@@ -283,7 +283,7 @@ fn analyze_score_contract_matrix() {
     )
     .unwrap();
     assert!(
-        serde_yaml::from_str::<acdd_lint::ArchitectureConfig>(
+        serde_yaml::from_str::<acdd_code::lint_contract::ArchitectureConfig>(
             "rules:\n  - id: PERF-BAD\n    axis: bogus\n    kind: forbid_cycles\n"
         )
         .is_err(),

@@ -2,8 +2,8 @@
 
 use crate::common::Workspace;
 use acdd::mcp::server::Server;
-use acdd_index::pipeline as writer;
-use acdd_index::{db::reader, scanner};
+use acdd_code::pipeline as writer;
+use acdd_code::{scanner, store::reader};
 use serde_json::{json, Value};
 use std::{fs, path::PathBuf};
 
@@ -23,10 +23,10 @@ fn response_only_default_config_is_outside_source_inventory() {
         None,
     )
     .unwrap();
-    let opts = acdd_index::db::traversal::GraphQueryOptions {
+    let opts = acdd_code::spectrum::traversal::GraphQueryOptions {
         lint: None,
         depth: 1,
-        direction: acdd_index::db::traversal::ImpactDirection::Inbound,
+        direction: acdd_code::spectrum::traversal::ImpactDirection::Inbound,
         coverage: acdd_core::response::CoverageOptions::default(),
         page: &page,
     };
@@ -135,7 +135,7 @@ fn custom_adapter_exclusion_survives_delta_and_linked_configs_remain_sources() {
     };
     workspace.write("src/custom.yaml", &configuration(1));
     let database = workspace.path(".acdd/index.sqlite");
-    let cache = workspace.path(".acdd/extraction-cache");
+    let _cache = workspace.path(".acdd/extraction-cache");
     writer::build(workspace.root(), &database, Some(&config)).unwrap();
     workspace.write("src/custom.yaml", &configuration(2));
     workspace.write("src/settings.yaml", "service: after\n");
@@ -144,7 +144,6 @@ fn custom_adapter_exclusion_survives_delta_and_linked_configs_remain_sources() {
         &database,
         &[PathBuf::from("src/settings.yaml")],
         None,
-        Some(&cache),
     )
     .unwrap();
     assert_eq!(delta["changed_files"], 1, "{delta}");
@@ -185,7 +184,7 @@ fn delta_framework_manifest_parse_error_fails_closed_before_publication() {
     workspace.write("acdd.yaml", "roots: [src]\n");
     workspace.write("src/main.rs", "pub fn previous() -> u32 { 1 }\n");
     let database = workspace.path(".acdd/index.sqlite");
-    let cache = workspace.path(".acdd/extraction-cache");
+    let _cache = workspace.path(".acdd/extraction-cache");
     writer::build(workspace.root(), &database, None).unwrap();
 
     let indexed_source_state = |conn: &rusqlite::Connection| {
@@ -251,7 +250,6 @@ fn delta_framework_manifest_parse_error_fails_closed_before_publication() {
         &database,
         &[PathBuf::from("src/main.rs")],
         None,
-        Some(&cache),
     );
     let error = match result {
         Err(error) => error,

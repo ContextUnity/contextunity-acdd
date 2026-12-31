@@ -91,10 +91,10 @@ fn all_mcp_tools_admit_large_inventory_snapshot_without_raising_query_limit() {
         None,
     )
     .unwrap();
-    let opts = acdd_index::db::traversal::GraphQueryOptions {
+    let opts = acdd_code::spectrum::traversal::GraphQueryOptions {
         lint: None,
         depth: 1,
-        direction: acdd_index::db::traversal::ImpactDirection::Inbound,
+        direction: acdd_code::spectrum::traversal::ImpactDirection::Inbound,
         coverage: acdd_core::response::CoverageOptions::default(),
         page: &page,
     };
@@ -111,7 +111,7 @@ fn all_mcp_tools_admit_large_inventory_snapshot_without_raising_query_limit() {
                 )
                 .unwrap_err();
             assert!(
-                matches!(err, acdd_index::db::IndexError::RowBudgetExceeded(_)),
+                matches!(err, acdd_code::store::IndexError::RowBudgetExceeded(_)),
                 "expected 8 MiB limit error, got {err}"
             );
             Ok(Value::Null)
@@ -124,7 +124,7 @@ struct ResponseFixture {
     workspace: Workspace,
     client: McpTestHarness,
     initial: Value,
-    identity: db::cache::Identity,
+    identity: acdd_code::store::cache::Identity,
     digest: String,
 }
 
@@ -141,7 +141,7 @@ impl ResponseFixture {
 
         let mut client = McpTestHarness::new(&workspace)?;
         let initial = client.document("src/README.md", json!({}))?;
-        let identity = db::cache::identity(&workspace.db())?;
+        let identity = acdd_code::store::cache::identity(&workspace.db())?;
         let digest = scanner::digest(&fs::read(workspace.db())?);
         Ok(Self {
             workspace,
@@ -214,7 +214,7 @@ fn adapter_changes_preserve_or_rebuild_facts_in_one_workspace() {
         assert_eq!(continued["sections"]["generation"], generation);
         assert_eq!(fixture.digest(), fixture.digest);
         assert_eq!(
-            db::cache::identity(&fixture.workspace.db()).unwrap(),
+            acdd_code::store::cache::identity(&fixture.workspace.db()).unwrap(),
             fixture.identity
         );
     }
@@ -234,7 +234,7 @@ fn adapter_changes_preserve_or_rebuild_facts_in_one_workspace() {
         assert_eq!(error["result"]["isError"], true, "{invalid}: {error}");
         assert_eq!(fixture.digest(), fixture.digest);
         assert_eq!(
-            db::cache::identity(&fixture.workspace.db()).unwrap(),
+            acdd_code::store::cache::identity(&fixture.workspace.db()).unwrap(),
             fixture.identity
         );
     }

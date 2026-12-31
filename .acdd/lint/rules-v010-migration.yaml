@@ -5,7 +5,7 @@
 # owned rules from `warn` to `error` once its slice reaches 0 violations.
 rules:
   # =========================================================================
-  # 1. Foundation & Pure Core (`acdd-core`, `acdd-lint`) -> CORE-001
+  # 1. Foundation & Pure Core (`acdd-core`, `acdd-code`) -> CORE-001
   # =========================================================================
 
   - id: ARCH-V010-FOUNDATION-NO-ANYHOW
@@ -19,7 +19,7 @@ rules:
         - "**/harness.rs"
     to:
       external_symbols: ["anyhow"]
-    message: "[v0.10 ratchet -> CORE-001/STATE-001] Foundational crates (acdd-core, acdd-lint, acdd-state) should propagate typed AcddError/GitError/io::Error instead of anyhow"
+    message: "[v0.10 ratchet -> CORE-001/STATE-001] Foundational crates (acdd-core, acdd-code, acdd-state) should propagate typed AcddError/GitError/io::Error instead of anyhow"
     fix: "Return typed Result<T, AcddError> / GitError / std::io::Result and remove anyhow from core/state."
     examples:
       fail:
@@ -32,7 +32,7 @@ rules:
           code: |
             pub fn good() -> Result<(), std::io::Error> { Ok(()) }
       skip:
-        - path: "crates/acdd-index/src/sample.rs"
+        - path: "crates/acdd-code/src/sample.rs"
           code: |
             use anyhow::Result;
             pub fn outside() -> Result<()> { Ok(()) }
@@ -69,7 +69,7 @@ rules:
           code: |
             pub struct Good { pub docs: Vec<String> }
       skip:
-        - path: "crates/acdd-index/src/sample.rs"
+        - path: "crates/acdd-code/src/sample.rs"
           code: |
             pub struct Outside { #[serde(alias = "x")] pub y: usize }
 
@@ -172,7 +172,7 @@ rules:
           code: |
             pub fn good() -> usize { 0 }
       skip:
-        - path: "crates/acdd-index/src/sample.rs"
+        - path: "crates/acdd-code/src/sample.rs"
           code: |
             const RETIRED_MCP_TOOLS: [&str; 1] = ["old"];
             pub fn outside() -> usize { RETIRED_MCP_TOOLS.len() }
@@ -200,18 +200,18 @@ rules:
         - "**/tests/**"
     to:
       zones: [index]
-      external_symbols: ["acdd_index", "acdd_code"]
-    message: "[v0.10 ratchet -> CODE-001] Non-code host shell modules must not depend on acdd-index/acdd-code; route through acdd-core or CodeProviderClient"
-    fix: "Use acdd_core::config::Adapter, acdd-core pure walker/links, or CodeProviderClient instead of importing acdd_index."
+      external_symbols: ["acdd_code"]
+    message: "[v0.10 ratchet -> CODE-001] Non-code host shell modules must not depend on acdd-code/acdd-code; route through acdd-core or CodeProviderClient"
+    fix: "Use acdd_core::config::Adapter, acdd-core pure walker/links, or CodeProviderClient instead of importing acdd_code."
     examples:
       fail:
         - files:
-            - path: "crates/acdd-index/src/scanner/mod.rs"
+            - path: "crates/acdd-code/src/scanner/mod.rs"
               code: |
                 pub struct Adapter;
             - path: "src/mcp/server/sample.rs"
               code: |
-                use acdd_index::scanner::Adapter;
+                use acdd_code::scanner::Adapter;
                 pub fn bad(_: Adapter) {}
       pass:
         - path: "src/mcp/server/sample.rs"
@@ -219,12 +219,12 @@ rules:
             pub fn good() -> usize { 0 }
       skip:
         - files:
-            - path: "crates/acdd-index/src/scanner/mod.rs"
+            - path: "crates/acdd-code/src/scanner/mod.rs"
               code: |
                 pub struct Adapter;
             - path: "src/cli/dispatch_code.rs"
               code: |
-                use acdd_index::scanner::Adapter;
+                use acdd_code::scanner::Adapter;
                 pub fn transitional(_: Adapter) {}
 
   - id: ARCH-V010-HOST-NO-STRING-ERROR-BAIL
@@ -255,7 +255,7 @@ rules:
           code: |
             pub fn good() -> Result<(), usize> { Err(1) }
       skip:
-        - path: "crates/acdd-index/src/sample.rs"
+        - path: "crates/acdd-code/src/sample.rs"
           code: |
             pub fn outside() -> anyhow::Result<()> { anyhow::bail!("ok") }
 
@@ -348,7 +348,7 @@ rules:
             pub trait IntoJson { fn into_untagged_json(self) -> usize; }
 
   # =========================================================================
-  # 3. Code Optical Crystal (`acdd-index` -> `crates/acdd-code`) -> CODE-001/002
+  # 3. Code Optical Crystal (`acdd-code` -> `crates/acdd-code`) -> CODE-001/002
   # =========================================================================
 
   - id: ARCH-V010-NO-VALUE-IN-CODE-PROVIDER
@@ -388,11 +388,11 @@ rules:
     kind: ast_pattern
     from:
       paths:
-        - "crates/acdd-index/src/db/lint/**"
-        - "crates/acdd-index/src/db/traversal/**"
-        - "crates/acdd-index/src/db/symbols/**"
-        - "crates/acdd-index/src/db/source.rs"
-        - "crates/acdd-index/src/db/test_scope.rs"
+        - "crates/acdd-code/src/spectrum/lint/**"
+        - "crates/acdd-code/src/spectrum/traversal/**"
+        - "crates/acdd-code/src/store/symbols/**"
+        - "crates/acdd-code/src/store/source.rs"
+        - "crates/acdd-code/src/store/test_scope.rs"
         - "crates/acdd-code/src/spectrum/**"
         - "crates/acdd-code/src/store/**"
       exclude_paths:
@@ -414,15 +414,15 @@ rules:
     fix: "Extract AtomFacts upstream or inject &dyn SourceExtractor from the crate facade instead of calling crate::ast::extract* inside store/ or spectrum/."
     examples:
       fail:
-        - path: "crates/acdd-index/src/db/lint/sample.rs"
+        - path: "crates/acdd-code/src/spectrum/lint/sample.rs"
           code: |
             pub fn bad() { let _ = crate::ast::extract_typed("a", 0, ""); }
       pass:
-        - path: "crates/acdd-index/src/db/lint/sample.rs"
+        - path: "crates/acdd-code/src/spectrum/lint/sample.rs"
           code: |
             pub fn good(count: usize) -> usize { count }
       skip:
-        - path: "crates/acdd-index/src/db/lint/eval.rs"
+        - path: "crates/acdd-code/src/reader/eval.rs"
           code: |
             pub fn harness() { let _ = crate::ast::extract_typed("a", 0, ""); }
 
@@ -431,7 +431,7 @@ rules:
     kind: ast_pattern
     from:
       paths:
-        - "crates/acdd-index/src/db/**"
+        - "crates/acdd-code/src/store/**"
         - "crates/acdd-code/src/store/**"
         - "crates/acdd-code/src/spectrum/**"
       exclude_paths:
@@ -443,11 +443,11 @@ rules:
     fix: "Return StoreError::BudgetExceeded directly and pass LintReportCache via SpectrumContext instead of thread_local! state."
     examples:
       fail:
-        - path: "crates/acdd-index/src/db/sample.rs"
+        - path: "crates/acdd-code/src/store/sample.rs"
           code: |
             thread_local! { static X: core::cell::Cell<u8> = const { core::cell::Cell::new(0) }; }
       pass:
-        - path: "crates/acdd-index/src/db/sample.rs"
+        - path: "crates/acdd-code/src/store/sample.rs"
           code: |
             pub fn good(x: u8) -> u8 { x }
       skip:
@@ -460,7 +460,7 @@ rules:
     kind: ast_pattern
     from:
       paths:
-        - "crates/acdd-index/src/languages/**"
+        - "crates/acdd-code/src/languages/**"
         - "crates/acdd-code/src/languages/**"
         - "src/mcp/**"
         - "crates/acdd/src/mcp/**"
@@ -473,11 +473,11 @@ rules:
     fix: "Pass &mut ExtractionScratch through language extraction and hold admission state directly on Server instead of thread_local! statics."
     examples:
       fail:
-        - path: "crates/acdd-index/src/languages/sample.rs"
+        - path: "crates/acdd-code/src/languages/sample.rs"
           code: |
             thread_local! { static X: core::cell::Cell<u8> = const { core::cell::Cell::new(0) }; }
       pass:
-        - path: "crates/acdd-index/src/languages/sample.rs"
+        - path: "crates/acdd-code/src/languages/sample.rs"
           code: |
             pub fn good(x: u8) -> u8 { x }
       skip:
@@ -490,7 +490,7 @@ rules:
     kind: ast_pattern
     from:
       paths:
-        - "crates/acdd-index/src/lib.rs"
+        - "crates/acdd-code/src/lib.rs"
         - "crates/acdd-code/src/lib.rs"
       languages: ["rust"]
     ast_pattern:
@@ -500,12 +500,12 @@ rules:
     fix: "Delete the crate-wide #![cfg_attr(not(feature = \"lint\"), allow(dead_code))] blanket and retire feature = \"lint\" in crates/acdd-code."
     examples:
       fail:
-        - path: "crates/acdd-index/src/lib.rs"
+        - path: "crates/acdd-code/src/lib.rs"
           code: |
             #![cfg_attr(not(feature = "lint"), allow(dead_code, reason = "x"))]
             pub fn f() {}
       pass:
-        - path: "crates/acdd-index/src/lib.rs"
+        - path: "crates/acdd-code/src/lib.rs"
           code: |
             pub fn f() {}
       skip:
@@ -519,9 +519,9 @@ rules:
     kind: type_contract
     from:
       paths:
-        - "crates/acdd-index/src/db/**"
-        - "crates/acdd-index/src/pipeline/**"
-        - "crates/acdd-index/src/reader/**"
+        - "crates/acdd-code/src/store/**"
+        - "crates/acdd-code/src/pipeline/**"
+        - "crates/acdd-code/src/reader/**"
         - "crates/acdd-code/src/store/**"
         - "crates/acdd-code/src/spectrum/**"
         - "crates/acdd-code/src/pipeline/**"
@@ -543,16 +543,16 @@ rules:
     fix: "Replace db/paging.rs Value builders with generic Page<T> and return typed response structs + StoreError."
     examples:
       fail:
-        - path: "crates/acdd-index/src/db/analyze/sample.rs"
+        - path: "crates/acdd-code/src/spectrum/analyze/sample.rs"
           code: |
             pub fn bad() -> Result<serde_json::Value, ()> { Err(()) }
       pass:
-        - path: "crates/acdd-index/src/db/analyze/sample.rs"
+        - path: "crates/acdd-code/src/spectrum/analyze/sample.rs"
           code: |
             pub struct Report;
             pub fn good() -> Result<Report, ()> { Ok(Report) }
       skip:
-        - path: "crates/acdd-index/src/db/reader/diagnostics.rs"
+        - path: "crates/acdd-code/src/reader/diagnostics.rs"
           code: |
             pub fn sql_console() -> Result<serde_json::Value, ()> { Err(()) }
 
@@ -561,7 +561,7 @@ rules:
     kind: ast_pattern
     from:
       paths:
-        - "crates/acdd-index/src/**"
+        - "crates/acdd-code/src/**"
         - "crates/acdd-code/src/**"
       exclude_paths:
         - "**/tests.rs"
@@ -576,14 +576,14 @@ rules:
     fix: "Pattern-match NodeKind/LanguageId directly and call languages::by_language(node.language) for O(1) lookup."
     examples:
       fail:
-        - path: "crates/acdd-index/src/linker/sample.rs"
+        - path: "crates/acdd-code/src/linker/sample.rs"
           code: |
             pub fn bad(n: &N) -> bool { matches!(n.kind.as_str(), "function") }
             pub struct N { pub kind: K }
             pub struct K;
             impl K { pub fn as_str(&self) -> &str { "" } }
       pass:
-        - path: "crates/acdd-index/src/linker/sample.rs"
+        - path: "crates/acdd-code/src/linker/sample.rs"
           code: |
             pub fn good(k: u8) -> bool { matches!(k, 1) }
       skip:
@@ -599,7 +599,7 @@ rules:
     kind: ast_pattern
     from:
       paths:
-        - "crates/acdd-index/src/**"
+        - "crates/acdd-code/src/**"
         - "crates/acdd-code/src/**"
       exclude_paths:
         - "**/tests.rs"
@@ -616,12 +616,12 @@ rules:
     fix: "Collapse route extraction into one typed extract_routes method and drop legacy YAML collision/cache shims."
     examples:
       fail:
-        - path: "crates/acdd-index/src/pipeline/sample.rs"
+        - path: "crates/acdd-code/src/pipeline/sample.rs"
           code: |
             pub fn bad() { check_legacy_tasks_db_collision(); }
             fn check_legacy_tasks_db_collision() {}
       pass:
-        - path: "crates/acdd-index/src/pipeline/sample.rs"
+        - path: "crates/acdd-code/src/pipeline/sample.rs"
           code: |
             pub fn good() -> usize { 0 }
       skip:
@@ -635,7 +635,7 @@ rules:
     kind: ast_pattern
     from:
       paths:
-        - "crates/acdd-index/src/**"
+        - "crates/acdd-code/src/**"
         - "crates/acdd-code/src/**"
       exclude_paths:
         - "**/tests.rs"
@@ -658,12 +658,12 @@ rules:
     fix: "Delete legacy decoders, dead ReceiverHint variants, ENTRYPOINT_ORIGINAL_JSON, and reference_keys_from_value when cutting over to ValenceShell + CoreBody."
     examples:
       fail:
-        - path: "crates/acdd-index/src/typed_facts/sample.rs"
+        - path: "crates/acdd-code/src/semantic/typed_facts/sample.rs"
           code: |
             const STATEMENT_SKELETONS_MAGIC_V1: &[u8] = b"v1";
             pub fn bad() -> usize { STATEMENT_SKELETONS_MAGIC_V1.len() }
       pass:
-        - path: "crates/acdd-index/src/typed_facts/sample.rs"
+        - path: "crates/acdd-code/src/semantic/typed_facts/sample.rs"
           code: |
             pub fn good() -> usize { 2 }
       skip:
@@ -677,9 +677,9 @@ rules:
     kind: forbid_dependency
     from:
       paths:
-        - "crates/acdd-index/src/db/writer/payload_store.rs"
         - "crates/acdd-code/src/store/writer/payload_store.rs"
-        - "crates/acdd-index/src/linker/model/contracts.rs"
+        - "crates/acdd-code/src/store/writer/payload_store.rs"
+        - "crates/acdd-code/src/linker/model/contracts.rs"
         - "crates/acdd-code/src/linker/model/contracts.rs"
     to:
       external_symbols: ["serde_json::Value"]
@@ -687,12 +687,12 @@ rules:
     fix: "Store typed Option<String> in NodeDocumentation and hash typed ContractDigest enums directly in linker/model/contracts.rs."
     examples:
       fail:
-        - path: "crates/acdd-index/src/db/writer/payload_store.rs"
+        - path: "crates/acdd-code/src/store/writer/payload_store.rs"
           code: |
             use serde_json::Value;
             pub struct Bad { pub doc: Option<Value> }
       pass:
-        - path: "crates/acdd-index/src/db/writer/payload_store.rs"
+        - path: "crates/acdd-code/src/store/writer/payload_store.rs"
           code: |
             pub struct Good { pub doc: Option<String> }
       skip:
@@ -706,7 +706,7 @@ rules:
     kind: ast_pattern
     from:
       paths:
-        - "crates/acdd-index/src/**"
+        - "crates/acdd-code/src/**"
         - "crates/acdd-code/src/**"
       exclude_paths:
         - "**/tests.rs"
@@ -717,12 +717,12 @@ rules:
     fix: "Convert #[doc(hidden)] internal shims (native_semantic, NodeSemanticEntry, pending_flow_nodes, route hooks) into pub(crate) or delete them."
     examples:
       fail:
-        - path: "crates/acdd-index/src/models/sample.rs"
+        - path: "crates/acdd-code/src/models/sample.rs"
           code: |
             #[doc(hidden)]
             pub struct Leak;
       pass:
-        - path: "crates/acdd-index/src/models/sample.rs"
+        - path: "crates/acdd-code/src/models/sample.rs"
           code: |
             pub(crate) struct Clean;
       skip:
@@ -1176,8 +1176,8 @@ rules:
     kind: ast_pattern
     from:
       paths:
-        - "crates/acdd-index/src/db/lint/**"
-        - "crates/acdd-index/src/db/reader/**"
+        - "crates/acdd-code/src/spectrum/lint/**"
+        - "crates/acdd-code/src/store/reader/**"
         - "crates/acdd-code/src/spectrum/lint/**"
         - "crates/acdd-code/src/reader/**"
       exclude_paths:
@@ -1192,12 +1192,12 @@ rules:
     fix: "Precompile glob patterns via acdd_core::path_policy::CompiledGlobSet outside the file/node traversal loop."
     examples:
       fail:
-        - path: "crates/acdd-index/src/db/lint/types/sample.rs"
+        - path: "crates/acdd-code/src/spectrum/lint/types/sample.rs"
           code: |
             pub fn bad(p: &str) -> bool { glob_matches("*.rs", p) }
             fn glob_matches(_: &str, _: &str) -> bool { true }
       pass:
-        - path: "crates/acdd-index/src/db/lint/types/sample.rs"
+        - path: "crates/acdd-code/src/spectrum/lint/types/sample.rs"
           code: |
             pub fn good(p: &str) -> bool { p.ends_with(".rs") }
       skip:
@@ -1402,7 +1402,7 @@ rules:
         - "crates/acdd/src/state/workflow/**"
         - "crates/acdd/src/state/usecases/lifecycle/workspace.rs"
         - "crates/acdd/src/state/usecases/commands/start_spec.rs"
-        - "crates/acdd-index/src/db/source.rs"
+        - "crates/acdd-code/src/store/source.rs"
         - "crates/acdd-code/src/store/source.rs"
       exclude_paths:
         - "**/tests.rs"
@@ -1617,7 +1617,7 @@ rules:
     kind: type_contract
     from:
       paths:
-        - "crates/acdd-index/src/db/lint/types/records.rs"
+        - "crates/acdd-code/src/spectrum/lint/types/records.rs"
         - "crates/acdd-code/src/spectrum/lint/types/records.rs"
       symbols: ["kind", "language"]
       exclude_paths:
@@ -1630,16 +1630,16 @@ rules:
     fix: "Use typed NodeKind and LanguageId enums in lint/types/records.rs instead of raw Strings."
     examples:
       fail:
-        - path: "crates/acdd-index/src/db/lint/types/records.rs"
+        - path: "crates/acdd-code/src/spectrum/lint/types/records.rs"
           code: |
             pub struct Bad { pub kind: String }
       pass:
-        - path: "crates/acdd-index/src/db/lint/types/records.rs"
+        - path: "crates/acdd-code/src/spectrum/lint/types/records.rs"
           code: |
             pub enum Kind { Fn }
             pub struct Good { pub id: String, pub kind: Kind }
       skip:
-        - path: "crates/acdd-index/src/db/lint/mod.rs"
+        - path: "crates/acdd-code/src/spectrum/lint/mod.rs"
           code: |
             pub struct Outside { pub kind: String }
 
@@ -1648,7 +1648,7 @@ rules:
     kind: ast_pattern
     from:
       paths:
-        - "crates/acdd-index/src/db/lint/**"
+        - "crates/acdd-code/src/spectrum/lint/**"
         - "crates/acdd-code/src/spectrum/lint/**"
       exclude_paths:
         - "**/tests.rs"
@@ -1659,15 +1659,15 @@ rules:
     fix: "Pass &dyn LatticeView and &SpectrumContext instead of calling open_raw_confined_readonly inside lint/registry.rs."
     examples:
       fail:
-        - path: "crates/acdd-index/src/db/lint/registry.rs"
+        - path: "crates/acdd-code/src/spectrum/lint/registry.rs"
           code: |
             pub fn bad(p: &std::path::Path) { let _ = open_raw_confined_readonly(p); }
       pass:
-        - path: "crates/acdd-index/src/db/lint/registry.rs"
+        - path: "crates/acdd-code/src/spectrum/lint/registry.rs"
           code: |
             pub fn good() -> usize { 1 }
       skip:
-        - path: "crates/acdd-index/src/db/reader/open.rs"
+        - path: "crates/acdd-code/src/store/reader/open.rs"
           code: |
             pub fn allowed(p: &std::path::Path) { let _ = open_raw_confined_readonly(p); }
 
@@ -1676,10 +1676,10 @@ rules:
     kind: ast_pattern
     from:
       paths:
-        - "crates/acdd-index/src/db/lint/allow.rs"
-        - "crates/acdd-index/src/db/lint/edit_pulse/**"
-        - "crates/acdd-index/src/db/lint/docs_catalog.rs"
-        - "crates/acdd-index/src/db/lint/hygiene/production_paths.rs"
+        - "crates/acdd-code/src/spectrum/lint/allow.rs"
+        - "crates/acdd-code/src/reader/edit_pulse/**"
+        - "crates/acdd-code/src/spectrum/lint/docs_catalog.rs"
+        - "crates/acdd-code/src/spectrum/lint/hygiene/production_paths.rs"
         - "crates/acdd-code/src/spectrum/lint/allow.rs"
         - "crates/acdd-code/src/reader/edit_pulse/**"
         - "crates/acdd-code/src/spectrum/lint/docs/**"
@@ -1696,15 +1696,15 @@ rules:
     fix: "Accept &dyn WorkspaceSourcePort (backed by ConfinedDir) through the lint evaluator constructor."
     examples:
       fail:
-        - path: "crates/acdd-index/src/db/lint/edit_pulse/rules.rs"
+        - path: "crates/acdd-code/src/reader/edit_pulse/rules.rs"
           code: |
             pub fn bad(p: &std::path::Path) { let _ = std::fs::read_dir(p); }
       pass:
-        - path: "crates/acdd-index/src/db/lint/edit_pulse/rules.rs"
+        - path: "crates/acdd-code/src/reader/edit_pulse/rules.rs"
           code: |
             pub fn good(entries: &[String]) -> usize { entries.len() }
       skip:
-        - path: "crates/acdd-index/src/db/lint/eval.rs"
+        - path: "crates/acdd-code/src/reader/eval.rs"
           code: |
             pub fn allowed(p: &std::path::Path) { let _ = std::fs::read_dir(p); }
 
@@ -1713,7 +1713,7 @@ rules:
     kind: forbid_dependency
     from:
       paths:
-        - "crates/acdd-index/src/db/lint/**"
+        - "crates/acdd-code/src/spectrum/lint/**"
         - "crates/acdd-code/src/spectrum/**"
       exclude_paths:
         - "**/eval.rs"
@@ -1725,16 +1725,16 @@ rules:
     fix: "Expose typed queries on store::LatticeView (SqliteLattice + InMemoryLattice) and pass &dyn LatticeView into spectrum/ instead of importing rusqlite."
     examples:
       fail:
-        - path: "crates/acdd-index/src/db/lint/sample.rs"
+        - path: "crates/acdd-code/src/spectrum/lint/sample.rs"
           code: |
             use rusqlite::Connection;
             pub fn bad(_c: &Connection) {}
       pass:
-        - path: "crates/acdd-index/src/db/lint/sample.rs"
+        - path: "crates/acdd-code/src/spectrum/lint/sample.rs"
           code: |
             pub fn good(_nodes: usize) -> usize { _nodes }
       skip:
-        - path: "crates/acdd-index/src/db/reader/open.rs"
+        - path: "crates/acdd-code/src/store/reader/open.rs"
           code: |
             use rusqlite::Connection;
             pub fn allowed(_c: &Connection) {}

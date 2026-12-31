@@ -1,6 +1,6 @@
 use crate::common::Workspace;
+use acdd_code::pipeline::{build, validate_code_map_target};
 use acdd_core::errors::ErrorCode;
-use acdd_index::pipeline::{build, validate_code_map_target};
 use acdd_state::store::sqlite::SqliteStateBackend;
 
 #[test]
@@ -43,10 +43,10 @@ fn database_publication_recovery_matrix() {
         }
         match case {
             Input::PipelineFailures => {
-                use acdd_index::db::cache;
-                use acdd_index::pipeline::{
+                use acdd_code::pipeline::{
                     build_with_selection_and_guard, hooks::PipelineTestHooks,
                 };
+                use acdd_code::store::cache;
                 use std::sync::{Arc, Mutex};
 
                 let receipt = ws.path("index.sqlite.verified.json");
@@ -59,8 +59,8 @@ fn database_publication_recovery_matrix() {
                     (true, true, false),
                 ] {
                     std::fs::write(&db, &before).unwrap();
-                    let conn = acdd_index::db::reader::open(&db, ws.root()).unwrap();
-                    acdd_index::db::commitments::verify(&conn).unwrap();
+                    let conn = acdd_code::store::reader::open(&db, ws.root()).unwrap();
+                    acdd_code::store::commitments::verify(&conn).unwrap();
                     drop(conn);
                     let seal = old["output_root"].as_str().unwrap();
                     assert!(cache::publish_verified(&db, ws.root(), seal).unwrap());
@@ -86,14 +86,8 @@ fn database_publication_recovery_matrix() {
                         (true, true) => PipelineTestHooks::fail_consumer_before_cleanup(obstruct),
                         (false, false) => unreachable!(),
                     };
-                    let result = build_with_selection_and_guard(
-                        ws.root(),
-                        &db,
-                        None,
-                        Some(&ws.path(".acdd/extraction-cache")),
-                        Some(hooks),
-                        None,
-                    );
+                    let result =
+                        build_with_selection_and_guard(ws.root(), &db, None, Some(hooks), None);
                     if !obstruct_cleanup {
                         assert!(result.is_err());
                         assert_eq!(std::fs::read(&db).unwrap(), before);
@@ -154,8 +148,8 @@ fn database_publication_recovery_matrix() {
                         std::fs::remove_dir_all(&stage).unwrap();
                     }
                     let recovered = build(ws.root(), &db, None).unwrap();
-                    let conn = acdd_index::db::reader::open(&db, ws.root()).unwrap();
-                    acdd_index::db::commitments::verify(&conn).unwrap();
+                    let conn = acdd_code::store::reader::open(&db, ws.root()).unwrap();
+                    acdd_code::store::commitments::verify(&conn).unwrap();
                     drop(conn);
                     assert!(cache::matches_with_reason(
                         &db,
@@ -254,7 +248,7 @@ fn database_publication_recovery_matrix() {
             Input::StageSidecars => {
                 #[cfg(unix)]
                 {
-                    use acdd_index::pipeline::{
+                    use acdd_code::pipeline::{
                         build_with_selection_and_guard, hooks::PipelineTestHooks,
                     };
                     use std::os::unix::fs::symlink;
@@ -274,15 +268,9 @@ fn database_publication_recovery_matrix() {
                         .unwrap();
                         *recorded.lock().unwrap() = Some(stage.to_owned());
                     });
-                    let report = build_with_selection_and_guard(
-                        ws.root(),
-                        &db,
-                        None,
-                        Some(&ws.path(".acdd/extraction-cache")),
-                        Some(hooks),
-                        None,
-                    )
-                    .unwrap();
+                    let report =
+                        build_with_selection_and_guard(ws.root(), &db, None, Some(hooks), None)
+                            .unwrap();
                     let stage = stage_path.lock().unwrap().take().unwrap();
                     let error = report["cleanup_error"].as_str().unwrap();
                     for suffix in ["-wal", "-shm"] {
@@ -313,13 +301,13 @@ fn database_publication_recovery_matrix() {
                 writer.execute_batch("INSERT INTO t VALUES (2);").unwrap();
                 for truncate in [false, true] {
                     let error =
-                        acdd_index::db::writer::pipeline_session::checkpoint(&writer, truncate)
+                        acdd_code::store::writer::pipeline_session::checkpoint(&writer, truncate)
                             .unwrap_err();
                     assert!(error.to_string().contains("incomplete"), "{error:#}");
                 }
                 reader.execute_batch("ROLLBACK").unwrap();
                 drop(reader);
-                acdd_index::db::writer::pipeline_session::checkpoint(&writer, true).unwrap();
+                acdd_code::store::writer::pipeline_session::checkpoint(&writer, true).unwrap();
             }
             Input::InvalidCache => {
                 std::fs::remove_dir_all(ws.path("src")).unwrap();
@@ -355,7 +343,7 @@ fn database_publication_recovery_matrix() {
                         .install(|| build(ws.root(), &target, None))
                         .unwrap();
                     let conn = rusqlite::Connection::open(&target).unwrap();
-                    acdd_index::db::commitments::verify(&conn).unwrap();
+                    acdd_code::store::commitments::verify(&conn).unwrap();
                     report["output_root"].as_str().unwrap().to_owned()
                 });
                 assert_eq!(roots[0], roots[1]);
@@ -392,7 +380,7 @@ fn database_target_guard_matrix() {
                     build(&root, &index, None).unwrap();
                     {
                         let published =
-                            acdd_index::db::reader::open_raw_confined_readonly(&index).unwrap();
+                            acdd_code::store::reader::open_raw_confined_readonly(&index).unwrap();
                         let mode: String = published
                             .query_row("PRAGMA journal_mode", [], |r| r.get(0))
                             .unwrap();
@@ -481,7 +469,7 @@ fn database_target_guard_matrix() {
                         ),
                         (
                             "reader_ancestor_link",
-                            acdd_index::db::reader::open(
+                            acdd_code::store::reader::open(
                                 &ancestor_link.join("foreign.sqlite"),
                                 &root,
                             )
@@ -489,18 +477,18 @@ fn database_target_guard_matrix() {
                         ),
                         (
                             "reader_leaf_link",
-                            acdd_index::db::reader::open(&leaf_link, &root).is_err(),
+                            acdd_code::store::reader::open(&leaf_link, &root).is_err(),
                         ),
                         (
                             "header_ancestor_link",
-                            acdd_index::db::reader::validate_database_header(
+                            acdd_code::store::reader::validate_database_header(
                                 &ancestor_link.join("foreign.sqlite"),
                             )
                             .is_err(),
                         ),
                         (
                             "header_leaf_link",
-                            acdd_index::db::reader::validate_database_header(&leaf_link).is_err(),
+                            acdd_code::store::reader::validate_database_header(&leaf_link).is_err(),
                         ),
                     ] {
                         assert!(rejected, "expected confinement rejection for {label}");
@@ -550,12 +538,11 @@ fn database_target_guard_matrix() {
                             break;
                         }
                         let (rejected, diagnostic) = if command == "delta" {
-                            let result = acdd_index::pipeline::delta_with_selection(
+                            let result = acdd_code::pipeline::delta_with_selection(
                                 ws.root(),
                                 &target,
                                 &[ws.root().join("app.py")],
                                 None,
-                                Some(&ws.path(".acdd/extraction-cache")),
                             );
                             (result.is_err(), format!("{result:?}"))
                         } else {
@@ -759,8 +746,11 @@ fn explicit_database_workspace_identity_fails_closed_without_touching_the_file()
     build(foreign.root(), &foreign_db, None).unwrap();
     let before = std::fs::read(&foreign_db).unwrap();
 
-    let err = acdd_index::db::CodeMapReader::ensure_workspace_identity(&foreign_db, home.root())
-        .unwrap_err();
+    let err = acdd_code::reader::codemap::CodeMapReader::ensure_workspace_identity(
+        &foreign_db,
+        home.root(),
+    )
+    .unwrap_err();
     let code = anyhow::Error::new(err)
         .chain()
         .find_map(|cause| cause.downcast_ref::<acdd_core::errors::AcddError>())
@@ -771,7 +761,7 @@ fn explicit_database_workspace_identity_fails_closed_without_touching_the_file()
         (&home_db, home.root()),
         (&home.path("missing.sqlite"), home.root()),
     ] {
-        acdd_index::db::CodeMapReader::ensure_workspace_identity(db, root).unwrap();
+        acdd_code::reader::codemap::CodeMapReader::ensure_workspace_identity(db, root).unwrap();
     }
 }
 

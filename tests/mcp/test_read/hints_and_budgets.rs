@@ -2,9 +2,9 @@ use super::read_tool;
 use crate::cli::run_cli_json;
 use crate::common::Workspace;
 use crate::harness::McpTestHarness;
+use acdd_code::reader::ReadRequest;
 use acdd_core::contracts::model::ReadMode;
 use acdd_core::subsystems::{filter_subsystem_tools, SubsystemPreset, SubsystemRegistry};
-use acdd_index::reader::ReadRequest;
 use serde_json::{json, Value};
 
 #[test]

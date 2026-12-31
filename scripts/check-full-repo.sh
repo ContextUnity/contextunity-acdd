@@ -128,10 +128,11 @@ cargo fmt --all -- --check
 # hook formats each staged file with `rustfmt --edition 2021`, so check every tracked file alike.
 git ls-files -z -- '*.rs' | xargs -0 rustfmt --edition 2021 --check --
 TMPDIR="$run_tmp" cargo test -q --test commitment_integrity
+TMPDIR="$run_tmp" cargo test -q --package acdd-code --test commitment_integrity
 cargo clippy -q --workspace --all-targets --all-features -- -D warnings
-cargo check -q -p acdd-index --no-default-features
-for feat in "lang-rust" "lang-rust,lint" "lang-python" "lang-python,lint"; do
-    cargo check -q --no-default-features --features "$feat"
+cargo check -q -p acdd-code --no-default-features
+for feat in "lang-rust" "lang-python"; do
+    cargo check -q -p acdd-code --no-default-features --features "$feat"
 done
 cargo run -q -- docs check
 validate_out="$(cargo run -q -- validate 2>&1)" || {

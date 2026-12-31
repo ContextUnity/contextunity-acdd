@@ -1,11 +1,11 @@
 //! Core MCP server handle, connection slot state, adapter loading, and worktree path rebasing.
 
 use crate::state_bridge::WorkspaceServices;
-use acdd_core::{errors::AcddError, fs::path_identity::canonicalize_macos_var};
-use acdd_index::{
-    db::{cache::Identity, reader::idle},
+use acdd_code::{
     scanner,
+    store::{cache::Identity, reader::idle},
 };
+use acdd_core::{errors::AcddError, fs::path_identity::canonicalize_macos_var};
 use anyhow::Result;
 use std::{
     path::PathBuf,
@@ -37,7 +37,7 @@ pub(super) struct Freshness {
 /// Cached read-only code-map reader and workspace inventory freshness metadata.
 pub(crate) struct CachedConnection {
     pub(super) identity: Identity,
-    pub(super) connection: Option<acdd_index::db::facade::deferred_tx::ReaderTx>,
+    pub(super) connection: Option<acdd_code::reader::codemap::deferred_tx::ReaderTx>,
     pub(super) adapter_digest: String,
     pub(super) adapter_path: Option<PathBuf>,
     pub(super) workspace_root: PathBuf,
@@ -581,7 +581,7 @@ impl Server {
     pub(crate) fn lint(
         &self,
         adapter: &scanner::Adapter,
-    ) -> Result<acdd_index::lint_config::LintConfig> {
+    ) -> Result<acdd_code::lint_contract::ArchitectureConfig> {
         Ok(scanner::load_lint_config(&self.root, &adapter.lint_dirs)?)
     }
 

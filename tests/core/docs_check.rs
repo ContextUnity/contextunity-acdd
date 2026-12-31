@@ -187,8 +187,8 @@ fn discovers_workspace_markdown_and_excludes_generated_directories() {
     for path in pruned {
         assert!(!errors.contains(path), "{errors}");
     }
-    let adapter = acdd_index::scanner::load_adapter_with_lint(workspace.root(), None).unwrap();
-    let scan = acdd_index::scanner::scan_with_adapter(workspace.root(), &adapter).unwrap();
+    let adapter = acdd_code::scanner::load_adapter_with_lint(workspace.root(), None).unwrap();
+    let scan = acdd_code::scanner::scan_with_adapter(workspace.root(), &adapter).unwrap();
     let mut scanned: Vec<&str> = scan
         .entries
         .iter()
@@ -304,14 +304,9 @@ fn is_spec_doc_classifies_path_inferred_and_explicit_spec_overrides() {
         ("docs/milestones/README.md", "# Index\nBody\n", false),
     ];
     for (path, content, expected) in cases {
-        let sections = acdd_index::docs::extract_with_details_with_zones(
-            path,
-            content,
-            0.0,
-            &spec_paths,
-            None,
-        )
-        .unwrap();
+        let sections =
+            acdd_code::docs::extract_with_details_with_zones(path, content, 0.0, &spec_paths, None)
+                .unwrap();
         assert!(
             !sections.is_empty(),
             "{path} must produce at least one section"
@@ -354,7 +349,7 @@ fn is_spec_doc_classifies_path_inferred_and_explicit_spec_overrides() {
     )
     .unwrap();
     let lint = crate::LintQuery::new(&conn, Some(ws.root()), &page)
-        .categories(&[acdd_lint::LintCategory::Docs])
+        .categories(&[acdd_code::lint_contract::LintCategory::Docs])
         .run()
         .unwrap();
     let items = lint["items"].as_array().unwrap();

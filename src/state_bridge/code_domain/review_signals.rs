@@ -54,8 +54,7 @@ impl CodeDomainProvider {
             .collect();
         trees.push(cand);
         trees.dedup();
-        let classifier =
-            acdd_index::pipeline::workspace_file_role_classifier(wt, &self.config).ok(); // allow-discard: optional review signal enrichment
+        let classifier = acdd_code::pipeline::workspace_file_role_classifier(wt, &self.config).ok(); // allow-discard: optional review signal enrichment
         let facts_for = |from: &str, to: &TreeOid| {
             let facts_req = BudgetFactsReq {
                 worktree: wt.to_path_buf(),

@@ -14,10 +14,10 @@ use {
     crate::state_bridge::{
         trimmed_rule_ids, CodeLint as CodeLintCommand, LintAction, LintDiffSelector,
     },
+    acdd_code::lint_contract::{LintCategory, LintSeverity},
+    acdd_code::spectrum::lint as db_lint,
     acdd_core::response::QueryOptions,
     acdd_core::subsystems::SubsystemId,
-    acdd_index::db::lint as db_lint,
-    acdd_lint::{LintCategory, LintSeverity},
 };
 
 type LintOutput = (Value, Option<String>);
@@ -122,7 +122,7 @@ pub(super) fn run(ctx: &CliCodeCtx<'_>, args: LintArgs) -> Result<LintOutput> {
             reader: snapshot.as_ref().map(|s| s.reader()),
             architecture: Some(ctx.services.lint()),
             rule_ids: rule_ids.as_deref(),
-            link_fn: acdd_index::linker::link_compact_with_typed_registry,
+            link_fn: acdd_code::linker::link_compact_with_typed_registry,
         })?;
         return Ok((val, None));
     }
@@ -179,9 +179,7 @@ pub(super) fn run(ctx: &CliCodeCtx<'_>, args: LintArgs) -> Result<LintOutput> {
         let catalog = command.catalog(&env, snapshot.as_ref().map(|s| s.reader()))?;
         return Ok(rendered(ctx, catalog));
     }
-    let session = ctx
-        .services
-        .open_fresh_codemap(ctx.explicit_config, ctx.cache_dir)?;
+    let session = ctx.services.open_fresh_codemap(ctx.explicit_config)?;
     let (_, report) = CodeCommand::Lint(command).execute(&env, session.reader())?;
     Ok((report, None))
 }
@@ -216,7 +214,7 @@ fn live_edit(ctx: &CliCodeCtx<'_>, args: LintArgs) -> Result<LintOutput> {
     let policy = acdd_core::path_policy::WorkspacePathPolicy::default();
     let snapshot = ctx.services.open_strict_readonly_codemap()?;
     let reader = snapshot.as_ref().map(|s| s.reader());
-    let report = acdd_index::db::evaluate_edit_pulse(
+    let report = acdd_code::reader::codemap::evaluate_edit_pulse(
         reader,
         &db_lint::EditPulseRequest {
             workspace_root: &checkout_root,
@@ -225,7 +223,7 @@ fn live_edit(ctx: &CliCodeCtx<'_>, args: LintArgs) -> Result<LintOutput> {
             policy: &policy,
             git_baseline: Some("HEAD"),
             adapter: Some(ctx.adapter),
-            link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+            link_fn: Some(acdd_code::linker::link_compact_with_typed_registry),
         },
     )?;
     let (val, text) = rendered(ctx, serde_json::to_value(&report)?);

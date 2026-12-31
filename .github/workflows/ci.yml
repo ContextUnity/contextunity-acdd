@@ -211,7 +211,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        features: [lang-rust, 'lang-rust,lint', lang-python, 'lang-python,lint', 'all-languages,lint']
+        features: [lang-rust, lang-python]
     runs-on: ubuntu-24.04
     env:
       FEATURES: ${{ matrix.features }}
@@ -223,9 +223,9 @@ jobs:
           rustup default stable
       - uses: Swatinem/rust-cache@v2
       - name: Check single-language build
-        run: cargo check --no-default-features --features "$FEATURES"
+        run: cargo check -p acdd-code --no-default-features --features "$FEATURES"
       - name: Test single-language libraries
-        run: cargo test --no-default-features --features "$FEATURES" --lib
+        run: cargo test -p acdd-code --no-default-features --features "$FEATURES" --lib
 
   decide:
     name: decide release

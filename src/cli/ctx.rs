@@ -18,7 +18,6 @@ pub(super) struct CliCodeCtx<'a> {
     pub adapter: &'a Adapter,
     pub explicit_config: Option<&'a Path>,
     pub has_explicit_config: bool,
-    pub cache_dir: Option<&'a Path>,
     pub output_format: OutputFormat,
     /// Query mode resolved after the code map opens; overrides the pre-dispatch presentation kind.
     pub query_mode: std::cell::Cell<Option<QueryMode>>,

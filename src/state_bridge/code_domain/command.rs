@@ -4,17 +4,16 @@
 use super::super::common::build_state_engine_config;
 #[cfg(feature = "lint")]
 use super::super::lint_domain::{resolve_cli_lint_diff, write_lint_allow_file, GatedCategories};
+#[cfg(feature = "lint")]
+use acdd_code::lint_contract::{LintCategory, LintSeverity};
+#[cfg(feature = "lint")]
+use acdd_code::spectrum::lint as db_lint;
+use acdd_code::spectrum::traversal::{GraphQueryOptions, ImpactDirection, TraversalOptions};
+use acdd_code::{reader::codemap::CodeMapReader, store::IndexError};
 use acdd_core::config::Adapter;
 use acdd_core::git::primary_worktree_root;
 use acdd_core::response::{CoverageOptions, QueryOptions};
 use acdd_core::subsystems::SubsystemId;
-#[cfg(feature = "lint")]
-use acdd_index::db::lint as db_lint;
-use acdd_index::db::traversal::{GraphQueryOptions, ImpactDirection, TraversalOptions};
-use acdd_index::db::{CodeMapReader, IndexError};
-use acdd_index::lint_config::LintConfig;
-#[cfg(feature = "lint")]
-use acdd_lint::{LintCategory, LintSeverity};
 use serde_json::Value;
 #[cfg(feature = "lint")]
 use serde_json::{json, Map};
@@ -43,7 +42,7 @@ pub(crate) fn budget_exhaustion_hint(error: &anyhow::Error) -> Option<String> {
 pub(crate) struct CodeEnv<'a> {
     pub(crate) root: &'a Path,
     pub(crate) adapter: &'a Adapter,
-    pub(crate) lint: &'a LintConfig,
+    pub(crate) lint: &'a acdd_code::lint_contract::ArchitectureConfig,
     pub(crate) state_db: Option<&'a Path>,
     pub(crate) code_db: Option<&'a Path>,
 }
@@ -187,10 +186,10 @@ pub(crate) struct QueryRequest<'a> {
 }
 
 /// Whether SQLite parses `text` as SQL (read-only or not); the index decides, never keywords.
-fn parses_as_sql(reader: &acdd_index::db::CodeMapReader, text: &str) -> bool {
+fn parses_as_sql(reader: &acdd_code::reader::codemap::CodeMapReader, text: &str) -> bool {
     !matches!(
         reader.classify_sql(text),
-        acdd_index::db::reader::SqlStatementClass::NotSql
+        acdd_code::reader::diagnostics::SqlStatementClass::NotSql
     )
 }
 
@@ -202,7 +201,7 @@ fn parses_as_sql(reader: &acdd_index::db::CodeMapReader, text: &str) -> bool {
 /// Fails closed on `sql` combined with a selector, a non-`sql` operation combined with `sql`,
 /// and SQL operation text combined with a separate selector.
 pub(crate) fn resolve_query_request<'a>(
-    reader: &acdd_index::db::CodeMapReader,
+    reader: &acdd_code::reader::codemap::CodeMapReader,
     operation: &'a str,
     sql: Option<&'a str>,
     selector: Option<&'a str>,
@@ -265,16 +264,16 @@ pub(crate) struct AnalyzeDispatchInput<'a> {
 
 /// Canonical shared owner dispatching `code_map_analyze` and CLI `acdd query analyze`.
 pub(crate) fn dispatch_analyze(
-    reader: &acdd_index::db::CodeMapReader,
+    reader: &acdd_code::reader::codemap::CodeMapReader,
     root: &Path,
     adapter: &Adapter,
-    lint: &LintConfig,
+    lint: &acdd_code::lint_contract::ArchitectureConfig,
     state_db: Option<&Path>,
     code_db: Option<&Path>,
     input: &AnalyzeDispatchInput<'_>,
 ) -> anyhow::Result<(QueryMode, serde_json::Value)> {
-    use acdd_index::db::analyze::{AnalyzeMode, AnalyzeRequest};
-    use acdd_index::db::traversal::{GraphQueryOptions, ImpactDirection};
+    use acdd_code::spectrum::analyze::{AnalyzeMode, AnalyzeRequest};
+    use acdd_code::spectrum::traversal::{GraphQueryOptions, ImpactDirection};
     let mode = input
         .mode
         .map(str::parse::<AnalyzeMode>)
@@ -369,8 +368,8 @@ pub(crate) fn dispatch_analyze(
 /// surfaces omit lint zones and active rules while the lint subsystem is disabled.
 pub(crate) fn lint_if_enabled<'a>(
     adapter: &Adapter,
-    lint: &'a LintConfig,
-) -> Option<&'a LintConfig> {
+    lint: &'a acdd_code::lint_contract::ArchitectureConfig,
+) -> Option<&'a acdd_code::lint_contract::ArchitectureConfig> {
     adapter
         .modules
         .is_subsystem_enabled(SubsystemId::Lint)

@@ -1,8 +1,8 @@
 //! Docs-subsystem gating of the lint `docs` category shared by the CLI, MCP, and gate check.
 
+use acdd_code::lint_contract::LintCategory;
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::subsystems::{SubsystemId, SubsystemRegistry};
-use acdd_lint::LintCategory;
 use anyhow::Result;
 use serde_json::{json, Value};
 

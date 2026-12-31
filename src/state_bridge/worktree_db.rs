@@ -1,10 +1,9 @@
 //! Worktree-aware code-map snapshot admission and worktree adapter resolution.
 
+use acdd_code::reader::codemap::{CodeMapReader, LockedCodeMapSession};
 use acdd_core::config::{Adapter, ACDD_CONFIG_FILE};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::git::primary_worktree_root;
-use acdd_index::db::{CodeMapReader, LockedCodeMapSession};
-use acdd_index::lint_config::LintConfig;
 use std::path::{Path, PathBuf};
 
 fn strip_override_rel(code_db: Option<&Path>, prefixes: &[&Path]) -> Option<PathBuf> {
@@ -40,10 +39,10 @@ pub(super) fn linked_worktree_overlay_paths(
     primary_candidate: &Path,
 ) -> Option<(PathBuf, PathBuf)> {
     // allow-discard: fall back to legacy candidate lookup when worktree overlay path is unavailable
-    let primary = acdd_index::db::facade::overlay::boundary_entry(worktree, None).ok()??;
+    let primary = acdd_code::store::facade::overlay::boundary_entry(worktree, None).ok()??;
     let overlay =
         // allow-discard: fall back to legacy candidate lookup when overlay path cannot be confined
-        acdd_index::db::facade::overlay::overlay_path_for_worktree(&primary, worktree).ok()?;
+        acdd_code::store::facade::overlay::overlay_path_for_worktree(&primary, worktree).ok()?;
     if primary_candidate.is_file() && overlay.is_file() {
         Some((primary_candidate.to_path_buf(), overlay))
     } else {
@@ -74,7 +73,7 @@ pub(super) fn open_code_db_readonly_result(
                     AcddError::new(ErrorCode::BackendConflict, msg).with_diag_code(diag)
                 });
         }
-        if acdd_index::db::facade::overlay::boundary_entry(worktree, None)
+        if acdd_code::store::facade::overlay::boundary_entry(worktree, None)
             .map_err(|err| {
                 AcddError::new(
                     ErrorCode::BackendConflict,
@@ -148,7 +147,7 @@ pub(crate) fn open_strict_readonly_code_snapshot(
         }
         if let Some(primary_root) =
             // allow-discard: non-blocking snapshot returns None when primary lookup fails
-            acdd_index::db::facade::overlay::boundary_entry(worktree, None)
+            acdd_code::store::facade::overlay::boundary_entry(worktree, None)
                     .ok()
                     .flatten()
         {
@@ -224,21 +223,21 @@ pub(super) fn local_adapter_path_for_worktree(
 /// Worktree workspace adapter with its lint configuration, resolved together.
 pub(crate) struct WorktreeConfig {
     pub(crate) adapter: Adapter,
-    pub(crate) lint: LintConfig,
+    pub(crate) lint: acdd_code::lint_contract::ArchitectureConfig,
 }
 
 pub(crate) fn resolve_worktree_config(
     root: &Path,
     worktree: &Path,
     fallback: &Adapter,
-    fallback_lint: &LintConfig,
+    fallback_lint: &acdd_code::lint_contract::ArchitectureConfig,
 ) -> anyhow::Result<WorktreeConfig> {
     let local_path = local_adapter_path_for_worktree(root, worktree, fallback);
     let has_default =
         acdd_core::fs::confined_io::checked_child(worktree, Path::new(ACDD_CONFIG_FILE))
             .is_ok_and(|p| p.is_file());
     if local_path.is_some() || has_default {
-        return acdd_index::scanner::load_workspace(worktree, local_path.as_deref())
+        return acdd_code::scanner::load_workspace(worktree, local_path.as_deref())
             .map(|(adapter, lint)| WorktreeConfig { adapter, lint })
             .map_err(|err| {
                 anyhow::anyhow!(AcddError::new(
@@ -257,16 +256,16 @@ pub(crate) fn resolve_worktree_config(
 fn scan_or_reuse_inventory<'a>(
     worktree: &Path,
     adapter: &Adapter,
-    previous: &[acdd_index::models::FileEntry],
-    previous_skipped: &[acdd_index::scanner::SkippedFile],
-    pre_scan: Option<&'a acdd_index::scanner::ScanReport>,
-) -> anyhow::Result<std::borrow::Cow<'a, acdd_index::scanner::ScanReport>> {
+    previous: &[acdd_code::models::FileEntry],
+    previous_skipped: &[acdd_code::scanner::SkippedFile],
+    pre_scan: Option<&'a acdd_code::scanner::ScanReport>,
+) -> anyhow::Result<std::borrow::Cow<'a, acdd_code::scanner::ScanReport>> {
     match pre_scan {
         Some(s) => Ok(std::borrow::Cow::Borrowed(s)),
         None => {
-            let watched = acdd_index::scanner::watched_paths(previous, previous_skipped, []);
+            let watched = acdd_code::scanner::watched_paths(previous, previous_skipped, []);
             Ok(std::borrow::Cow::Owned(
-                acdd_index::scanner::scan_reusing_watching(worktree, adapter, previous, &watched)?,
+                acdd_code::scanner::scan_reusing_watching(worktree, adapter, previous, &watched)?,
             ))
         }
     }
@@ -286,10 +285,10 @@ fn read_overlay_baseline(
     primary_session: &LockedCodeMapSession,
     primary_db: &Path,
     overlay_path: &Path,
-) -> anyhow::Result<Option<acdd_index::db::facade::overlay::OverlayBaseline>> {
+) -> anyhow::Result<Option<acdd_code::store::facade::overlay::OverlayBaseline>> {
     if overlay_path.is_file() {
         // Keep `primary_session`'s shared lock held across policy and overlay baseline reads.
-        acdd_index::db::facade::overlay::overlay_inventory_if_anchored_locked(
+        acdd_code::store::facade::overlay::overlay_inventory_if_anchored_locked(
             primary_db,
             overlay_path,
         )
@@ -314,11 +313,11 @@ pub(crate) fn try_refresh_linked_overlay(
     db: &Path,
     adapter: &Adapter,
     adapter_path: Option<&Path>,
-    cache_dir: Option<&Path>,
-    pre_scan: Option<&acdd_index::scanner::ScanReport>,
+    pre_scan: Option<&acdd_code::scanner::ScanReport>,
     before_publish: Option<&(dyn Fn() -> anyhow::Result<()> + Sync)>,
 ) -> anyhow::Result<bool> {
-    let Some(primary) = acdd_index::db::facade::overlay::boundary_entry(worktree, Some(db))? else {
+    let Some(primary) = acdd_code::store::facade::overlay::boundary_entry(worktree, Some(db))?
+    else {
         return Ok(false);
     };
     let primary_db = acdd_core::config::resolve_code_db_path(&primary, None);
@@ -329,30 +328,29 @@ pub(crate) fn try_refresh_linked_overlay(
         );
     }
     let overlay_path =
-        acdd_index::db::facade::overlay::overlay_path_for_worktree(&primary, worktree)?;
+        acdd_code::store::facade::overlay::overlay_path_for_worktree(&primary, worktree)?;
     let primary_session = CodeMapReader::open_locked(&primary_db, &primary)?;
     let policy_drifted = primary_policy_drifted(&primary_session, &primary, adapter)?;
     let baseline = read_overlay_baseline(&primary_session, &primary_db, &overlay_path)?;
     drop(primary_session);
     let Some((previous, previous_skipped, expected_manifest_digest)) = baseline else {
-        acdd_index::pipeline::delta_with_selection_and_guard(
+        acdd_code::pipeline::delta_with_selection_and_guard(
             worktree,
             db,
             &[],
             adapter_path,
-            cache_dir,
             before_publish,
         )?;
         return Ok(true);
     };
     let scan = scan_or_reuse_inventory(worktree, adapter, &previous, &previous_skipped, pre_scan)?;
     let manifests =
-        acdd_index::languages::dependency_registry::DependencyRegistry::try_collect_with_paths(
+        acdd_code::languages::dependency_registry::DependencyRegistry::try_collect_with_paths(
             worktree,
             Some(adapter),
             &scan.dependency_manifests,
         )?;
-    let modified: Vec<PathBuf> = acdd_index::scanner::diff_inventory_paths(
+    let modified: Vec<PathBuf> = acdd_code::scanner::diff_inventory_paths(
         &previous,
         &previous_skipped,
         &scan.entries,
@@ -363,12 +361,11 @@ pub(crate) fn try_refresh_linked_overlay(
     .map(PathBuf::from)
     .collect();
     if policy_drifted || !modified.is_empty() || manifests.digest() != expected_manifest_digest {
-        acdd_index::pipeline::delta_with_selection_and_guard(
+        acdd_code::pipeline::delta_with_selection_and_guard(
             worktree,
             db,
             &modified,
             adapter_path,
-            cache_dir,
             before_publish,
         )?;
     }

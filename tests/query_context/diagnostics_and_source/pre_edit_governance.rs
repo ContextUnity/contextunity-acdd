@@ -4,14 +4,14 @@
 use crate::common::cli::run_cli_subprocess;
 use crate::common::Workspace;
 use acdd::format::{render_for_operation, DiscoveryKind, OperationKind, OutputFormat};
+use acdd_code::reader::codemap::search::overview_with_options;
+use acdd_code::reader::codemap::CodeMapReader;
+use acdd_code::reader::governance::{preload_governance, Headroom};
+use acdd_code::reader::shields::outline_pre_edit_shields;
+use acdd_code::reader::{acdd_read_tool, ReadConfig, ReadRequest};
+use acdd_code::store::reader::OverviewOptions;
 use acdd_core::contracts::model::ReadMode;
 use acdd_core::response::{QueryOptions, ResponsePolicy, SourceOptions};
-use acdd_index::db::reader::{
-    overview_with_options, preload_governance, Headroom, OverviewOptions,
-};
-use acdd_index::db::CodeMapReader;
-use acdd_index::reader::shields::outline_pre_edit_shields;
-use acdd_index::reader::{acdd_read_tool, ReadConfig, ReadRequest};
 use serde_json::json;
 
 /// 48 long `from: core` rules overflow the shield byte cap; `R-TO-CORE` targets core only from its `to:` side and
@@ -98,7 +98,7 @@ fn pre_edit_governance_filters_by_source_side_and_bounds_the_shield() {
         let root = ws.root();
         let adapter = acdd_core::config::load_adapter(root, None).unwrap();
         let lint = crate::common::lint_of(root, &adapter);
-        let conn = acdd_index::db::reader::open(&ws.db(), root).unwrap();
+        let conn = acdd_code::store::reader::open(&ws.db(), root).unwrap();
         let file = "src/core/lib.rs".to_owned();
         let paths = [
             file.clone(),
@@ -127,7 +127,7 @@ fn pre_edit_governance_filters_by_source_side_and_bounds_the_shield() {
         let doc = gov.cached_summary("docs/arch.md").unwrap();
         assert_eq!((doc.prod_lines, doc.dir_entries), (None, None));
 
-        let outline = |lint: &acdd_lint::ArchitectureConfig| {
+        let outline = |lint: &acdd_code::lint_contract::ArchitectureConfig| {
             let reader = CodeMapReader::open(&ws.db(), root).unwrap();
             let request = ReadRequest {
                 path: Some(file.clone()),
@@ -198,7 +198,7 @@ fn pre_edit_governance_filters_by_source_side_and_bounds_the_shield() {
         );
         // A regular outline under a lint configuration with every headroom rule disabled misses the warm report (its
         // key binds the configuration) and writes nothing: no `lint=` counts, no headroom, no zones, no rules.
-        let disabled = acdd_lint::lint_file::architecture_from_lint_yaml(&[(
+        let disabled = acdd_code::lint_contract::lint_file::architecture_from_lint_yaml(&[(
             "off.yaml",
             "settings:\n  syntax.file_prod_lines_exceeded:\n    enabled: false\n  arch.design_depth.wide_directory:\n    enabled: false\n",
         )])

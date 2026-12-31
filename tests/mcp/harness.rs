@@ -104,10 +104,11 @@ impl WorkspaceSnapshot {
             workspace.write_bytes(path, bytes);
         }
         if self.has_indexed_db {
-            use acdd_index::{
-                commitments::compute_merkle_root,
-                db::commitments::{read_metadata, write_metadata, MetadataKey as K},
+            use acdd_code::{
                 models::FileEntry,
+                store::commitments::{
+                    core::compute_merkle_root, read_metadata, write_metadata, MetadataKey as K,
+                },
             };
 
             let conn = rusqlite::Connection::open(workspace.db()).unwrap();
@@ -183,7 +184,7 @@ impl WorkspaceSnapshot {
             let output_root = compute_merkle_root(&domains, &metadata);
             write_metadata(&conn, K::OutputRoot, &output_root).unwrap();
             drop(conn);
-            acdd_index::db::cache::publish_verified(
+            acdd_code::store::cache::publish_verified(
                 &workspace.db(),
                 &workspace.canonical_root(),
                 &output_root,

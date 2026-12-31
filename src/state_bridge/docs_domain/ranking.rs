@@ -3,10 +3,10 @@
 use super::super::diff_paths::collect_active_diff_paths;
 use super::super::spec_collection::{candidate_matches_diff_symbols, is_global_wildcard};
 use super::super::worktree_db::open_code_db_readonly_result;
+use acdd_code::reader::codemap::CodeMapReader;
 use acdd_core::file_roles::FileRoleClassifier;
 use acdd_core::path_policy::{scopes_overlap, WorkspacePathPolicy};
 use acdd_core::ports::DomainContextReq;
-use acdd_index::db::CodeMapReader;
 use acdd_state::context::budget::pack_json_lens;
 use anyhow::Result;
 use serde_json::json;

@@ -6,9 +6,8 @@ version = 4
 name = "acdd"
 version = "0.9.5"
 dependencies = [
+ "acdd-code",
  "acdd-core",
- "acdd-index",
- "acdd-lint",
  "acdd-state",
  "agent-client-protocol",
  "anyhow",
@@ -43,6 +42,51 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "zstd",
+]
+
+[[package]]
+name = "acdd-code"
+version = "0.9.5"
+dependencies = [
+ "acdd-core",
+ "anyhow",
+ "cc",
+ "hashbrown 0.14.5",
+ "hex",
+ "ignore",
+ "indexmap",
+ "libc",
+ "petgraph",
+ "pulldown-cmark",
+ "rayon",
+ "regex",
+ "rusqlite",
+ "schemars",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "sha2 0.10.9",
+ "toml",
+ "tree-sitter",
+ "tree-sitter-bash",
+ "tree-sitter-c",
+ "tree-sitter-c-sharp",
+ "tree-sitter-cpp",
+ "tree-sitter-css",
+ "tree-sitter-go",
+ "tree-sitter-html",
+ "tree-sitter-java",
+ "tree-sitter-javascript",
+ "tree-sitter-json",
+ "tree-sitter-kotlin",
+ "tree-sitter-php",
+ "tree-sitter-python",
+ "tree-sitter-ruby",
+ "tree-sitter-rust",
+ "tree-sitter-toml-ng",
+ "tree-sitter-typescript",
+ "tree-sitter-yaml",
  "zstd",
 ]
 
@@ -91,63 +135,6 @@ dependencies = [
  "tokio-stream",
  "zeroize",
  "zstd",
-]
-
-[[package]]
-name = "acdd-index"
-version = "0.9.5"
-dependencies = [
- "acdd-core",
- "acdd-lint",
- "anyhow",
- "cc",
- "hashbrown 0.14.5",
- "hex",
- "ignore",
- "indexmap",
- "libc",
- "petgraph",
- "pulldown-cmark",
- "rayon",
- "regex",
- "rusqlite",
- "schemars",
- "serde",
- "serde_json",
- "serde_yaml",
- "sha2 0.10.9",
- "toml",
- "tree-sitter",
- "tree-sitter-bash",
- "tree-sitter-c",
- "tree-sitter-c-sharp",
- "tree-sitter-cpp",
- "tree-sitter-css",
- "tree-sitter-go",
- "tree-sitter-html",
- "tree-sitter-java",
- "tree-sitter-javascript",
- "tree-sitter-json",
- "tree-sitter-kotlin",
- "tree-sitter-php",
- "tree-sitter-python",
- "tree-sitter-ruby",
- "tree-sitter-rust",
- "tree-sitter-toml-ng",
- "tree-sitter-typescript",
- "tree-sitter-yaml",
- "zstd",
-]
-
-[[package]]
-name = "acdd-lint"
-version = "0.9.5"
-dependencies = [
- "acdd-core",
- "schemars",
- "serde",
- "serde_json",
- "serde_yaml",
 ]
 
 [[package]]

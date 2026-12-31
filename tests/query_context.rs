@@ -1,11 +1,14 @@
 #[path = "common/mod.rs"]
 pub mod common;
 
+use acdd_code::pipeline as writer;
+use acdd_code::{
+    spectrum::traversal,
+    store::{reader, symbols},
+};
 use acdd_core::response::{CoverageOptions, QueryOptions};
 #[cfg(feature = "lang-python")]
 use acdd_core::response::{Detail, ResponsePolicy, SourceOptions};
-use acdd_index::db::{reader, symbols, traversal};
-use acdd_index::pipeline as writer;
 #[cfg(feature = "lang-python")]
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::Connection;

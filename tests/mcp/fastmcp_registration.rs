@@ -1,7 +1,7 @@
 #![cfg(feature = "lang-python")]
 
 use crate::common::Workspace;
-use acdd_index::db::{commitments, reader};
+use acdd_code::store::{commitments, reader};
 
 #[test]
 fn fastmcp_tool_decorators_link_to_handlers_without_claiming_other_tool_methods() {

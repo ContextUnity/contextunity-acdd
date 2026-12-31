@@ -402,7 +402,8 @@ fn is_combining_mark(c: char) -> bool {
     )
 }
 
-fn slug(text: &str) -> String {
+/// Normalizes a Markdown heading or anchor fragment into a slug.
+pub fn slug(text: &str) -> String {
     text.chars()
         .flat_map(char::to_lowercase)
         .filter_map(|c| match c {

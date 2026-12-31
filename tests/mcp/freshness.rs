@@ -4,7 +4,7 @@ use crate::common::mcp_client::{in_process_server, invalidate_mcp_connection_cac
 pub(super) use crate::common::Workspace;
 use crate::harness::McpTestHarness;
 use acdd::mcp::server::Server;
-use acdd_index::{db, scanner};
+use acdd_code::scanner;
 use serde_json::{json, Value};
 use std::{fs, sync::mpsc, time::Duration};
 fn snapshot(server: &Server) -> anyhow::Result<Value> {
@@ -15,10 +15,10 @@ fn snapshot(server: &Server) -> anyhow::Result<Value> {
         None,
         None,
     )?;
-    let opts = acdd_index::db::traversal::GraphQueryOptions {
+    let opts = acdd_code::spectrum::traversal::GraphQueryOptions {
         lint: None,
         depth: 1,
-        direction: acdd_index::db::traversal::ImpactDirection::Inbound,
+        direction: acdd_code::spectrum::traversal::ImpactDirection::Inbound,
         coverage: acdd_core::response::CoverageOptions::default(),
         page: &page,
     };

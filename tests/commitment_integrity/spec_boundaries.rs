@@ -59,8 +59,7 @@ fn inv_spec_crate_boundary_and_workspace_deps_ssot() {
     for rel in [
         "Cargo.toml",
         "crates/acdd-core/Cargo.toml",
-        "crates/acdd-lint/Cargo.toml",
-        "crates/acdd-index/Cargo.toml",
+        "crates/acdd-code/Cargo.toml",
         "crates/acdd-state/Cargo.toml",
         "crates/acdd-cas/Cargo.toml",
         "crates/acdd-gw/Cargo.toml",
@@ -100,7 +99,7 @@ fn inv_spec_crate_boundary_and_workspace_deps_ssot() {
     );
 
     // 1b. Root `Cargo.toml` `[dependencies]` must stay free of `rusqlite`, `tree-sitter`, and
-    //     `pulldown-cmark` (confined to `crates/acdd-index/Cargo.toml`), and `[dev-dependencies]`
+    //     `pulldown-cmark` (confined to `crates/acdd-code/Cargo.toml`), and `[dev-dependencies]`
     //     must not depend on `pulldown-cmark`.
     let root_deps = root_cargo
         .get("dependencies")
@@ -153,15 +152,15 @@ fn inv_spec_crate_boundary_and_workspace_deps_ssot() {
             }
         }
     }
-    let index_cargo = parsed_toml(&manifest_dir.join("crates/acdd-index/Cargo.toml"));
+    let index_cargo = parsed_toml(&manifest_dir.join("crates/acdd-code/Cargo.toml"));
     let index_deps = index_cargo
         .get("dependencies")
         .and_then(toml::Value::as_table)
-        .expect("crates/acdd-index/Cargo.toml [dependencies]");
+        .expect("crates/acdd-code/Cargo.toml [dependencies]");
     for confined in ["rusqlite", "tree-sitter", "pulldown-cmark"] {
         assert!(
             index_deps.contains_key(confined),
-            "crates/acdd-index/Cargo.toml [dependencies] must own '{confined}'"
+            "crates/acdd-code/Cargo.toml [dependencies] must own '{confined}'"
         );
     }
 
@@ -282,12 +281,12 @@ fn inv_spec_crate_boundary_and_workspace_deps_ssot() {
     }
 
     // 4. `crates/acdd-index` may only enter `crates/acdd-core/src/spec` through `acdd_core::spec::frontmatter`
-    //    and `crates/acdd-index/src/docs/mod.rs` must not define a duplicate `fn split_frontmatter`.
+    //    and `crates/acdd-code/src/docs/mod.rs` must not define a duplicate `fn split_frontmatter`.
     let mut index_rs = Vec::new();
-    collect_rs_files(&manifest_dir.join("crates/acdd-index/src"), &mut index_rs);
+    collect_rs_files(&manifest_dir.join("crates/acdd-code/src"), &mut index_rs);
     assert!(
         !index_rs.is_empty(),
-        "expected .rs files in crates/acdd-index/src"
+        "expected .rs files in crates/acdd-code/src"
     );
     for file in &index_rs {
         let code = std::fs::read_to_string(file).unwrap();
@@ -303,14 +302,14 @@ fn inv_spec_crate_boundary_and_workspace_deps_ssot() {
         }
     }
     let docs_rs =
-        std::fs::read_to_string(manifest_dir.join("crates/acdd-index/src/docs/mod.rs")).unwrap();
+        std::fs::read_to_string(manifest_dir.join("crates/acdd-code/src/docs/mod.rs")).unwrap();
     assert!(
         docs_rs.contains("acdd_core::spec::frontmatter::split_frontmatter"),
-        "crates/acdd-index/src/docs/mod.rs must reuse acdd_core::spec::frontmatter::split_frontmatter"
+        "crates/acdd-code/src/docs/mod.rs must reuse acdd_core::spec::frontmatter::split_frontmatter"
     );
     assert!(
         !docs_rs.contains("fn split_frontmatter"),
-        "crates/acdd-index/src/docs/mod.rs must not redefine fn split_frontmatter"
+        "crates/acdd-code/src/docs/mod.rs must not redefine fn split_frontmatter"
     );
 
     // 5. `crates/acdd-state` removed `src/spec.rs` and `validate.rs`/`deps/validate.rs`/`roadmap/**`
@@ -569,36 +568,28 @@ fn inv_lint_contract_crate_dependency_fence() {
     let members = root_cargo["workspace"]["members"]
         .as_array()
         .expect("workspace.members array");
-    assert!(
+    assert_eq!(
         members
             .iter()
+            .filter(|member| member.as_str() == Some("crates/acdd-code"))
+            .count(),
+        1,
+        "workspace.members must contain crates/acdd-code exactly once"
+    );
+    assert!(
+        !members
+            .iter()
             .any(|member| member.as_str() == Some("crates/acdd-lint")),
-        "workspace.members must contain crates/acdd-lint"
+        "workspace.members must not contain retired crates/acdd-lint"
+    );
+    assert!(
+        !members
+            .iter()
+            .any(|member| member.as_str() == Some("crates/acdd-index")),
+        "workspace.members must not contain retired crates/acdd-index"
     );
 
-    // `acdd-lint` depends only on `acdd-core` and the serde/schemars family.
-    let allowed: BTreeSet<&str> = ["acdd-core", "serde", "serde_json", "serde_yaml", "schemars"]
-        .into_iter()
-        .collect();
-    let lint_cargo = parsed_toml(&manifest_dir.join("crates/acdd-lint/Cargo.toml"));
-    for section in ["dependencies", "dev-dependencies", "build-dependencies"] {
-        let Some(table) = lint_cargo.get(section).and_then(toml::Value::as_table) else {
-            continue;
-        };
-        for (name, value) in table {
-            assert!(
-                allowed.contains(name.as_str()),
-                "crates/acdd-lint/Cargo.toml [{section}] contains disallowed crate '{name}'"
-            );
-            assert_eq!(
-                value.get("workspace").and_then(toml::Value::as_bool),
-                Some(true),
-                "crates/acdd-lint dependency '{name}' must use workspace = true"
-            );
-        }
-    }
-
-    // No leaf or state crate depends on `acdd-lint`; only index and the host consume it.
+    // No leaf or state crate depends on `acdd-code` or retired `acdd-lint`.
     for rel in [
         "crates/acdd-core/Cargo.toml",
         "crates/acdd-state/Cargo.toml",
@@ -610,13 +601,19 @@ fn inv_lint_contract_crate_dependency_fence() {
                     !table.contains_key("acdd-lint"),
                     "{rel} [{section}] must not depend on acdd-lint"
                 );
+                assert!(
+                    !table.contains_key("acdd-code"),
+                    "{rel} [{section}] must not depend on acdd-code"
+                );
             }
         }
     }
 
-    let lib = std::fs::read_to_string(manifest_dir.join("crates/acdd-lint/src/lib.rs")).unwrap();
+    let lib =
+        std::fs::read_to_string(manifest_dir.join("crates/acdd-code/src/lint_contract/mod.rs"))
+            .unwrap();
     assert!(
         lib.contains("#![forbid(unsafe_code)]"),
-        "crates/acdd-lint must forbid unsafe code"
+        "crates/acdd-code/src/lint_contract must forbid unsafe code"
     );
 }

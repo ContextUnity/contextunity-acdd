@@ -787,7 +787,7 @@ fn pf007_worktree_diff_conflict_slice_and_readonly_confinement_contract() {
     // 4. Malformed owned overlays (missing overlay_meta / missing overlay_changed_files)
     // emit OVERLAY_UNREADABLE and keep the query successful and read-only.
     let wt_a_overlay =
-        acdd_index::db::facade::overlay::overlay_path_for_worktree(primary.root(), &wt_a)
+        acdd_code::store::facade::overlay::overlay_path_for_worktree(primary.root(), &wt_a)
             .expect("wt_a overlay path");
     for setup_sql in [
         "CREATE TABLE unrelated (k TEXT);",

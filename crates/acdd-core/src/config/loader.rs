@@ -326,6 +326,8 @@ fn load_adapter_inner(
         parse_adapter_config_file(&canonical_root, adapter_path, selected, checkout_only, mode)?;
     let env = AcddEnv::from_process();
     let adapter_version = raw.adapter_version.clone();
+    super::versions::SchemaVersionRegistry::validate_adapter_version(adapter_version.as_deref())
+        .map_err(super::versions::SchemaVersionSkew::into_acdd_error)?;
     raw.response
         .validate()
         .map_err(|e| AcddError::new(ErrorCode::WorkflowSchemaInvalid, e.to_string()))?;
@@ -418,15 +420,6 @@ fn load_adapter_inner(
     let (linked_workspaces, linked_workspace_errors) =
         resolve_linked_workspaces(&canonical_root, configs);
 
-    let milestones = specs
-        .get("milestones")
-        .map(|cfg| cfg.patterns().into_iter().map(str::to_owned).collect())
-        .unwrap_or_else(|| vec!["docs/milestones".into()]);
-    let plans = specs
-        .get("plans")
-        .map(|cfg| cfg.patterns().into_iter().map(str::to_owned).collect())
-        .unwrap_or_else(|| vec!["docs/plans".into()]);
-
     Ok(StrictAdapterReport {
         adapter: Adapter {
             sensitive: raw.sensitive,
@@ -448,8 +441,6 @@ fn load_adapter_inner(
             linked_workspaces,
             owners: raw.owners.unwrap_or_default(),
             aliases: raw.aliases.unwrap_or_default(),
-            milestones,
-            plans,
             specs,
             specs_dirs,
             workflows_dirs,
@@ -521,8 +512,84 @@ fn resolve_adapter_roots(
     Ok(roots)
 }
 
-/// Formats the adapter configuration for serialization into SQLite database metadata.
-pub fn policy(root: &Path, adapter: &Adapter) -> Value {
+/// Typed persisted adapter configuration stored in SQLite database metadata.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct PersistedAdapterSnapshot {
+    /// Optional workspace-relative adapter file path.
+    #[serde(default)]
+    pub adapter_path: Option<String>,
+    /// Normalized workspace-relative source roots.
+    pub roots: Vec<String>,
+    /// Configured documentation root patterns/files.
+    #[serde(default)]
+    pub docs: Vec<String>,
+    /// Declared file-role overrides.
+    #[serde(default)]
+    pub file_roles: crate::file_roles::FileRolePatterns,
+    /// Sensitive path patterns excluded from previews/exports.
+    #[serde(default)]
+    pub sensitive: Vec<String>,
+    /// File count and byte-size limits.
+    pub limits: ScannerLimits,
+    /// Exact directory/file names excluded from scans.
+    pub ignored_names: BTreeSet<String>,
+    /// Optional `adapter_version` pin declared in `acdd.yaml`.
+    #[serde(default)]
+    pub adapter_version: Option<String>,
+    /// Content hash of the normalized adapter configuration.
+    #[serde(default)]
+    pub digest: String,
+    /// Resolved linked secondary workspaces.
+    #[serde(default)]
+    pub linked_workspaces: Vec<LinkedWorkspace>,
+    /// Path-pattern to owner-name mappings.
+    #[serde(default)]
+    pub owners: BTreeMap<String, String>,
+    /// Path/symbol alias mappings.
+    #[serde(default)]
+    pub aliases: BTreeMap<String, String>,
+    /// Configured spec collections.
+    #[serde(default = "default_specs")]
+    pub specs: BTreeMap<String, SpecConfig>,
+    /// Directories searched for external spec schema files.
+    #[serde(default = "default_specs_dirs")]
+    pub specs_dirs: Vec<String>,
+    /// Directories searched for custom workflows.
+    #[serde(default = "default_workflows_dirs")]
+    pub workflows_dirs: Vec<String>,
+    /// Directories searched for externalized lint/architecture rules.
+    #[serde(default = "default_lint_dirs")]
+    pub lint_dirs: Vec<String>,
+    /// Directories searched for framework definitions.
+    #[serde(default = "default_frameworks_dirs")]
+    pub frameworks_dirs: Vec<String>,
+    /// Resolved CLI roadmap display settings.
+    #[serde(default)]
+    pub roadmap: RoadmapDisplayConfig,
+    /// Optional persisted state store URI.
+    #[serde(default)]
+    pub state_store: Option<String>,
+    /// State SQLite database path.
+    #[serde(default = "default_state_db")]
+    pub state_db: String,
+    /// Number of retained run trace files.
+    #[serde(default = "default_retain_traces")]
+    pub retain_traces: usize,
+    /// Lint zone definitions that shape indexed facts.
+    #[serde(default)]
+    pub index_zones: BTreeMap<String, Vec<String>>,
+}
+
+fn default_state_db() -> String {
+    DEFAULT_STATE_DB.to_owned()
+}
+
+fn default_retain_traces() -> usize {
+    DEFAULT_RETAIN_TRACES
+}
+
+/// Formats the adapter configuration as a typed [`PersistedAdapterSnapshot`] for SQLite metadata.
+pub fn policy(root: &Path, adapter: &Adapter) -> PersistedAdapterSnapshot {
     // allow-discard: optional canonical root for prefix stripping when available
     let canonical_root = crate::fs::canonicalize_path(root).ok();
     let strip = |path: &Path| {
@@ -537,30 +604,122 @@ pub fn policy(root: &Path, adapter: &Adapter) -> Value {
             .to_string_lossy()
             .into_owned()
     };
-    json!({
-        "adapter_path": adapter.adapter_path.as_ref().map(|path| strip(path)),
-        "roots": adapter.roots.iter().map(|p| strip(p)).collect::<Vec<_>>(),
-        "docs": adapter.docs,
-        "file_roles": adapter.file_roles,
-        "sensitive": adapter.sensitive,
-        "limits": &adapter.limits,
-        "ignored_names": adapter.ignored_names,
-        "adapter_version": adapter.adapter_version,
-        "digest": adapter.digest,
-        "linked_workspaces": adapter.linked_workspaces,
-        "owners": adapter.owners,
-        "aliases": adapter.aliases,
-        "milestones": adapter.milestones,
-        "plans": adapter.plans,
-        "specs": adapter.specs,
-        "specs_dirs": adapter.specs_dirs,
-        "workflows_dirs": adapter.workflows_dirs,
-        "lint_dirs": adapter.lint_dirs,
-        "frameworks_dirs": adapter.frameworks_dirs,
-        "roadmap": adapter.roadmap,
-        "state_db": adapter.state_db,
-        "retain_traces": adapter.retain_traces,
-        "index_zones": &adapter.index_zones,
+    PersistedAdapterSnapshot {
+        adapter_path: adapter.adapter_path.as_ref().map(|path| strip(path)),
+        roots: adapter.roots.iter().map(|p| strip(p)).collect(),
+        docs: adapter.docs.clone(),
+        file_roles: adapter.file_roles.clone(),
+        sensitive: adapter.sensitive.clone(),
+        limits: adapter.limits.clone(),
+        ignored_names: adapter.ignored_names.clone(),
+        adapter_version: adapter.adapter_version.clone(),
+        digest: adapter.digest.clone(),
+        linked_workspaces: adapter.linked_workspaces.clone(),
+        owners: adapter.owners.clone(),
+        aliases: adapter.aliases.clone(),
+        specs: adapter.specs.clone(),
+        specs_dirs: adapter.specs_dirs.clone(),
+        workflows_dirs: adapter.workflows_dirs.clone(),
+        lint_dirs: adapter.lint_dirs.clone(),
+        frameworks_dirs: adapter.frameworks_dirs.clone(),
+        roadmap: adapter.roadmap.clone(),
+        state_store: None,
+        state_db: adapter.state_db.clone(),
+        retain_traces: adapter.retain_traces,
+        index_zones: adapter.index_zones.clone(),
+    }
+}
+
+/// Reconstructs and validates an [`Adapter`] from a typed [`PersistedAdapterSnapshot`].
+fn read_policy_from_snapshot(
+    root: &Path,
+    snapshot: &PersistedAdapterSnapshot,
+) -> std::result::Result<Adapter, AcddError> {
+    let invalid = |msg: String| AcddError::new(ErrorCode::WorkflowSchemaInvalid, msg);
+    super::versions::SchemaVersionRegistry::validate_adapter_version(
+        snapshot.adapter_version.as_deref(),
+    )
+    .map_err(super::versions::SchemaVersionSkew::into_acdd_error)?;
+    let adapter_path = match snapshot.adapter_path.as_deref() {
+        None => None,
+        Some(raw) => persisted_adapter_path(
+            root,
+            &Value::Object(Map::from_iter([(
+                "adapter_path".to_owned(),
+                Value::String(raw.to_owned()),
+            )])),
+        )?,
+    };
+    let roots = snapshot
+        .roots
+        .iter()
+        .map(|p| {
+            if p.is_empty() {
+                Ok(root.to_path_buf())
+            } else {
+                checked_child(root, Path::new(p)).map_err(|e| invalid(e.to_string()))
+            }
+        })
+        .collect::<std::result::Result<Vec<_>, AcddError>>()?;
+    snapshot.limits.validate()?;
+    let mut specs = snapshot.specs.clone();
+    validate_and_normalize_specs(&mut specs)?;
+    validate_confined_search_dirs(
+        &snapshot.specs_dirs,
+        "specs_dirs",
+        ErrorCode::SpecSchemaInvalid,
+    )?;
+    validate_confined_search_dirs(
+        &snapshot.workflows_dirs,
+        "workflows_dirs",
+        ErrorCode::WorkflowSchemaInvalid,
+    )?;
+    validate_confined_search_dirs(
+        &snapshot.lint_dirs,
+        "lint_dirs",
+        ErrorCode::WorkflowSchemaInvalid,
+    )?;
+    validate_confined_search_dirs(
+        &snapshot.frameworks_dirs,
+        "frameworks_dirs",
+        ErrorCode::WorkflowSchemaInvalid,
+    )?;
+    snapshot.roadmap.validate()?;
+    let (state_store, state_db) = resolve_state_store_and_db(
+        snapshot.state_store.as_deref(),
+        Some(&snapshot.state_db),
+        None,
+    )?;
+    if snapshot.retain_traces == 0 {
+        return Err(invalid("invalid persisted retain_traces".into()));
+    }
+    Ok(Adapter {
+        adapter_path,
+        response: ResponsePolicy::default(),
+        modules: SubsystemRegistry::default(),
+        sensitive: snapshot.sensitive.clone(),
+        limits: snapshot.limits.clone(),
+        roots,
+        docs: snapshot.docs.clone(),
+        file_roles: snapshot.file_roles.clone(),
+        ignored_names: snapshot.ignored_names.clone(),
+        adapter_version: snapshot.adapter_version.clone(),
+        digest: snapshot.digest.clone(),
+        linked_workspaces: snapshot.linked_workspaces.clone(),
+        owners: snapshot.owners.clone(),
+        aliases: snapshot.aliases.clone(),
+        specs,
+        specs_dirs: snapshot.specs_dirs.clone(),
+        workflows_dirs: snapshot.workflows_dirs.clone(),
+        lint_dirs: snapshot.lint_dirs.clone(),
+        frameworks_dirs: snapshot.frameworks_dirs.clone(),
+        roadmap: snapshot.roadmap.clone(),
+        hooks: Default::default(),
+        state_store,
+        state_db,
+        retain_traces: snapshot.retain_traces,
+        index_zones: snapshot.index_zones.clone(),
+        debug: false,
     })
 }
 
@@ -616,122 +775,19 @@ pub fn persisted_adapter_path(
     }
 }
 
-fn parse_persisted_or<T: serde::de::DeserializeOwned>(
-    value: &Value,
-    field: &str,
-    default: impl FnOnce() -> T,
-) -> std::result::Result<T, AcddError> {
-    match value.get(field) {
-        None | Some(Value::Null) => Ok(default()),
-        Some(v) => serde_json::from_value(v.clone()).map_err(|e| {
-            AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
-                format!("invalid persisted {field}: {e}"),
-            )
-        }),
-    }
-}
-
-/// Reads and reconstructs an Adapter from a deserialized JSON Value.
+/// Reads and reconstructs an Adapter from a deserialized JSON Value via [`PersistedAdapterSnapshot`].
 pub fn read_policy_from_value(
     root: &Path,
     value: &Value,
 ) -> std::result::Result<Adapter, AcddError> {
-    let invalid = |msg: String| AcddError::new(ErrorCode::WorkflowSchemaInvalid, msg);
-    let adapter_path = persisted_adapter_path(root, value)?;
-    let roots = value["roots"]
-        .as_array()
-        .ok_or_else(|| invalid("invalid persisted roots".into()))?
-        .iter()
-        .map(|v| {
-            let p = v.as_str().ok_or_else(|| invalid("invalid root".into()))?;
-            if p.is_empty() {
-                Ok(root.to_path_buf())
-            } else {
-                checked_child(root, Path::new(p)).map_err(|e| invalid(e.to_string()))
-            }
-        })
-        .collect::<std::result::Result<Vec<_>, AcddError>>()?;
-    let limits: ScannerLimits = serde_json::from_value(value["limits"].clone())
-        .map_err(|e| invalid(format!("invalid persisted limits: {e}")))?;
-    limits.validate()?;
-    let ignored_names: BTreeSet<String> = serde_json::from_value(value["ignored_names"].clone())
-        .map_err(|e| invalid(format!("invalid persisted ignored names: {e}")))?;
-    let adapter_version = parse_persisted_or(value, "adapter_version", || None)?;
-    let digest = parse_persisted_or(value, "digest", String::new)?;
-    let linked_workspaces: Vec<LinkedWorkspace> =
-        parse_persisted_or(value, "linked_workspaces", Vec::new)?;
-    let owners: BTreeMap<String, String> = parse_persisted_or(value, "owners", BTreeMap::new)?;
-    let aliases: BTreeMap<String, String> = parse_persisted_or(value, "aliases", BTreeMap::new)?;
-    let milestones: Vec<String> = parse_persisted_or(value, "milestones", Vec::new)?;
-    let plans: Vec<String> = parse_persisted_or(value, "plans", Vec::new)?;
-    let mut specs: BTreeMap<String, SpecConfig> =
-        parse_persisted_or(value, "specs", default_specs)?;
-    validate_and_normalize_specs(&mut specs)?;
-    let specs_dirs: Vec<String> = parse_persisted_or(value, "specs_dirs", default_specs_dirs)?;
-    validate_confined_search_dirs(&specs_dirs, "specs_dirs", ErrorCode::SpecSchemaInvalid)?;
-    let workflows_dirs: Vec<String> =
-        parse_persisted_or(value, "workflows_dirs", default_workflows_dirs)?;
-    validate_confined_search_dirs(
-        &workflows_dirs,
-        "workflows_dirs",
-        ErrorCode::WorkflowSchemaInvalid,
-    )?;
-    let lint_dirs: Vec<String> = parse_persisted_or(value, "lint_dirs", default_lint_dirs)?;
-    validate_confined_search_dirs(&lint_dirs, "lint_dirs", ErrorCode::WorkflowSchemaInvalid)?;
-    let frameworks_dirs: Vec<String> =
-        parse_persisted_or(value, "frameworks_dirs", default_frameworks_dirs)?;
-    validate_confined_search_dirs(
-        &frameworks_dirs,
-        "frameworks_dirs",
-        ErrorCode::WorkflowSchemaInvalid,
-    )?;
-    let roadmap: RoadmapDisplayConfig =
-        parse_persisted_or(value, "roadmap", RoadmapDisplayConfig::default)?;
-    roadmap.validate()?;
-    let state_db: String = parse_persisted_or(value, "state_db", || DEFAULT_STATE_DB.to_owned())?;
-    let persisted_state_store: Option<String> = parse_persisted_or(value, "state_store", || None)?;
-    let (state_store, state_db) =
-        resolve_state_store_and_db(persisted_state_store.as_deref(), Some(&state_db), None)?;
-    let retain_traces: usize =
-        parse_persisted_or(value, "retain_traces", || DEFAULT_RETAIN_TRACES)?;
-    if retain_traces == 0 {
-        return Err(invalid("invalid persisted retain_traces".into()));
-    }
-    let sensitive: Vec<String> = parse_persisted_or(value, "sensitive", Vec::new)?;
-    let index_zones = parse_persisted_or(value, "index_zones", BTreeMap::new)?;
-    let docs: Vec<String> = parse_persisted_or(value, "docs", Vec::new)?;
-    let file_roles = parse_persisted_or(value, "file_roles", Default::default)?;
-    Ok(Adapter {
-        adapter_path,
-        response: ResponsePolicy::default(),
-        modules: SubsystemRegistry::default(),
-        sensitive,
-        limits,
-        roots,
-        docs,
-        file_roles,
-        ignored_names,
-        adapter_version,
-        digest,
-        linked_workspaces,
-        owners,
-        aliases,
-        milestones,
-        plans,
-        specs,
-        specs_dirs,
-        workflows_dirs,
-        lint_dirs,
-        frameworks_dirs,
-        roadmap,
-        hooks: Default::default(),
-        state_store,
-        state_db,
-        retain_traces,
-        index_zones,
-        debug: false,
-    })
+    let snapshot: PersistedAdapterSnapshot =
+        serde_json::from_value(value.clone()).map_err(|e| {
+            AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("invalid persisted adapter snapshot: {e}"),
+            )
+        })?;
+    read_policy_from_snapshot(root, &snapshot)
 }
 
 /// Validate a configured search-directory list (`specs_dirs`, `workflows_dirs`, `lint_dirs`).

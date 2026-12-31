@@ -499,7 +499,7 @@ fn sql_tools_preserve_literal_public_values_and_internal_structural_rows() {
         );
     }
     let conn = m.workspace().open();
-    let structural_rows = acdd_index::db::reader::rows(
+    let structural_rows = acdd_code::store::reader::rows(
         &conn,
         "SELECT 1 AS path_id, 2 AS owner_path_id, 'node' AS node_hash, 'path' AS path_hash, '{\"a\":1}' AS details, 'null' AS invariants, '[\"symbol\"]' AS referenced_symbols",
         &[],

@@ -1,12 +1,8 @@
 //! Built-in CLI and MCP guidance topics; `init` delegates to [`super::init`].
 
 use super::init;
+use acdd_code::{reader::codemap::CodeMapReader, scanner, spectrum::analyze::AnalyzeMode};
 use acdd_core::subsystems::{SubsystemId, ToolId};
-use acdd_index::lint_config::LintConfig;
-use acdd_index::{
-    db::{analyze::AnalyzeMode, CodeMapReader},
-    scanner,
-};
 use anyhow::{bail, Result};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -44,7 +40,7 @@ pub(crate) fn run_with_adapter(
     topic: &str,
     force: bool,
     adapter: &scanner::Adapter,
-    lint: &LintConfig,
+    lint: &acdd_code::lint_contract::ArchitectureConfig,
     reader: Option<&CodeMapReader>,
 ) -> Result<Value> {
     run_with_adapter_mode(root, topic, force, false, adapter, lint, reader)
@@ -57,7 +53,7 @@ pub(crate) fn run_with_adapter_mode(
     force: bool,
     cli_only: bool,
     adapter: &scanner::Adapter,
-    lint: &LintConfig,
+    lint: &acdd_code::lint_contract::ArchitectureConfig,
     reader: Option<&CodeMapReader>,
 ) -> Result<Value> {
     let root = scanner::canonical_root(root)?;
@@ -90,13 +86,19 @@ pub(crate) fn run_with_adapter_mode(
 
 /// Rule catalog of the `lint` topic; the topic is disabled when the `lint` feature is not compiled.
 #[cfg(feature = "lint")]
-fn lint_catalog(reader: Option<&CodeMapReader>, lint: &LintConfig) -> Result<Value> {
-    let catalog = acdd_index::db::lint::rule_catalog(reader, Some(lint), None, None, None)?;
+fn lint_catalog(
+    reader: Option<&CodeMapReader>,
+    lint: &acdd_code::lint_contract::ArchitectureConfig,
+) -> Result<Value> {
+    let catalog = acdd_code::spectrum::lint::rule_catalog(reader, Some(lint), None, None, None)?;
     Ok(serde_json::to_value(&catalog)?)
 }
 
 #[cfg(not(feature = "lint"))]
-fn lint_catalog(_: Option<&CodeMapReader>, _: &LintConfig) -> Result<Value> {
+fn lint_catalog(
+    _: Option<&CodeMapReader>,
+    _: &acdd_code::lint_contract::ArchitectureConfig,
+) -> Result<Value> {
     Ok(json!({}))
 }
 
@@ -164,10 +166,10 @@ fn analyze_modes() -> String {
     all.join("|")
 }
 
-/// Canonical lint category list derived from `acdd_lint::LintCategory::ALL` (empty without the `lint` feature).
+/// Canonical lint category list derived from `acdd_code::lint_contract::LintCategory::ALL` (empty without the `lint` feature).
 fn lint_categories() -> String {
     #[cfg(feature = "lint")]
-    let all: Vec<&str> = acdd_lint::LintCategory::ALL
+    let all: Vec<&str> = acdd_code::lint_contract::LintCategory::ALL
         .iter()
         .map(|c| c.as_str())
         .collect();

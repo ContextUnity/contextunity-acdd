@@ -141,7 +141,7 @@ impl TestProvider {
                 actions: vec![],
                 checks: vec![CheckCapability {
                     name: "lint".to_owned(),
-                    input_schema: acdd_lint::lint_check_input_schema(),
+                    input_schema: acdd_code::lint_contract::lint_check_input_schema(),
                     observes_changed_paths: true,
                 }],
                 context: vec![ContextCapability::simple("edit_pulse")],

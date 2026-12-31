@@ -438,7 +438,7 @@ mod binary_identity_guard {
     #[cfg(target_os = "linux")]
     #[test]
     fn cold_staged_publication_aborts_under_generation_lock_on_binary_drift() {
-        use acdd_index::pipeline::{build_with_selection_and_guard, hooks::PipelineTestHooks};
+        use acdd_code::pipeline::{build_with_selection_and_guard, hooks::PipelineTestHooks};
         use std::process::Command;
 
         if std::env::var_os("ACDD_COLD_TOCTOU_CHILD").is_some() {
@@ -481,7 +481,6 @@ mod binary_identity_guard {
                 &workspace_root,
                 &db_path,
                 None,
-                Some(&workspace_root.join(".acdd/extraction-cache")),
                 Some(hooks),
                 Some(&guard),
             )

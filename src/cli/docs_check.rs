@@ -1,6 +1,5 @@
 use crate::format::OutputFormat;
 use acdd_core::config::Adapter;
-use acdd_index::lint_config::LintConfig;
 use anyhow::{bail, Result};
 use std::path::Path;
 
@@ -15,7 +14,7 @@ fn write_line(output: &mut dyn std::io::Write, line: &str) -> Result<()> {
 pub(super) fn check(
     root: &Path,
     adapter: &Adapter,
-    lint: &LintConfig,
+    lint: &acdd_code::lint_contract::ArchitectureConfig,
     format: OutputFormat,
     output: &mut dyn std::io::Write,
 ) -> Result<()> {
@@ -43,7 +42,11 @@ pub(super) fn check(
     }
 }
 
-fn check_links(root: &Path, adapter: &Adapter, lint: &LintConfig) -> Result<usize> {
+fn check_links(
+    root: &Path,
+    adapter: &Adapter,
+    lint: &acdd_code::lint_contract::ArchitectureConfig,
+) -> Result<usize> {
     let (files_checked, mut errors) =
         acdd_core::markdown::collect_link_errors_with_adapter(root, adapter, None)?;
     errors.extend(doc_catalog_errors(root, adapter, lint)?);
@@ -55,11 +58,19 @@ fn check_links(root: &Path, adapter: &Adapter, lint: &LintConfig) -> Result<usiz
 
 /// Lint rule-catalog documentation errors; the catalog exists only when the `lint` feature is compiled.
 #[cfg(feature = "lint")]
-fn doc_catalog_errors(root: &Path, adapter: &Adapter, lint: &LintConfig) -> Result<Vec<String>> {
-    acdd_index::db::lint::collect_doc_catalog_errors(root, adapter, lint)
+fn doc_catalog_errors(
+    root: &Path,
+    adapter: &Adapter,
+    lint: &acdd_code::lint_contract::ArchitectureConfig,
+) -> Result<Vec<String>> {
+    acdd_code::spectrum::lint::collect_doc_catalog_errors(root, adapter, lint)
 }
 
 #[cfg(not(feature = "lint"))]
-fn doc_catalog_errors(_: &Path, _: &Adapter, _: &LintConfig) -> Result<Vec<String>> {
+fn doc_catalog_errors(
+    _: &Path,
+    _: &Adapter,
+    _: &acdd_code::lint_contract::ArchitectureConfig,
+) -> Result<Vec<String>> {
     Ok(Vec::new())
 }

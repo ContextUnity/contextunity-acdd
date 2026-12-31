@@ -314,7 +314,7 @@ fn assert_unsupported_ast_json(m: &mut McpTestHarness, language: &str) {
 
 #[test]
 fn ast_language_inference_and_actionable_diagnostics() {
-    use acdd_index::languages;
+    use acdd_code::languages;
     let many_calls: String = (0..16).map(|i| format!("many_call({i})\n")).collect();
     let fixture = AnalysisFixture::indexed_files(&[
         (

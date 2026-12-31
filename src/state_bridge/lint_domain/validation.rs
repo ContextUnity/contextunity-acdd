@@ -2,9 +2,9 @@
 
 use super::common::LintDomainProvider;
 use crate::state_bridge::worktree_db::open_strict_readonly_code_snapshot;
+use acdd_code::lint_contract::validate_lint_file_yaml;
+use acdd_code::spectrum::lint::collect_unmatched_rule_selector_warnings;
 use acdd_core::ports::{is_rel_under_dirs, ConfigDiagnostic, ConfigScope, ConfigValidation};
-use acdd_index::db::lint::collect_unmatched_rule_selector_warnings;
-use acdd_lint::validate_lint_file_yaml;
 use anyhow::Result;
 
 impl LintDomainProvider {
@@ -32,7 +32,10 @@ impl LintDomainProvider {
                 });
             }
             ConfigScope::Workspace => {
-                let arch = match acdd_lint::load_architecture(&self.root, &self.config.lint_dirs) {
+                let arch = match acdd_code::lint_contract::load_architecture(
+                    &self.root,
+                    &self.config.lint_dirs,
+                ) {
                     Ok(arch) => arch,
                     Err(err) => {
                         found.diagnostics.push(ConfigDiagnostic {

@@ -26,7 +26,7 @@ fn live_edit_pulse_unborn_head_emits_no_signature_findings() {
             policy: &policy,
             git_baseline: Some("HEAD"),
             adapter: None,
-            link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+            link_fn: Some(acdd_code::linker::link_compact_with_typed_registry),
         },
     )
     .expect("unborn HEAD repo evaluates cleanly");
@@ -165,7 +165,7 @@ fn live_edit_pulse_single_file_arch_rules_in_db_and_ram_modes() {
             policy: &policy,
             git_baseline: Some("HEAD"),
             adapter: None,
-            link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+            link_fn: Some(acdd_code::linker::link_compact_with_typed_registry),
         },
     )
     .unwrap();
@@ -218,7 +218,7 @@ fn live_edit_pulse_single_file_arch_rules_in_db_and_ram_modes() {
                 policy: &policy,
                 git_baseline: Some("HEAD"),
                 adapter: None,
-                link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+                link_fn: Some(acdd_code::linker::link_compact_with_typed_registry),
             },
         )
         .unwrap();
@@ -245,7 +245,7 @@ fn live_edit_pulse_single_file_arch_rules_in_db_and_ram_modes() {
             policy: &policy,
             git_baseline: Some("HEAD"),
             adapter: None,
-            link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+            link_fn: Some(acdd_code::linker::link_compact_with_typed_registry),
         },
     )
     .unwrap();
@@ -310,7 +310,7 @@ fn live_edit_pulse_forbid_calls_matches_qualified_and_aliased_calls_in_db_and_ra
                     policy: &policy,
                     git_baseline: None,
                     adapter: None,
-                    link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+                    link_fn: Some(acdd_code::linker::link_compact_with_typed_registry),
                 },
             )
             .unwrap();
@@ -515,12 +515,12 @@ fn live_edit_pulse_persisted_lint_selector_parity_for_edge_kinds_confidences_and
     let persisted = parity_conn
         .reader()
         .run_lint_with_diff(
-            &acdd_index::db::lint::LintRequest {
+            &acdd_code::spectrum::lint::LintRequest {
                 target: None,
                 paths: None,
-                categories: Some(&[acdd_lint::LintCategory::Arch]),
+                categories: Some(&[acdd_code::lint_contract::LintCategory::Arch]),
                 rule_ids: None,
-                minimum_severity: Some(acdd_lint::LintSeverity::Warn),
+                minimum_severity: Some(acdd_code::lint_contract::LintSeverity::Warn),
                 architecture: Some(&parity_arch),
                 workspace_root: Some(parity_ws.root()),
                 page: &page,
@@ -682,15 +682,16 @@ fn live_edit_pulse_blank_typed_details_are_absent_on_persisted_lint_and_sqlite_l
         }
     }
     drop(raw_conn);
-    let raw_reader = acdd_index::db::CodeMapReader::open_raw_confined_readonly(&raw_db).unwrap();
+    let raw_reader =
+        acdd_code::reader::codemap::CodeMapReader::open_raw_confined_readonly(&raw_db).unwrap();
     let raw_lint = raw_reader
         .run_lint_with_diff(
-            &acdd_index::db::lint::LintRequest {
+            &acdd_code::spectrum::lint::LintRequest {
                 target: None,
                 paths: None,
-                categories: Some(&[acdd_lint::LintCategory::Arch]),
+                categories: Some(&[acdd_code::lint_contract::LintCategory::Arch]),
                 rule_ids: None,
-                minimum_severity: Some(acdd_lint::LintSeverity::Warn),
+                minimum_severity: Some(acdd_code::lint_contract::LintSeverity::Warn),
                 architecture: Some(&raw_arch),
                 workspace_root: Some(parity_ws.root()),
                 page: &page,
@@ -707,7 +708,7 @@ fn live_edit_pulse_blank_typed_details_are_absent_on_persisted_lint_and_sqlite_l
             policy: &policy,
             git_baseline: None,
             adapter: None,
-            link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+            link_fn: Some(acdd_code::linker::link_compact_with_typed_registry),
         },
     )
     .unwrap();
@@ -763,7 +764,7 @@ fn live_edit_pulse_live_selector_parity_matches_persisted_lint_in_db_and_ram_mod
                 policy: &policy,
                 git_baseline: None,
                 adapter: None,
-                link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+                link_fn: Some(acdd_code::linker::link_compact_with_typed_registry),
             },
         )
         .unwrap();
@@ -906,7 +907,7 @@ fn live_edit_pulse_shifted_public_signature_keeps_callers_and_covering_tests() {
             policy: &policy,
             git_baseline: Some("HEAD"),
             adapter: None,
-            link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+            link_fn: Some(acdd_code::linker::link_compact_with_typed_registry),
         },
     )
     .unwrap();
@@ -979,7 +980,7 @@ fn live_edit_pulse_markdown_links_anchors_claims_and_broken_doc_edges() {
             policy: &policy,
             git_baseline: None,
             adapter: None,
-            link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+            link_fn: Some(acdd_code::linker::link_compact_with_typed_registry),
         },
     )
     .unwrap();
@@ -1034,7 +1035,7 @@ fn live_edit_pulse_markdown_links_anchors_claims_and_broken_doc_edges() {
 #[test]
 fn live_edit_ast_pattern_combinators_and_node_scope_match_persisted_semantics_and_degrade_non_strict(
 ) {
-    use acdd_lint::lint_file::architecture_from_lint_yaml;
+    use acdd_code::lint_contract::lint_file::architecture_from_lint_yaml;
 
     let ws = Workspace::new();
     ws.write("acdd.yaml", "roots: [.]\n");
@@ -1067,7 +1068,7 @@ fn live_edit_ast_pattern_combinators_and_node_scope_match_persisted_semantics_an
             policy: &WorkspacePathPolicy::default(),
             git_baseline: None,
             adapter: None,
-            link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+            link_fn: Some(acdd_code::linker::link_compact_with_typed_registry),
         },
     )
     .expect("non-strict live pulse degrades instead of failing on match limits");
@@ -1089,7 +1090,7 @@ fn live_edit_ast_pattern_combinators_and_node_scope_match_persisted_semantics_an
 #[cfg(feature = "lang-typescript")]
 #[test]
 fn live_edit_ast_pattern_compile_failures_isolate_to_the_rule_and_grammar_pair() {
-    use acdd_lint::lint_file::architecture_from_lint_yaml;
+    use acdd_code::lint_contract::lint_file::architecture_from_lint_yaml;
 
     let ws = Workspace::new();
     ws.write("acdd.yaml", "roots: [.]\n");
@@ -1115,7 +1116,7 @@ fn live_edit_ast_pattern_compile_failures_isolate_to_the_rule_and_grammar_pair()
             policy: &WorkspacePathPolicy::default(),
             git_baseline: None,
             adapter: None,
-            link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+            link_fn: Some(acdd_code::linker::link_compact_with_typed_registry),
         },
     )
     .expect("a grammar-specific compile failure must not abort the pulse");
@@ -1142,7 +1143,7 @@ fn live_edit_ast_pattern_compile_failures_isolate_to_the_rule_and_grammar_pair()
 #[cfg(all(feature = "lang-java", feature = "lang-rust"))]
 #[test]
 fn public_signature_diff_keeps_overloads_and_skips_test_surface() {
-    use acdd_index::db::symbols::changed_public_signatures;
+    use acdd_code::store::symbols::changed_public_signatures;
     let java = |first: &str, last: &str| {
         format!("public class A {{\n    public void run({first}) {{}}\n    public void run({last}) {{}}\n}}\n")
     };
@@ -1201,8 +1202,8 @@ fn public_signature_diff_keeps_overloads_and_skips_test_surface() {
             vec![],
         ),
     ] {
-        let base_typed = acdd_index::ast::extract_typed(path, language, &base).unwrap();
-        let live_typed = acdd_index::ast::extract_typed(path, language, &live).unwrap();
+        let base_typed = acdd_code::ast::extract_typed(path, language, &base).unwrap();
+        let live_typed = acdd_code::ast::extract_typed(path, language, &live).unwrap();
         let changed: Vec<_> = changed_public_signatures(&base_typed, &live_typed)
             .into_iter()
             .map(|(node, line)| (node.qualname.as_str(), line))
@@ -1240,7 +1241,7 @@ fn live_signature_diff_follows_configured_file_roles() {
             policy: &policy,
             git_baseline: Some("HEAD"),
             adapter: Some(&adapter),
-            link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+            link_fn: Some(acdd_code::linker::link_compact_with_typed_registry),
         },
     )
     .unwrap();
@@ -1299,7 +1300,7 @@ fn live_edit_pulse_external_findings_keep_import_modules_and_skip_workspace_abse
             policy: &policy,
             git_baseline: Some("HEAD"),
             adapter: None,
-            link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+            link_fn: Some(acdd_code::linker::link_compact_with_typed_registry),
         },
     )
     .unwrap();
@@ -1344,7 +1345,7 @@ fn live_edit_pulse_perf_no_io_in_loop_matches_persisted_lint_per_language() {
                 policy: &policy,
                 git_baseline: None,
                 adapter: None,
-                link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+                link_fn: Some(acdd_code::linker::link_compact_with_typed_registry),
             },
         )
         .unwrap();

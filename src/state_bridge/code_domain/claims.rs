@@ -3,9 +3,9 @@
 use super::super::worktree_db::{open_code_db_readonly_result, resolve_worktree_config};
 use super::super::worktree_scope::index_generation;
 use super::common::CodeDomainProvider;
+use acdd_code::reader::codemap::SymbolDefiningPathMap;
+use acdd_code::store::LiveSourceOverlay;
 use acdd_core::ports::{DomainCheckOutcome, DomainCheckReq};
-use acdd_index::db::facade::SymbolDefiningPathMap;
-use acdd_index::db::LiveSourceOverlay;
 use anyhow::Result;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -107,7 +107,11 @@ impl CodeDomainProvider {
         };
         let adapter =
             resolve_worktree_config(&self.root, &req.worktree, &self.config, &self.lint)?.adapter;
-        let overlay = LiveSourceOverlay::new(&req.worktree, &adapter);
+        let overlay = LiveSourceOverlay::with_roles(
+            &req.worktree,
+            &adapter,
+            acdd_code::pipeline::effective_file_role_classifier(&req.worktree, &adapter),
+        );
         let mut explicit_paths: Vec<&str> = claims
             .iter()
             .filter_map(|(_, entry)| entry.as_ref().ok()?.0.as_deref())

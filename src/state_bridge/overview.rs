@@ -1,13 +1,10 @@
+use acdd_code::{
+    reader::codemap::CodeMapReader,
+    scanner::{self, Adapter},
+    store::reader::{OverviewAspect, OverviewOptions},
+};
 use acdd_core::response::QueryOptions;
 use acdd_core::subsystems::SubsystemId;
-use acdd_index::lint_config::LintConfig;
-use acdd_index::{
-    db::{
-        reader::{OverviewAspect, OverviewOptions},
-        CodeMapReader,
-    },
-    scanner::{self, Adapter},
-};
 use acdd_state::types::RunStatus;
 use acdd_state::usecases::{ListReq, StateQuery, StateQueryOutput};
 use anyhow::Result;
@@ -22,7 +19,7 @@ pub(crate) fn overview(
     reader: &CodeMapReader,
     root: &Path,
     adapter: Option<&Adapter>,
-    lint: Option<&LintConfig>,
+    lint: Option<&acdd_code::lint_contract::ArchitectureConfig>,
     aspects: Option<&[String]>,
     path: Option<&str>,
     page: &QueryOptions,
@@ -117,20 +114,20 @@ fn active_runs(root: &Path, adapter: Option<&Adapter>, page: &QueryOptions) -> V
             std::sync::Arc::new(super::code_domain::CodeDomainProvider::with_code_db(
                 root.to_path_buf(),
                 cfg.clone(),
-                LintConfig::default(),
+                acdd_code::lint_contract::ArchitectureConfig::default(),
                 None,
             )),
             #[cfg(feature = "lint")]
             std::sync::Arc::new(super::lint_domain::LintDomainProvider::with_code_db(
                 root.to_path_buf(),
                 cfg.clone(),
-                LintConfig::default(),
+                acdd_code::lint_contract::ArchitectureConfig::default(),
                 None,
             )),
             std::sync::Arc::new(super::docs_domain::DocsDomainProvider::with_code_db(
                 root.to_path_buf(),
                 cfg.clone(),
-                LintConfig::default(),
+                acdd_code::lint_contract::ArchitectureConfig::default(),
                 None,
             )),
         ],

@@ -353,7 +353,7 @@ fn workspace_coverage_keeps_published_scope_identity_across_restart_and_rebuild(
         None,
     )
     .expect("resolve persisted workspace coverage page");
-    let persisted = reader::overview_with_options(
+    let persisted = acdd_code::reader::codemap::search::overview_with_options(
         &connection,
         &reader::OverviewOptions {
             aspects: None,

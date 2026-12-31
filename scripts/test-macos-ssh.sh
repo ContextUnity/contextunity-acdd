@@ -50,6 +50,21 @@ resolve_scope_to_target() {
         crates/acdd-state/tests/state_integration|crates/acdd-state/tests/state_integration.rs|crates/acdd-state/tests/state_integration/*.rs|crates/acdd-state/tests/state_integration/*/*.rs)
             printf '%s\n' "--package acdd-state --test state_integration"
             ;;
+        crates/acdd-code/tests/common|crates/acdd-code/tests/common/*.rs|crates/acdd-code/tests/common/*/*.rs)
+            printf '%s\n' "--package acdd-code --all-targets"
+            ;;
+        crates/acdd-code/tests/commitment_integrity|crates/acdd-code/tests/commitment_integrity/*.rs|crates/acdd-code/tests/commitment_integrity/*/*.rs)
+            printf '%s\n' "--package acdd-code --test commitment_integrity"
+            ;;
+        crates/acdd-code/tests/core|crates/acdd-code/tests/core/*.rs|crates/acdd-code/tests/core/*/*.rs|crates/acdd-code/tests/incremental|crates/acdd-code/tests/incremental/*.rs|crates/acdd-code/tests/incremental/*/*.rs)
+            printf '%s\n' "--package acdd-code --test core"
+            ;;
+        crates/acdd-code/tests/languages|crates/acdd-code/tests/languages/*.rs|crates/acdd-code/tests/languages/*/*.rs|crates/acdd-code/tests/framework_manifests|crates/acdd-code/tests/framework_manifests/*.rs|crates/acdd-code/tests/framework_manifests/*/*.rs)
+            printf '%s\n' "--package acdd-code --test languages"
+            ;;
+        crates/acdd-code/tests/linker|crates/acdd-code/tests/linker/*.rs|crates/acdd-code/tests/linker/*/*.rs|crates/acdd-code/tests/receivers|crates/acdd-code/tests/receivers/*.rs|crates/acdd-code/tests/receivers/*/*.rs)
+            printf '%s\n' "--package acdd-code --test linker"
+            ;;
         crates/*/tests/*.rs)
             local crate="${p#crates/}"
             crate="${crate%%/*}"
@@ -488,7 +503,7 @@ for tgt in "${targets[@]}"; do
                     ;;
             esac
             ;;
-        *" --package acdd-core "*|*" --package acdd-index "*)
+        *" --package acdd-core "*|*" --package acdd-code "*)
             case "$tgt_padded" in
                 *" --all-targets "*)
                     test_cmd+=(--features test-support)

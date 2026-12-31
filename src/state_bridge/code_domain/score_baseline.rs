@@ -3,23 +3,20 @@
 use super::super::worktree_db::{open_code_db_readonly_result, resolve_worktree_config};
 use super::super::worktree_scope::index_generation;
 use super::common::CodeDomainProvider;
+use acdd_code::{
+    pipeline,
+    reader::codemap::CodeMapReader,
+    spectrum::analyze::{
+        score::{compute_score_delta, ScoreDelta, Scorecard},
+        AnalyzeMode, AnalyzeRequest,
+    },
+};
 use acdd_core::{
     contracts::ids::GitOid,
     format::hash::sha256_serde_json_hex,
     git::{materialize_git_tree, resolve_git_tree_or_commit},
     ports::{DomainCheckOutcome, DomainCheckReq, FreshnessObservation},
     response::{QueryOptions, ResponsePolicy},
-};
-use acdd_index::{
-    db::{
-        analyze::{
-            score::{compute_score_delta, ScoreDelta, Scorecard},
-            AnalyzeMode, AnalyzeRequest,
-        },
-        CodeMapReader,
-    },
-    lint_config::LintConfig,
-    pipeline,
 };
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
@@ -53,7 +50,7 @@ impl BaselineScoreReport {
 pub(crate) fn run_score_with_baseline_typed(
     reader: &CodeMapReader,
     root: &Path,
-    lint: Option<&LintConfig>,
+    lint: Option<&acdd_code::lint_contract::ArchitectureConfig>,
     target: &str,
     base_ref: &str,
     page: &QueryOptions,
@@ -109,7 +106,7 @@ pub(crate) fn run_score_with_baseline_typed(
 pub(crate) fn run_score_with_baseline(
     reader: &CodeMapReader,
     root: &Path,
-    lint: Option<&LintConfig>,
+    lint: Option<&acdd_code::lint_contract::ArchitectureConfig>,
     target: &str,
     base_ref: &str,
     page: &QueryOptions,
@@ -118,21 +115,27 @@ pub(crate) fn run_score_with_baseline(
 }
 
 #[cfg(feature = "lint")]
-fn lint_config_digest(lint: &LintConfig, min_delta: f64) -> Result<String> {
+fn lint_config_digest(
+    lint: &acdd_code::lint_contract::ArchitectureConfig,
+    min_delta: f64,
+) -> Result<String> {
     Ok(sha256_serde_json_hex(
         &json!({ "config": lint, "min_delta": min_delta }),
     )?)
 }
 
 #[cfg(not(feature = "lint"))]
-fn lint_config_digest(_lint: &LintConfig, min_delta: f64) -> Result<String> {
+fn lint_config_digest(
+    _lint: &acdd_code::lint_contract::ArchitectureConfig,
+    min_delta: f64,
+) -> Result<String> {
     Ok(sha256_serde_json_hex(&json!({ "min_delta": min_delta }))?)
 }
 
 fn score_freshness_salt(
     index_gen: &str,
     baseline_oid: &str,
-    lint: &LintConfig,
+    lint: &acdd_code::lint_contract::ArchitectureConfig,
     min_delta: f64,
 ) -> Result<String> {
     let lint_digest = lint_config_digest(lint, min_delta)?;

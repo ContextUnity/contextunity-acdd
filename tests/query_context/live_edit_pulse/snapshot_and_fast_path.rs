@@ -110,7 +110,7 @@ fn live_edit_pulse_skeleton_fast_path_cold_fallback_and_timing() {
                     policy: &policy,
                     git_baseline: Some("HEAD"),
                     adapter: None,
-                    link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+                    link_fn: Some(acdd_code::linker::link_compact_with_typed_registry),
                 },
             )
             .expect("fast-path edit pulse succeeds");
@@ -179,7 +179,7 @@ fn live_edit_pulse_skeleton_fast_path_cold_fallback_and_timing() {
             policy: &policy,
             git_baseline: None,
             adapter: None,
-            link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+            link_fn: Some(acdd_code::linker::link_compact_with_typed_registry),
         },
     )
     .expect("v1 local_facts fallback succeeds");
@@ -226,7 +226,7 @@ fn live_edit_pulse_skeleton_fast_path_cold_fallback_and_timing() {
             policy: &policy,
             git_baseline: None,
             adapter: None,
-            link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+            link_fn: Some(acdd_code::linker::link_compact_with_typed_registry),
         },
     )
     .expect("cold local_facts fallback succeeds");
@@ -411,7 +411,7 @@ fn strict_snapshot_admission_sidecars_fifos_locks_and_concurrency() {
                     policy: &policy,
                     git_baseline: None,
                     adapter: None,
-                    link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+                    link_fn: Some(acdd_code::linker::link_compact_with_typed_registry),
                 },
             );
             assert!(
@@ -505,7 +505,6 @@ fn strict_snapshot_admission_sidecars_fifos_locks_and_concurrency() {
             &writer_root,
             &writer_db,
             None,
-            Some(&writer_root.join(".acdd/extraction-cache")),
             None,
             Some(&before_publish),
         )
@@ -726,7 +725,7 @@ mod tests {
             policy: &policy,
             git_baseline: Some("HEAD"),
             adapter: None,
-            link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+            link_fn: Some(acdd_code::linker::link_compact_with_typed_registry),
         },
     )
     .expect("edit pulse evaluates full scenario");
@@ -823,7 +822,8 @@ mod tests {
         .collect();
     for (yaml, advisory_priority) in [(disabled, None), (errors, Some(0u8))] {
         let mut resolved =
-            acdd_lint::lint_file::architecture_from_lint_yaml(&[("s.yaml", yaml)]).unwrap();
+            acdd_code::lint_contract::lint_file::architecture_from_lint_yaml(&[("s.yaml", yaml)])
+                .unwrap();
         resolved.rules = arch.rules.clone();
         for reader in [Some(conn.reader()), None] {
             let resolved_report = evaluate_edit_pulse(
@@ -835,7 +835,7 @@ mod tests {
                     policy: &policy,
                     git_baseline: Some("HEAD"),
                     adapter: None,
-                    link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+                    link_fn: Some(acdd_code::linker::link_compact_with_typed_registry),
                 },
             )
             .unwrap();
@@ -880,9 +880,14 @@ mod tests {
     ws.write("custom_plans/broken.rs", "pub fn broken_plan( {\n");
     fs::remove_file(ws.path("src/owner_clone.rs")).unwrap();
     fs::remove_file(ws.path("src/was_clone.rs")).unwrap();
-    let mut custom_adapter = acdd_index::scanner::Adapter::default();
-    custom_adapter.plans.push("custom_plans".into());
-    let scan_report = acdd_index::scanner::scan_with_adapter(ws.root(), &custom_adapter).unwrap();
+    let mut custom_adapter = acdd_code::scanner::Adapter::default();
+    custom_adapter
+        .specs
+        .entry("plans".into())
+        .or_default()
+        .paths
+        .push("custom_plans".into());
+    let scan_report = acdd_code::scanner::scan_with_adapter(ws.root(), &custom_adapter).unwrap();
     assert!(
         !scan_report
             .entries
@@ -909,7 +914,7 @@ mod tests {
             policy: &policy,
             git_baseline: None,
             adapter: Some(&custom_adapter),
-            link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+            link_fn: Some(acdd_code::linker::link_compact_with_typed_registry),
         },
     )
     .unwrap();

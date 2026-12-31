@@ -3,8 +3,8 @@
 use super::guard::{GuardPolicyKind, GuardedVerdict, RuleClass};
 use super::protocol::{HookDecision, ToolCall};
 use super::shell::{self, quote, ShellAction};
+use acdd_code::reader::codemap::hook_facts::{HookFacts, HookPathFact};
 use acdd_core::config::hooks::{HookMode, ToolMatcherKind as Kind};
-use acdd_index::db::facade::hook_facts::{HookFacts, HookPathFact};
 use std::collections::BTreeSet;
 
 /// Whole-file native reads longer than this many lines are redirected to ACDD.

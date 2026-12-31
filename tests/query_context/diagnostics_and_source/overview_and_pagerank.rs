@@ -1,11 +1,11 @@
 use super::*;
-use acdd_core::contracts::facts::UnresolvedReason;
-use acdd_index::db::analyze::{
+use acdd_code::models::stable_hash64;
+use acdd_code::spectrum::analyze::{
     analyze_with_mode,
     hotspots::{pagerank_centrality, PageRankConfig},
     AnalyzeMode, AnalyzeRequest,
 };
-use acdd_index::models::stable_hash64;
+use acdd_core::contracts::facts::UnresolvedReason;
 use std::collections::HashSet;
 use std::time::Duration;
 
@@ -45,7 +45,7 @@ fn overview_reports_language_breakdown_and_compiled_profiles() {
     workspace.write("b.rs", "pub fn f() {}\n");
     workspace.build();
     let conn = workspace.open();
-    let overview = reader::overview_with_options(
+    let overview = acdd_code::reader::codemap::search::overview_with_options(
         &conn,
         &reader::OverviewOptions {
             aspects: None,
@@ -55,7 +55,7 @@ fn overview_reports_language_breakdown_and_compiled_profiles() {
     )
     .unwrap();
     let empty_aspects: Vec<String> = Vec::new();
-    let empty_aspect_overview = reader::overview_with_options(
+    let empty_aspect_overview = acdd_code::reader::codemap::search::overview_with_options(
         &conn,
         &reader::OverviewOptions {
             aspects: Some(&empty_aspects),
@@ -88,7 +88,7 @@ fn overview_reports_language_breakdown_and_compiled_profiles() {
         let mut page_options = options(1);
         assert_eq!(overview["languages"]["total"], 2);
         assert!(continue_page(&mut page_options, &overview["languages"]));
-        let next = reader::overview_with_options(
+        let next = acdd_code::reader::codemap::search::overview_with_options(
             &conn,
             &reader::OverviewOptions {
                 aspects: None,
@@ -256,7 +256,7 @@ fn overview_reports_language_breakdown_and_compiled_profiles() {
         for row in diagnostic_rows {
             assert_eq!(row["cause"], row["reason"]);
         }
-        let full_page = reader::overview_with_options(
+        let full_page = acdd_code::reader::codemap::search::overview_with_options(
             &recorded,
             &reader::OverviewOptions {
                 aspects: None,
@@ -271,7 +271,7 @@ fn overview_reports_language_breakdown_and_compiled_profiles() {
                 page_options.offset = 1;
                 page_options.generation = full_page["generation"].as_str().map(str::to_owned);
             }
-            let overview = reader::overview_with_options(
+            let overview = acdd_code::reader::codemap::search::overview_with_options(
                 &recorded,
                 &reader::OverviewOptions {
                     aspects: None,
@@ -359,7 +359,7 @@ fn overview_reports_language_breakdown_and_compiled_profiles() {
         let mut second_scope_page = options(1);
         second_scope_page.offset = 1;
         second_scope_page.generation = full_page["generation"].as_str().map(str::to_owned);
-        let paged = reader::overview_with_options(
+        let paged = acdd_code::reader::codemap::search::overview_with_options(
             &recorded,
             &reader::OverviewOptions {
                 aspects: None,
@@ -374,7 +374,7 @@ fn overview_reports_language_breakdown_and_compiled_profiles() {
     empty.write("empty.py", "# no references\n");
     empty.build();
     let empty_conn = empty.open();
-    let empty_overview = reader::overview_with_options(
+    let empty_overview = acdd_code::reader::codemap::search::overview_with_options(
         &empty_conn,
         &reader::OverviewOptions {
             aspects: None,
@@ -406,7 +406,7 @@ fn overview_reports_language_breakdown_and_compiled_profiles() {
         let conn = projected.open();
         let requested_aspects =
             ["components", "cycles", "languages", "metadata"].map(str::to_owned);
-        let overview = reader::overview_with_options(
+        let overview = acdd_code::reader::codemap::search::overview_with_options(
             &conn,
             &reader::OverviewOptions {
                 aspects: Some(&requested_aspects),
@@ -539,7 +539,7 @@ fn overview_splits_prod_and_tests_resolution_health() {
         )
     };
     let overview_for = |ws: &Workspace| {
-        reader::overview_with_options(
+        acdd_code::reader::codemap::search::overview_with_options(
             &ws.open(),
             &reader::OverviewOptions {
                 aspects: None,
@@ -720,9 +720,11 @@ fn verified_test_coverage_pagerank_and_hotspots_are_deterministic_and_read_only(
     let h_hub = hash_for("central_hub");
     let h_tested = hash_for("tested_service");
     let h_tested_leaf = hash_for("tested_leaf");
-    let covered =
-        symbols::verified_calls_covered_hashes(&conn, Some(&[h_hub, h_tested, h_tested_leaf]))
-            .unwrap();
+    let covered = acdd_code::spectrum::traversal::verified_calls_covered_hashes(
+        &conn,
+        Some(&[h_hub, h_tested, h_tested_leaf]),
+    )
+    .unwrap();
     assert!(
         covered.contains(&h_tested),
         "direct calls-edge test target must be covered"
@@ -736,11 +738,16 @@ fn verified_test_coverage_pagerank_and_hotspots_are_deterministic_and_read_only(
         "lexical-only test_central_hub must not count as verified coverage"
     );
     // Workspace-scale candidate sets are one pass over the covered set, never a join per candidate.
-    let everything = symbols::verified_calls_covered_hashes(&conn, None).unwrap();
+    let everything =
+        acdd_code::spectrum::traversal::verified_calls_covered_hashes(&conn, None).unwrap();
     let workspace_scale: Vec<i64> = (0..200_000)
         .chain([h_hub, h_tested, h_tested_leaf])
         .collect();
-    let scaled = symbols::verified_calls_covered_hashes(&conn, Some(&workspace_scale)).unwrap();
+    let scaled = acdd_code::spectrum::traversal::verified_calls_covered_hashes(
+        &conn,
+        Some(&workspace_scale),
+    )
+    .unwrap();
     assert_eq!(scaled, HashSet::from([h_tested, h_tested_leaf]));
     assert!(scaled.is_subset(&everything));
 
@@ -945,7 +952,7 @@ fn boundary_path_and_entrypoint_modes_trace_calls_and_stay_read_only() {
 /// external plus unresolved dependencies.
 fn adversarial_mem() -> Connection {
     let mem = Connection::open_in_memory().unwrap();
-    mem.execute_batch(acdd_index::db::schema::SCHEMA_DDL)
+    mem.execute_batch(acdd_code::store::schema::SCHEMA_DDL)
         .unwrap();
     mem.execute(
         "INSERT INTO metadata(key,value) VALUES('output_root','mem-gen')",
@@ -1049,7 +1056,7 @@ fn pagerank_budgets_possible_calls_roots_and_unresolved_deps_hold_on_adversarial
 
     let empty_slow = Connection::open_in_memory().unwrap();
     empty_slow
-        .execute_batch(acdd_index::db::schema::SCHEMA_DDL)
+        .execute_batch(acdd_code::store::schema::SCHEMA_DDL)
         .unwrap();
     let late_err = pagerank_centrality(
         &empty_slow,

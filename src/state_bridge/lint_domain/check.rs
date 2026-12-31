@@ -9,6 +9,11 @@ use super::super::worktree_scope::{
 };
 use super::categories::GatedCategories;
 use super::common::LintDomainProvider;
+use acdd_code::languages::{self, dependency_registry::DependencyRegistry};
+use acdd_code::lint_contract::{ArchitectureConfig, LintCategory, LintSeverity};
+use acdd_code::pipeline::CodeMapStore;
+use acdd_code::scanner::{self, ScanReport};
+use acdd_code::{reader::codemap::CodeMapReader, spectrum::lint as db_lint};
 use acdd_core::config::{Adapter, ACDD_CONFIG_FILE};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::file_roles::classify_path;
@@ -18,11 +23,6 @@ use acdd_core::fs::workspace_paths::is_doc_path;
 use acdd_core::path_policy::normalize_rel_path;
 use acdd_core::ports::{DomainCheckOutcome, DomainCheckReq, FreshnessObservation};
 use acdd_core::response::{Detail, QueryOptions, ResponsePolicy};
-use acdd_index::db::{lint as db_lint, CodeMapReader};
-use acdd_index::languages::{self, dependency_registry::DependencyRegistry};
-use acdd_index::pipeline::CodeMapStore;
-use acdd_index::scanner::{self, ScanReport};
-use acdd_lint::{ArchitectureConfig, LintCategory, LintSeverity};
 use anyhow::Result;
 use serde::Deserialize;
 use serde_json::Value;
@@ -100,11 +100,14 @@ fn compute_lint_live_digest(
     if let Ok(arch_digest) = acdd_core::format::hash::sha256_serde_json_hex(lint) {
         file_hashes.insert("__adapter_architecture__".to_owned(), arch_digest);
     }
-    let allow_hash = checked_child(&req.worktree, Path::new(acdd_lint::DEFAULT_LINT_ALLOW_PATH))
-        .map_or_else(
-            |_| "<invalid>".to_owned(),
-            |p| hash_file_or_marker(&p, "<missing>"),
-        );
+    let allow_hash = checked_child(
+        &req.worktree,
+        Path::new(acdd_code::lint_contract::DEFAULT_LINT_ALLOW_PATH),
+    )
+    .map_or_else(
+        |_| "<invalid>".to_owned(),
+        |p| hash_file_or_marker(&p, "<missing>"),
+    );
     file_hashes.insert("__lint_allow__".to_owned(), allow_hash);
     if !req.deferred_public_seams.is_empty() {
         // allow-discard: optional digest salt
@@ -164,12 +167,8 @@ fn hash_scoped_lint_sources(
     }
 }
 
-fn rebuild_index(
-    store: &CodeMapStore<'_>,
-    adapter_path: Option<&Path>,
-    cache_dir: Option<&Path>,
-) -> Result<()> {
-    store.build(adapter_path, cache_dir)?;
+fn rebuild_index(store: &CodeMapStore<'_>, adapter_path: Option<&Path>) -> Result<()> {
+    store.build(adapter_path)?;
     Ok(())
 }
 
@@ -179,7 +178,6 @@ pub(crate) fn ensure_fresh_worktree_index(
     db: &Path,
     adapter: &Adapter,
     adapter_path: Option<&Path>,
-    cache_dir: Option<&Path>,
     pre_scan: Option<&ScanReport>,
     explicit_db: bool,
 ) -> Result<()> {
@@ -190,7 +188,6 @@ pub(crate) fn ensure_fresh_worktree_index(
             db,
             adapter,
             adapter_path,
-            cache_dir,
             pre_scan,
             None,
         )?
@@ -201,7 +198,7 @@ pub(crate) fn ensure_fresh_worktree_index(
     let session = match CodeMapReader::open_locked(db, worktree) {
         Ok(session) => session,
         Err(err) if err.is_rebuild_required() || !db.exists() => {
-            return rebuild_index(&store, adapter_path, cache_dir);
+            return rebuild_index(&store, adapter_path);
         }
         Err(err) => return Err(err.into()),
     };
@@ -212,7 +209,7 @@ pub(crate) fn ensure_fresh_worktree_index(
         || persisted.linked_workspaces != adapter.linked_workspaces
     {
         drop(session);
-        return rebuild_index(&store, adapter_path, cache_dir);
+        return rebuild_index(&store, adapter_path);
     }
 
     let previous = session.reader().inventory_snapshot()?;
@@ -235,7 +232,7 @@ pub(crate) fn ensure_fresh_worktree_index(
     let previous_manifest_digest = session.reader().manifest_digest()?;
     if previous_manifest_digest.as_deref() != Some(manifests.digest()) {
         drop(session);
-        return rebuild_index(&store, adapter_path, cache_dir);
+        return rebuild_index(&store, adapter_path);
     }
 
     let curr_map: BTreeSet<&str> = scan
@@ -269,15 +266,13 @@ pub(crate) fn ensure_fresh_worktree_index(
             .filter(|p| !curr_map.contains(p) && !scan.matched_excluded.contains(*p)),
     )?;
     if has_excluded || !exact_unresolved.is_empty() {
-        return rebuild_index(&store, adapter_path, cache_dir);
+        return rebuild_index(&store, adapter_path);
     }
 
     let modified: Vec<PathBuf> = changed.into_iter().map(PathBuf::from).collect();
-    match store.delta(&modified, adapter_path, cache_dir) {
+    match store.delta(&modified, adapter_path) {
         Ok(()) => Ok(()),
-        Err(err) if err.is_source_snapshot_mismatch() => {
-            rebuild_index(&store, adapter_path, cache_dir)
-        }
+        Err(err) if err.is_source_snapshot_mismatch() => rebuild_index(&store, adapter_path),
         Err(err) => Err(err.into()),
     }
 }
@@ -305,7 +300,7 @@ impl LintDomainProvider {
             let reader = CodeMapReader::open_with_overlay(&base_db, &overlay_path)?;
             index_generation(Some(&reader))
         } else if primary_db.is_file()
-            && acdd_index::db::facade::overlay::boundary_entry(&req.worktree, None)?.is_some()
+            && acdd_code::store::facade::overlay::boundary_entry(&req.worktree, None)?.is_some()
         {
             let reader = CodeMapReader::open_raw_confined_readonly(&primary_db)?;
             index_generation(Some(&reader))
@@ -353,7 +348,7 @@ impl LintDomainProvider {
         let (wt_db, primary_db) =
             worktree_code_db_candidate(&self.root, &req.worktree, self.code_db.as_deref());
         let is_linked_default = self.code_db.is_none()
-            && acdd_index::db::facade::overlay::boundary_entry(&req.worktree, Some(&wt_db))?
+            && acdd_code::store::facade::overlay::boundary_entry(&req.worktree, Some(&wt_db))?
                 .is_some();
         let pre_scan = if is_linked_default || !wt_db.is_file() {
             let scan = scanner::scan_with_adapter(&req.worktree, &worktree_adapter)?;
@@ -375,7 +370,6 @@ impl LintDomainProvider {
             &wt_db,
             &worktree_adapter,
             local_adapter_path.as_deref(),
-            None,
             pre_scan.as_ref(),
             self.code_db.is_some(),
         )?;
@@ -384,10 +378,13 @@ impl LintDomainProvider {
             if let Some((base_db, overlay_path)) =
                 super::super::worktree_db::linked_worktree_overlay_paths(&req.worktree, &primary_db)
             {
-                acdd_index::db::LockedCodeMapSession::open_with_overlay(&base_db, &overlay_path)?
+                acdd_code::reader::codemap::LockedCodeMapSession::open_with_overlay(
+                    &base_db,
+                    &overlay_path,
+                )?
             } else if primary_db.is_file() {
                 let primary_root =
-                    acdd_index::db::facade::overlay::boundary_entry(&req.worktree, None)?
+                    acdd_code::store::facade::overlay::boundary_entry(&req.worktree, None)?
                         .unwrap_or_else(|| self.root.clone());
                 CodeMapReader::open_locked(&primary_db, &primary_root)?
             } else {
@@ -523,11 +520,11 @@ fn ratchet_diagnostics(
     pulse: &db_lint::EditPulseRequest<'_>,
 ) -> Vec<String> {
     let findings = (!req.changed_paths.is_empty())
-        .then(|| acdd_index::db::evaluate_edit_pulse(Some(reader), pulse).ok()) // allow-discard: edit_pulse ratchet hints are best-effort
+        .then(|| acdd_code::reader::codemap::evaluate_edit_pulse(Some(reader), pulse).ok()) // allow-discard: edit_pulse ratchet hints are best-effort
         .flatten()
         .map(|report| report.findings)
         .unwrap_or_default();
-    let is_ratchet = |kind: &str| db_lint::edit_pulse::RatchetKind::parse(kind).is_some();
+    let is_ratchet = |kind: &str| acdd_code::reader::edit_pulse::RatchetKind::parse(kind).is_some();
     (findings.iter().filter(|f| is_ratchet(&f.kind)))
         .take(6)
         .map(|f| {
@@ -617,7 +614,7 @@ pub(crate) fn resolve_cli_lint_diff(
 pub(crate) fn write_lint_allow_file(
     root: &Path,
     rel_path: &Path,
-    allow_obj: &acdd_lint::LintAllowFile,
+    allow_obj: &acdd_code::lint_contract::LintAllowFile,
 ) -> Result<()> {
     acdd_core::fs::atomic::atomic_write(
         &root.join(rel_path),

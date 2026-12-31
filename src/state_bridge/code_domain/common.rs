@@ -1,11 +1,10 @@
 //! Shared `CodeDomainProvider` struct and helper functions (`code_domain` leaf module).
 
 pub(super) use super::super::diff_paths::{collect_git_diff_paths, effective_baseline_ref};
+use acdd_code::models::tags::NodeKind;
+use acdd_code::store::LiveSourceOverlay;
 use acdd_core::config::Adapter;
 use acdd_core::path_policy::WorkspacePathPolicy;
-use acdd_index::db::LiveSourceOverlay;
-use acdd_index::lint_config::LintConfig;
-use acdd_index::models::tags::NodeKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -19,7 +18,7 @@ pub(super) struct ScopedCodeSnapshot {
 pub struct CodeDomainProvider {
     pub(super) root: PathBuf,
     pub(super) config: Adapter,
-    pub(super) lint: LintConfig,
+    pub(super) lint: acdd_code::lint_contract::ArchitectureConfig,
     pub(super) code_db: Option<PathBuf>,
     pub(super) snapshot_cache: Mutex<Option<Arc<ScopedCodeSnapshot>>>,
 }
@@ -29,7 +28,7 @@ impl CodeDomainProvider {
     pub fn with_code_db(
         root: PathBuf,
         config: Adapter,
-        lint: LintConfig,
+        lint: acdd_code::lint_contract::ArchitectureConfig,
         code_db: Option<PathBuf>,
     ) -> Self {
         Self {

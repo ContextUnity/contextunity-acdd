@@ -38,7 +38,7 @@ impl LintDomainProvider {
         } = resolve_worktree_config(&self.root, &req.worktree, &self.config, &self.lint)?;
         let snapshot =
             open_strict_readonly_code_snapshot(&self.root, &req.worktree, self.code_db.as_deref());
-        let report = acdd_index::db::evaluate_edit_pulse(
+        let report = acdd_code::reader::codemap::evaluate_edit_pulse(
             snapshot.as_ref().map(|s| s.reader()),
             &live_edit_request(
                 (&req.worktree, &req.path_policy, req.baseline_ref.as_deref()),
@@ -99,16 +99,16 @@ impl LintDomainProvider {
 pub(super) fn live_edit_request<'a>(
     (worktree, policy, baseline_ref): (&'a Path, &'a WorkspacePathPolicy, Option<&'a str>),
     paths: &'a [String],
-    lint: &'a acdd_lint::ArchitectureConfig,
+    lint: &'a acdd_code::lint_contract::ArchitectureConfig,
     adapter: &'a acdd_core::config::Adapter,
-) -> acdd_index::db::lint::EditPulseRequest<'a> {
-    acdd_index::db::lint::EditPulseRequest {
+) -> acdd_code::spectrum::lint::EditPulseRequest<'a> {
+    acdd_code::spectrum::lint::EditPulseRequest {
         workspace_root: worktree,
         paths,
         architecture: Some(lint),
         policy,
         git_baseline: Some(effective_baseline_ref(baseline_ref)),
         adapter: Some(adapter),
-        link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+        link_fn: Some(acdd_code::linker::link_compact_with_typed_registry),
     }
 }

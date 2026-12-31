@@ -1,18 +1,20 @@
 use crate::common::Workspace;
 use crate::{reader, writer};
-use acdd_core::path_policy::WorkspacePathPolicy;
-use acdd_core::platform::lock::acquire_exclusive_bounded;
-use acdd_core::response::{QueryOptions, ResponsePolicy};
-use acdd_index::db::cache::exclusive_lock;
-use acdd_index::db::lint::edit_pulse::types::EditPulseFinding;
-use acdd_index::db::lint::LintRequest;
-use acdd_index::db::LockedCodeMapSession;
-use acdd_index::db::{evaluate_edit_pulse, lint::EditPulseRequest};
-use acdd_index::typed_facts::{decode_statement_skeleton_tuples, decode_statement_skeletons};
-use acdd_lint::{
+use acdd_code::lint_contract::{
     ArchRuleKind, ArchRuleSpec, ArchitectureConfig, AstPatternSpec, CommonSettings, LintCategory,
     LintSeverity, ZoneSelector,
 };
+use acdd_code::reader::codemap::LockedCodeMapSession;
+use acdd_code::reader::edit_pulse::types::EditPulseFinding;
+use acdd_code::reader::{codemap::evaluate_edit_pulse, edit_pulse::EditPulseRequest};
+use acdd_code::semantic::typed_facts::{
+    decode_statement_skeleton_tuples, decode_statement_skeletons,
+};
+use acdd_code::spectrum::lint::LintRequest;
+use acdd_code::store::cache::exclusive_lock;
+use acdd_core::path_policy::WorkspacePathPolicy;
+use acdd_core::platform::lock::acquire_exclusive_bounded;
+use acdd_core::response::{QueryOptions, ResponsePolicy};
 use rusqlite::Connection;
 #[cfg(unix)]
 use std::ffi::CString;

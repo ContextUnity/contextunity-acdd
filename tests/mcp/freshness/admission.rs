@@ -160,8 +160,8 @@ fn run_admission_cases(cases: &[AdmissionCase]) {
     for &(ref fault, accepted, mcp) in cases {
         let fault_label = format!("{fault:?}");
         {
-            let _readers = db::reader::idle::release_idle_readers(&database).unwrap();
-            let _lock = db::cache::exclusive_lock(&database).unwrap();
+            let _readers = acdd_code::store::reader::idle::release_idle_readers(&database).unwrap();
+            let _lock = acdd_code::store::cache::exclusive_lock(&database).unwrap();
             if ws.path("acdd.yaml").exists() {
                 fs::remove_file(ws.path("acdd.yaml")).unwrap();
             }
@@ -228,7 +228,7 @@ fn run_admission_cases(cases: &[AdmissionCase]) {
             }
         }
         let before = fs::read(&database).unwrap();
-        let identity = db::cache::identity(&database).unwrap();
+        let identity = acdd_code::store::cache::identity(&database).unwrap();
         if mcp {
             let client = client.get_or_insert_with(|| McpTestHarness::from_server(server.clone()));
             let response = client
@@ -248,14 +248,17 @@ fn run_admission_cases(cases: &[AdmissionCase]) {
                 )
                 .unwrap();
                 assert_eq!(overview["freshness"]["refresh"], "rebuild");
-                assert!(db::reader::open(&database, ws.root()).is_ok());
+                assert!(acdd_code::store::reader::open(&database, ws.root()).is_ok());
             }
         }
         let result = snapshot(&direct);
         assert_eq!(result.is_ok(), accepted, "{fault_label}: {result:?}");
         if !accepted {
             assert_eq!(fs::read(&database).unwrap(), before);
-            assert_eq!(db::cache::identity(&database).unwrap(), identity);
+            assert_eq!(
+                acdd_code::store::cache::identity(&database).unwrap(),
+                identity
+            );
         }
         drop(direct);
         if ws.path("alias.sqlite").exists() {

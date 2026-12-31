@@ -16,13 +16,10 @@ zones:
     - "crates/acdd-core/src/config/limits.rs"
     - "crates/acdd-core/src/config/specs.rs"
   lint:
-    - "crates/acdd-lint/src/**"
     - "crates/acdd-code/src/lint_contract/**"
   index:
-    - "crates/acdd-index/src/**"
     - "crates/acdd-code/src/**"
   index_db:
-    - "crates/acdd-index/src/db/**"
     - "crates/acdd-code/src/store/**"
     - "crates/acdd-code/src/spectrum/**"
   state:

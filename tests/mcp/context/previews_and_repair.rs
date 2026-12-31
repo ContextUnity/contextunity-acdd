@@ -510,7 +510,7 @@ fn repair_variadic_matcher_budget_is_checked_inside_backtracking() {
     workspace.write("service.py", source);
     invalidate_mcp_connection_cache(&workspace.db()).unwrap();
     let ast_search = |src: &str, path: &str, pat: &str, limit: usize| {
-        acdd_index::ast::search::PreparedAstMatcher::new("python", pat)
+        acdd_code::ast::search::PreparedAstMatcher::new("python", pat)
             .unwrap()
             .search_page(
                 src,

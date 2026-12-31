@@ -123,10 +123,10 @@ fn same_server_refreshes_non_source_manifests_outside_source_roots() {
         None,
     )
     .unwrap();
-    let opts = acdd_index::db::traversal::GraphQueryOptions {
+    let opts = acdd_code::spectrum::traversal::GraphQueryOptions {
         lint: None,
         depth: 1,
-        direction: acdd_index::db::traversal::ImpactDirection::Inbound,
+        direction: acdd_code::spectrum::traversal::ImpactDirection::Inbound,
         coverage: acdd_core::response::CoverageOptions::default(),
         page: &page,
     };
@@ -373,12 +373,11 @@ fn manifest_changes_trigger_deterministic_rebuild_in_both_admit_and_delta() {
 
     // 2. Change manifest on disk and verify delta performs rebuild
     ws.write("requirements.txt", "requests>=2.2\n");
-    let delta_res = acdd_index::pipeline::delta_with_selection(
+    let delta_res = acdd_code::pipeline::delta_with_selection(
         ws.root(),
         &db,
         &[PathBuf::from("src/app.py")],
         None,
-        Some(&ws.path(".acdd/extraction-cache")),
     )
     .unwrap();
     assert!(delta_res.is_object());

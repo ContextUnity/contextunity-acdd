@@ -1,5 +1,5 @@
 use crate::common::Workspace;
-use acdd_index::db::reader;
+use acdd_code::store::reader;
 use rusqlite::Connection;
 use serde_json::Value;
 use std::path::Path;

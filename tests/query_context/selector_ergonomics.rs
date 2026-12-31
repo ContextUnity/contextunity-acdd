@@ -1,5 +1,5 @@
 use super::*;
-use acdd_index::db::reader::SelectorError;
+use acdd_code::store::reader::SelectorError;
 
 #[test]
 fn scoped_selector_resolves_matching_symbol() {
@@ -119,9 +119,13 @@ fn selector_colon_scoped_suffix_and_one_hop_imports() {
 
 #[test]
 fn design_depth_lints_matrix() {
+    use acdd_code::lint_contract::{
+        ArchitectureConfig, LintAllowEntry, LintAllowFile, LintCategory,
+    };
+    use acdd_code::spectrum::lint::{
+        allow, enforced_invariant_ids, run_lint_with_diff, LintRequest,
+    };
     use acdd_core::errors::ErrorCode;
-    use acdd_index::db::lint::{allow, enforced_invariant_ids, run_lint_with_diff, LintRequest};
-    use acdd_lint::{ArchitectureConfig, LintAllowEntry, LintAllowFile, LintCategory};
 
     // 1. Clean fixture: acyclic modules, deep module, <= 15 source files + non-source docs, test-only cycles.
     let clean = Workspace::new();
@@ -260,7 +264,7 @@ fn design_depth_lints_matrix() {
     );
     ws.build();
     let conn = ws.open();
-    let arch_cfg = acdd_lint::lint_file::architecture_from_lint_yaml(&[(
+    let arch_cfg = acdd_code::lint_contract::lint_file::architecture_from_lint_yaml(&[(
         "t.yaml",
         "settings:\n  arch.design_depth.tangle:\n    invariant: INV-DESIGN-DEPTH-LINTS\n",
     )])
@@ -327,7 +331,7 @@ fn design_depth_lints_matrix() {
     );
 
     // 3. Disablement by exact id + threshold override + allow-baseline suppression.
-    let disabled_cfg = acdd_lint::lint_file::architecture_from_lint_yaml(&[(
+    let disabled_cfg = acdd_code::lint_contract::lint_file::architecture_from_lint_yaml(&[(
         "t.yaml",
         "settings:\n  arch.design_depth.tangle:\n    enabled: false\n  arch.design_depth.shallow_module:\n    enabled: false\n  arch.design_depth.wide_directory:\n    max_entries: 16\n  arch.design_depth.field_leak:\n    enabled: false\n  arch.design_depth.over_wide_visibility:\n    enabled: false\n",
     )])
@@ -388,12 +392,12 @@ fn design_depth_lints_matrix() {
         ".acdd/lint/design_depth.yaml",
         "settings:\n  arch.design_depth.tangle:\n    max_members: 5\n    invariant: INV-DESIGN-DEPTH-LINTS\n",
     );
-    let (_, loaded) = acdd_index::scanner::load_workspace(ws.root(), None).unwrap();
+    let (_, loaded) = acdd_code::scanner::load_workspace(ws.root(), None).unwrap();
     assert_eq!(
         loaded
             .settings
-            .rule(acdd_lint::BuiltinRuleId::DesignDepthTangle)
-            .limit(acdd_lint::RuleOption::MaxMembers),
+            .rule(acdd_code::lint_contract::BuiltinRuleId::DesignDepthTangle)
+            .limit(acdd_code::lint_contract::RuleOption::MaxMembers),
         5
     );
     assert!(allow::load_allow_file(ws.root(), None).unwrap().is_some());
@@ -403,7 +407,7 @@ fn design_depth_lints_matrix() {
         ".acdd/lint/design_depth.yaml",
         "settings:\n  arch.design_depth.tangle:\n    max_members: 0\n",
     );
-    let zero_err = acdd_index::scanner::load_workspace(ws.root(), None).unwrap_err();
+    let zero_err = acdd_code::scanner::load_workspace(ws.root(), None).unwrap_err();
     assert_eq!(zero_err.code, ErrorCode::WorkflowSchemaInvalid);
 
     // Conflicting design_depth across two files fails closed
@@ -415,11 +419,11 @@ fn design_depth_lints_matrix() {
         ".acdd/lint/other.yaml",
         "settings:\n  arch.design_depth.tangle:\n    max_members: 6\n",
     );
-    let conflict_err = acdd_index::scanner::load_workspace(ws.root(), None).unwrap_err();
+    let conflict_err = acdd_code::scanner::load_workspace(ws.root(), None).unwrap_err();
     assert_eq!(conflict_err.code, ErrorCode::WorkflowSchemaInvalid);
 
     // Empty invariant binding fails closed through the same settings validation.
-    let empty_inv = acdd_lint::lint_file::architecture_from_lint_yaml(&[(
+    let empty_inv = acdd_code::lint_contract::lint_file::architecture_from_lint_yaml(&[(
         "t.yaml",
         "settings:\n  arch.design_depth.tangle:\n    invariant: \"   \"\n",
     )]);
@@ -503,8 +507,8 @@ fn design_depth_lints_matrix() {
 
 #[test]
 fn builtin_universal_rule_pack_matrix() {
-    use acdd_index::db::lint::{eval_rules, run_lint_with_diff, LintRequest, RuleEvalRequest};
-    use acdd_lint::{ArchitectureConfig, LintCategory};
+    use acdd_code::lint_contract::{ArchitectureConfig, LintCategory};
+    use acdd_code::spectrum::lint::{eval_rules, run_lint_with_diff, LintRequest, RuleEvalRequest};
 
     // 1. Workspace without .acdd/lint: embedded pass_through, test_only_param, and
     //    cognitive_complexity_exceeded run with defaults, while generated/stub files
@@ -714,7 +718,7 @@ fn builtin_universal_rule_pack_matrix() {
         None,
     )
     .unwrap();
-    let catalog = acdd_index::db::lint::rule_catalog(None, None, None, None, None).unwrap();
+    let catalog = acdd_code::spectrum::lint::rule_catalog(None, None, None, None, None).unwrap();
     let inv_items = inv_res["items"].as_array().unwrap();
     for rule in [
         "field_leak",
@@ -745,7 +749,7 @@ fn builtin_universal_rule_pack_matrix() {
         ".acdd/lint/rules.yaml",
         "settings:\n  arch.design_depth.pass_through:\n    enabled: false\n",
     );
-    let (_, loaded) = acdd_index::scanner::load_workspace(ws.root(), None).unwrap();
+    let (_, loaded) = acdd_code::scanner::load_workspace(ws.root(), None).unwrap();
     let disabled_res = run_lint_with_diff(
         &conn,
         &LintRequest {
@@ -868,12 +872,12 @@ fn builtin_universal_rule_pack_matrix() {
     );
 
     // 4. Embedded universal rule fixtures pass `eval_rules`.
-    let reader = acdd_index::db::CodeMapReader::open(&ws.db_path(), ws.root()).unwrap();
+    let reader = acdd_code::reader::codemap::CodeMapReader::open(&ws.db_path(), ws.root()).unwrap();
     let eval_res = eval_rules(&RuleEvalRequest {
         reader: Some(&reader),
         architecture: Some(&ArchitectureConfig::default()),
         rule_ids: None,
-        link_fn: acdd_index::linker::link_compact_with_typed_registry,
+        link_fn: acdd_code::linker::link_compact_with_typed_registry,
     })
     .unwrap();
     assert_eq!(
@@ -885,10 +889,10 @@ fn builtin_universal_rule_pack_matrix() {
 
 #[test]
 fn complexity_ceiling_overrides_baseline_matrix() {
-    use acdd_index::db::lint::{
+    use acdd_code::lint_contract::LintCategory;
+    use acdd_code::spectrum::lint::{
         eval_rules, run_lint_with_diff, LintDiffContext, LintRequest, RuleEvalRequest,
     };
-    use acdd_lint::LintCategory;
 
     // Unchanged callable of complexity 28 committed at HEAD (default limit 20).
     let ws = Workspace::new();
@@ -920,7 +924,8 @@ fn complexity_ceiling_overrides_baseline_matrix() {
         let yaml = ceiling.map_or(String::new(), |c| {
             format!("settings:\n  syntax.cognitive_complexity_exceeded:\n    max_cognitive_complexity_ceiling: {c}\n")
         });
-        acdd_lint::lint_file::architecture_from_lint_yaml(&[("t.yaml", &yaml)]).unwrap()
+        acdd_code::lint_contract::lint_file::architecture_from_lint_yaml(&[("t.yaml", &yaml)])
+            .unwrap()
     };
     let reported = |ceiling: Option<usize>, no_baseline: bool| {
         let architecture = arch(ceiling);
@@ -982,14 +987,14 @@ fn complexity_ceiling_overrides_baseline_matrix() {
     }
 
     // Embedded fixtures prove ceiling-overrides-baseline and the in-band ratchet in memory.
-    let reader = acdd_index::db::CodeMapReader::open(&ws.db_path(), ws.root()).unwrap();
+    let reader = acdd_code::reader::codemap::CodeMapReader::open(&ws.db_path(), ws.root()).unwrap();
     let rule_ids = ["syntax.cognitive_complexity_exceeded".to_owned()];
     for (ceiling, fixtures) in [(None, 3), (Some(60), 5), (Some(20), 4)] {
         let res = eval_rules(&RuleEvalRequest {
             reader: Some(&reader),
             architecture: Some(&arch(ceiling)),
             rule_ids: Some(&rule_ids),
-            link_fn: acdd_index::linker::link_compact_with_typed_registry,
+            link_fn: acdd_code::linker::link_compact_with_typed_registry,
         })
         .unwrap();
         assert_eq!(
@@ -1002,8 +1007,8 @@ fn complexity_ceiling_overrides_baseline_matrix() {
 
 #[test]
 fn field_leak_flags_external_typed_writes_and_excludes_owner_methods_across_languages() {
-    use acdd_index::db::lint::{run_lint_with_diff, LintRequest};
-    use acdd_lint::{ArchitectureConfig, LintCategory};
+    use acdd_code::lint_contract::{ArchitectureConfig, LintCategory};
+    use acdd_code::spectrum::lint::{run_lint_with_diff, LintRequest};
 
     let ws = Workspace::new();
     ws.write(
@@ -1305,7 +1310,7 @@ fn field_leak_flags_external_typed_writes_and_excludes_owner_methods_across_lang
 
 #[test]
 fn symbol_selector_sql_and_memory_predicates_agree_on_segments_wildcards_and_case() {
-    use acdd_index::db::reader::SymbolSelector;
+    use acdd_code::store::reader::SymbolSelector;
     let rows = [
         ("bar", "foo.bar"),
         ("bar", "a.foo.bar"),

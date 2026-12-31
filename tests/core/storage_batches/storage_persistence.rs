@@ -1,7 +1,7 @@
 use crate::common::Workspace;
-use acdd_index::models::DocSection;
-use acdd_index::pipeline;
-use acdd_index::{db::commitments, scanner};
+use acdd_code::models::DocSection;
+use acdd_code::pipeline;
+use acdd_code::{scanner, store::commitments};
 use rayon::prelude::*;
 use rusqlite::Connection;
 use std::collections::BTreeMap;
@@ -39,7 +39,7 @@ fn cold_build_preserves_extracted_storage_across_full_and_remainder_batches() ->
             .map(|entry| {
                 let source = std::fs::read_to_string(workspace.path(&entry.path))?;
                 if entry.is_doc {
-                    let docs = acdd_index::docs::extract_with_details_with_zones(
+                    let docs = acdd_code::docs::extract_with_details_with_zones(
                         &entry.path,
                         &source,
                         entry.mtime_ns as f64 / 1e9,
@@ -49,12 +49,12 @@ fn cold_build_preserves_extracted_storage_across_full_and_remainder_batches() ->
                     .into_iter()
                     .map(|(d, _)| d)
                     .collect();
-                    Ok(acdd_index::models::Facts {
+                    Ok(acdd_code::models::Facts {
                         docs,
                         ..Default::default()
                     })
                 } else {
-                    acdd_index::ast::extract(&entry.path, &entry.language, &source)
+                    acdd_code::ast::extract(&entry.path, &entry.language, &source)
                 }
             })
             .collect::<anyhow::Result<Vec<_>>>()
@@ -175,17 +175,15 @@ fn cold_build_preserves_extracted_storage_across_full_and_remainder_batches() ->
         .flat_map(|facts| facts.nodes.iter().cloned())
         .map(|node| (node.id.clone(), node))
         .collect();
-    let live_versus_durable_nodes: Vec<(
-        acdd_index::models::Node,
-        Option<acdd_index::models::Node>,
-    )> = extracted_facts
-        .iter()
-        .flat_map(|facts| facts.nodes.iter().cloned())
-        .map(|live| {
-            let durable = durable.get(&live.id).cloned();
-            (live, durable)
-        })
-        .collect();
+    let live_versus_durable_nodes: Vec<(acdd_code::models::Node, Option<acdd_code::models::Node>)> =
+        extracted_facts
+            .iter()
+            .flat_map(|facts| facts.nodes.iter().cloned())
+            .map(|live| {
+                let durable = durable.get(&live.id).cloned();
+                (live, durable)
+            })
+            .collect();
     let extracted_docs: Vec<_> = extracted_facts
         .iter()
         .flat_map(|facts| facts.docs.clone())

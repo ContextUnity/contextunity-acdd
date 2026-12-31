@@ -1,8 +1,7 @@
 [workspace]
 members = [
     "crates/acdd-core",
-    "crates/acdd-lint",
-    "crates/acdd-index",
+    "crates/acdd-code",
     "crates/acdd-state",
     "crates/acdd-cas",
     "crates/acdd-gw",
@@ -19,8 +18,7 @@ repository = "https://github.com/ContextUnity/contextunity-acdd"
 
 [workspace.dependencies]
 acdd-core = { path = "crates/acdd-core" }
-acdd-lint = { path = "crates/acdd-lint" }
-acdd-index = { path = "crates/acdd-index", default-features = false }
+acdd-code = { path = "crates/acdd-code", default-features = false }
 acdd-state = { path = "crates/acdd-state" }
 acdd-cas = { path = "crates/acdd-cas" }
 indexmap = { version = "2", features = ["serde"] }
@@ -133,45 +131,36 @@ required-features = ["test-support"]
 name = "query_context"
 required-features = ["test-support"]
 
-[[test]]
-name = "languages"
-required-features = ["test-support"]
-
-[[test]]
-name = "linker"
-required-features = ["test-support"]
-
 
 [features]
 default = ["lint", "lang-python", "lang-rust", "lang-typescript", "lang-vue", "lang-proto", "lang-html", "lang-yaml", "lang-toml", "lang-bash", "lang-css", "lang-json"]
-lint = ["dep:acdd-lint", "acdd-index/lint"]
+lint = []
 all-languages = ["lang-python", "lang-rust", "lang-typescript", "lang-vue", "lang-proto", "lang-html", "lang-yaml", "lang-toml", "lang-bash", "lang-css", "lang-json", "lang-go", "lang-java", "lang-csharp", "lang-kotlin", "lang-php", "lang-ruby", "lang-c", "lang-cpp"]
-lang-html = ["acdd-index/lang-html"]
-lang-yaml = ["acdd-index/lang-yaml"]
-lang-toml = ["acdd-index/lang-toml"]
-lang-bash = ["acdd-index/lang-bash"]
-lang-css = ["acdd-index/lang-css"]
-lang-json = ["acdd-index/lang-json"]
-lang-python = ["acdd-index/lang-python"]
-lang-rust = ["acdd-index/lang-rust"]
-lang-typescript = ["acdd-index/lang-typescript"]
-lang-vue = ["lang-typescript", "acdd-index/lang-vue"]
-lang-proto = ["acdd-index/lang-proto"]
-lang-go = ["acdd-index/lang-go"]
-lang-java = ["acdd-index/lang-java"]
-lang-csharp = ["acdd-index/lang-csharp"]
-lang-kotlin = ["acdd-index/lang-kotlin"]
-lang-php = ["acdd-index/lang-php"]
-lang-ruby = ["acdd-index/lang-ruby"]
-lang-c = ["acdd-index/lang-c"]
-lang-cpp = ["acdd-index/lang-cpp"]
-test-support = ["acdd-index/test-support", "acdd-core/test-support"]
+lang-html = ["acdd-code/lang-html"]
+lang-yaml = ["acdd-code/lang-yaml"]
+lang-toml = ["acdd-code/lang-toml"]
+lang-bash = ["acdd-code/lang-bash"]
+lang-css = ["acdd-code/lang-css"]
+lang-json = ["acdd-code/lang-json"]
+lang-python = ["acdd-code/lang-python"]
+lang-rust = ["acdd-code/lang-rust"]
+lang-typescript = ["acdd-code/lang-typescript"]
+lang-vue = ["lang-typescript", "acdd-code/lang-vue"]
+lang-proto = ["acdd-code/lang-proto"]
+lang-go = ["acdd-code/lang-go"]
+lang-java = ["acdd-code/lang-java"]
+lang-csharp = ["acdd-code/lang-csharp"]
+lang-kotlin = ["acdd-code/lang-kotlin"]
+lang-php = ["acdd-code/lang-php"]
+lang-ruby = ["acdd-code/lang-ruby"]
+lang-c = ["acdd-code/lang-c"]
+lang-cpp = ["acdd-code/lang-cpp"]
+test-support = ["acdd-code/test-support", "acdd-core/test-support"]
 failpoints = ["acdd-core/failpoints", "acdd-state/failpoints"]
 
 [dependencies]
 acdd-core = { workspace = true }
-acdd-lint = { workspace = true, optional = true }
-acdd-index = { workspace = true }
+acdd-code = { workspace = true }
 acdd-state = { workspace = true }
 indexmap = { workspace = true }
 rmcp = { workspace = true }

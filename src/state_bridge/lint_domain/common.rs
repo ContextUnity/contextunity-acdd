@@ -1,7 +1,7 @@
 //! Shared `LintDomainProvider` struct (`lint_domain` leaf module).
 
+use acdd_code::lint_contract::ArchitectureConfig;
 use acdd_core::config::Adapter;
-use acdd_lint::ArchitectureConfig;
 use std::path::PathBuf;
 
 /// Host `lint` domain provider exposing `lint.lint` and the `lint.edit_pulse` lens.

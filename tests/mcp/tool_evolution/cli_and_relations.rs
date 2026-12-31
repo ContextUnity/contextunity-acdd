@@ -273,8 +273,8 @@ fn transitive_tests_exclude_unrelated_and_support_reverse_direction() {
 
 #[test]
 fn linked_source_is_exact_and_rejects_symlinks_and_traversal() {
+    use acdd_code::{scanner, store::symbols};
     use acdd_core::response::{CoverageOptions, QueryOptions, ResponsePolicy, SourceOptions};
-    use acdd_index::{db::symbols, scanner};
     let w = Workspace::with_files(&[]);
     let linked = Workspace::with_files(&[("lib.py", "def linked_fn():\n    return 7\n")]);
     w.write(
@@ -317,8 +317,8 @@ fn linked_source_is_exact_and_rejects_symlinks_and_traversal() {
 
 #[test]
 fn queries_bound_results_and_indexes_cover_edge_predicates() {
+    use acdd_code::store::symbols;
     use acdd_core::response::{QueryOptions, ResponsePolicy};
-    use acdd_index::db::symbols;
     let w = Workspace::with_files(&[(
         "lib.py",
         "def OrderOne(): pass\ndef OrderTwo(): pass\ndef get_item(): pass\ndef getXitem(): pass\n",
@@ -352,7 +352,10 @@ fn queries_bound_results_and_indexes_cover_edge_predicates() {
     }
     assert!(search("Order*", None, 0).is_err());
     let page = QueryOptions::resolve(&ResponsePolicy::default(), Some(10), 0, None, None).unwrap();
-    assert!(symbols::tests_paged_with_path(&c, "OrderOne", None, "invalid", &page).is_err());
+    assert!(acdd_code::spectrum::traversal::tests_paged_with_path(
+        &c, "OrderOne", None, "invalid", &page
+    )
+    .is_err());
     for (column, index) in [
         ("src_hash", "PRIMARY KEY"),
         ("dst_hash", "idx_edges_dst_kind"),

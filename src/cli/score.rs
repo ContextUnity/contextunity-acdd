@@ -1,8 +1,8 @@
 //! `acdd score` CLI subcommand delegating to the shared `AnalyzeMode::Score` owner.
 
 use super::ctx::CliCodeCtx;
+use acdd_code::spectrum::analyze::{AnalyzeMode, AnalyzeRequest};
 use acdd_core::response::{QueryOptions, ResponsePolicy};
-use acdd_index::db::analyze::{AnalyzeMode, AnalyzeRequest};
 use anyhow::Result;
 use clap::Args;
 use serde_json::Value;
@@ -24,9 +24,7 @@ pub struct ScoreArgs {
 }
 
 pub(super) fn run_score(ctx: &CliCodeCtx<'_>, args: ScoreArgs) -> Result<(Value, Option<String>)> {
-    let session = ctx
-        .services
-        .open_fresh_codemap(ctx.explicit_config, ctx.cache_dir)?;
+    let session = ctx.services.open_fresh_codemap(ctx.explicit_config)?;
     let env = ctx.code_env();
     let target = args.target.as_deref().unwrap_or("");
     let lint = crate::state_bridge::lint_if_enabled(env.adapter, env.lint);
@@ -71,7 +69,8 @@ pub(super) fn run_score(ctx: &CliCodeCtx<'_>, args: ScoreArgs) -> Result<(Value,
     if args.suggest_rules {
         #[cfg(feature = "lint")]
         {
-            let suggestions = acdd_index::db::analyze::score_suggest::suggest_rules(&scorecard)?;
+            let suggestions =
+                acdd_code::spectrum::analyze::score_suggest::suggest_rules(&scorecard)?;
             if let Some(obj) = value.as_object_mut() {
                 obj.insert(
                     "suggested_rules".to_owned(),

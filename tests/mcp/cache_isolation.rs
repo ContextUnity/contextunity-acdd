@@ -1,6 +1,6 @@
 use crate::cache_fixture::{CacheFixture, RebuildCause};
 use crate::harness::McpTestHarness;
-use acdd_index::pipeline;
+use acdd_code::pipeline;
 use serde_json::json;
 
 #[test]
@@ -41,10 +41,10 @@ fn shared_server_constructor_cold_admission_creates_no_extraction_cache_dir() {
         None,
     )
     .unwrap();
-    let opts = acdd_index::db::traversal::GraphQueryOptions {
+    let opts = acdd_code::spectrum::traversal::GraphQueryOptions {
         lint: None,
         depth: 1,
-        direction: acdd_index::db::traversal::ImpactDirection::Inbound,
+        direction: acdd_code::spectrum::traversal::ImpactDirection::Inbound,
         coverage: acdd_core::response::CoverageOptions::default(),
         page: &page,
     };
@@ -92,7 +92,6 @@ fn every_delta_rebuild_fallback_preserves_the_explicit_cache_directory() {
             &workspace.db(),
             &[changed.into()],
             None,
-            Some(&directory),
         )
         .unwrap();
         assert!(result.is_object(), "{case:?}: {result}");
@@ -271,7 +270,7 @@ fn selected_git_worktrees_keep_the_explicit_session_cache() {
     // Warm-cache primary rebuild while overlay file identity stays unchanged:
     // the server must detect primary drift, refresh cleanly, and leave stale DB untouched.
     let overlay_path =
-        acdd_index::db::facade::overlay::overlay_path_for_worktree(workspace.root(), &linked)
+        acdd_code::store::facade::overlay::overlay_path_for_worktree(workspace.root(), &linked)
             .expect("overlay path");
     assert!(overlay_path.is_file(), "overlay must exist after query");
     let overlay_bytes_before = std::fs::read(&overlay_path).expect("read overlay before");

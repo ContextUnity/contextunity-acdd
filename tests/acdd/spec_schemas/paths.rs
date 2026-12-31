@@ -544,7 +544,7 @@ fn four_tier_relevance_ranking_budget_eviction_and_markdown_rendering() {
         ],
     );
 
-    acdd_index::pipeline::build(root, &root.join(".acdd/code-map.sqlite"), None).unwrap();
+    acdd_code::pipeline::build(root, &root.join(".acdd/code-map.sqlite"), None).unwrap();
     let adapter = load_adapter(root, None).unwrap();
     let providers = build_domain_providers(
         root,

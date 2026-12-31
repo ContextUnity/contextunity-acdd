@@ -22,6 +22,7 @@ use super::common::{unsupported_domain_action, DOCS_INSTRUCTIONS_DIRECTIVE};
 use super::spec_collection::{collect_spec_collection_entries, parse_frontmatter_metadata};
 use super::specs_digest::{collect_profile_dir_files, combine_file_hashes, compute_specs_digest};
 use super::worktree_db::{open_code_db_readonly_result, resolve_worktree_config, WorktreeConfig};
+use acdd_code::pipeline::effective_file_role_classifier;
 use acdd_core::config::Adapter;
 use acdd_core::contracts::schema::SchemaDef;
 use acdd_core::errors::{AcddError, ErrorCode};
@@ -34,8 +35,6 @@ use acdd_core::ports::{
     FreshnessObservation,
 };
 use acdd_core::subsystems::SubsystemId;
-use acdd_index::lint_config::LintConfig;
-use acdd_index::pipeline::effective_file_role_classifier;
 use acdd_state::context::budget::pack_json_lens;
 use anyhow::Result;
 use serde_json::{json, Value};
@@ -52,7 +51,7 @@ enum LinksScope {
 pub(crate) struct DocsDomainProvider {
     root: PathBuf,
     config: Adapter,
-    lint: LintConfig,
+    lint: acdd_code::lint_contract::ArchitectureConfig,
     code_db: Option<PathBuf>,
 }
 
@@ -61,7 +60,7 @@ impl DocsDomainProvider {
     pub fn with_code_db(
         root: PathBuf,
         config: Adapter,
-        lint: LintConfig,
+        lint: acdd_code::lint_contract::ArchitectureConfig,
         code_db: Option<PathBuf>,
     ) -> Self {
         Self {
@@ -657,11 +656,11 @@ fn unknown_docs_check(check: &str) -> anyhow::Error {
 
 /// Configured lint zones for the context payload; none without the `lint` feature.
 #[cfg(feature = "lint")]
-fn lint_zones(lint: &LintConfig) -> Value {
+fn lint_zones(lint: &acdd_code::lint_contract::ArchitectureConfig) -> Value {
     json!(lint.zones)
 }
 
 #[cfg(not(feature = "lint"))]
-fn lint_zones(_: &LintConfig) -> Value {
+fn lint_zones(_: &acdd_code::lint_contract::ArchitectureConfig) -> Value {
     json!({})
 }

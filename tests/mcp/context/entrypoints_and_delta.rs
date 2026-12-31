@@ -317,7 +317,7 @@ fn route_delta_retags_unchanged_handlers_and_matches_cold_index() {
         let snapshot = routes
             .snapshot()
             .expect("open actual incremental and cold indexes");
-        acdd_index::db::commitments::verify(&snapshot.incremental)
+        acdd_code::store::commitments::verify(&snapshot.incremental)
             .expect("incremental commitments must verify");
         for (name, expected) in [("first", expected_first), ("second", expected_second)] {
             let pair = snapshot.function(name).expect("read real function facts");
@@ -391,7 +391,7 @@ fn project_script_delta_retags_only_the_selected_function() {
         });
         assert_eq!(delta["output_root"], cold["output_root"], "{delta}");
         let conn = scripts.open();
-        acdd_index::db::commitments::verify(&conn).unwrap();
+        acdd_code::store::commitments::verify(&conn).unwrap();
         for (name, expected) in [("first", first), ("second", second)] {
             let actual: Option<String> = scripts.open().query_row(
                 "SELECT json_extract(details,'$.entrypoint') FROM nodes WHERE name=?1 AND kind='function'",
@@ -725,7 +725,7 @@ fn rust_framework_entrypoints_delta_and_package_gating() {
     crate::harness::build_workspace(&ws);
     let check = |expected: &[(&str, Option<&str>)]| {
         let conn = ws.open();
-        acdd_index::db::commitments::verify(&conn).unwrap();
+        acdd_code::store::commitments::verify(&conn).unwrap();
         for &(name, exp) in expected {
             let actual: Option<String> = conn
                 .query_row(
@@ -837,7 +837,7 @@ fn rust_crossfile_clap_dispatch_cold_and_delta_transitions() {
     crate::harness::build_workspace(&ws);
     let assert_handlers = |expected: Option<&str>, ctx: &str| {
         let conn = ws.open();
-        acdd_index::db::commitments::verify(&conn).unwrap();
+        acdd_code::store::commitments::verify(&conn).unwrap();
         for name in ["run_job", "status_job"] {
             let actual: Option<String> = conn
                 .query_row(

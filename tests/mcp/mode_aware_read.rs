@@ -1,25 +1,24 @@
 //! Seam proof tests for UX-005 Wave 1: governance summaries, overview zones/rules,
 //! batched enclosing_symbol lookup, batched inbound_callers, and federated search.
 
-use acdd_core::config::load_adapter;
-use acdd_core::response::{Detail, QueryOptions, ResponsePolicy};
-use acdd_index::db::{
-    reader::{
-        self, batch_enclosing_ranges, overview_for_path, overview_with_options, preload_governance,
-        OverviewOptions,
-    },
+use acdd_code::lint_contract::ArchitectureConfig;
+use acdd_code::reader::codemap::search::{overview_for_path, overview_with_options};
+use acdd_code::reader::governance::preload_governance;
+use acdd_code::store::{
+    reader::{self, batch_enclosing_ranges, OverviewOptions},
     symbols::{
         search_results_with_navigation, search_with_options, FederatedSearch, SearchOptions,
         SearchScope,
     },
 };
-use acdd_lint::ArchitectureConfig;
+use acdd_core::config::load_adapter;
+use acdd_core::response::{Detail, QueryOptions, ResponsePolicy};
 use serde_json::{json, Value};
 
 /// Lint configuration the host resolves live from the seeded workspace files.
 fn seeded_lint(root: &std::path::Path) -> ArchitectureConfig {
     let adapter = load_adapter(root, None).unwrap();
-    acdd_lint::load_architecture(root, &adapter.lint_dirs).unwrap()
+    acdd_code::lint_contract::load_architecture(root, &adapter.lint_dirs).unwrap()
 }
 
 /// Federated search with the seeded workspace lint configuration supplied by the caller.
@@ -39,7 +38,7 @@ fn search_federated(
         include_pulse,
         lint: Some(&lint),
     };
-    acdd_index::db::symbols::search_federated(conn, root, pattern, options, &federated)
+    acdd_code::reader::codemap::search::search_federated(conn, root, pattern, options, &federated)
 }
 
 fn page_at(limit: usize, offset: usize, generation: Option<&str>) -> QueryOptions {
@@ -242,19 +241,21 @@ fn governance_summary_overview_zones_and_batched_enclosing_symbols() {
         gov.invariants
     );
     // Parity with canonical governing_invariants_for_scope (including repeated declarations across separate docs).
-    let canonical_direct =
-        reader::governing_invariants_for_scope(&conn, &["src/core/lib.rs".to_string()]).unwrap()
-            ["direct"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|item| {
-                (
-                    item["id"].as_str().unwrap().to_owned(),
-                    item["rule"].as_str().map(str::to_owned),
-                )
-            })
-            .collect::<Vec<_>>();
+    let canonical_direct = acdd_code::reader::governance::governing_invariants_for_scope(
+        &conn,
+        &["src/core/lib.rs".to_string()],
+    )
+    .unwrap()["direct"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| {
+            (
+                item["id"].as_str().unwrap().to_owned(),
+                item["rule"].as_str().map(str::to_owned),
+            )
+        })
+        .collect::<Vec<_>>();
     let preloaded_pairs = gov
         .invariants
         .iter()
@@ -405,7 +406,7 @@ fn governance_summary_overview_zones_and_batched_enclosing_symbols() {
 
     // Live reader footer for nested spanning range (lines 2..=5) suggests core_outer.
     let adapter = load_adapter(ws.root(), None).unwrap();
-    let codemap = acdd_index::db::CodeMapReader::open(&ws.db(), ws.root()).unwrap();
+    let codemap = acdd_code::reader::codemap::CodeMapReader::open(&ws.db(), ws.root()).unwrap();
     let source_opts = acdd_core::response::SourceOptions::resolve(
         &ResponsePolicy::default(),
         None,
@@ -414,13 +415,13 @@ fn governance_summary_overview_zones_and_batched_enclosing_symbols() {
         0,
     )
     .unwrap();
-    let read_out = acdd_index::reader::acdd_read_tool(
+    let read_out = acdd_code::reader::acdd_read_tool(
         ws.root(),
-        acdd_index::reader::ReadConfig {
+        acdd_code::reader::ReadConfig {
             adapter: &adapter,
             lint: &seeded_lint(ws.root()),
         },
-        &acdd_index::reader::ReadRequest {
+        &acdd_code::reader::ReadRequest {
             path: Some("src/core/lib.rs".to_string()),
             mode: acdd_core::contracts::model::ReadMode::Lines,
             start_line: Some(2),
@@ -441,13 +442,13 @@ fn governance_summary_overview_zones_and_batched_enclosing_symbols() {
     );
 
     // Selector-only snippet and path-qualified snippet yield identical language-scoped arch_rules.
-    let snippet_with_path = acdd_index::reader::acdd_read_tool(
+    let snippet_with_path = acdd_code::reader::acdd_read_tool(
         ws.root(),
-        acdd_index::reader::ReadConfig {
+        acdd_code::reader::ReadConfig {
             adapter: &adapter,
             lint: &seeded_lint(ws.root()),
         },
-        &acdd_index::reader::ReadRequest {
+        &acdd_code::reader::ReadRequest {
             path: Some("src/core/lib.rs".to_string()),
             selector: Some("core_outer".to_string()),
             mode: acdd_core::contracts::model::ReadMode::Snippet,
@@ -459,13 +460,13 @@ fn governance_summary_overview_zones_and_batched_enclosing_symbols() {
         None,
     )
     .unwrap();
-    let snippet_selector_only = acdd_index::reader::acdd_read_tool(
+    let snippet_selector_only = acdd_code::reader::acdd_read_tool(
         ws.root(),
-        acdd_index::reader::ReadConfig {
+        acdd_code::reader::ReadConfig {
             adapter: &adapter,
             lint: &seeded_lint(ws.root()),
         },
-        &acdd_index::reader::ReadRequest {
+        &acdd_code::reader::ReadRequest {
             path: None,
             selector: Some("core_outer".to_string()),
             mode: acdd_core::contracts::model::ReadMode::Snippet,
@@ -895,14 +896,14 @@ fn live_search_annotates_prod_and_test_hits_and_snippet_shield_is_bounded() {
 
 #[test]
 fn batched_read_tool_search_and_snippet_hints_keep_sql_bounded() {
+    use acdd_code::reader::{acdd_read_tool, ReadRequest};
     use acdd_core::contracts::model::ReadMode;
-    use acdd_index::reader::{acdd_read_tool, ReadRequest};
 
     let mcp = live_mcp();
     let ws = mcp.workspace();
     // F3: multi-path batch Search + include_hints through acdd_read_tool
-    let adapter = acdd_index::scanner::Adapter::default();
-    let codemap = acdd_index::db::CodeMapReader::open(&ws.db(), ws.root()).unwrap();
+    let adapter = acdd_code::scanner::Adapter::default();
+    let codemap = acdd_code::reader::codemap::CodeMapReader::open(&ws.db(), ws.root()).unwrap();
     let page = page_at(20, 0, None);
     let source = acdd_core::response::SourceOptions::resolve(
         &ResponsePolicy::default(),
@@ -916,7 +917,7 @@ fn batched_read_tool_search_and_snippet_hints_keep_sql_bounded() {
         codemap.count_executed_statements(|| {
             acdd_read_tool(
                 ws.root(),
-                acdd_index::reader::ReadConfig {
+                acdd_code::reader::ReadConfig {
                     adapter: &adapter,
                     lint: &seeded_lint(ws.root()),
                 },
@@ -1006,7 +1007,7 @@ fn batched_read_tool_search_and_snippet_hints_keep_sql_bounded() {
 fn batched_reader_facades_execute_constant_sql_independent_of_input_size() {
     let mcp = live_mcp();
     let ws = mcp.workspace();
-    let codemap = acdd_index::db::CodeMapReader::open(&ws.db(), ws.root()).unwrap();
+    let codemap = acdd_code::reader::codemap::CodeMapReader::open(&ws.db(), ws.root()).unwrap();
     let page = page_at(20, 0, None);
 
     // file_digests: empty=0 SQL; N=4 equals N=1
@@ -1075,9 +1076,9 @@ fn batched_reader_facades_execute_constant_sql_independent_of_input_size() {
     );
 
     // acdd_read_tool batch Snippet with source=true: N=1 == N=2 == N=4
+    use acdd_code::reader::{acdd_read_tool, ReadConfig, ReadRequest};
     use acdd_core::contracts::model::ReadMode;
-    use acdd_index::reader::{acdd_read_tool, ReadConfig, ReadRequest};
-    let adapter = acdd_index::scanner::Adapter::default();
+    let adapter = acdd_code::scanner::Adapter::default();
     let lint = seeded_lint(ws.root());
     let src_on = acdd_core::response::SourceOptions::resolve(
         &ResponsePolicy::default(),

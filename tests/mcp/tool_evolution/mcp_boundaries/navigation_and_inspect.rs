@@ -247,7 +247,7 @@ fn symbol_boundaries_preserve_source_across_direct_and_mcp_callers() {
         .unwrap();
         assert_eq!(rows.len(), 1, "{path}: {rows:?}");
         let id = rows[0]["id"].as_str().unwrap();
-        let snippet = acdd_index::db::symbols::snippet_paged_with_response_budget(
+        let snippet = acdd_code::store::symbols::snippet_paged_with_response_budget(
             &conn,
             m.workspace().root(),
             id,

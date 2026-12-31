@@ -11,12 +11,13 @@ use crate::{
     format::{attach_response_presentation_uris, DiscoveryKind, OperationKind, OutputFormat},
     state_bridge::{self, CodeCommand, CodeQuery},
 };
+use acdd_code::{
+    scanner,
+    spectrum::traversal,
+    store::{reader, symbols},
+};
 use acdd_core::response::{CoverageOptions, Detail, ResponsePolicy};
 use acdd_core::subsystems::{SubsystemId, ToolId};
-use acdd_index::{
-    db::{reader, symbols, traversal},
-    scanner,
-};
 use read::{execute_acdd_read, readonly_snapshot};
 use rmcp::model::CallToolResult;
 use search::{ensure_search_scope_enabled, execute_acdd_search_read};
@@ -476,7 +477,8 @@ fn run_lint_tool(
     let page = p.page.resolve(policy, None)?;
     let lint = server.lint(adapter)?;
     let rule_ids = p.rules.as_deref().unwrap_or_default();
-    let categories = acdd_lint::LintCategory::with_rule_owners(p.categories.as_deref(), rule_ids);
+    let categories =
+        acdd_code::lint_contract::LintCategory::with_rule_owners(p.categories.as_deref(), rule_ids);
     let command = CodeCommand::Lint(state_bridge::CodeLint {
         target: p.target()?.map(str::trim).filter(|s| !s.is_empty()),
         categories: categories.as_deref(),
@@ -494,7 +496,7 @@ fn run_lint_tool(
             base: p.base.as_deref(),
         },
         allow_file: None,
-        reuse: acdd_index::db::lint::ReportReuse::Persisted,
+        reuse: acdd_code::spectrum::lint::ReportReuse::Persisted,
         page: &page,
     });
     server.read_with_adapter(adapter, |c| {
@@ -661,7 +663,7 @@ pub(super) async fn acdd_guide(server: &Server, p: Guide) -> CallToolResult {
 fn code_env<'a>(
     server: &'a Server,
     adapter: &'a scanner::Adapter,
-    lint: &'a acdd_index::lint_config::LintConfig,
+    lint: &'a acdd_code::lint_contract::ArchitectureConfig,
 ) -> state_bridge::CodeEnv<'a> {
     state_bridge::CodeEnv {
         root: &server.root,

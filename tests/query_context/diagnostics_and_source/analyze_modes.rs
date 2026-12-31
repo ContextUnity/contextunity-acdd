@@ -1,10 +1,10 @@
 use super::*;
 use acdd::format::{render_for_operation, OperationKind, OutputFormat};
-use acdd_core::{config::Adapter, path_policy::WorkspacePathPolicy};
-use acdd_index::db::{
-    analyze::{analyze_with_mode, AnalyzeMode, AnalyzeRequest},
-    source::check_sensitive_path_with_case,
+use acdd_code::{
+    spectrum::analyze::{analyze_with_mode, AnalyzeMode, AnalyzeRequest},
+    store::source::check_sensitive_path_with_case,
 };
+use acdd_core::{config::Adapter, path_policy::WorkspacePathPolicy};
 use serde_json::json;
 
 fn analyze_git(
@@ -364,7 +364,7 @@ fn changed_impact_and_diff_impact_block_excluded_edges_and_fail_closed_on_state_
 
     // 3-way 10-layer branching calls graph (3^10 > 10,000 states while depth-4 changed_nodes stays small) must fail closed on both entry points
     {
-        use acdd_index::models::stable_hash64;
+        use acdd_code::models::stable_hash64;
         let alpha_hash: i64 = mem_ex
             .query_row("SELECT node_hash FROM nodes WHERE name='alpha'", [], |r| {
                 r.get(0)

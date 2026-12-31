@@ -70,12 +70,12 @@ pub(crate) fn result_for_presented(
             BoundedPresentation::Oversized(message) => bounded_error(&message, budget),
         },
         Err(error) => {
-            if let Some(acdd_index::db::reader::SelectorError::Ambiguous {
+            if let Some(acdd_code::store::reader::SelectorError::Ambiguous {
                 selector,
                 candidates,
             }) = error
                 .chain()
-                .find_map(|cause| cause.downcast_ref::<acdd_index::db::reader::SelectorError>())
+                .find_map(|cause| cause.downcast_ref::<acdd_code::store::reader::SelectorError>())
             {
                 let bounded =
                     |text: &str, maximum: usize| text.chars().take(maximum).collect::<String>();
@@ -463,16 +463,16 @@ mod tests {
 
     #[test]
     fn interrupted_sqlite_query_reports_a_recovery_path() {
+        use acdd_code::store::facade::codemap_handle::QueryInterrupt;
         use acdd_core::contracts::limits::QueryBudgetClass;
-        use acdd_index::db::facade::codemap_handle::QueryInterrupt;
 
         for (index_error, expected_header) in [
             (
-                acdd_index::db::IndexError::OperationInterrupted("query interrupted".into()),
+                acdd_code::store::IndexError::OperationInterrupted("query interrupted".into()),
                 "Graph query exceeded its SQLite budget.",
             ),
             (
-                acdd_index::db::IndexError::OperationInterrupted(QueryInterrupt::with_budget(
+                acdd_code::store::IndexError::OperationInterrupted(QueryInterrupt::with_budget(
                     "interrupted".into(),
                     Some(QueryBudgetClass::Interactive.duration()),
                     Some(QueryBudgetClass::Interactive),
@@ -480,7 +480,7 @@ mod tests {
                 "Graph query exceeded the 2s SQLite budget.",
             ),
             (
-                acdd_index::db::IndexError::OperationInterrupted(QueryInterrupt::with_budget(
+                acdd_code::store::IndexError::OperationInterrupted(QueryInterrupt::with_budget(
                     "interrupted".into(),
                     Some(QueryBudgetClass::WorkspaceScan.duration()),
                     Some(QueryBudgetClass::WorkspaceScan),
@@ -506,17 +506,17 @@ mod tests {
 
     #[test]
     fn index_error_wrapped_ambiguous_selector_preserves_structured_json_envelope() {
-        let selector_err = acdd_index::db::reader::SelectorError::Ambiguous {
+        let selector_err = acdd_code::store::reader::SelectorError::Ambiguous {
             selector: "scanner".to_owned(),
             candidates: vec![
-                acdd_index::db::reader::AmbiguousCandidate {
+                acdd_code::store::reader::AmbiguousCandidate {
                     id: "py:scanner.py:1".to_owned(),
                     path: "scanner.py".to_owned(),
                     line: 1,
                     qualname: "scanner".to_owned(),
                     signature: "def scanner():".to_owned(),
                 },
-                acdd_index::db::reader::AmbiguousCandidate {
+                acdd_code::store::reader::AmbiguousCandidate {
                     id: "py:other.py:5".to_owned(),
                     path: "other.py".to_owned(),
                     line: 5,
@@ -525,7 +525,7 @@ mod tests {
                 },
             ],
         };
-        let wrapped = acdd_index::db::IndexError::from_anyhow(
+        let wrapped = acdd_code::store::IndexError::from_anyhow(
             anyhow::Error::new(selector_err).context("query context"),
         );
         let res = result_for(

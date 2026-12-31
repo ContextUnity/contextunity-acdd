@@ -3,20 +3,20 @@ use super::super::specs_digest::combine_file_hashes;
 use super::super::worktree_db::{open_code_db_readonly_result, resolve_worktree_config};
 use super::super::worktree_scope::{collect_scoped_worktree_files, index_generation};
 use super::common::{contains_identifier, is_callable_kind, CodeDomainProvider};
+use acdd_code::languages::{self, dependency_registry::DependencyRegistry};
+use acdd_code::linker;
+use acdd_code::models::tags::{EdgeKind, NodeKind};
+use acdd_code::models::{Facts, Node};
+use acdd_code::spectrum::traversal::{
+    evaluate_seam_reachability, hydrate_modified_db_targets, SeamIndex, SeamReachabilityOutcome,
+    SeamReachabilityRequest, MAX_SEAM_CONTEXT_FILES, MAX_SEAM_HOPS,
+};
+use acdd_code::store::reader::SymbolSelector;
+use acdd_code::{reader::codemap::CodeMapReader, store::LiveSourceOverlay};
 use acdd_core::fs::confined_io::checked_child;
 use acdd_core::path_policy::{expand_glob_braces, normalize_rel_path, WorkspacePathPolicy};
 use acdd_core::ports::{DomainCheckOutcome, DomainCheckReq};
 use acdd_core::response::{Detail, QueryOptions};
-use acdd_index::db::reader::SymbolSelector;
-use acdd_index::db::traversal::{
-    evaluate_seam_reachability, hydrate_modified_db_targets, SeamIndex, SeamReachabilityOutcome,
-    SeamReachabilityRequest, MAX_SEAM_CONTEXT_FILES, MAX_SEAM_HOPS,
-};
-use acdd_index::db::{CodeMapReader, LiveSourceOverlay};
-use acdd_index::languages::{self, dependency_registry::DependencyRegistry};
-use acdd_index::linker;
-use acdd_index::models::tags::{EdgeKind, NodeKind};
-use acdd_index::models::{Facts, Node};
 use anyhow::Result;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -54,7 +54,11 @@ impl CodeDomainProvider {
 
         let adapter =
             resolve_worktree_config(&self.root, &req.worktree, &self.config, &self.lint)?.adapter;
-        let mut overlay = LiveSourceOverlay::new(&req.worktree, &adapter);
+        let mut overlay = LiveSourceOverlay::with_roles(
+            &req.worktree,
+            &adapter,
+            acdd_code::pipeline::effective_file_role_classifier(&req.worktree, &adapter),
+        );
 
         let scoped_files =
             collect_scoped_worktree_files(&req.worktree, &req.admitted_scope, policy);
@@ -565,7 +569,7 @@ fn collect_matching_test_nodes(facts: &Facts, selector: &SymbolSelector, matched
 }
 
 fn append_db_test_starts_from_result(
-    res: Result<Value, acdd_index::db::IndexError>,
+    res: Result<Value, acdd_code::store::IndexError>,
     overlay: &mut LiveSourceOverlay,
     starts: &mut Vec<Node>,
 ) {

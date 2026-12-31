@@ -1,8 +1,8 @@
 use crate::cli::{run_cli, run_cli_json};
 use crate::common::Workspace;
 use crate::harness::McpTestHarness;
+use acdd_code::{languages, spectrum::lint};
 use acdd_core::response::{QueryOptions, ResponsePolicy};
-use acdd_index::{db::lint, languages};
 use serde_json::{json, Value};
 use std::{collections::BTreeSet, fs};
 
@@ -401,7 +401,7 @@ fn lint_report_is_evaluated_once_per_generation_request_and_live_architecture() 
         )
         .unwrap()
     };
-    let mut edited = acdd_lint::ArchitectureConfig::default();
+    let mut edited = acdd_code::lint_contract::ArchitectureConfig::default();
     edited
         .zones
         .insert("edited".to_owned(), vec!["src/**".to_owned()]);
@@ -411,26 +411,27 @@ fn lint_report_is_evaluated_once_per_generation_request_and_live_architecture() 
         baseline_ref: Some("HEAD"),
         ..Default::default()
     };
-    let report = |page: &QueryOptions, arch: &acdd_lint::ArchitectureConfig, diff| {
-        let request = lint::LintRequest {
-            target: None,
-            paths: None,
-            categories: Some(&[acdd_lint::LintCategory::Arch]),
-            rule_ids: None,
-            minimum_severity: None,
-            architecture: Some(arch),
-            workspace_root: Some(workspace.root()),
-            page,
+    let report =
+        |page: &QueryOptions, arch: &acdd_code::lint_contract::ArchitectureConfig, diff| {
+            let request = lint::LintRequest {
+                target: None,
+                paths: None,
+                categories: Some(&[acdd_code::lint_contract::LintCategory::Arch]),
+                rule_ids: None,
+                minimum_severity: None,
+                architecture: Some(arch),
+                workspace_root: Some(workspace.root()),
+                page,
+            };
+            let report = cache
+                .report(&conn, &request, diff, lint::ReportReuse::Memory)
+                .unwrap();
+            let generation = report.page(&request, diff).unwrap()["generation"]
+                .as_str()
+                .map(str::to_owned);
+            (report, generation)
         };
-        let report = cache
-            .report(&conn, &request, diff, lint::ReportReuse::Memory)
-            .unwrap();
-        let generation = report.page(&request, diff).unwrap()["generation"]
-            .as_str()
-            .map(str::to_owned);
-        (report, generation)
-    };
-    let default = acdd_lint::ArchitectureConfig::default();
+    let default = acdd_code::lint_contract::ArchitectureConfig::default();
     let (first, generation) = report(&page(0, None), &default, None);
     // A later page of the same generation reuses the report; a live config edit re-evaluates it.
     let (second, _) = report(&page(1, generation.clone()), &default, None);
@@ -450,11 +451,11 @@ fn persisted_lint_report_serves_later_readers_until_refresh_or_edit() {
     let workspace = Workspace::with_files(&[("src/lib.rs", "pub fn a() {}\n")]);
     crate::harness::build_workspace(&workspace);
     let page = QueryOptions::resolve(&ResponsePolicy::default(), None, 0, None, None).unwrap();
-    let arch = acdd_lint::ArchitectureConfig::default();
+    let arch = acdd_code::lint_contract::ArchitectureConfig::default();
     let request = lint::LintRequest {
         target: None,
         paths: None,
-        categories: Some(&[acdd_lint::LintCategory::Syntax]),
+        categories: Some(&[acdd_code::lint_contract::LintCategory::Syntax]),
         rule_ids: None,
         minimum_severity: None,
         architecture: Some(&arch),

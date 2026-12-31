@@ -43,7 +43,7 @@ fn inv_host_sqlite_parser_isolation_and_workspace_services_fences() {
 
     // 2. Neither `acdd-index` nor `acdd-state` lib.rs may publicly re-export `rusqlite` or `Connection`.
     for lib_rel in [
-        "crates/acdd-index/src/lib.rs",
+        "crates/acdd-code/src/lib.rs",
         "crates/acdd-state/src/lib.rs",
     ] {
         let raw = std::fs::read_to_string(manifest_dir.join(lib_rel))
@@ -91,7 +91,7 @@ fn inv_host_sqlite_parser_isolation_and_workspace_services_fences() {
 
     // 4. `.acdd/lint/rules.yaml` enforces `ARCH-HOST-SQLITE-CONFINED` (including `state_sqlite`
     //    zone) and `ARCH-HOST-PARSER-FREE` at error severity, verified via `load_adapter` + `run_lint_with_diff`.
-    let (_, lint) = acdd_index::scanner::load_workspace(manifest_dir, None)
+    let (_, lint) = acdd_code::scanner::load_workspace(manifest_dir, None)
         .expect("load_adapter must parse .acdd/lint/{rules,zones}.yaml");
     let find_rule = |id: &str| {
         lint.rules
@@ -100,8 +100,14 @@ fn inv_host_sqlite_parser_isolation_and_workspace_services_fences() {
             .unwrap_or_else(|| panic!("missing rule {id} in .acdd/lint/rules.yaml"))
     };
     let sqlite_rule = find_rule("ARCH-HOST-SQLITE-CONFINED");
-    assert_eq!(sqlite_rule.severity(), acdd_lint::LintSeverity::Error);
-    assert_eq!(sqlite_rule.kind, acdd_lint::ArchRuleKind::ForbidDependency);
+    assert_eq!(
+        sqlite_rule.severity(),
+        acdd_code::lint_contract::LintSeverity::Error
+    );
+    assert_eq!(
+        sqlite_rule.kind,
+        acdd_code::lint_contract::ArchRuleKind::ForbidDependency
+    );
     let sqlite_from = sqlite_rule
         .from
         .as_ref()
@@ -126,8 +132,14 @@ fn inv_host_sqlite_parser_isolation_and_workspace_services_fences() {
     }
 
     let parser_rule = find_rule("ARCH-HOST-PARSER-FREE");
-    assert_eq!(parser_rule.severity(), acdd_lint::LintSeverity::Error);
-    assert_eq!(parser_rule.kind, acdd_lint::ArchRuleKind::ForbidDependency);
+    assert_eq!(
+        parser_rule.severity(),
+        acdd_code::lint_contract::LintSeverity::Error
+    );
+    assert_eq!(
+        parser_rule.kind,
+        acdd_code::lint_contract::ArchRuleKind::ForbidDependency
+    );
     let parser_from = parser_rule
         .from
         .as_ref()
@@ -180,12 +192,12 @@ fn inv_host_sqlite_parser_isolation_and_workspace_services_fences() {
         "ARCH-HOST-SQLITE-CONFINED".to_owned(),
         "ARCH-HOST-PARSER-FREE".to_owned(),
     ];
-    let lint_resp = acdd_index::db::lint::run_lint_with_diff(
+    let lint_resp = acdd_code::spectrum::lint::run_lint_with_diff(
         &conn,
-        &acdd_index::db::lint::LintRequest {
+        &acdd_code::spectrum::lint::LintRequest {
             target: None,
             paths: None,
-            categories: Some(&[acdd_lint::LintCategory::Arch]),
+            categories: Some(&[acdd_code::lint_contract::LintCategory::Arch]),
             rule_ids: Some(&rule_ids),
             minimum_severity: None,
             architecture: Some(&lint),

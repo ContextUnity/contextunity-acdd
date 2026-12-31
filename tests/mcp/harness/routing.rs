@@ -1,6 +1,6 @@
 use crate::common::Workspace;
-use acdd_index::db::reader;
-use acdd_index::pipeline;
+use acdd_code::pipeline;
+use acdd_code::store::reader;
 use rusqlite::Connection;
 use serde_json::Value;
 
@@ -43,7 +43,6 @@ impl RoutingFixture {
             &self.workspace.db(),
             &["urls.py".into()],
             None,
-            Some(&self.workspace.path(".acdd/extraction-cache")),
         )
     }
 

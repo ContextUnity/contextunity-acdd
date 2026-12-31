@@ -13,11 +13,13 @@ mod protocol;
 mod security;
 mod shell;
 
+use acdd_code::reader::codemap::LockedCodeMapSession;
+use acdd_code::scanner::{is_rel_path_ignored, IgnoreCache};
 use acdd_core::config::hooks::{HookMode, ToolMatcherKind as Kind};
 use acdd_core::config::{Adapter, ACDD_CONFIG_FILE};
-use acdd_index::db::LockedCodeMapSession;
-use acdd_index::lint_config::LintConfig;
-use acdd_index::scanner::{is_rel_path_ignored, IgnoreCache};
+use acdd_code::lint_contract::LintConfig;
+use acdd_core::fs::confined_io::checked_child;
+use acdd_core::path_policy::resolve_relative_path;
 use clap::{Args, Subcommand};
 use decision::Surface;
 use guard::{GuardPolicyKind, GuardedVerdict, RuleClass};
@@ -61,7 +63,7 @@ pub(super) struct HookEnv<'a> {
     pub db: &'a Path,
     pub state_db: Option<&'a Path>,
     pub adapter: &'a Adapter,
-    pub lint: &'a LintConfig,
+    pub lint: &'a acdd_code::lint_contract::ArchitectureConfig,
 }
 
 /// `false` before any I/O when hooks are switched off by `ACDD_HOOKS=off` or the workspace has no `acdd.yaml`.
@@ -290,7 +292,7 @@ fn evaluate_write(
         .filter(|t| t.1)
         .map(|t| t.0.clone())
         .collect();
-    let shields = acdd_index::reader::shields::outline_pre_edit_shields(
+    let shields = acdd_code::reader::shields::outline_pre_edit_shields(
         snapshot.reader(),
         env.lint,
         &writable,

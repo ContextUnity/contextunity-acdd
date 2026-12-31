@@ -10,14 +10,16 @@ use super::{
     docs_domain::DocsDomainProvider,
     spec_domain::SpecDomainProvider,
 };
+use acdd_code::pipeline as writer;
+use acdd_code::{
+    reader::codemap::{CodeMapReader, LockedCodeMapSession},
+    store::IndexError,
+};
 use acdd_core::config::{load_adapter_report, Adapter};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::git::primary_worktree_root;
 use acdd_core::ports::{CompositeDomainProvider, DomainProvider};
 use acdd_core::subsystems::{ResolvedSubsystems, SubsystemId};
-use acdd_index::db::{CodeMapReader, IndexError, LockedCodeMapSession};
-use acdd_index::lint_config::LintConfig;
-use acdd_index::pipeline as writer;
 use acdd_state::types::NodeStatus;
 use acdd_state::usecases::{
     ClaimEnvelopeBudget, StateCommand, StateCommandOutput, StateEngine, StateQuery,
@@ -34,7 +36,7 @@ use std::sync::Arc;
 pub fn build_domain_providers(
     root: &Path,
     config: &Adapter,
-    lint: &LintConfig,
+    lint: &acdd_code::lint_contract::ArchitectureConfig,
     code_db: Option<&Path>,
     extra_providers: Vec<Arc<dyn DomainProvider>>,
 ) -> Result<Arc<CompositeDomainProvider>, AcddError> {
@@ -134,7 +136,7 @@ pub fn active_node_context(
     adapter: &Adapter,
     state_db: Option<&Path>,
     code_db: Option<&Path>,
-) -> anyhow::Result<Option<acdd_index::reader::env::ActiveNodeContext>> {
+) -> anyhow::Result<Option<acdd_code::reader::env::ActiveNodeContext>> {
     if !adapter.modules.is_subsystem_enabled(SubsystemId::State) {
         return Ok(None);
     }
@@ -177,7 +179,7 @@ pub fn active_node_context(
         Some(&engine_cfg.worktree),
     )?;
 
-    Ok(Some(acdd_index::reader::env::ActiveNodeContext {
+    Ok(Some(acdd_code::reader::env::ActiveNodeContext {
         run_id: run.run_id,
         node_cursor,
         is_root_gate: node.kind == acdd_state::types::NodeKind::Gate && node.task_ref.is_none(),
@@ -199,7 +201,7 @@ pub struct WorkspaceServices {
     state_db: Option<PathBuf>,
     code_db: Option<PathBuf>,
     adapter: Arc<Adapter>,
-    lint: Arc<LintConfig>,
+    lint: Arc<acdd_code::lint_contract::ArchitectureConfig>,
     providers: Arc<CompositeDomainProvider>,
 }
 
@@ -211,7 +213,7 @@ impl WorkspaceServices {
         state_db: Option<PathBuf>,
         code_db: Option<PathBuf>,
         adapter: Arc<Adapter>,
-        lint: Arc<LintConfig>,
+        lint: Arc<acdd_code::lint_contract::ArchitectureConfig>,
     ) -> Result<Self, AcddError> {
         let providers = build_domain_providers(
             &workspace_root,
@@ -234,8 +236,8 @@ impl WorkspaceServices {
     /// Single host adapter loader: the zone-bound adapter of the canonicalized `root`
     /// under an optional explicit config.
     pub fn load_adapter(root: &Path, explicit_config: Option<&Path>) -> anyhow::Result<Adapter> {
-        let root = acdd_index::scanner::canonical_root(root)?;
-        Ok(acdd_index::scanner::load_adapter_with_lint(
+        let root = acdd_code::scanner::canonical_root(root)?;
+        Ok(acdd_code::scanner::load_adapter_with_lint(
             &root,
             explicit_config,
         )?)
@@ -267,7 +269,7 @@ impl WorkspaceServices {
         state_db: Option<PathBuf>,
         code_db: Option<PathBuf>,
         adapter: Arc<Adapter>,
-        lint: Arc<LintConfig>,
+        lint: Arc<acdd_code::lint_contract::ArchitectureConfig>,
         providers: Arc<CompositeDomainProvider>,
     ) -> Self {
         Self {
@@ -297,12 +299,12 @@ impl WorkspaceServices {
     }
 
     /// Borrow the lint configuration loaded with the workspace adapter.
-    pub fn lint(&self) -> &LintConfig {
+    pub fn lint(&self) -> &acdd_code::lint_contract::ArchitectureConfig {
         &self.lint
     }
 
     /// Lint governance for code queries, absent while the lint subsystem is disabled.
-    pub fn lint_if_enabled(&self) -> Option<&LintConfig> {
+    pub fn lint_if_enabled(&self) -> Option<&acdd_code::lint_contract::ArchitectureConfig> {
         lint_if_enabled(&self.adapter, &self.lint)
     }
 
@@ -393,7 +395,6 @@ impl WorkspaceServices {
     pub fn open_fresh_codemap(
         &self,
         explicit_config: Option<&Path>,
-        _cache_dir: Option<&Path>,
     ) -> anyhow::Result<LockedCodeMapSession> {
         #[cfg(feature = "lint")]
         {
@@ -404,7 +405,6 @@ impl WorkspaceServices {
                 &self.adapter,
                 explicit_config,
                 None,
-                None,
                 self.code_db.is_some(),
             )?;
             if let Some(session) = self.open_linked_overlay_session(&db)? {
@@ -413,7 +413,7 @@ impl WorkspaceServices {
             Ok(CodeMapReader::open_locked(&db, &self.workspace_root)?)
         }
         #[cfg(not(feature = "lint"))]
-        self.open_or_rebuild_codemap(explicit_config, None)
+        self.open_or_rebuild_codemap(explicit_config)
     }
 
     /// Open a generation-locked [`LockedCodeMapSession`] on the workspace code-map without rebuilding.
@@ -454,7 +454,7 @@ impl WorkspaceServices {
             )?));
         }
         let Some(primary) =
-            acdd_index::db::facade::overlay::boundary_entry(&self.workspace_root, None)?
+            acdd_code::store::facade::overlay::boundary_entry(&self.workspace_root, None)?
         else {
             return Ok(None);
         };
@@ -474,7 +474,6 @@ impl WorkspaceServices {
     pub fn open_or_rebuild_codemap(
         &self,
         explicit_config: Option<&Path>,
-        _cache_dir: Option<&Path>,
     ) -> anyhow::Result<LockedCodeMapSession> {
         let root = &self.workspace_root;
         let db = &self.code_db_path()?;
@@ -485,7 +484,7 @@ impl WorkspaceServices {
         let rebuild = || writer::build(root, db, explicit_config);
         match CodeMapReader::open_locked(db, root) {
             Ok(session) => {
-                let selected = acdd_index::scanner::load_adapter_with_lint(root, explicit_config)?;
+                let selected = acdd_code::scanner::load_adapter_with_lint(root, explicit_config)?;
                 let persisted = session.reader().read_policy(root)?;
                 if selected.digest != persisted.digest
                     || selected.adapter_path != persisted.adapter_path
@@ -547,7 +546,7 @@ impl WorkspaceServices {
     /// Resolve read-only active `in_progress` node scope/policy context for `acdd_read`.
     pub fn active_node_context(
         &self,
-    ) -> anyhow::Result<Option<acdd_index::reader::env::ActiveNodeContext>> {
+    ) -> anyhow::Result<Option<acdd_code::reader::env::ActiveNodeContext>> {
         active_node_context(
             &self.target_root,
             &self.adapter,

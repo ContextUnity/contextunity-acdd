@@ -1,7 +1,6 @@
 //! Confined CLI path and workflow resolution helpers (`ADR-0002`).
 
 use acdd_core::config::Adapter;
-use acdd_index::lint_config::LintConfig;
 use acdd_state::workflow::resolve_optional_workflow_ref_with_dirs;
 use anyhow::{ensure, Context, Result};
 use std::path::{Path, PathBuf};
@@ -10,7 +9,7 @@ use std::path::{Path, PathBuf};
 pub(super) struct ResolvedPaths {
     pub config: Option<PathBuf>,
     pub adapter: Adapter,
-    pub lint: LintConfig,
+    pub lint: acdd_code::lint_contract::ArchitectureConfig,
     pub workflow_ref: Option<String>,
 }
 
@@ -23,7 +22,7 @@ impl ResolvedPaths {
                 .is_file()
                 .then(|| root.join(acdd_core::config::ACDD_CONFIG_FILE)),
         };
-        let (adapter, lint) = acdd_index::scanner::load_workspace(root, config_path.as_deref())?;
+        let (adapter, lint) = acdd_code::scanner::load_workspace(root, config_path.as_deref())?;
         let workflow_ref = match workflow {
             Some(path) => {
                 let raw = path.to_string_lossy();

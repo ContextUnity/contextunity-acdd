@@ -439,9 +439,15 @@ fn broad_slice_is_rejected_before_recursive_pagination() {
     .unwrap();
     assert_eq!(direct["nodes"]["total"], 1002);
     for (selector, direction) in [("module:graph.py", "inbound"), ("entry", "outbound")] {
-        let error = symbols::tests_paged_with_path(&conn, selector, None, direction, &options(10))
-            .unwrap_err()
-            .to_string();
+        let error = acdd_code::spectrum::traversal::tests_paged_with_path(
+            &conn,
+            selector,
+            None,
+            direction,
+            &options(10),
+        )
+        .unwrap_err()
+        .to_string();
         assert!(
             error.contains("before its bounded exact-call graph walk"),
             "{error}"

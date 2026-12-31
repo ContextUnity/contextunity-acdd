@@ -12,15 +12,13 @@ protected_paths:
 commands:
   rust-check-and-test: &build_check_cmd
     by_pattern:
-      "crates/acdd-code/src/languages/**": "cargo clippy -q --package acdd-code --all-targets --all-features -- -D warnings && cargo test -q --package acdd-code --lib && cargo test -q --package acdd-code --test languages --test linker {test_filter}"
-      "crates/acdd-code/src/linker/**": "cargo clippy -q --package acdd-code --all-targets --all-features -- -D warnings && cargo test -q --package acdd-code --lib && cargo test -q --package acdd-code --test languages --test linker {test_filter}"
+      "crates/acdd-code/src/languages/**": "cargo clippy -q --package acdd-code --all-targets --all-features -- -D warnings && cargo test -q --package acdd-code --lib && cargo test -q --package acdd-code --test languages --test linker --features test-support {test_filter}"
+      "crates/acdd-code/src/linker/**": "cargo clippy -q --package acdd-code --all-targets --all-features -- -D warnings && cargo test -q --package acdd-code --lib && cargo test -q --package acdd-code --test languages --test linker --features test-support {test_filter}"
       "crates/acdd-code/**": "cargo clippy -q --package acdd-code --all-targets --all-features -- -D warnings && cargo test -q {scope_target} {test_filter}"
       "crates/acdd/**": "cargo clippy -q --package acdd --all-targets --all-features -- -D warnings && cargo test -q {scope_target} {test_filter}"
       "crates/acdd-cas/**": "cargo clippy -q --package acdd-cas --all-targets -- -D warnings && cargo test -q {scope_target} {test_filter}"
       "crates/acdd-gw/**": "cargo clippy -q --package acdd-gw --all-targets -- -D warnings && cargo test -q {scope_target} {test_filter}"
       "crates/acdd-ui/**": "cargo clippy -q --package acdd-ui --all-targets -- -D warnings && cargo test -q {scope_target} {test_filter}"
-      "crates/acdd-index/src/languages/**": "cargo clippy -q --package acdd-index --lib --all-features -- -D warnings && cargo clippy -q --test languages --test linker --all-features -- -D warnings && cargo test -q --package acdd-index --lib && cargo test -q --test languages --test linker --features test-support {test_filter}"
-      "crates/acdd-index/src/linker/**": "cargo clippy -q --package acdd-index --lib --all-features -- -D warnings && cargo clippy -q --test languages --test linker --all-features -- -D warnings && cargo test -q --package acdd-index --lib && cargo test -q --test languages --test linker --features test-support {test_filter}"
       "src/**": "cargo clippy -q {scope_target} --all-features -- -D warnings && cargo test -q {scope_target} --features test-support {test_filter}"
       "crates/acdd-state/Cargo.toml": "cargo clippy -q --package acdd-state --all-targets --all-features -- -D warnings && cargo test -q --package acdd-state --test state_integration --features test-support,failpoints {test_filter}"
       "crates/acdd-state/**": "cargo clippy -q --package acdd-state --all-targets --all-features -- -D warnings && cargo test -q {scope_target} --features test-support,failpoints {test_filter}"
@@ -102,8 +100,7 @@ scope_args_by_pattern:
   "crates/acdd-ui/src/main.rs": "--package acdd-ui --bin acdd-ui"
   "crates/acdd-ui/src/**/*.rs": "--package acdd-ui --lib"
   "crates/acdd-ui/tests/**/*.rs": "--package acdd-ui --tests"
-  "crates/acdd-lint/**/*.rs": "--package acdd-lint --lib"
-  "crates/acdd-index/**/*.rs": "--package acdd-index --lib"
+  "crates/acdd-code/**/*.rs": "--package acdd-code --lib"
   "crates/acdd-state/Cargo.toml": "--package acdd-state --test state_integration"
   "crates/acdd-state/**/*.rs": "--package acdd-state --lib"
   "crates/acdd-state/src/workflow/embedded/**": "--package acdd-state --lib"
@@ -202,7 +199,7 @@ guidance:
       - "Before submitting `tasks.build`, run `acdd context <node_cursor>` (and `code_map_analyze(mode=\"diff\")`) to re-check `specs.memories` against the live diff."
       - "Before submitting `tasks.build`, run `cargo fmt --all --check` (or `rustfmt --edition 2021` on changed `.rs`/`include!` files), verify feature-gate builds (`--no-default-features` and `--all-features`) when touching gated code, and run `acdd lint` (plus `acdd lint eval` when editing `.acdd/lint/rules.yaml`)."
       - "For hot-path edits, verify `--release` cold-build timing, row counts, and Merkle parity."
-      - "Confine `classify_path` to live-path owners without a `files` row (`ARCH-FILE-ROLE-CLASSIFY-PATH-CONFINED`); confine `rayon` to top-level parallel owners in `crates/acdd-code/src` (`crates/acdd-index/src`) (`PERF-RAYON-CONFINED`)."
+      - "Confine `classify_path` to live-path owners without a `files` row (`ARCH-FILE-ROLE-CLASSIFY-PATH-CONFINED`); confine `rayon` to top-level parallel owners in `crates/acdd-code/src` (`PERF-RAYON-CONFINED`)."
       - "Use `walk_in_order_with_ancestors` and visitor ancestor stacks instead of manual `TreeCursor` descent (`PERF-AST-NO-MANUAL-CURSOR-DESCENT`) or `parent()` fact lookups (`PERF-AST-NO-ANCESTOR-FACT-LOOKUP`)."
       - "Parallel task rules: never list broad `crates/<x>/`, `src/`, `tests/`, or `.acdd/lint/` directories in fan-out task scopes; declare exact literal Cargo manifests or `.acdd/lint/rules-<organ>.yaml` files only on authorized seam tasks, keep one schema-bump owner per spec, and pair every new seam type with a live consumer."
   repo.tests:
