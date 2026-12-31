@@ -3,7 +3,6 @@
 use super::super::support::init_git_repo_on_branch;
 use crate::common::cli::run_acdd_with_root;
 use acdd::state_bridge::build_domain_providers;
-use acdd_code::docs::extract_with_details_with_zones;
 use acdd_core::config::schema::{RoadmapColorMode, RoadmapDisplayConfig, RoadmapGroupBy};
 use acdd_core::config::specs::RoadmapBadgeKey;
 use acdd_core::config::{
@@ -132,8 +131,8 @@ roadmap:
     )
     .unwrap();
 
-    let (adapter, lint) = acdd_code::scanner::load_workspace(root, None)
-        .expect("valid acdd.yaml + specs_dirs + lint_dirs");
+    let adapter = load_adapter(root, None).expect("valid acdd.yaml + specs_dirs + lint_dirs");
+    assert_eq!(adapter.specs.len(), 4);
     assert_eq!(adapter.specs_dirs, vec![".acdd/specs"]);
     assert_eq!(adapter.lint_dirs, vec![".acdd/lint"]);
     assert_eq!(
@@ -154,6 +153,8 @@ roadmap:
         milestones.effective_builtin_base(Some("milestones")),
         Some("contract")
     );
+    assert_eq!(milestones.prefixes, vec!["AC"]);
+    assert_eq!(milestones.digits, 3);
     assert!(milestones.effective_roadmap(Some("milestones")));
     assert!(milestones.fields.as_ref().is_some_and(
         |s| s.properties.contains_key("services") && s.properties.contains_key("priority")
@@ -185,19 +186,6 @@ roadmap:
 
     let pinned = &adapter.specs["pinned"];
     assert_eq!(pinned.prefixes, vec!["PIN"]);
-
-    assert!(lint
-        .settings
-        .rule(acdd_code::lint_contract::BuiltinRuleId::DeadTailsUnusedPublicApi)
-        .enabled());
-    assert_eq!(
-        lint.settings
-            .rule(acdd_code::lint_contract::BuiltinRuleId::SyntaxCognitiveComplexityExceeded)
-            .invariant(),
-        Some("INV-BOUNDED-STRUCTURAL-COMPLEXITY")
-    );
-    assert_eq!(lint.zones.len(), 2);
-    assert_eq!(lint.rules.len(), 1);
     assert!(!adapter.digest.is_empty());
 
     // Persisted policy roundtrip preserves specs, specs_dirs, lint_dirs, roadmap, and architecture.
@@ -210,7 +198,7 @@ roadmap:
     assert_eq!(restored.index_zones, adapter.index_zones);
 
     // acdd validate validates workspace + individual lint_dirs and specs_dirs YAML files cleanly.
-    let providers = build_domain_providers(root, &adapter, &lint, None, Vec::new()).unwrap();
+    let providers = build_domain_providers(root, &adapter, None, Vec::new()).unwrap();
     let ws_val = validate_workspace(root, None, None, &providers).unwrap();
     assert!(ws_val.valid, "{ws_val:?}");
     let lint_val = validate_document(
@@ -254,27 +242,36 @@ roadmap:
     }
     fs::remove_file(root.join(".acdd/lint/03-bad.yaml")).unwrap();
 
-    // acdd-index docs extractor handles glob spec_paths without acdd-state coupling.
-    let sections = extract_with_details_with_zones(
-        "extensions/pkg/docs/research/PIN-001.md",
+    // acdd-code docs extractor handles glob spec_paths without acdd-state coupling.
+    fs::create_dir_all(root.join("extensions/pkg/docs/research")).unwrap();
+    fs::write(
+        root.join("extensions/pkg/docs/research/PIN-001.md"),
         "---\ntitle: Probe\n---\n# Probe\n",
-        0.0,
-        &adapter.spec_paths(),
-        None,
     )
     .unwrap();
-    assert_eq!(sections[0].0.doc_type, "contract");
+    crate::acdd::support::build_code_map(root, &root.join(".acdd/code-map.sqlite"), None);
+    let doc_sql = run_acdd_with_root(
+        "--root",
+        root,
+        &[
+            "--format",
+            "json",
+            "query",
+            "sql",
+            "SELECT doc_type FROM doc_sections WHERE path = 'extensions/pkg/docs/research/PIN-001.md'",
+        ],
+    );
+    crate::common::assertions::assert_command_succeeded(&doc_sql);
+    let doc_rows: serde_json::Value = serde_json::from_slice(&doc_sql.stdout).unwrap();
+    assert_eq!(doc_rows["rows"]["items"].as_array().unwrap().len(), 1);
+    assert_eq!(doc_rows["rows"]["items"][0]["doc_type"], "contract");
 
     // Live repository acdd.yaml + .acdd/lint/ loads and passes strict validation.
     let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let repo_report =
         load_adapter_report(repo_root, None).expect("live repo acdd.yaml + .acdd/lint");
     assert!(repo_report.linked_workspace_errors.is_empty());
-    let repo_lint =
-        acdd_code::lint_contract::load_architecture(repo_root, &repo_report.adapter.lint_dirs)
-            .unwrap();
-    assert!(!repo_lint.zones.is_empty());
-    assert!(!repo_lint.rules.is_empty());
+    assert!(!repo_report.adapter.lint_dirs.is_empty());
 }
 
 #[test]
@@ -348,7 +345,6 @@ fn acdd_yaml_specs_lint_and_workflow_fail_closed_matrix() {
     fs::write(root.join("acdd.yaml"), drifted).unwrap();
     let hint = load_adapter(root, None).unwrap_err().to_string();
     assert!(hint.contains("profile -> workflow"), "{hint}");
-    assert!(acdd_code::scanner::load_workspace(root, None).is_ok());
     init_git_repo_on_branch(root, "main");
     fs::write(root.join("src/lib.rs"), "pub fn base() -> i32 { 2 }\n").unwrap();
     for args in [
@@ -359,10 +355,13 @@ fn acdd_yaml_specs_lint_and_workflow_fail_closed_matrix() {
     ] {
         let out = run_acdd_with_root("--root", root, args);
         let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {stderr}");
         assert!(out.status.success(), "{args:?}: {stderr}");
     }
     fs::write(root.join("acdd.yaml"), format!("roots: 5\n{drifted}")).unwrap();
-    assert!(acdd_code::scanner::load_workspace(root, None).is_err());
+    assert!(!run_acdd_with_root("--root", root, &["build"])
+        .status
+        .success());
 
     // 3. .acdd/lint/*.yaml collision matrix (duplicate zone, duplicate rule.id, conflicting scalar, traversal).
     fs::write(root.join("acdd.yaml"), "roots: [.]\n").unwrap();
@@ -391,8 +390,13 @@ fn acdd_yaml_specs_lint_and_workflow_fail_closed_matrix() {
     for &(label, a_yaml, b_yaml) in lint_collision_cases {
         fs::write(root.join(".acdd/lint/a.yaml"), a_yaml).unwrap();
         fs::write(root.join(".acdd/lint/b.yaml"), b_yaml).unwrap();
-        let err = acdd_code::scanner::load_workspace(root, None).unwrap_err();
-        assert_eq!(err.code, ErrorCode::WorkflowSchemaInvalid, "{label}: {err}");
+        let out = run_acdd_with_root("--root", root, &["--format", "json", "lint"]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_ne!(out.status.code(), Some(0), "{label}: {stderr}");
+        assert!(
+            !out.status.success() && stderr.contains("WORKFLOW_SCHEMA_INVALID"),
+            "{label}: {stderr}"
+        );
     }
     fs::remove_file(root.join(".acdd/lint/a.yaml")).unwrap();
     fs::remove_file(root.join(".acdd/lint/b.yaml")).unwrap();
@@ -438,11 +442,16 @@ fn acdd_yaml_specs_lint_and_workflow_fail_closed_matrix() {
         )
         .unwrap();
         fs::write(root.join("acdd.yaml"), "roots: [.]\n").unwrap();
-        assert_eq!(
-            acdd_code::scanner::load_workspace(root, None)
-                .unwrap_err()
-                .code,
-            ErrorCode::WorkflowSchemaInvalid
+        let sym_out = run_acdd_with_root("--root", root, &["--format", "json", "lint"]);
+        let sym_err = String::from_utf8_lossy(&sym_out.stderr);
+        assert_ne!(
+            sym_out.status.code(),
+            Some(0),
+            "symlink lint file must fail closed: {sym_err}"
+        );
+        assert!(
+            !sym_out.status.success() && sym_err.contains("WORKFLOW_SCHEMA_INVALID"),
+            "symlink lint file must fail closed: {sym_err}"
         );
         fs::remove_file(root.join(".acdd/lint/sym.yaml")).unwrap();
     }
@@ -468,7 +477,6 @@ fn acdd_yaml_specs_lint_and_workflow_fail_closed_matrix() {
 
 #[test]
 fn explicit_adapter_state_db_collision_is_refused_even_when_root_config_is_clean() {
-    use acdd_code::pipeline::{build, validate_code_map_target};
     let dir = ScopedTempDir::create("acdd_cfg_collision").unwrap();
     let root = dir.path();
     fs::create_dir_all(root.join("src")).unwrap();
@@ -476,16 +484,20 @@ fn explicit_adapter_state_db_collision_is_refused_even_when_root_config_is_clean
     fs::write(root.join("acdd.yaml"), "state_db: .acdd/state.sqlite\n").unwrap();
     fs::write(root.join("alt.yaml"), "state_db: out/index.sqlite\n").unwrap();
     let target = root.join("out/index.sqlite");
+    let target_str = target.to_string_lossy().into_owned();
     let alt = root.join("alt.yaml");
-    validate_code_map_target(root, &target, None).unwrap();
-    for error in [
-        validate_code_map_target(root, &target, Some(&alt)).unwrap_err(),
-        build(root, &target, Some(&alt)).unwrap_err(),
-    ] {
-        assert!(
-            error.to_string().contains("TASK_DATABASE_COLLISION"),
-            "{error:#}"
-        );
-    }
+    let alt_str = alt.to_string_lossy().into_owned();
+    let collided = run_acdd_with_root(
+        "--root",
+        root,
+        &["--db", &target_str, "--config", &alt_str, "build"],
+    );
+    let stderr = String::from_utf8_lossy(&collided.stderr);
+    assert!(
+        !collided.status.success() && stderr.contains("TASK_DATABASE_COLLISION"),
+        "{stderr}"
+    );
     assert!(!target.exists());
+    let clean = run_acdd_with_root("--root", root, &["--db", &target_str, "build"]);
+    crate::common::assertions::assert_command_succeeded(&clean);
 }

@@ -65,6 +65,8 @@ pub struct SqlQueryView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UntestedNodeView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<i64>,
     pub id: String,
     pub kind: String,
     pub name: String,
@@ -72,7 +74,13 @@ pub struct UntestedNodeView {
     pub path: String,
     pub line: i64,
     pub end_line: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_test: Option<i64>,
     pub language: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generated: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<super::common::NodeDetailsView>,
     pub signature: Option<String>,
 }
 

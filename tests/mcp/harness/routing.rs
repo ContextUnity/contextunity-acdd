@@ -1,8 +1,7 @@
 use crate::common::Workspace;
-use acdd_code::pipeline;
-use acdd_code::store::reader;
-use rusqlite::Connection;
+use crate::sqlite_fixture::{sql_escape, sql_scalar};
 use serde_json::Value;
+use std::path::PathBuf;
 
 pub struct RoutingFixture {
     workspace: Workspace,
@@ -10,8 +9,8 @@ pub struct RoutingFixture {
 }
 
 pub struct RouteSnapshot {
-    pub incremental: Connection,
-    cold: Connection,
+    pub incremental: PathBuf,
+    cold: PathBuf,
 }
 
 pub struct FunctionPair {
@@ -21,6 +20,10 @@ pub struct FunctionPair {
 }
 
 impl RoutingFixture {
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "keeps test fixture constructors uniform with fallible helpers"
+    )]
     pub fn new(
         path: &str,
         source: &str,
@@ -31,48 +34,50 @@ impl RoutingFixture {
         workspace.write("requirements.txt", "django\n");
         workspace.write(path, source);
         workspace.write("urls.py", &format!("{imports}{routes}\n"));
-        pipeline::build(workspace.root(), &workspace.db(), None)?;
+        crate::harness::build_workspace(&workspace);
         Ok(Self { workspace, imports })
     }
 
     pub fn change_routes(&self, routes: &str) -> anyhow::Result<Value> {
         self.workspace
             .write("urls.py", &format!("{}{routes}\n", self.imports));
-        pipeline::delta_with_selection(
-            self.workspace.root(),
-            &self.workspace.db(),
-            &["urls.py".into()],
-            None,
-        )
+        crate::harness::delta_workspace_json(&self.workspace, &self.workspace.db(), &["urls.py"])
     }
 
     pub fn build_cold(&self) -> anyhow::Result<Value> {
-        pipeline::build(
-            self.workspace.root(),
+        crate::harness::build_workspace_json(
+            &self.workspace,
             &self.workspace.path(".acdd/cold.sqlite"),
-            None,
         )
     }
 
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "keeps test fixture helpers uniform with fallible snapshot operations"
+    )]
     pub fn snapshot(&self) -> anyhow::Result<RouteSnapshot> {
         Ok(RouteSnapshot {
-            incremental: reader::open(&self.workspace.db(), self.workspace.root())?,
-            cold: Connection::open(self.workspace.path(".acdd/cold.sqlite"))?,
+            incremental: self.workspace.db(),
+            cold: self.workspace.path(".acdd/cold.sqlite"),
         })
     }
 }
 
 impl RouteSnapshot {
-    pub fn function(&self, name: &str) -> rusqlite::Result<FunctionPair> {
-        let entrypoint = self.incremental.query_row(
-            "SELECT json_extract(details,'$.entrypoint') FROM nodes WHERE name=?1 AND kind='function'", [name], |row| row.get(0),
+    pub fn function(&self, name: &str) -> anyhow::Result<FunctionPair> {
+        let escaped = sql_escape(name);
+        let entrypoint = sql_scalar(
+            &self.incremental,
+            &format!(
+                "SELECT json_extract(details,'$.entrypoint') FROM nodes WHERE name='{escaped}' AND kind='function';"
+            ),
         )?;
-        let details = |db: &Connection| {
-            db.query_row(
-                "SELECT details FROM nodes WHERE name=?1 AND kind='function'",
-                [name],
-                |row| row.get(0),
-            )
+        let details = |db: &std::path::Path| -> anyhow::Result<String> {
+            Ok(sql_scalar(
+                db,
+                &format!("SELECT details FROM nodes WHERE name='{escaped}' AND kind='function';"),
+            )?
+            .unwrap_or_default())
         };
         Ok(FunctionPair {
             entrypoint,

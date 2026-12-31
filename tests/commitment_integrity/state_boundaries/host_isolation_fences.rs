@@ -4,8 +4,8 @@ use super::*;
 fn inv_host_sqlite_parser_isolation_and_workspace_services_fences() {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
 
-    // 1. Host `src/**` (non-test code) must stay free of `rusqlite`, `tree_sitter`,
-    //    `pulldown_cmark`, and `SqliteStateReader`.
+    // 1. Host `src/**` (non-test code) must stay free of `acdd_code`, `rusqlite`, `tree_sitter`,
+    //    `petgraph`, `pulldown_cmark`, and `SqliteStateReader`.
     let mut host_rs = Vec::new();
     collect_rs_files(&manifest_dir.join("src"), &mut host_rs);
     assert!(!host_rs.is_empty());
@@ -21,8 +21,10 @@ fn inv_host_sqlite_parser_isolation_and_workspace_services_fences() {
             .to_string_lossy()
             .replace('\\', "/");
         for forbidden in [
+            "acdd_code",
             "rusqlite",
             "tree_sitter",
+            "petgraph",
             "pulldown_cmark",
             "SqliteStateReader",
         ] {
@@ -38,6 +40,34 @@ fn inv_host_sqlite_parser_isolation_and_workspace_services_fences() {
             violations.push(format!(
                 "{rel}: transport layer must not import acdd_state::store::sqlite directly"
             ));
+        }
+    }
+
+    // 1b. Root `Cargo.toml` `[dependencies]` and `[dev-dependencies]` must contain zero
+    //     `acdd-code`, `tree-sitter*`, `petgraph`, or `rusqlite` edges (INV-SLIM-ACDD-ZERO-TREESITTER).
+    let root_cargo = std::fs::read_to_string(manifest_dir.join("Cargo.toml")).unwrap();
+    assert!(
+        root_cargo.contains("[dependencies]"),
+        "root Cargo.toml must declare [dependencies]"
+    );
+    let mut section = "";
+    for line in root_cargo.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            section = trimmed;
+            continue;
+        }
+        if matches!(section, "[dependencies]" | "[dev-dependencies]") {
+            let dep_key = trimmed.split('=').next().unwrap_or("").trim();
+            if dep_key == "acdd-code"
+                || dep_key.starts_with("tree-sitter")
+                || dep_key == "petgraph"
+                || dep_key == "rusqlite"
+            {
+                violations.push(format!(
+                    "Cargo.toml {section}: forbidden root dependency '{dep_key}'"
+                ));
+            }
         }
     }
 
@@ -90,73 +120,21 @@ fn inv_host_sqlite_parser_isolation_and_workspace_services_fences() {
     }
 
     // 4. `.acdd/lint/rules.yaml` enforces `ARCH-HOST-SQLITE-CONFINED` (including `state_sqlite`
-    //    zone) and `ARCH-HOST-PARSER-FREE` at error severity, verified via `load_adapter` + `run_lint_with_diff`.
-    let (_, lint) = acdd_code::scanner::load_workspace(manifest_dir, None)
-        .expect("load_adapter must parse .acdd/lint/{rules,zones}.yaml");
-    let find_rule = |id: &str| {
-        lint.rules
-            .iter()
-            .find(|r| r.id == id)
-            .unwrap_or_else(|| panic!("missing rule {id} in .acdd/lint/rules.yaml"))
-    };
-    let sqlite_rule = find_rule("ARCH-HOST-SQLITE-CONFINED");
-    assert_eq!(
-        sqlite_rule.severity(),
-        acdd_code::lint_contract::LintSeverity::Error
-    );
-    assert_eq!(
-        sqlite_rule.kind,
-        acdd_code::lint_contract::ArchRuleKind::ForbidDependency
-    );
-    let sqlite_from = sqlite_rule
-        .from
-        .as_ref()
-        .expect("ARCH-HOST-SQLITE-CONFINED.from");
-    let sqlite_to = sqlite_rule
-        .to
-        .as_ref()
-        .expect("ARCH-HOST-SQLITE-CONFINED.to");
+    //    zone) and `ARCH-HOST-PARSER-FREE` at error severity, verified via `acdd-code lint`.
+    let rules_yaml = std::fs::read_to_string(manifest_dir.join(".acdd/lint/rules.yaml"))
+        .expect("read .acdd/lint/rules.yaml");
     assert!(
-        sqlite_from.paths.iter().any(|p| p == "src/**"),
-        "ARCH-HOST-SQLITE-CONFINED.from.paths must cover src/**"
+        rules_yaml.contains("severity: error"),
+        ".acdd/lint/rules.yaml must enforce error severity"
     );
-    assert!(
-        sqlite_to.zones.iter().any(|z| z == "state_sqlite"),
-        "ARCH-HOST-SQLITE-CONFINED.to.zones must include state_sqlite"
-    );
-    for sym in ["rusqlite", "SqliteStateReader"] {
+    for rule_id in ["ARCH-HOST-SQLITE-CONFINED", "ARCH-HOST-PARSER-FREE"] {
         assert!(
-            sqlite_to.external_symbols.iter().any(|s| s == sym),
-            "ARCH-HOST-SQLITE-CONFINED.to.external_symbols must include {sym}"
+            rules_yaml.contains(&format!("id: {rule_id}")),
+            "missing rule {rule_id} in .acdd/lint/rules.yaml"
         );
     }
 
-    let parser_rule = find_rule("ARCH-HOST-PARSER-FREE");
-    assert_eq!(
-        parser_rule.severity(),
-        acdd_code::lint_contract::LintSeverity::Error
-    );
-    assert_eq!(
-        parser_rule.kind,
-        acdd_code::lint_contract::ArchRuleKind::ForbidDependency
-    );
-    let parser_from = parser_rule
-        .from
-        .as_ref()
-        .expect("ARCH-HOST-PARSER-FREE.from");
-    let parser_to = parser_rule.to.as_ref().expect("ARCH-HOST-PARSER-FREE.to");
-    assert!(
-        parser_from.paths.iter().any(|p| p == "src/**"),
-        "ARCH-HOST-PARSER-FREE.from.paths must cover src/**"
-    );
-    for sym in ["tree_sitter", "pulldown_cmark"] {
-        assert!(
-            parser_to.external_symbols.iter().any(|s| s == sym),
-            "ARCH-HOST-PARSER-FREE.to.external_symbols must include {sym}"
-        );
-    }
-
-    // Seam proof: `run_lint_with_diff` with the repository `ArchitectureConfig` fails closed on
+    // Seam proof: `acdd-code lint` with the repository `.acdd/lint/` rules fails closed on
     // `rusqlite`, `SqliteStateReader` (`state_sqlite`), `tree_sitter`, and `pulldown_cmark` in `src/**`.
     let ws = crate::common::Workspace::new();
     ws.write(
@@ -178,57 +156,55 @@ fn inv_host_sqlite_parser_isolation_and_workspace_services_fences() {
         "src/rogue.rs",
         "use acdd_state::store::sqlite::SqliteStateReader;\nuse pulldown_cmark::Parser as MdParser;\nuse rusqlite::Connection;\nuse tree_sitter::Parser;\npub fn rogue() {\n    let _ = std::mem::size_of::<SqliteStateReader>();\n    let _ = std::mem::size_of::<Connection>();\n    let _ = std::mem::size_of::<Parser>();\n    let _ = std::mem::size_of::<MdParser>();\n}\n",
     );
+    for lint_file in ["rules.yaml", "zones.yaml"] {
+        let content = std::fs::read_to_string(manifest_dir.join(".acdd/lint").join(lint_file))
+            .unwrap_or_else(|e| panic!("read .acdd/lint/{lint_file}: {e}"));
+        ws.write(format!(".acdd/lint/{lint_file}"), &content);
+    }
     ws.build();
-    let conn = ws.open();
-    let page = acdd_core::response::QueryOptions::resolve(
-        &acdd_core::response::ResponsePolicy::default(),
-        Some(50),
-        0,
-        None,
-        None,
-    )
-    .unwrap();
-    let rule_ids = vec![
-        "ARCH-HOST-SQLITE-CONFINED".to_owned(),
-        "ARCH-HOST-PARSER-FREE".to_owned(),
-    ];
-    let lint_resp = acdd_code::spectrum::lint::run_lint_with_diff(
-        &conn,
-        &acdd_code::spectrum::lint::LintRequest {
-            target: None,
-            paths: None,
-            categories: Some(&[acdd_code::lint_contract::LintCategory::Arch]),
-            rule_ids: Some(&rule_ids),
-            minimum_severity: None,
-            architecture: Some(&lint),
-            workspace_root: Some(ws.root()),
-            page: &page,
-        },
-        None,
-    )
-    .expect("run_lint_with_diff");
+    let out = ws.run_acdd_bin(&["--format", "json", "lint", "--categories", "arch"]);
+    assert_ne!(
+        out.status.code(),
+        Some(0),
+        "arch lint must fail closed on rogue host imports"
+    );
+    let lint_resp: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+        panic!(
+            "acdd-code lint should emit valid JSON: {e}\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    });
     let items = lint_resp["items"].as_array().unwrap();
-    let has_violation = |rule_id: &str, needle: &str| {
-        items.iter().any(|it| {
+    let find_violation = |rule_id: &str, needle: &str| {
+        items.iter().find(|it| {
             it["rule_id"] == rule_id
                 && it["path"].as_str() == Some("src/rogue.rs")
                 && it.to_string().contains(needle)
         })
     };
+    let rusqlite_v = find_violation("ARCH-HOST-SQLITE-CONFINED", "rusqlite");
     assert!(
-        has_violation("ARCH-HOST-SQLITE-CONFINED", "rusqlite"),
+        rusqlite_v.is_some(),
         "expected ARCH-HOST-SQLITE-CONFINED on rusqlite: {items:?}"
     );
+    assert_eq!(rusqlite_v.unwrap()["severity"], "error");
+    let state_reader_v = find_violation("ARCH-HOST-SQLITE-CONFINED", "SqliteStateReader");
     assert!(
-        has_violation("ARCH-HOST-SQLITE-CONFINED", "SqliteStateReader"),
+        state_reader_v.is_some(),
         "expected ARCH-HOST-SQLITE-CONFINED on SqliteStateReader: {items:?}"
     );
+    assert_eq!(state_reader_v.unwrap()["severity"], "error");
+    let ts_v = find_violation("ARCH-HOST-PARSER-FREE", "tree_sitter");
     assert!(
-        has_violation("ARCH-HOST-PARSER-FREE", "tree_sitter"),
+        ts_v.is_some(),
         "expected ARCH-HOST-PARSER-FREE on tree_sitter: {items:?}"
     );
+    assert_eq!(ts_v.unwrap()["severity"], "error");
+    let md_v = find_violation("ARCH-HOST-PARSER-FREE", "pulldown_cmark");
     assert!(
-        has_violation("ARCH-HOST-PARSER-FREE", "pulldown_cmark"),
+        md_v.is_some(),
         "expected ARCH-HOST-PARSER-FREE on pulldown_cmark: {items:?}"
     );
+    assert_eq!(md_v.unwrap()["severity"], "error");
 }

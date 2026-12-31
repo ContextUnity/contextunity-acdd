@@ -1,5 +1,5 @@
 use crate::common::Workspace;
-use crate::sqlite_fixture::{IndexFixture, MetadataVersion};
+use crate::sqlite_fixture::{sql_i64, IndexFixture, MetadataVersion};
 use std::{fs, ops::Deref, path::PathBuf};
 
 #[derive(Clone, Copy, Debug)]
@@ -78,11 +78,10 @@ impl CacheFixture {
         );
     }
 
-    pub fn isolated_symbol_count(&self) -> rusqlite::Result<i64> {
-        self.open().query_row(
-            "SELECT count(*) FROM nodes WHERE name='isolated'",
-            [],
-            |row| row.get(0),
+    pub fn isolated_symbol_count(&self) -> anyhow::Result<i64> {
+        sql_i64(
+            &self.db(),
+            "SELECT count(*) FROM nodes WHERE name='isolated';",
         )
     }
 }

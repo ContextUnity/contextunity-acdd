@@ -315,12 +315,6 @@ async fn run_state_blocking(
         let state_db = server.state_db().map(Path::to_path_buf);
         let code_db = (server.db != acdd_core::config::resolve_code_db_path(&target_root, None))
             .then_some(server.db.as_path());
-        let lint = match server.lint(&adapter) {
-            Ok(lint) => lint,
-            Err(err) => {
-                return response::state_result(Err(err), &adapter.response, output_format, title);
-            }
-        };
         let providers = match server.domain_providers_for(&workspace_root, code_db, &adapter) {
             Ok(providers) => providers,
             Err(err) => {
@@ -347,7 +341,6 @@ async fn run_state_blocking(
             state_db,
             code_db.map(Path::to_path_buf),
             std::sync::Arc::new(inner_adapter),
-            std::sync::Arc::new(lint),
             providers,
         );
         let result = op(McpStateScope {

@@ -1,22 +1,21 @@
-//! `acdd lint` argument surface and dispatch (rule eval, live-edit pulse, rule catalog, and full lint runs).
+//! `acdd lint` argument surface and dispatch delegating to `acdd-code` over `CodeProviderClient`.
 
 use super::ctx::CliCodeCtx;
+use acdd_core::contracts::ids::RuleId;
+use acdd_core::ports::code_client::{
+    CodeLintOp, CodeProviderClient, CodeRequest, CodeResponse, EffectiveAdapterWire,
+    LintCategoryWire, LintSeverityWire,
+};
 use acdd_core::subsystems::ToolId;
-use anyhow::Result;
+use anyhow::{bail, Result};
 use clap::{Args, Subcommand};
-use serde_json::Value;
-use std::path::PathBuf;
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
 #[cfg(feature = "lint")]
 use {
-    super::ctx::{parse_cli_detail, require_subsystem},
+    super::ctx::require_subsystem,
     crate::format::{self, OperationKind, OutputFormat},
-    crate::state_bridge::CodeCommand,
-    crate::state_bridge::{
-        trimmed_rule_ids, CodeLint as CodeLintCommand, LintAction, LintDiffSelector,
-    },
-    acdd_code::lint_contract::{LintCategory, LintSeverity},
-    acdd_code::spectrum::lint as db_lint,
-    acdd_core::response::QueryOptions,
+    crate::state_bridge::diff_paths::resolve_lint_diff_scope,
     acdd_core::subsystems::SubsystemId,
 };
 
@@ -37,7 +36,7 @@ pub struct LintArgs {
     /// Filter diagnostics to exact rule IDs (the rule's `invariant:` field is not matched).
     #[arg(long = "rule", alias = "rules", value_delimiter = ',')]
     pub rule: Option<Vec<String>>,
-    /// Minimum diagnostic severity (`warn`, alias `warning`, or `error`).
+    /// Minimum diagnostic severity (`warn` or `error`).
     #[arg(long)]
     pub severity: Option<String>,
     /// Maximum violations per page (1..=100).
@@ -100,92 +99,246 @@ fn rendered(ctx: &CliCodeCtx<'_>, val: Value) -> LintOutput {
 }
 
 #[cfg(feature = "lint")]
-fn parse_categories(categories: Option<Vec<String>>) -> Result<Option<Vec<LintCategory>>> {
+fn expand_categories(categories: Option<&[String]>) -> Result<Vec<String>> {
     let mut out = Vec::new();
-    for item in categories.iter().flatten().map(|c| c.trim()) {
+    for item in categories.into_iter().flatten().map(|c| c.trim()) {
         match item {
             "" => {}
-            "all" => out.extend_from_slice(LintCategory::ALL),
-            other => out.push(other.parse::<LintCategory>()?),
+            "all" => out.extend(LintCategoryWire::ALL.iter().map(|c| c.as_str().to_owned())),
+            other => {
+                if LintCategoryWire::ALL.iter().any(|c| c.as_str() == other) {
+                    out.push(other.to_owned());
+                } else {
+                    bail!("unknown lint category '{other}'");
+                }
+            }
         }
     }
-    Ok((!out.is_empty()).then_some(out))
+    Ok(out)
+}
+
+#[cfg(feature = "lint")]
+fn parse_min_severity(raw: Option<&str>) -> Result<Option<LintSeverityWire>> {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| match s {
+            "warn" => Ok(LintSeverityWire::Warn),
+            "error" => Ok(LintSeverityWire::Error),
+            other => bail!("invalid --severity '{other}'; expected 'warn' or 'error'"),
+        })
+        .transpose()
+}
+
+#[cfg(feature = "lint")]
+fn parse_rule_ids(rules: Option<&[String]>) -> Result<Vec<RuleId>> {
+    rules
+        .into_iter()
+        .flatten()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(RuleId::new)
+        .collect::<std::result::Result<_, _>>()
+        .map_err(Into::into)
+}
+
+#[cfg(feature = "lint")]
+fn insert_opt<T: serde::Serialize>(
+    map: &mut serde_json::Map<String, Value>,
+    key: &str,
+    value: Option<T>,
+) {
+    if let Some(v) = value {
+        map.insert(key.to_owned(), json!(v));
+    }
+}
+
+#[cfg(feature = "lint")]
+fn insert_non_empty<T: serde::Serialize>(
+    map: &mut serde_json::Map<String, Value>,
+    key: &str,
+    items: &[T],
+) {
+    if !items.is_empty() {
+        map.insert(key.to_owned(), json!(items));
+    }
+}
+
+#[cfg(feature = "lint")]
+fn build_lint_detail_request(
+    ctx: &CliCodeCtx<'_>,
+    args: &LintArgs,
+) -> Result<(CodeLintOp, CodeRequest)> {
+    let minimum_severity = parse_min_severity(args.severity.as_deref())?;
+    let categories = expand_categories(args.categories.as_deref())?;
+    let rule_ids = parse_rule_ids(args.rule.as_deref())?;
+    let rule_id = rule_ids.first().cloned();
+    let lint_op = if args.list_rules {
+        CodeLintOp::Rules
+    } else if args.write_allow {
+        CodeLintOp::Allow
+    } else {
+        CodeLintOp::Report
+    };
+    let (diff_paths, baseline_ref, staged) = if matches!(lint_op, CodeLintOp::Rules) {
+        (None, None, false)
+    } else {
+        resolve_lint_diff_scope(ctx.root, args.staged, args.changed, args.base.as_deref())?
+    };
+    let allow_path = args
+        .allow_file
+        .as_deref()
+        .map(|p| p.to_string_lossy().into_owned());
+    let req = CodeRequest::LintDetail {
+        lint_op,
+        categories,
+        path: args.target.clone(),
+        rule_id,
+        allow_path,
+        rule_ids,
+        minimum_severity,
+        diff_paths,
+        baseline_ref,
+        staged,
+        no_baseline: args.no_baseline,
+        no_cache: args.no_cache,
+        limit: Some(args.limit),
+        offset: Some(args.offset),
+        generation: args.generation.clone(),
+    };
+    Ok((lint_op, req))
+}
+
+#[cfg(feature = "lint")]
+fn format_lint_detail_response(
+    ctx: &CliCodeCtx<'_>,
+    resp: CodeResponse,
+    list_rules: bool,
+    write_allow: bool,
+    allow_file: Option<&Path>,
+) -> Result<LintOutput> {
+    let CodeResponse::LintDetail {
+        generation,
+        summary,
+        findings,
+        rules,
+        allow_entries,
+        total,
+        offset,
+        limit,
+        has_more,
+        next_offset,
+        categories,
+        disabled_rules,
+        skipped_categories,
+        skipped_rules,
+        ..
+    } = resp
+    else {
+        match resp {
+            CodeResponse::Error { code, message } => bail!("{code}: {message}"),
+            other => bail!("unexpected lint response from acdd-code: {other:?}"),
+        }
+    };
+    if list_rules {
+        let repository_count = rules.iter().filter(|r| r.origin == "repository").count();
+        let embedded_count = rules.iter().filter(|r| r.origin == "embedded").count();
+        let mut val = json!({
+            "mode": "rule_catalog",
+            "total": summary.rules_evaluated,
+            "repository_count": repository_count,
+            "embedded_count": embedded_count,
+            "rules": rules,
+        });
+        if let Some(map) = val.as_object_mut() {
+            insert_non_empty(map, "disabled_rules", &disabled_rules);
+            insert_non_empty(map, "skipped_categories", &skipped_categories);
+        }
+        return Ok(rendered(ctx, val));
+    }
+    let mut summary_obj = json!({
+        "rules_evaluated": summary.rules_evaluated,
+        "total": total.unwrap_or(findings.len() as u64),
+        "errors": summary.errors,
+        "warnings": summary.warnings,
+    });
+    if let Some(map) = summary_obj.as_object_mut() {
+        insert_opt(map, "suppressed", summary.suppressed);
+    }
+    let mut val = json!({
+        "mode": "lint",
+        "generation": generation,
+        "summary": summary_obj,
+        "items": findings,
+        "allow_entries": allow_entries,
+    });
+    if let Some(map) = val.as_object_mut() {
+        insert_non_empty(map, "categories", &categories);
+        insert_opt(map, "total", total);
+        insert_opt(map, "offset", offset);
+        insert_opt(map, "limit", limit);
+        insert_opt(map, "has_more", has_more);
+        insert_opt(map, "next_offset", next_offset);
+        insert_non_empty(map, "skipped_categories", &skipped_categories);
+        insert_non_empty(map, "skipped_rules", &skipped_rules);
+        if write_allow {
+            let rel_allow = allow_file
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_else(|| ".acdd/lint/allow.yaml".to_owned());
+            map.insert(
+                "allow_baseline".to_owned(),
+                json!({
+                    "path": rel_allow,
+                    "entries": allow_entries.len(),
+                    "written": true,
+                }),
+            );
+        }
+    }
+    // Returning `(val, None)` lets `present::emit_cli_result` render both Markdown/JSON
+    // and bail with non-zero exit when `summary.errors > 0`.
+    Ok((val, None))
 }
 
 #[cfg(feature = "lint")]
 pub(super) fn run(ctx: &CliCodeCtx<'_>, args: LintArgs) -> Result<LintOutput> {
     require_subsystem(ctx.adapter, SubsystemId::Lint)?;
     if let Some(LintCommand::Eval { rule }) = &args.subcommand {
-        let rule_ids = rule.as_deref().and_then(trimmed_rule_ids);
-        let snapshot = ctx.services.open_strict_readonly_codemap()?;
-        let val = db_lint::eval_rules(&db_lint::RuleEvalRequest {
-            reader: snapshot.as_ref().map(|s| s.reader()),
-            architecture: Some(ctx.services.lint()),
-            rule_ids: rule_ids.as_deref(),
-            link_fn: acdd_code::linker::link_compact_with_typed_registry,
-        })?;
-        return Ok((val, None));
+        let bytes = crate::state_bridge::common::run_code_lint_eval(ctx.root, rule.as_deref())?;
+        return Ok((serde_json::from_slice(&bytes)?, None));
     }
     if args.live_edit.is_some() {
         return live_edit(ctx, args);
     }
-    let categories = LintCategory::with_rule_owners(
-        parse_categories(args.categories.clone())?.as_deref(),
-        args.rule.as_deref().unwrap_or_default(),
-    );
-    let severity = args
-        .severity
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::parse::<LintSeverity>)
-        .transpose()?;
-    let page = QueryOptions::resolve(
-        &ctx.adapter.response,
-        Some(args.limit),
-        args.offset,
-        parse_cli_detail(args.detail.as_deref())?,
-        args.generation.clone(),
-    )?;
-    let command = CodeLintCommand {
-        target: args.target.as_deref(),
-        categories: categories.as_deref(),
-        rule_ids: args.rule.as_deref().unwrap_or_default(),
-        severity,
-        action: if args.list_rules {
-            LintAction::ListRules
-        } else if args.write_allow {
-            LintAction::WriteAllow
-        } else {
-            LintAction::Run
-        },
-        no_baseline: args.no_baseline,
-        diff: LintDiffSelector {
-            staged: args.staged,
-            changed: args.changed,
-            base: args.base.as_deref(),
-        },
-        allow_file: args.allow_file.as_deref(),
-        reuse: if args.no_cache {
-            db_lint::ReportReuse::Refresh
-        } else {
-            db_lint::ReportReuse::Persisted
-        },
-        page: &page,
-    };
-    let env = ctx.code_env();
-    if command.action == LintAction::ListRules {
-        let snapshot = ctx.services.open_strict_readonly_codemap()?;
-        let catalog = command.catalog(&env, snapshot.as_ref().map(|s| s.reader()))?;
-        return Ok(rendered(ctx, catalog));
+    let (lint_op, req) = build_lint_detail_request(ctx, &args)?;
+    let provider = ctx.services.code_provider();
+    if !matches!(lint_op, CodeLintOp::Rules) {
+        let refresh = CodeRequest::RefreshWorktreeIndex {
+            adapter: EffectiveAdapterWire::from_adapter(ctx.adapter),
+            explicit_db: false,
+        };
+        if let CodeResponse::Error { code, message } = provider.call(&refresh)? {
+            bail!("{code}: {message}");
+        }
     }
-    let session = ctx.services.open_fresh_codemap(ctx.explicit_config)?;
-    let (_, report) = CodeCommand::Lint(command).execute(&env, session.reader())?;
-    Ok((report, None))
+    let resp = provider.call(&req)?;
+    format_lint_detail_response(
+        ctx,
+        resp,
+        args.list_rules,
+        args.write_allow,
+        args.allow_file.as_deref(),
+    )
 }
 
 #[cfg(feature = "lint")]
-fn live_edit(ctx: &CliCodeCtx<'_>, args: LintArgs) -> Result<LintOutput> {
+pub(super) fn run_live_edit_fast(
+    root: &std::path::Path,
+    db: &std::path::Path,
+    adapter: &acdd_core::config::Adapter,
+    output_format: OutputFormat,
+    args: LintArgs,
+) -> Result<LintOutput> {
+    require_subsystem(adapter, SubsystemId::Lint)?;
     anyhow::ensure!(
         !args.write_allow && args.allow_file.is_none(),
         "--write-allow and --allow-file cannot be combined with --live-edit"
@@ -194,7 +347,7 @@ fn live_edit(ctx: &CliCodeCtx<'_>, args: LintArgs) -> Result<LintOutput> {
     if let Some(t) = args
         .target
         .as_deref()
-        .map(str::trim)
+        .map(|s| s.trim())
         .filter(|s| !s.is_empty())
     {
         live_paths.insert(0, t.to_owned());
@@ -204,35 +357,50 @@ fn live_edit(ctx: &CliCodeCtx<'_>, args: LintArgs) -> Result<LintOutput> {
     let mut session_id = None;
     let mut scope_key = "primary".to_owned();
     if live_paths.is_empty() {
-        let input = super::hooks::live_edit_input(ctx.root, ctx.adapter);
+        let input = super::hooks::live_edit_input(root, adapter);
         checkout_root = input.checkout_root;
         live_paths = input.paths;
         tool_result = input.result;
         session_id = input.session_id;
         scope_key = input.scope_key;
     }
-    let policy = acdd_core::path_policy::WorkspacePathPolicy::default();
-    let snapshot = ctx.services.open_strict_readonly_codemap()?;
-    let reader = snapshot.as_ref().map(|s| s.reader());
-    let report = acdd_code::reader::codemap::evaluate_edit_pulse(
-        reader,
-        &db_lint::EditPulseRequest {
-            workspace_root: &checkout_root,
-            paths: &live_paths,
-            architecture: Some(ctx.services.lint()),
-            policy: &policy,
-            git_baseline: Some("HEAD"),
-            adapter: Some(ctx.adapter),
-            link_fn: Some(acdd_code::linker::link_compact_with_typed_registry),
-        },
-    )?;
-    let (val, text) = rendered(ctx, serde_json::to_value(&report)?);
+    let provider =
+        crate::state_bridge::SubprocessCodeProvider::new(checkout_root, db.to_path_buf());
+    let resp = provider.call(&CodeRequest::EditPulse {
+        paths: live_paths.clone(),
+        git_baseline: Some("HEAD".to_owned()),
+        adapter: Some(EffectiveAdapterWire::from_adapter(adapter)),
+    })?;
+    let val = match resp {
+        CodeResponse::EditPulse {
+            checked_paths,
+            skipped_paths,
+            lines,
+            findings,
+        } => json!({
+            "checked_paths": checked_paths,
+            "skipped_paths": skipped_paths,
+            "lines": lines,
+            "findings": findings,
+        }),
+        CodeResponse::Error { code, message } => bail!("{code}: {message}"),
+        other => bail!("unexpected edit_pulse response from acdd-code: {other:?}"),
+    };
+    let text = (output_format != OutputFormat::Json).then(|| {
+        format::render_for_operation(
+            &val,
+            output_format,
+            ToolId::CodeMapLint.as_str(),
+            None,
+            OperationKind::Navigation,
+        )
+    });
     let text = match (args.harness, text) {
         (Some(kind), Some(advisory)) if !advisory.is_empty() => {
             let key = format!("{scope_key}:{}", live_paths.join(","));
             super::hooks::guard_post_edit(
-                ctx.root,
-                ctx.adapter,
+                root,
+                adapter,
                 session_id.as_deref(),
                 &key,
                 advisory,
@@ -242,6 +410,12 @@ fn live_edit(ctx: &CliCodeCtx<'_>, args: LintArgs) -> Result<LintOutput> {
         (_, text) => text,
     };
     Ok((val, text))
+}
+
+#[cfg(feature = "lint")]
+fn live_edit(ctx: &CliCodeCtx<'_>, args: LintArgs) -> Result<LintOutput> {
+    let db = acdd_core::config::resolve_code_db_path(ctx.root, None);
+    run_live_edit_fast(ctx.root, &db, ctx.adapter, ctx.output_format, args)
 }
 
 /// Subcommands under `acdd lint`.

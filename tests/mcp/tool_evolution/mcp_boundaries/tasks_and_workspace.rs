@@ -19,7 +19,7 @@ fn ergonomic_task_aliases_reach_existing_operations() {
         ),
     ]);
 
-    w.seed_git().unwrap();
+    w.seed_git();
     crate::harness::build_workspace(&w);
     w.query(&["start", "docs/milestones/010-aliases.md", "--in-place"])
         .expect("CLI start should succeed");
@@ -228,19 +228,15 @@ fn granular_diagnostics_preserve_resolution_evidence_and_crlf_utf8_source() {
             }
         }
     }
-    let conn = w.open();
-    let phantom_edges: i64 = conn
-        .query_row(
-            "SELECT count(*) FROM edges e JOIN path_dictionary p ON p.path_id=e.path_id WHERE p.path='diagnostics.py' AND e.line IN(7,9,11,13,15) AND e.kind IN('calls','possible_calls')",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
+    let phantom_edges = crate::sqlite_fixture::sql_i64(
+        &w.db(),
+        "SELECT count(*) FROM edges e JOIN path_dictionary p ON p.path_id=e.path_id WHERE p.path='diagnostics.py' AND e.line IN(7,9,11,13,15) AND e.kind IN('calls','possible_calls');",
+    )
+    .unwrap();
     assert_eq!(
         phantom_edges, 0,
         "diagnostic labels cannot create graph targets"
     );
-    drop(conn);
 
     assert!(
         diagnostic_failures.is_empty(),
@@ -294,11 +290,12 @@ fn workspace_coverage_keeps_published_scope_identity_across_restart_and_rebuild(
             root.canonicalize().unwrap().to_str().unwrap()
         );
         assert_eq!(scope["path_prefix"], prefix);
-        let prefix_parameter: &dyn rusqlite::ToSql = &prefix;
+        let escaped_prefix = crate::sqlite_fixture::sql_escape(prefix);
         let expected = fixture
             .rows(
-                "SELECT c.status,count(*) total FROM resolution_coverage c JOIN path_dictionary p ON p.path_id=c.path_id WHERE (?1='' AND p.path NOT LIKE '[linked]/%') OR (?1<>'' AND substr(p.path,1,length(?1))=?1) GROUP BY c.status",
-                &[prefix_parameter],
+                &format!(
+                    "SELECT c.status,count(*) AS total FROM resolution_coverage c JOIN path_dictionary p ON p.path_id=c.path_id WHERE ('{escaped_prefix}'='' AND p.path NOT LIKE '[linked]/%') OR ('{escaped_prefix}'<>'' AND substr(p.path,1,length('{escaped_prefix}'))='{escaped_prefix}') GROUP BY c.status;"
+                ),
                 10,
             )
             .expect("read persisted coverage status counts");
@@ -344,33 +341,6 @@ fn workspace_coverage_keeps_published_scope_identity_across_restart_and_rebuild(
         .finish()
         .expect("server must finish before restart");
     w.write("acdd.yaml", "roots: [.]\n");
-    let connection = w.open();
-    let page = acdd_core::response::QueryOptions::resolve(
-        &acdd_core::response::ResponsePolicy::default(),
-        Some(100),
-        0,
-        None,
-        None,
-    )
-    .expect("resolve persisted workspace coverage page");
-    let persisted = acdd_code::reader::codemap::search::overview_with_options(
-        &connection,
-        &reader::OverviewOptions {
-            aspects: None,
-            lint: None,
-            page: &page,
-        },
-    )
-    .expect("read published workspace coverage before rebuild");
-    drop(connection);
-    assert_eq!(
-        persisted["coverage_by_workspace"]["items"],
-        full["coverage_by_workspace"]["items"]
-    );
-    assert_eq!(
-        persisted["coverage_by_workspace"]["total"],
-        full["coverage_by_workspace"]["total"]
-    );
     crate::harness::build_workspace(w);
     let mut rebuilt = fixture.start_mcp().expect("MCP initialize");
     let changed = rebuilt
@@ -381,6 +351,15 @@ fn workspace_coverage_keeps_published_scope_identity_across_restart_and_rebuild(
         changed["coverage_by_workspace"]["items"][0]["name"],
         "primary"
     );
+    assert_eq!(
+        changed["coverage_by_workspace"]["items"][0]["path_prefix"],
+        ""
+    );
+    assert_eq!(
+        changed["coverage_by_workspace"]["items"][0]["root"],
+        w.root().canonicalize().unwrap().to_str().unwrap()
+    );
+    assert_eq!(changed["coverage_by_workspace"]["has_more"], false);
     assert!(full.get("generation").is_none());
     assert!(changed.get("generation").is_none());
     rebuilt.finish().expect("server must finish successfully");

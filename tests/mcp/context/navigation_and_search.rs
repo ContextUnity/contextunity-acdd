@@ -289,7 +289,6 @@ fn mcp_symbol_search_page_shapes_and_method_function_matching() {
         json!({"pattern":"*noise*","nodes":{"total":0,"items":[]}})
     );
 
-    #[cfg(feature = "lang-python")]
     for (pattern, expected) in [("target", 1), ("target*", 2)] {
         let response = client
             .payload(
@@ -339,7 +338,6 @@ fn shared_navigation_mcp() -> crate::harness::SharedReadonlyMcpHarness {
     )
 }
 
-#[cfg(feature = "lang-rust")]
 #[test]
 fn mcp_distinguishes_known_external_imports_from_missing_sources() {
     let mut client = shared_navigation_mcp();

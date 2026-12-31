@@ -160,7 +160,7 @@ pub struct EntrypointEntryView {
 #[serde(untagged)]
 pub enum EntrypointTargetView {
     Scope(String),
-    Symbol(CodeNodeRefView),
+    Symbol(Box<CodeNodeRefView>),
 }
 
 /// Canonical `Entrypoints` analyze payload.
@@ -321,13 +321,19 @@ pub struct SummaryErrorRowView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SummaryResolutionRowView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
     pub line: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span: Option<i64>,
     pub expression: String,
     pub status: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cause: Option<String>,
     pub reason: Option<String>,
     pub snippet: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<String>,
 }
 
 /// Symbol claim metadata inside doc diagnostic findings.

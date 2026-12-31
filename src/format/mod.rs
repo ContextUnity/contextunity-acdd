@@ -200,4 +200,15 @@ mod tests {
         assert_eq!(value["complete"], false);
         assert!(value["freshness"].get("output_root").is_none());
     }
+
+    #[test]
+    fn render_plugin_tool_markdown_spotlights_untrusted_provenance() {
+        let md = render_plugin_tool_markdown(
+            "ext.audit",
+            &acdd_core::ports::DomainToolOutput::Markdown("summary line".to_owned()),
+        );
+        assert!(md.starts_with("<!-- untrusted-provenance: ext.audit -->\n"));
+        assert!(md.contains("summary line"));
+        assert!(md.ends_with("<!-- /untrusted-provenance -->"));
+    }
 }

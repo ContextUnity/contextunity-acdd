@@ -1,12 +1,11 @@
 //! Core MCP server handle, connection slot state, adapter loading, and worktree path rebasing.
 
-use crate::state_bridge::WorkspaceServices;
-use acdd_code::{
-    scanner,
-    store::{cache::Identity, reader::idle},
+use super::code_child::{CodeChildSlot, CODE_CHILD_IDLE_TIMEOUT};
+use acdd_core::{
+    config::{load_adapter, Adapter},
+    errors::AcddError,
+    fs::path_identity::{canonicalize_macos_var, canonicalize_path},
 };
-use acdd_core::{errors::AcddError, fs::path_identity::canonicalize_macos_var};
-use anyhow::Result;
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -16,82 +15,11 @@ use std::{
 /// Cached per-request workspace adapter resolution outcome.
 #[derive(Clone)]
 pub(crate) enum RequestAdapter {
-    Loaded(Arc<scanner::Adapter>),
+    Loaded(Arc<Adapter>),
     Failed {
         code: Option<acdd_core::errors::ErrorCode>,
         message: String,
     },
-}
-
-#[derive(Clone, serde::Serialize)]
-pub(super) struct Freshness {
-    pub(super) status: &'static str,
-    pub(super) output_root: String,
-    pub(super) corpus_hash: String,
-    pub(super) checked_at_unix_ms: u128,
-    pub(super) files_checked: usize,
-    pub(super) inventory_scan_ms: f64,
-    pub(super) refresh: &'static str,
-}
-
-/// Cached read-only code-map reader and workspace inventory freshness metadata.
-pub(crate) struct CachedConnection {
-    pub(super) identity: Identity,
-    pub(super) connection: Option<acdd_code::reader::codemap::deferred_tx::ReaderTx>,
-    pub(super) adapter_digest: String,
-    pub(super) adapter_path: Option<PathBuf>,
-    pub(super) workspace_root: PathBuf,
-    pub(super) database_path: PathBuf,
-    pub(super) adapter_roots: Vec<PathBuf>,
-    pub(super) linked_workspaces: Vec<scanner::LinkedWorkspace>,
-    pub(super) inventory_checked_at: Option<Instant>,
-    pub(super) freshness: Option<Freshness>,
-    pub(super) diagnostics: Vec<String>,
-    pub(super) linked_primary: Option<(PathBuf, Identity)>,
-}
-
-/// Guarded optional reader slot shared across MCP query invocations.
-pub(crate) type ConnectionSlot = Option<CachedConnection>;
-
-thread_local! {
-    pub(super) static ADMITTING_SLOT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-pub(super) struct AdmissionGuard(pub(super) usize);
-impl Drop for AdmissionGuard {
-    fn drop(&mut self) {
-        ADMITTING_SLOT.with(|slot| slot.set(self.0));
-    }
-}
-
-pub(super) fn reader_evictor(slot: &Arc<Mutex<ConnectionSlot>>) -> Arc<idle::IdleReader> {
-    let slot = Arc::downgrade(slot);
-    Arc::new(move |db| {
-        let Some(slot) = slot.upgrade() else {
-            return Ok(());
-        };
-        match slot.try_lock() {
-            Ok(mut slot) => {
-                if slot
-                    .as_ref()
-                    .is_some_and(|cached| idle::registry_path(&cached.database_path) == db)
-                {
-                    *slot = None;
-                }
-            }
-            Err(std::sync::TryLockError::WouldBlock) => {
-                let own_slot =
-                    ADMITTING_SLOT.with(|current| current.get() == Arc::as_ptr(&slot) as usize);
-                if !own_slot {
-                    anyhow::bail!("reader admission is busy; retry database publication");
-                }
-            }
-            Err(std::sync::TryLockError::Poisoned(_)) => {
-                anyhow::bail!("database connection lock poisoned")
-            }
-        }
-        Ok(())
-    })
 }
 
 pub(super) fn rebase_path(
@@ -150,16 +78,16 @@ pub(crate) fn primary_workspace_root_for(
         })
 }
 
-/// MCP server handle bound to a workspace root, code-map SQLite path, and shared reader pool.
+/// MCP server handle bound to a workspace root, code-map SQLite path, and lazy `acdd-code` child slot.
 #[derive(Clone)]
 pub struct Server {
     /// Primary workspace root bound at server startup (or selected per-request worktree).
     pub root: PathBuf,
     /// SQLite code-map database path backing queries for `root`.
     pub db: PathBuf,
-    /// Shared lazily-admitted SQLite reader connection slot for warm queries.
-    pub(crate) connection: Arc<Mutex<ConnectionSlot>>,
-    pub(super) reader_evictor: Arc<idle::IdleReader>,
+    /// Shared lazily-spawned, idle-expiring `acdd-code stdio-serve` child handle.
+    pub(crate) code_child: Arc<Mutex<CodeChildSlot>>,
+    pub(super) code_child_idle_timeout: std::time::Duration,
     pub(super) request_adapter: Option<RequestAdapter>,
     pub(super) request_workspace_root: Option<PathBuf>,
     pub(super) extraction_cache_dir: Option<PathBuf>,
@@ -440,21 +368,13 @@ impl Server {
         }
     }
 
-    /// Returns this server slot's active registry entry count.
-    #[cfg(feature = "test-support")]
-    pub fn reader_registration_count(&self) -> Result<usize> {
-        idle::idle_reader_registration_count(&self.reader_evictor)
-    }
-
     /// Binds a new MCP [`Server`] handle to `root` and its code-map database path `db`.
     pub fn new(root: PathBuf, db: PathBuf) -> Self {
-        let connection = Arc::new(Mutex::new(None));
-        let reader_evictor = reader_evictor(&connection);
         Self {
             root,
             db,
-            connection,
-            reader_evictor,
+            code_child: Arc::new(Mutex::new(CodeChildSlot::default())),
+            code_child_idle_timeout: CODE_CHILD_IDLE_TIMEOUT,
             request_adapter: None,
             request_workspace_root: None,
             extraction_cache_dir: None,
@@ -483,13 +403,18 @@ impl Server {
         self
     }
 
+    pub(super) fn with_code_child_slot(mut self, slot: Arc<Mutex<CodeChildSlot>>) -> Self {
+        self.code_child = slot;
+        self
+    }
+
     pub(crate) fn arm_pending_reload(&self) {
         if let Some(signal) = &self.reload_signal {
             signal.arm_pending();
         }
     }
 
-    pub(super) fn ensure_current_binary_before_rebuild(&self) -> Result<()> {
+    pub(super) fn ensure_current_binary_before_rebuild(&self) -> anyhow::Result<()> {
         let startup = match &self.startup_executable {
             Ok(identity) => identity,
             Err(error) => {
@@ -548,7 +473,7 @@ impl Server {
 
     pub(crate) fn domain_providers(
         &self,
-        adapter: &scanner::Adapter,
+        adapter: &Adapter,
     ) -> std::result::Result<
         Arc<acdd_core::ports::CompositeDomainProvider>,
         acdd_core::errors::AcddError,
@@ -562,7 +487,7 @@ impl Server {
         &self,
         root: &std::path::Path,
         code_db: Option<&std::path::Path>,
-        adapter: &scanner::Adapter,
+        adapter: &Adapter,
     ) -> std::result::Result<
         Arc<acdd_core::ports::CompositeDomainProvider>,
         acdd_core::errors::AcddError,
@@ -571,29 +496,22 @@ impl Server {
         let extras = self.extra_domain_providers.clone();
         #[cfg(not(any(test, feature = "test-support")))]
         let extras = Vec::new();
-        {
-            let lint = scanner::load_lint_config(&self.root, &adapter.lint_dirs)?;
-            crate::state_bridge::build_domain_providers(root, adapter, &lint, code_db, extras)
-        }
+        crate::state_bridge::build_domain_providers(root, adapter, code_db, extras)
     }
 
-    /// Lint configuration of the server root for an already loaded `adapter`.
-    pub(crate) fn lint(
-        &self,
-        adapter: &scanner::Adapter,
-    ) -> Result<acdd_code::lint_contract::ArchitectureConfig> {
-        Ok(scanner::load_lint_config(&self.root, &adapter.lint_dirs)?)
-    }
-
-    /// Invocation config rebased onto `root` for `WorkspaceServices::load_adapter`.
+    /// Invocation config rebased onto `root` for `load_adapter`.
     pub(crate) fn invocation_config(&self, root: &std::path::Path) -> Option<PathBuf> {
-        let root = scanner::canonical_root(root).ok()?; // allow-discard: uncanonicalizable root uses default config
+        let root = canonicalize_path(root).ok()?; // allow-discard: uncanonicalizable root uses default config
         rebase_invocation_settings(self.invocation.as_deref()?, &root).config
     }
 
-    /// Loads the adapter for `root` through the canonical [`WorkspaceServices::load_adapter`].
-    pub(crate) fn adapter_for(&self, root: &std::path::Path) -> Result<scanner::Adapter> {
-        WorkspaceServices::load_adapter(root, self.invocation_config(root).as_deref())
+    /// Loads the adapter for `root` through `acdd_core::config::load_adapter`.
+    pub(crate) fn adapter_for(&self, root: &std::path::Path) -> anyhow::Result<Adapter> {
+        let root = canonicalize_path(root)?;
+        Ok(load_adapter(
+            &root,
+            self.invocation_config(&root).as_deref(),
+        )?)
     }
 
     /// Supplies explicit session metadata without exposing it to tool JSON.
@@ -613,6 +531,29 @@ impl Server {
         self
     }
 
+    /// Overrides the idle reaper timeout for deterministic lifecycle tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_code_child_idle_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.code_child_idle_timeout = timeout;
+        self
+    }
+
+    /// Returns the OS PID of the warm `acdd-code stdio-serve` child if one is currently held.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn code_child_pid(&self) -> Option<u32> {
+        self.code_child.lock().ok().and_then(|guard| guard.pid())
+    }
+
+    /// Runs one asynchronous idle-reaper sweep using the same production helper as `serve_session`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn reap_idle_code_child_now(&self) -> bool {
+        super::session::reap_idle_child_async(
+            Arc::clone(&self.code_child),
+            self.code_child_idle_timeout,
+        )
+        .await
+    }
+
     pub(crate) fn with_root_and_db(
         &self,
         root: PathBuf,
@@ -629,8 +570,8 @@ impl Server {
         Self {
             root,
             db,
-            connection: Arc::clone(&self.connection),
-            reader_evictor: Arc::clone(&self.reader_evictor),
+            code_child: Arc::clone(&self.code_child),
+            code_child_idle_timeout: self.code_child_idle_timeout,
             request_adapter: Some(adapter),
             request_workspace_root,
             extraction_cache_dir: self.extraction_cache_dir.clone(),
@@ -644,7 +585,7 @@ impl Server {
         }
     }
 
-    pub(crate) fn adapter_snapshot(&self) -> Result<Arc<scanner::Adapter>> {
+    pub(crate) fn adapter_snapshot(&self) -> anyhow::Result<Arc<Adapter>> {
         match &self.request_adapter {
             Some(RequestAdapter::Loaded(adapter)) => Ok(Arc::clone(adapter)),
             Some(RequestAdapter::Failed { code, message }) => match code {

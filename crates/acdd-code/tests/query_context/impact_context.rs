@@ -94,20 +94,9 @@ fn impact_pages_explain_shortest_links_without_repeating_graph_evidence() -> Res
     assert_eq!(first["nodes"]["items"][1]["via"]["id"], "a");
     assert_eq!(first["nodes"]["items"][1]["via"]["kind"], "calls");
     assert!(first["nodes"]["items"][1].get("evidence").is_none());
-    let markdown = acdd::format::render_for_operation(
-        &first,
-        acdd::format::OutputFormat::Markdown,
-        "code_map_impact",
-        None,
-        acdd::format::OperationKind::Navigation,
-    );
-    assert!(markdown.contains("## Reached nodes"), "{markdown}");
     assert!(
-        markdown.contains("Via ")
-            && markdown.contains("using")
-            && markdown.contains("calls")
-            && markdown.contains("this depth-grouped path has no call-site coordinate"),
-        "depth-grouped paths retain their relation without invented edge coordinates: {markdown}"
+        first["nodes"]["items"][1].get("edge").is_none(),
+        "depth-grouped paths retain their relation without invented edge coordinates: {first}"
     );
 
     let second = impact_out(&conn, "a", 16, 3, 2)?;
@@ -197,6 +186,7 @@ fn impact_pages_explain_shortest_links_without_repeating_graph_evidence() -> Res
     let shallow_self = impact_out(&conn, "a", 1, 5, 0)?;
     assert_eq!(shallow_self["nodes"]["total"], 3);
     assert_eq!(shallow_self["nodes"]["items"][0]["distance"], 0);
+    assert_eq!(shallow_self["nodes"]["items"][0]["is_seed"], true);
     Ok(())
 }
 
@@ -594,6 +584,7 @@ fn dead_tails_classifies_cross_crate_liveness_chains_phantom_tested_and_dangling
 
         if offset == 0 {
             let p0 = &res["phantom_tested"]["items"][0];
+            assert_eq!(p0["path"], "crates/b/src/lib.rs");
             assert_eq!(p0["test_caller_count"], 1);
             assert_eq!(p0["test_callers"][0]["name"], "test_phantom_entry");
             assert_eq!(res["dead_tails"]["items"][0]["dead_callees_count"], 1);
@@ -602,37 +593,22 @@ fn dead_tails_classifies_cross_crate_liveness_chains_phantom_tested_and_dangling
             assert_eq!(res["dead_tails"]["items"][3]["dead_callees_count"], 1);
         }
 
-        let mut compacted = res.clone();
-        if let Some(items) = compacted["dead_tails"]["items"].as_array_mut() {
-            for item in items {
-                item["uri"] = serde_json::json!(format!(
-                    "file:///repo/{}#L{}",
-                    item["path"].as_str().unwrap(),
-                    item["line"].as_i64().unwrap()
-                ));
-            }
+        for item in res["dead_tails"]["items"].as_array().unwrap() {
+            let item_path = item["path"].as_str().unwrap();
+            assert_eq!(item_path, "crates/b/src/lib.rs", "{item}");
+            assert!(
+                !item_path.starts_with("file://"),
+                "dead_tails must use repo-relative paths: {item}"
+            );
+            assert!(item["line"].as_i64().unwrap() > 0, "{item}");
         }
-        acdd::format::compact(
-            &mut compacted,
-            acdd::format::OperationKind::Navigation,
-            None,
-        );
-        let md = acdd::format::render_for_operation(
-            &compacted,
-            acdd::format::OutputFormat::Markdown,
-            "code_map_query",
-            None,
-            acdd::format::OperationKind::Navigation,
-        );
-        assert!(md.contains("## Dead tails & phantom-tested code"), "{md}");
-        assert!(md.contains("`crates/b/src/lib.rs:"), "{md}");
-        assert!(
-            !md.contains("file:///repo/"),
-            "dead_tails markdown must use repo-relative paths: {md}"
-        );
-        assert!(md.contains("## Dangling internal calls"), "{md}");
         if selector == Some("crates/b") && offset == 0 {
-            assert!(md.contains("crate::missing::deleted_fn"), "{md}");
+            assert!(
+                symbols(&res["dangling_calls"])
+                    .iter()
+                    .any(|s| s == "crate::missing::deleted_fn"),
+                "{res}"
+            );
         }
     }
 

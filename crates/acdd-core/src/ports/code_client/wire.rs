@@ -12,6 +12,7 @@ use super::nav::{
     CodeExplainDirection, CodeExportFormat, ExplainResultView, ExportMapResultView,
     FullOverviewView, ImpactResultView, InspectResultView, SelectorFailureView,
 };
+use super::read_search::{DocResultView, ReadContent, SearchResultView};
 use super::score::ScoreResultView;
 use crate::config::versions::SchemaVersionRegistry;
 use crate::config::ENGINE_SCHEMA_VERSION;
@@ -99,6 +100,8 @@ pub struct LintSummary {
     pub rules_evaluated: usize,
     pub errors: usize,
     pub warnings: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suppressed: Option<usize>,
 }
 
 /// Closed read mode selector for `CodeRequest::Read`.
@@ -165,6 +168,47 @@ pub struct LintFindingView {
     pub path: String,
     pub line: usize,
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub symbol: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fix: Option<String>,
+}
+
+/// Wire entry for a skipped lint rule (e.g. diff-scoped rule without baseline).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LintSkippedRuleView {
+    #[serde(rename = "rule_id")]
+    pub rule_key: String,
+    pub reason: String,
+}
+
+/// Typed value of one effective lint setting in `LintRuleView`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum LintSettingValueView {
+    Bool(bool),
+    Count(usize),
+    Str(String),
+    Names(Vec<String>),
+}
+
+/// Wire view of one effective lint setting on a rule catalog entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LintRuleSettingView {
+    pub name: String,
+    pub value: LintSettingValueView,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
+/// Wire view of a skipped lint category (e.g. `docs` when disabled).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LintSkippedCategoryView {
+    pub category: String,
+    pub reason: String,
 }
 
 /// Wire view of a rule catalog entry.
@@ -175,6 +219,25 @@ pub struct LintRuleView {
     pub category: String,
     pub severity: String,
     pub summary: String,
+    #[serde(default)]
+    pub origin: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fix: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invariant: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub settings: Vec<LintRuleSettingView>,
+}
+
+/// Wire view of a disabled rule entry in `rule_catalog`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DisabledRuleView {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 /// Wire view of a lint allow-baseline entry.
@@ -203,6 +266,16 @@ pub struct EditPulseFindingView {
     pub covering_tests: Vec<String>,
 }
 
+/// Wire view of a bounded post-edit pulse summary attached to `delta` reads.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EditPulseReportView {
+    #[serde(default)]
+    pub lines: Vec<String>,
+    #[serde(default)]
+    pub findings: usize,
+}
+
 /// Closed tagged summary for a `delta` refresh.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "build_mode", rename_all = "snake_case", deny_unknown_fields)]
@@ -215,6 +288,10 @@ pub enum DeltaReport {
         output_root: String,
         changed_files: u64,
         affected_owners: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reparsed_files: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rewritten_files: Option<u64>,
     },
     Overlay {
         base_tree_anchor: String,
@@ -224,62 +301,87 @@ pub enum DeltaReport {
     },
 }
 
-/// Wire payload for `read` responses.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReadContent {
-    pub path: String,
-    pub content: String,
-    pub truncated: bool,
-    pub generation: Option<String>,
-}
-
-/// Wire hit for `search` responses.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SearchHitView {
-    pub path: String,
-    pub line: usize,
-    pub kind: String,
-    pub name: String,
-    pub snippet: String,
-}
-
-/// Wire payload for `search` responses.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SearchResultView {
-    pub generation: String,
-    pub total: u64,
-    pub matches: Vec<SearchHitView>,
-}
-
 /// Wire hit for `ast_grep` responses.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AstGrepHitView {
     pub path: String,
     pub line: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_line: Option<usize>,
     pub text: String,
+    #[serde(default)]
+    pub captures: std::collections::BTreeMap<String, String>,
+}
+
+/// Paged `matches` envelope inside `ast_grep` responses.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AstGrepMatchesPageView {
+    #[serde(default)]
+    pub total: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_status: Option<String>,
+    #[serde(default)]
+    pub offset: usize,
+    #[serde(default)]
+    pub limit: usize,
+    #[serde(default)]
+    pub has_more: bool,
+    #[serde(default)]
+    pub next_offset: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computation_truncated: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continuation_hint: Option<String>,
+    #[serde(default)]
+    pub generation: String,
+    #[serde(default)]
+    pub items: Vec<AstGrepHitView>,
+}
+
+/// Span coordinates inside an AST pattern diagnostic.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AstGrepSpanView {
+    #[serde(default)]
+    pub start_byte: usize,
+    #[serde(default)]
+    pub end_byte: usize,
+    #[serde(default)]
+    pub start_line: usize,
+    #[serde(default)]
+    pub start_column: usize,
+    #[serde(default)]
+    pub end_line: usize,
+    #[serde(default)]
+    pub end_column: usize,
+}
+
+/// Actionable diagnostic returned by `ast_grep` when a pattern cannot be parsed.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AstGrepDiagnosticView {
+    pub code: String,
+    pub language: String,
+    pub span: AstGrepSpanView,
+    pub hint: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub examples: Vec<String>,
 }
 
 /// Wire payload for `ast_grep` responses.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AstGrepResultView {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub language: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub generation: String,
-    pub total: u64,
-    pub matches: Vec<AstGrepHitView>,
-}
-
-/// Wire payload for `get_doc` responses.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct DocResultView {
-    pub path: String,
-    pub title: String,
-    pub content: String,
-    pub truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matches: Option<AstGrepMatchesPageView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagnostic: Option<AstGrepDiagnosticView>,
 }
 
 /// Closed request enum sent to `acdd-code`.
@@ -295,6 +397,8 @@ pub enum CodeRequest {
     },
     Build {
         output: Option<String>,
+        #[serde(default)]
+        adapter_path: Option<String>,
     },
     Overview {
         path: Option<String>,
@@ -319,6 +423,40 @@ pub enum CodeRequest {
         regex: bool,
         context: Option<usize>,
         baseline: Option<String>,
+        #[serde(default)]
+        paths: Vec<String>,
+        #[serde(default)]
+        include_hints: bool,
+        #[serde(default)]
+        leading_lines: Option<usize>,
+        #[serde(default)]
+        max_body_lines: Option<usize>,
+        #[serde(default)]
+        source_offset: Option<usize>,
+        #[serde(default)]
+        limit: Option<usize>,
+        #[serde(default)]
+        offset: Option<usize>,
+        #[serde(default)]
+        generation: Option<String>,
+        #[serde(default)]
+        detail: Option<String>,
+        #[serde(default, rename = "active_node_run_id")]
+        active_node_run: Option<String>,
+        #[serde(default)]
+        active_node_scope: Option<String>,
+        #[serde(default)]
+        active_node_baseline: Option<String>,
+        #[serde(default)]
+        active_node_claim_tree: Option<String>,
+        #[serde(default)]
+        active_node_in_place: bool,
+        #[serde(default)]
+        active_node_has_command: bool,
+        #[serde(default)]
+        admitted_scope: Vec<String>,
+        #[serde(default)]
+        protected_paths: Vec<String>,
     },
     Search {
         query: String,
@@ -326,17 +464,49 @@ pub enum CodeRequest {
         path: Option<String>,
         kind: Option<String>,
         limit: Option<usize>,
+        #[serde(default)]
+        exact: bool,
+        #[serde(default)]
+        offset: Option<usize>,
+        #[serde(default)]
+        generation: Option<String>,
+        #[serde(default)]
+        detail: Option<String>,
+        #[serde(default)]
+        scope_name: Option<String>,
+        #[serde(default)]
+        include_preview: bool,
+        #[serde(default)]
+        classification: Option<String>,
+        #[serde(default)]
+        include_pulse: bool,
+        #[serde(default)]
+        include_excerpt: bool,
+        #[serde(default)]
+        doc_type: Option<String>,
     },
     AstGrep {
         pattern: String,
         language: Option<String>,
         path: Option<String>,
         limit: Option<usize>,
+        #[serde(default)]
+        offset: Option<usize>,
+        #[serde(default)]
+        generation: Option<String>,
     },
     GetDoc {
         target: String,
         section: Option<String>,
         detail: CodeDocDetail,
+        #[serde(default)]
+        limit: Option<usize>,
+        #[serde(default)]
+        offset: Option<usize>,
+        #[serde(default)]
+        generation: Option<String>,
+        #[serde(default)]
+        include_candidates: bool,
     },
     LintDetail {
         lint_op: CodeLintOp,
@@ -344,6 +514,26 @@ pub enum CodeRequest {
         path: Option<String>,
         rule_id: Option<RuleId>,
         allow_path: Option<String>,
+        #[serde(default)]
+        rule_ids: Vec<RuleId>,
+        #[serde(default)]
+        minimum_severity: Option<super::domain::LintSeverityWire>,
+        #[serde(default)]
+        diff_paths: Option<Vec<String>>,
+        #[serde(default)]
+        baseline_ref: Option<String>,
+        #[serde(default)]
+        staged: bool,
+        #[serde(default)]
+        no_baseline: bool,
+        #[serde(default)]
+        no_cache: bool,
+        #[serde(default)]
+        limit: Option<usize>,
+        #[serde(default)]
+        offset: Option<usize>,
+        #[serde(default)]
+        generation: Option<String>,
     },
     EditPulse {
         paths: Vec<String>,
@@ -367,6 +557,10 @@ pub enum CodeRequest {
         limit: Option<usize>,
         offset: Option<usize>,
         generation: Option<String>,
+        #[serde(default)]
+        direction: Option<CodeImpactDirection>,
+        #[serde(default)]
+        include_coverage: bool,
     },
     Inspect {
         selector: String,
@@ -375,6 +569,20 @@ pub enum CodeRequest {
         #[serde(default)]
         offset: Option<usize>,
         generation: Option<String>,
+        #[serde(default)]
+        show_source: Option<bool>,
+        #[serde(default)]
+        leading_lines: Option<usize>,
+        #[serde(default)]
+        max_body_lines: Option<usize>,
+        #[serde(default)]
+        source_offset: Option<usize>,
+        #[serde(default)]
+        detail: Option<String>,
+        #[serde(default)]
+        show_doc: Option<bool>,
+        #[serde(default)]
+        include_coverage: bool,
     },
     Explain {
         selector: String,
@@ -384,6 +592,20 @@ pub enum CodeRequest {
         #[serde(default)]
         offset: Option<usize>,
         generation: Option<String>,
+        #[serde(default)]
+        show_source: Option<bool>,
+        #[serde(default)]
+        leading_lines: Option<usize>,
+        #[serde(default)]
+        max_body_lines: Option<usize>,
+        #[serde(default)]
+        source_offset: Option<usize>,
+        #[serde(default)]
+        detail: Option<String>,
+        #[serde(default)]
+        show_doc: Option<bool>,
+        #[serde(default)]
+        include_coverage: bool,
     },
     Impact {
         selector: Option<String>,
@@ -420,6 +642,8 @@ pub enum CodeRequest {
         limit: Option<usize>,
         offset: Option<usize>,
         generation: Option<String>,
+        #[serde(default)]
+        detail: Option<String>,
     },
     Score {
         target: String,
@@ -467,6 +691,22 @@ pub enum CodeResponse {
         output_root: String,
         files: u64,
         output: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        link_wait_ms: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scan_ms: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        extract_wall_ms: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        components_ms: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        persist_ms: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        verify_ms: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        publish_ms: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        elapsed_ms: Option<f64>,
     },
     Overview(OverviewSummary),
     Analyze(AnalyzeSummary),
@@ -482,6 +722,24 @@ pub enum CodeResponse {
         findings: Vec<LintFindingView>,
         rules: Vec<LintRuleView>,
         allow_entries: Vec<LintAllowEntryView>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        total: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        has_more: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next_offset: Option<usize>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        categories: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        disabled_rules: Vec<DisabledRuleView>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        skipped_categories: Vec<LintSkippedCategoryView>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        skipped_rules: Vec<LintSkippedRuleView>,
     },
     EditPulse {
         checked_paths: Vec<String>,
@@ -516,6 +774,12 @@ pub enum CodeResponse {
     },
     RefreshWorktreeIndex {
         refreshed: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        refresh_kind: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        freshness: Option<super::discovery::FreshnessEvidenceView>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        diagnostics: Vec<String>,
     },
     ContextLens(ContextLensRespWire),
     SelectorError(SelectorFailureView),

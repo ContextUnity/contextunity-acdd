@@ -144,7 +144,10 @@ pub fn run_from_env() -> ExitCode {
 
 fn command_to_request(cmd: Command) -> Result<CodeRequest, String> {
     match cmd {
-        Command::Build { output } => Ok(CodeRequest::Build { output }),
+        Command::Build { output } => Ok(CodeRequest::Build {
+            output,
+            adapter_path: None,
+        }),
         Command::Overview { path } => Ok(CodeRequest::Overview { path }),
         Command::Analyze { mode, target, to } => {
             let mode: AnalyzeMode = mode

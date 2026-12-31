@@ -1,6 +1,5 @@
 //! Shared `LintDomainProvider` struct (`lint_domain` leaf module).
 
-use acdd_code::lint_contract::ArchitectureConfig;
 use acdd_core::config::Adapter;
 use std::path::PathBuf;
 
@@ -13,12 +12,7 @@ pub struct LintDomainProvider {
 
 impl LintDomainProvider {
     /// Construct a `LintDomainProvider` bound to `root`, workspace `config`, and an optional explicit `code_db` path.
-    pub fn with_code_db(
-        root: PathBuf,
-        config: Adapter,
-        _lint: ArchitectureConfig,
-        code_db: Option<PathBuf>,
-    ) -> Self {
+    pub fn with_code_db(root: PathBuf, config: Adapter, code_db: Option<PathBuf>) -> Self {
         Self {
             root,
             config,

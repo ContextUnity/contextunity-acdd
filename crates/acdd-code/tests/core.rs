@@ -95,6 +95,8 @@ impl<'a> LintQuery<'a> {
     }
 }
 
+#[path = "core/adapter_source_boundary.rs"]
+mod adapter_source_boundary;
 #[path = "core/arch_lint.rs"]
 mod arch_lint;
 #[path = "core/architecture_map.rs"]
@@ -113,6 +115,8 @@ mod compact_schema;
 mod config_adapters;
 #[path = "core/coverage_diagnostics.rs"]
 mod coverage_diagnostics;
+#[path = "core/database_guard.rs"]
+mod database_guard;
 #[path = "core/delta_rollback.rs"]
 mod delta_rollback;
 #[path = "core/edge_aggregation.rs"]
@@ -127,6 +131,8 @@ mod file_roles;
 mod reader_row_limits;
 #[path = "core/scanner_guard_limits.rs"]
 mod scanner_guard_limits;
+#[path = "core/storage_batches/storage_persistence.rs"]
+mod storage_persistence;
 #[path = "core/typed_signals.rs"]
 mod typed_signals;
 

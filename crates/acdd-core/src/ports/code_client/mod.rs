@@ -2,14 +2,17 @@
 
 pub mod analyze;
 pub mod common;
+pub mod discovery;
 pub mod domain;
 pub mod graph;
 pub mod nav;
+pub mod read_search;
 pub mod score;
 pub mod wire;
 
 pub use analyze::{AnalyzePayload, AnalyzeResultView};
-pub use common::CodeImpactDirection;
+pub use common::{CodeImpactDirection, NodeDetailsView};
+pub use discovery::{FreshnessEvidenceView, ManifestComponentsView, OverviewDiscoveryView};
 pub use domain::{
     BudgetFactsRoundWire, BudgetFactsWireReq, BudgetFactsWireResp, CanonicalOwnerWire,
     CodeSymbolItemWire, CodeTestItemWire, ConfigDiagnosticWire, ConfigValidationWire,
@@ -24,12 +27,19 @@ pub use nav::{
     AmbiguousCandidateView, CodeExplainDirection, CodeExportFormat, ExportMapResultView,
     FullOverviewView, ImpactResultView, SelectorFailureView,
 };
+pub use read_search::{
+    DocEdgeItemView, DocPageView, DocRefCandidatesView, DocRefSymbolView, DocResultView,
+    DocSectionItemView, ReadContent, SearchBucketHitView, SearchBucketPageView,
+    SearchGraphPulseView, SearchHitView, SearchInspectSelectorView, SearchResultView,
+};
 pub use score::{RuleSuggestionView, ScoreResultView, ScorecardView};
 pub use wire::{
-    AnalyzeSummary, AstGrepHitView, AstGrepResultView, CodeDocDetail, CodeHandshake, CodeLintOp,
-    CodeReadMode, CodeRequest, CodeResponse, CodeSearchScope, DeltaReport, DocResultView,
-    EditPulseFindingView, HookPathSummary, LintAllowEntryView, LintFindingView, LintRuleView,
-    LintSummary, OverlayMetaView, OverviewSummary, ReadContent, SearchHitView, SearchResultView,
+    AnalyzeSummary, AstGrepDiagnosticView, AstGrepHitView, AstGrepMatchesPageView,
+    AstGrepResultView, CodeDocDetail, CodeHandshake, CodeLintOp, CodeReadMode, CodeRequest,
+    CodeResponse, CodeSearchScope, DeltaReport, DisabledRuleView, EditPulseFindingView,
+    HookPathSummary, LintAllowEntryView, LintFindingView, LintRuleSettingView, LintRuleView,
+    LintSettingValueView, LintSkippedCategoryView, LintSkippedRuleView, LintSummary,
+    OverlayMetaView, OverviewSummary,
 };
 
 use crate::errors::{AcddError, ErrorCode};
@@ -247,12 +257,14 @@ mod tests {
                 rules_evaluated: 10,
                 errors: 0,
                 warnings: 1,
+                suppressed: None,
             }),
             CodeResponse::Read(ReadContent {
                 path: "src/lib.rs".into(),
                 content: "fn a() {}".into(),
-                truncated: false,
+                truncated: Some(false),
                 generation: Some("g1".into()),
+                ..Default::default()
             }),
             CodeResponse::Search(SearchResultView {
                 generation: "g1".into(),
@@ -264,21 +276,41 @@ mod tests {
                     name: "a".into(),
                     snippet: "fn a()".into(),
                 }],
+                nodes: None,
+                docs: None,
+                sections: None,
+                rules: None,
+                config: None,
             }),
             CodeResponse::AstGrep(AstGrepResultView {
+                language: "rust".into(),
                 generation: "g1".into(),
-                total: 1,
-                matches: vec![AstGrepHitView {
-                    path: "src/lib.rs".into(),
-                    line: 1,
-                    text: "fn a()".into(),
-                }],
+                matches: Some(AstGrepMatchesPageView {
+                    total: Some(1),
+                    total_status: None,
+                    offset: 0,
+                    limit: 15,
+                    has_more: false,
+                    next_offset: None,
+                    computation_truncated: Some(false),
+                    continuation_hint: None,
+                    generation: "g1".into(),
+                    items: vec![AstGrepHitView {
+                        path: "src/lib.rs".into(),
+                        line: 1,
+                        end_line: Some(1),
+                        text: "fn a()".into(),
+                        captures: Default::default(),
+                    }],
+                }),
+                diagnostic: None,
             }),
             CodeResponse::GetDoc(DocResultView {
                 path: "README.md".into(),
                 title: "Home".into(),
                 content: "hi".into(),
                 truncated: false,
+                ..Default::default()
             }),
             CodeResponse::LintDetail {
                 lint_op: CodeLintOp::Rules,
@@ -288,6 +320,7 @@ mod tests {
                     rules_evaluated: 1,
                     errors: 0,
                     warnings: 0,
+                    suppressed: None,
                 },
                 findings: vec![],
                 rules: vec![LintRuleView {
@@ -295,8 +328,22 @@ mod tests {
                     category: "arch".into(),
                     severity: "warn".into(),
                     summary: "s".into(),
+                    origin: "embedded".into(),
+                    source: None,
+                    fix: None,
+                    invariant: None,
+                    settings: vec![],
                 }],
                 allow_entries: vec![],
+                total: None,
+                offset: None,
+                limit: None,
+                has_more: None,
+                next_offset: None,
+                categories: vec![],
+                disabled_rules: vec![],
+                skipped_categories: vec![],
+                skipped_rules: vec![],
             },
             CodeResponse::EditPulse {
                 checked_paths: vec!["src/lib.rs".into()],
@@ -329,6 +376,8 @@ mod tests {
                     output_root: "root1".into(),
                     changed_files: 2,
                     affected_owners: 1,
+                    reparsed_files: Some(2),
+                    rewritten_files: Some(2),
                 },
             },
         ] {

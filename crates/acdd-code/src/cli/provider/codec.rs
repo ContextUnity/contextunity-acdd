@@ -268,7 +268,13 @@ fn selector_to_view(sel: &SelectorError) -> SelectorFailureView {
 }
 
 pub(super) fn storage_err(err: impl std::fmt::Display) -> AcddError {
-    AcddError::new(ErrorCode::StorageError, err.to_string())
+    let msg = err.to_string();
+    let code = if msg.contains("FEATURE_DISABLED:") {
+        ErrorCode::FeatureDisabled
+    } else {
+        ErrorCode::StorageError
+    };
+    AcddError::new(code, msg)
 }
 
 pub(super) fn rpc_schema_err(msg: impl Into<String>) -> AcddError {

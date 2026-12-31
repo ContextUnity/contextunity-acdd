@@ -3,7 +3,7 @@
 use super::common::{
     AnalysisGapView, ChangedSymbolView, CodeImpactDirection, CodeNodeRefView, CodePageView,
     CyclesSummaryView, DiffReachingTestView, DirectedEdgeView, GoverningInvariantsView,
-    ImpactChangesView, ReachedNodeView, SymbolImpactView, UnmappedChangeView,
+    ImpactChangesView, ReachedNodeView, SourcePreviewView, SymbolImpactView, UnmappedChangeView,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -64,6 +64,60 @@ pub enum SelectorFailureView {
     },
 }
 
+impl std::fmt::Display for SelectorFailureView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotFound {
+                selector,
+                suggestions,
+            } => {
+                write!(
+                    f,
+                    "selector not found: {selector}; use acdd_search (CLI `acdd search`) to find an indexed symbol id, code_map_overview to inspect indexed paths, or get_doc for Markdown files. File paths are passed without a file: prefix"
+                )?;
+                if !suggestions.is_empty() {
+                    write!(f, "; suggestions: {}", suggestions.join(", "))?;
+                }
+                Ok(())
+            }
+            Self::Ambiguous {
+                selector,
+                candidates,
+            } => {
+                write!(f, "ambiguous selector {selector}; candidates: ")?;
+                for (i, c) in candidates.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{} ({}:{})", c.id, c.path, c.line)?;
+                }
+                Ok(())
+            }
+            Self::AmbiguousPaths {
+                selector,
+                candidates,
+            } => write!(
+                f,
+                "ambiguous path selector '{selector}'; candidates: {}",
+                candidates.join(", ")
+            ),
+            Self::InvalidSyntax { selector, reason } => {
+                if selector.trim().is_empty() {
+                    write!(f, "selector is empty; {reason}")
+                } else {
+                    write!(f, "invalid selector '{selector}': {reason}")
+                }
+            }
+            Self::DocLink { target } => {
+                write!(
+                    f,
+                    "'{target}' is a Markdown document; use get_doc or search_docs (e.g. get_doc(path_or_id=\"{target}\"))"
+                )
+            }
+        }
+    }
+}
+
 /// Call count + preview list inside `SymbolCallsSummaryView`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -117,7 +171,7 @@ pub struct SymbolSummaryView {
 }
 
 /// Document item returned inside `inspect.documents` when `show_doc=true`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct InspectDocumentView {
     #[serde(rename = "doc_id")]
@@ -125,6 +179,14 @@ pub struct InspectDocumentView {
     pub path: String,
     pub section_title: String,
     pub doc_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub invariants: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub referenced_symbols: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mtime: Option<f64>,
     pub size: u64,
     pub is_invariant: i64,
 }
@@ -137,7 +199,7 @@ pub struct EmptyDocumentsView {
 }
 
 /// Closed `documents` block matching `store/reader/inspect.rs`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum InspectDocumentsView {
     Paged(CodePageView<InspectDocumentView>),
@@ -157,8 +219,55 @@ pub struct DocumentedInRowView {
     pub line: i64,
 }
 
+/// Single resolution-coverage row inside `inspect` / `explain` `coverage.items`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+pub struct InspectCoverageRowView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expression: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<String>,
+}
+
+/// Per-status count inside `inspect` / `explain` `coverage.statuses`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InspectCoverageStatusView {
+    pub status: String,
+    pub total: u64,
+}
+
+/// Resolution coverage page attached to `inspect` / `explain` when `include_coverage=true`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InspectCoverageView {
+    pub total: u64,
+    pub offset: u64,
+    pub limit: u64,
+    pub has_more: bool,
+    pub next_offset: Option<u64>,
+    #[serde(default)]
+    pub items: Vec<InspectCoverageRowView>,
+    pub generation: String,
+    #[serde(default)]
+    pub statuses: Vec<InspectCoverageStatusView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail_hint: Option<String>,
+}
+
 /// Canonical `CodeRequest::Inspect` payload.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct InspectResultView {
     pub generation: String,
@@ -167,7 +276,14 @@ pub struct InspectResultView {
     pub documented_in: CodePageView<DocumentedInRowView>,
     pub governing_invariants: GoverningInvariantsView,
     pub analysis_gaps: CodePageView<AnalysisGapView>,
-    pub summary: SymbolSummaryView,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coverage: Option<InspectCoverageView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<SymbolSummaryView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_preview: Option<SourcePreviewView>,
 }
 
 /// Omitted directional relation emitted by `explain` when filtered by direction.
@@ -216,7 +332,7 @@ pub struct ExplainImplementedView {
 }
 
 /// Canonical `CodeRequest::Explain` payload.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ExplainResultView {
     pub generation: String,
@@ -225,12 +341,21 @@ pub struct ExplainResultView {
     pub documents: InspectDocumentsView,
     pub incoming: ExplainRelationView,
     pub outgoing: ExplainRelationView,
-    pub summary: SymbolSummaryView,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<SymbolSummaryView>,
     pub analysis_gaps: CodePageView<AnalysisGapView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coverage: Option<InspectCoverageView>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub implementors: Vec<ExplainImplementorView>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub implements: Vec<ExplainImplementedView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_preview: Option<SourcePreviewView>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub relations: Vec<String>,
 }
 
 /// Selector header inside `GitChangesImpactView`.
@@ -535,6 +660,12 @@ pub struct WorkspaceOverviewView {
     pub active_rules: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub canonical_owners: Option<Vec<CanonicalOwnerCardView>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compiled_out: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_root: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discovery: Option<super::discovery::OverviewDiscoveryView>,
 }
 
 /// Canonical scoped-path overview payload.

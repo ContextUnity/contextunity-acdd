@@ -105,6 +105,31 @@ pub(super) fn handle_validate_lint_config(
                 }
             }
         }
+        ValidateLintScopeWire::DocsCheck {} => {
+            let arch = match load_arch_for(root, adapter) {
+                Ok(arch) => arch,
+                Err(err) => {
+                    found.diagnostics.push(ConfigDiagnosticWire {
+                        path: ACDD_CONFIG_FILE.to_owned(),
+                        passed: false,
+                        code: err.effective_diag_code().to_owned(),
+                        message: err.to_string(),
+                    });
+                    return Ok(Some(found));
+                }
+            };
+            let catalog_errors =
+                acdd_code::spectrum::lint::collect_doc_catalog_errors(root, adapter, &arch)
+                    .map_err(storage_err)?;
+            for msg in catalog_errors {
+                found.diagnostics.push(ConfigDiagnosticWire {
+                    path: "docs".to_owned(),
+                    passed: false,
+                    code: "DOC_CATALOG_INVALID".to_owned(),
+                    message: msg,
+                });
+            }
+        }
     }
     Ok(Some(found))
 }

@@ -87,9 +87,16 @@ pub(super) fn handle_refresh_index(
     adapter_wire: &EffectiveAdapterWire,
     explicit_db: bool,
 ) -> Result<CodeResponse, AcddError> {
-    let adapter = reconstruct_adapter(adapter_wire);
-    let refreshed = refresh::ensure_fresh_index(root, db, &adapter, explicit_db)?;
-    Ok(CodeResponse::RefreshWorktreeIndex { refreshed })
+    let adapter = acdd_code::scanner::load_workspace(root, adapter_wire.adapter_path.as_deref())
+        .map(|(a, _)| a)
+        .unwrap_or_else(|_| reconstruct_adapter(adapter_wire));
+    let outcome = refresh::ensure_fresh_index_outcome(root, db, &adapter, explicit_db)?;
+    Ok(CodeResponse::RefreshWorktreeIndex {
+        refreshed: outcome.refreshed,
+        refresh_kind: outcome.refresh_kind.map(str::to_owned),
+        freshness: outcome.freshness,
+        diagnostics: outcome.diagnostics,
+    })
 }
 
 pub(super) use self::budget_and_validation::handle_budget_facts;

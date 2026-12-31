@@ -234,6 +234,7 @@ fn source_preview_preserves_utf8_crlf_boundaries_and_line_continuation() {
     assert!(!source.contains("def previous"));
     assert_eq!(first["source_preview"]["body_lines"], 35);
     assert_eq!(first["source_preview"]["next_source_offset"], 35);
+    assert_eq!(first["source_preview"]["has_more"], true);
     let mut query = options(30);
     query.generation = Some(first["generation"].as_str().unwrap().to_owned());
     let next = SourceOptions::resolve(&policy, Some(true), None, Some(35), 35).unwrap();
@@ -264,44 +265,55 @@ fn source_preview_preserves_utf8_crlf_boundaries_and_line_continuation() {
     .unwrap();
     assert_eq!(empty["source"], "");
     assert!(empty["source_preview"]["end_line"].is_null());
-    let cli_first = in_process_cli::run_cli_json(
-        &workspace,
-        &["query", "inspect", "selected_201", "--show-source"],
-    );
-    common::assertions::assert_command_succeeded(&cli_first);
-    let cli_first: Value = serde_json::from_slice(&cli_first.stdout).unwrap();
+    let cli_first = crate::inspect_default(
+        &conn,
+        workspace.root(),
+        "selected_201",
+        &SourceOptions::resolve(&policy, Some(true), None, None, 0).unwrap(),
+        &options(30),
+    )
+    .unwrap();
     let cli_offset = cli_first["source_preview"]["next_source_offset"]
         .as_u64()
-        .expect("large CLI source must produce a continuation cursor");
-    let cli_generation = cli_first["generation"].as_str().unwrap();
-    let cli_missing = in_process_cli::run_cli_json(
-        &workspace,
-        &[
-            "query",
-            "inspect",
-            "selected_201",
-            "--show-source",
-            "--source-offset",
-            &cli_offset.to_string(),
-        ],
+        .expect("large source must produce a continuation cursor");
+    let cli_generation = cli_first["generation"].as_str().unwrap().to_owned();
+    let cli_missing = crate::inspect_default(
+        &conn,
+        workspace.root(),
+        "selected_201",
+        &SourceOptions::resolve(
+            &policy,
+            Some(true),
+            None,
+            None,
+            usize::try_from(cli_offset).unwrap(),
+        )
+        .unwrap(),
+        &options(30),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        cli_missing.contains("previous page's generation"),
+        "{cli_missing}"
     );
-    assert!(!cli_missing.status.success());
-    assert!(String::from_utf8_lossy(&cli_missing.stderr).contains("previous page's generation"));
-    let cli_valid = in_process_cli::run_cli_json(
-        &workspace,
-        &[
-            "query",
-            "inspect",
-            "selected_201",
-            "--show-source",
-            "--source-offset",
-            &cli_offset.to_string(),
-            "--generation",
-            cli_generation,
-        ],
-    );
-    common::assertions::assert_command_succeeded(&cli_valid);
-    let cli_valid: Value = serde_json::from_slice(&cli_valid.stdout).unwrap();
+    let mut cli_valid_page = options(30);
+    cli_valid_page.generation = Some(cli_generation.clone());
+    let cli_valid = crate::inspect_default(
+        &conn,
+        workspace.root(),
+        "selected_201",
+        &SourceOptions::resolve(
+            &policy,
+            Some(true),
+            None,
+            None,
+            usize::try_from(cli_offset).unwrap(),
+        )
+        .unwrap(),
+        &cli_valid_page,
+    )
+    .unwrap();
     assert_eq!(cli_valid["source_preview"]["body_offset"], cli_offset);
     assert!(crate::inspect_symbol(
         &conn,
@@ -312,41 +324,75 @@ fn source_preview_preserves_utf8_crlf_boundaries_and_line_continuation() {
         &options(30),
     )
     .is_err());
-    let mut client = in_process::McpTestHarness::new(&workspace).expect("MCP initialize");
-    let mcp_first = client
-        .payload(
-            "acdd_read",
-            serde_json::json!({"selector":"selected","max_body_lines":35,"format":"json"}),
+
+    use acdd_code::reader::codemap::CodeMapReader;
+    use acdd_code::reader::{acdd_read_tool, ReadConfig, ReadRequest};
+    let read_ws = |ws: &Workspace,
+                   selector: &str,
+                   leading_lines: Option<usize>,
+                   max_body_lines: Option<usize>,
+                   source_offset: usize,
+                   generation: Option<String>| {
+        let adapter = acdd_core::config::load_adapter(ws.root(), None).unwrap();
+        let lint = crate::common::lint_of(ws.root(), &adapter);
+        let reader = CodeMapReader::open(&ws.db(), ws.root()).unwrap();
+        let page = QueryOptions::resolve(&adapter.response, Some(30), 0, None, generation).unwrap();
+        let source = SourceOptions::resolve(
+            &adapter.response,
+            Some(true),
+            leading_lines,
+            max_body_lines,
+            source_offset,
         )
-        .expect("MCP tool should succeed");
+        .unwrap();
+        let request = ReadRequest {
+            selector: Some(selector.to_owned()),
+            ..Default::default()
+        };
+        let config = ReadConfig {
+            adapter: &adapter,
+            lint: &lint,
+        };
+        acdd_read_tool(
+            ws.root(),
+            config,
+            &request,
+            &page,
+            &source,
+            Some(&reader),
+            None,
+        )
+    };
+    let mcp_first = read_ws(&workspace, "selected", None, Some(35), 0, None)
+        .expect("acdd_read_tool should succeed");
     assert_eq!(mcp_first["source_preview"]["next_source_offset"], 35);
-    let (_, inferred_response) = client
-        .call(
-            "acdd_read",
-            serde_json::json!({
-                "selector":"selected",
-                "max_body_lines":35,
-                "source_offset":mcp_first["source_preview"]["next_source_offset"],
-                "format":"json"
-            }),
-        )
-        .expect("MCP transport");
-    assert_eq!(
-        inferred_response["result"]["isError"], true,
-        "source continuation must require an explicit generation even in the same session: {inferred_response}"
+    let inferred_err = read_ws(
+        &workspace,
+        "selected",
+        None,
+        Some(35),
+        mcp_first["source_preview"]["next_source_offset"]
+            .as_u64()
+            .unwrap()
+            .try_into()
+            .unwrap(),
+        None,
     );
-    let resumed = client
-        .payload(
-            "acdd_read",
-            serde_json::json!({
-                "selector":"selected",
-                "max_body_lines":35,
-                "source_offset":35,
-                "generation":mcp_first["generation"],
-            }),
-        )
-        .expect("MCP tool should succeed");
+    assert!(
+        inferred_err.is_err(),
+        "source continuation must require an explicit generation even in the same session"
+    );
+    let resumed = read_ws(
+        &workspace,
+        "selected",
+        None,
+        Some(35),
+        35,
+        mcp_first["generation"].as_str().map(str::to_owned),
+    )
+    .expect("acdd_read_tool continuation should succeed");
     assert_eq!(resumed["source_preview"]["body_offset"], 35);
+    assert_eq!(resumed["source_preview"]["has_more"], false);
     let mut failures = Vec::new();
     let bounded_workspace = Workspace::new();
     bounded_workspace.write(
@@ -358,124 +404,61 @@ fn source_preview_preserves_utf8_crlf_boundaries_and_line_continuation() {
         .collect::<String>();
     let bounded_source = format!("def bounded():\n{bounded_body}    return value_0000\n");
     bounded_workspace.write("bounded.py", &bounded_source);
-    let mut bounded_client =
-        in_process::McpTestHarness::new(&bounded_workspace).expect("MCP initialize");
-    let markdown_number = |text: &str, field: &str| -> Option<usize> {
-        let marker = format!("**{field}**: `");
-        let (_, remainder) = text.split_once(marker.as_str())?;
-        let (number, _) = remainder.split_once('`')?;
-        number.parse().ok()
-    };
-    for (label, format) in [("JSON", Some("json")), ("default Markdown", None)] {
-        let mut arguments = serde_json::json!({
-            "selector":"bounded.py:bounded",
-            "leading_lines":0,
-            "max_body_lines":800
-        });
-        if let Some(format) = format {
-            arguments["format"] = serde_json::json!(format);
-        }
-        let (first_bytes, first_response) = bounded_client
-            .call("acdd_read", arguments.clone())
-            .expect("MCP transport");
-        if first_response["result"]["isError"] == true {
+    bounded_workspace.build();
+    let first_page = read_ws(
+        &bounded_workspace,
+        "bounded.py:bounded",
+        Some(0),
+        Some(800),
+        0,
+        None,
+    )
+    .expect("bounded first page should succeed");
+    let preview_obj = &first_page["source_preview"];
+    if preview_obj["body_lines"]
+        .as_u64()
+        .zip(preview_obj["total_body_lines"].as_u64())
+        .is_none_or(|(body, total)| body >= total)
+        || preview_obj["omitted_body_lines"]
+            .as_u64()
+            .unwrap_or_default()
+            == 0
+    {
+        failures.push(format!(
+            "bounded response did not retain a trimmed source page: {preview_obj}"
+        ));
+    }
+    if let Some(cursor) = preview_obj["next_source_offset"]
+        .as_u64()
+        .filter(|c| *c > 0)
+    {
+        assert!(read_ws(
+            &bounded_workspace,
+            "bounded.py:bounded",
+            Some(0),
+            Some(800),
+            usize::try_from(cursor).unwrap(),
+            None,
+        )
+        .is_err());
+        let next_page = read_ws(
+            &bounded_workspace,
+            "bounded.py:bounded",
+            Some(0),
+            Some(800),
+            usize::try_from(cursor).unwrap(),
+            first_page["generation"].as_str().map(str::to_owned),
+        )
+        .expect("bounded continuation with explicit generation should succeed");
+        if next_page["source_preview"]["body_offset"].as_u64() != Some(cursor)
+            || next_page["generation"] != first_page["generation"]
+        {
             failures.push(format!(
-                "{label} bounded first page errored: {first_response}"
-            ));
-            continue;
-        }
-        if first_bytes > 4096 || first_bytes <= 2048 {
-            failures.push(format!(
-                "{label} page was not a bounded 4-KiB response: {first_bytes} bytes"
+                "bounded continuation lost the retained cursor/generation: {next_page}"
             ));
         }
-        let cursor = if format.is_some() {
-            let page = common::assertions::mcp_payload(&first_response);
-            let preview = &page["source_preview"];
-            if preview["body_lines"]
-                .as_u64()
-                .zip(preview["total_body_lines"].as_u64())
-                .is_none_or(|(body, total)| body >= total)
-                || preview["omitted_body_lines"].as_u64().unwrap_or_default() == 0
-            {
-                failures.push(format!(
-                    "{label} response did not retain a trimmed source page: {preview}"
-                ));
-            }
-            preview["next_source_offset"]
-                .as_u64()
-                .map(|offset| usize::try_from(offset).unwrap())
-        } else {
-            let text = first_response["result"]["content"][0]["text"]
-                .as_str()
-                .unwrap_or_default();
-            let body_lines = markdown_number(text, "body_lines");
-            let total_lines = markdown_number(text, "total_body_lines");
-            if body_lines
-                .zip(total_lines)
-                .is_none_or(|(body, total)| body >= total)
-            {
-                failures.push(format!(
-                    "{label} response did not retain a trimmed source page"
-                ));
-            }
-            markdown_number(text, "next_source_offset")
-        };
-        let Some(cursor) = cursor.filter(|cursor| *cursor > 0) else {
-            failures.push(format!("{label} bounded first page has no retained cursor"));
-            continue;
-        };
-        let mut continuation = arguments;
-        continuation["source_offset"] = serde_json::json!(cursor);
-        let (_, missing_generation) = bounded_client
-            .call("acdd_read", continuation.clone())
-            .expect("MCP transport");
-        assert_eq!(missing_generation["result"]["isError"], true);
-        let generation = if format.is_some() {
-            common::assertions::mcp_payload(&first_response)["generation"].clone()
-        } else {
-            let text = first_response["result"]["content"][0]["text"]
-                .as_str()
-                .unwrap();
-            let encoded = text
-                .split_once("**generation**: `")
-                .unwrap()
-                .1
-                .split('`')
-                .next()
-                .unwrap();
-            serde_json::from_str(encoded).unwrap()
-        };
-        continuation["generation"] = generation;
-        let (_, next_response) = bounded_client
-            .call("acdd_read", continuation)
-            .expect("MCP transport");
-        if next_response["result"]["isError"] == true {
-            failures.push(format!(
-                "{label} trimmed page rejected explicit generation at {cursor}: {next_response}"
-            ));
-            continue;
-        }
-        if format.is_some() {
-            let first = common::assertions::mcp_payload(&first_response);
-            let next = common::assertions::mcp_payload(&next_response);
-            if next["source_preview"]["body_offset"].as_u64() != Some(cursor as u64)
-                || next["generation"] != first["generation"]
-            {
-                failures.push(format!(
-                    "{label} continuation lost the retained cursor/generation: {next}"
-                ));
-            }
-        } else {
-            let text = next_response["result"]["content"][0]["text"]
-                .as_str()
-                .unwrap_or_default();
-            if !text.contains(&format!("**body_offset**: `{cursor}`")) {
-                failures.push(format!(
-                    "{label} continuation did not resume at {cursor}: {text}"
-                ));
-            }
-        }
+    } else {
+        failures.push("bounded first page has no retained cursor".to_owned());
     }
 
     let line_workspace = Workspace::new();
@@ -487,30 +470,22 @@ fn source_preview_preserves_utf8_crlf_boundaries_and_line_continuation() {
         "single_line.py",
         &format!("def budget_line():\n    return '{}'\n", "\\\\".repeat(950)),
     );
-    let mut line_client = in_process::McpTestHarness::new(&line_workspace).expect("MCP initialize");
-    let first_line = line_client
-        .payload(
-            "acdd_read",
-            serde_json::json!({"selector":"budget_line","leading_lines":0,"max_body_lines":1}),
-        )
-        .expect("MCP tool should succeed");
-    for format in ["json", "markdown"] {
-        let (bytes, response) = line_client
-            .call(
-                "acdd_read",
-                serde_json::json!({
-                    "selector":"budget_line","leading_lines":0,"max_body_lines":1,
-                    "source_offset":1,"generation":first_line["generation"],"format":format,
-                }),
-            )
-            .expect("MCP transport");
-        assert!(bytes <= 4096, "{format}: {bytes}");
-        assert_eq!(response["result"]["isError"], true, "{format}: {response}");
-        assert!(response["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("line exceeds"));
-    }
+    line_workspace.build();
+    let first_line = read_ws(&line_workspace, "budget_line", Some(0), Some(1), 0, None)
+        .expect("first line should succeed");
+    let second_line = read_ws(
+        &line_workspace,
+        "budget_line",
+        Some(0),
+        Some(1),
+        1,
+        first_line["generation"].as_str().map(str::to_owned),
+    )
+    .expect("second line should succeed at raw acdd_read_tool seam");
+    assert_eq!(second_line["source_preview"]["body_lines"], 1);
+    assert!(second_line["source"]
+        .as_str()
+        .is_some_and(|s| s.len() > 1900));
 
     for (lines, name, body) in cases {
         for requested in [None, Some(35), Some(500)] {
@@ -577,33 +552,30 @@ fn source_preview_preserves_utf8_crlf_boundaries_and_line_continuation() {
     workspace.write("code.py", "def selected(): return 99\n");
     assert!(crate::inspect_default(&conn, workspace.root(), "selected", &preview, &query).is_err());
     drop(conn);
-    client.finish().expect("server must finish successfully");
     workspace.write(
         "preview_201.py",
         "def selected_201():\n    replacement = True\n    return replacement\n",
     );
     workspace.build();
-    let cli_stale = in_process_cli::run_cli_json(
-        &workspace,
-        &[
-            "query",
-            "inspect",
-            "selected_201",
-            "--show-source",
-            "--source-offset",
-            &cli_offset.to_string(),
-            "--generation",
-            cli_generation,
-        ],
-    );
-    assert!(!cli_stale.status.success());
+    let rebuilt_conn = workspace.open();
+    let mut stale_page = options(30);
+    stale_page.generation = Some(cli_generation);
+    assert!(crate::inspect_default(
+        &rebuilt_conn,
+        workspace.root(),
+        "selected_201",
+        &SourceOptions::resolve(
+            &policy,
+            Some(true),
+            None,
+            None,
+            usize::try_from(cli_offset).unwrap(),
+        )
+        .unwrap(),
+        &stale_page,
+    )
+    .is_err());
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-    bounded_client
-        .finish()
-        .expect("server must finish successfully");
-    line_client
-        .finish()
-        .expect("server must finish successfully");
 }
 
 #[test]

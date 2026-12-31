@@ -1,7 +1,20 @@
 use crate::format::OutputFormat;
 use acdd_core::config::Adapter;
-use anyhow::{bail, Result};
+use acdd_core::errors::ErrorCode;
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
 use std::path::Path;
+
+/// Typed JSON report for `acdd docs check --format json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct DocsCheckReport {
+    pub schema_version: u32,
+    pub status: &'static str,
+    pub files_checked: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub errors: Vec<String>,
+}
 
 fn write_line(output: &mut dyn std::io::Write, line: &str) -> Result<()> {
     match writeln!(output, "{line}") {
@@ -14,63 +27,73 @@ fn write_line(output: &mut dyn std::io::Write, line: &str) -> Result<()> {
 pub(super) fn check(
     root: &Path,
     adapter: &Adapter,
-    lint: &acdd_code::lint_contract::ArchitectureConfig,
     format: OutputFormat,
     output: &mut dyn std::io::Write,
-) -> Result<()> {
-    let result = check_links(root, adapter, lint);
+) -> Result<Option<i32>> {
+    let result = check_links(root, adapter);
     match (format, result) {
         (OutputFormat::Json, Ok(count)) => {
-            write_line(
-                output,
-                &serde_json::json!({"status": "ok", "files_checked": count}).to_string(),
-            )?;
-            Ok(())
+            let report = DocsCheckReport {
+                schema_version: 1,
+                status: "ok",
+                files_checked: count,
+                errors: Vec::new(),
+            };
+            write_line(output, &serde_json::to_string(&report)?)?;
+            Ok(None)
         }
-        (OutputFormat::Json, Err(error)) => {
-            write_line(
-                output,
-                &serde_json::json!({"status": "error", "errors": format!("{error:#}").lines().collect::<Vec<_>>()}).to_string(),
-            )?;
-            bail!("documentation check failed")
+        (OutputFormat::Json, Err(errors)) => {
+            let report = DocsCheckReport {
+                schema_version: 1,
+                status: "error",
+                files_checked: 0,
+                errors,
+            };
+            write_line(output, &serde_json::to_string(&report)?)?;
+            Ok(Some(ErrorCode::WorkflowSchemaInvalid.exit_code()))
         }
         (_, Ok(_)) => {
             write_line(output, "All Markdown links and anchors resolve.")?;
-            Ok(())
+            Ok(None)
         }
-        (_, Err(error)) => Err(error),
+        (_, Err(errors)) => anyhow::bail!("{}", errors.join("\n")),
     }
 }
 
-fn check_links(
-    root: &Path,
-    adapter: &Adapter,
-    lint: &acdd_code::lint_contract::ArchitectureConfig,
-) -> Result<usize> {
+fn check_links(root: &Path, adapter: &Adapter) -> std::result::Result<usize, Vec<String>> {
     let (files_checked, mut errors) =
-        acdd_core::markdown::collect_link_errors_with_adapter(root, adapter, None)?;
-    errors.extend(doc_catalog_errors(root, adapter, lint)?);
+        acdd_core::markdown::collect_link_errors_with_adapter(root, adapter, None)
+            .map_err(|err| vec![format!("{err:#}")])?;
+    if adapter.modules.is_enabled("lint") {
+        use acdd_core::ports::code_client::{
+            CodeProviderClient, CodeRequest, CodeResponse, EffectiveAdapterWire,
+            ValidateLintScopeWire,
+        };
+        let provider = crate::state_bridge::code_provider_for(root, root, None);
+        let req = CodeRequest::ValidateLintConfig {
+            adapter: EffectiveAdapterWire::from_adapter(adapter),
+            scope: ValidateLintScopeWire::DocsCheck {},
+        };
+        match provider.call(&req) {
+            Ok(CodeResponse::ValidateLintConfig {
+                validation: Some(validation),
+            }) => {
+                for diag in validation.diagnostics {
+                    if !diag.passed {
+                        errors.push(format!("{}: {}", diag.path, diag.message));
+                    }
+                }
+            }
+            Ok(CodeResponse::Error { code, message }) => {
+                errors.push(format!("{code}: {message}"));
+            }
+            Ok(_) => {}
+            Err(err) if err.code == ErrorCode::SiblingBinaryMissing => {}
+            Err(err) => errors.push(err.to_string()),
+        }
+    }
     if !errors.is_empty() {
-        bail!("{}", errors.join("\n"));
+        return Err(errors);
     }
     Ok(files_checked)
-}
-
-/// Lint rule-catalog documentation errors; the catalog exists only when the `lint` feature is compiled.
-#[cfg(feature = "lint")]
-fn doc_catalog_errors(
-    root: &Path,
-    adapter: &Adapter,
-    lint: &acdd_code::lint_contract::ArchitectureConfig,
-) -> Result<Vec<String>> {
-    acdd_code::spectrum::lint::collect_doc_catalog_errors(root, adapter, lint)
-}
-
-#[cfg(not(feature = "lint"))]
-fn doc_catalog_errors(
-    _: &Path,
-    _: &Adapter,
-    _: &acdd_code::lint_contract::ArchitectureConfig,
-) -> Result<Vec<String>> {
-    Ok(Vec::new())
 }

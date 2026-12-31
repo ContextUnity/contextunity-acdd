@@ -10,7 +10,7 @@ fn checkpoint_crud_enforces_scope_and_uses_sqlite_instead_of_legacy_json() {
             "version: 2\ngit:\n  isolation: in_place\n  worktrees: manual\nagents:\n  worker: { mode: subagent }\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: verify\n          agent: worker\n          proof: none\n",
         ),
     ]);
-    w.seed_git().unwrap();
+    w.seed_git();
     let mut m = McpTestHarness::new(&w).expect("MCP initialize");
     assert!(m
         .payload("acdd_state", json!({"action":"list"}))
@@ -91,7 +91,7 @@ fn ux004_mcp_surface_consolidation_and_analyze_cli_parity_contract() {
             "from src.core import compute\n\ndef test_compute():\n    assert compute() == 1\n",
         ),
     ]);
-    w.seed_git().expect("seed git repo");
+    w.seed_git();
     w.write(".env", "SECRET=do-not-leak\n");
     w.write("var/custom-state.sqlite-wal", "wal-sidecar-must-not-leak\n");
     w.write(
@@ -107,8 +107,7 @@ fn ux004_mcp_surface_consolidation_and_analyze_cli_parity_contract() {
         "var/custom-state.sqlite-wal",
         "src/core.py",
         "src/entry.py",
-    ])
-    .expect("stage cochange");
+    ]);
     w.commit_git("cochange core and entry", None)
         .expect("commit cochange");
     w.write("var/custom-state.sqlite-wal", "wal-sidecar-edited\n");
@@ -449,7 +448,7 @@ fn ux004_mcp_surface_consolidation_and_analyze_cli_parity_contract() {
     m.finish().expect("server must finish successfully");
 
     // Run CLI parity and negative checks after MCP pass; align adapter_path cleanly via cache.
-    w.build_with_adapter(w.db(), Some(&w.path("acdd.yaml")));
+    w.build_with_adapter(&w.path("acdd.yaml"));
     let cli_tests = w
         .query(&["query", "tests", "src/core.py:compute"])
         .expect("cli tests");
@@ -542,7 +541,7 @@ gates:
         ),
         (".acdd/workflows/ops.yaml", wf),
     ]);
-    w.seed_git().expect("seed git repo");
+    w.seed_git();
     let mut m = McpTestHarness::new(&w).expect("MCP initialize");
 
     let started = m
@@ -676,7 +675,7 @@ fn pf007_worktree_diff_conflict_slice_and_readonly_confinement_contract() {
             "pub fn shared() -> i32 { 1 }\npub fn caller() -> i32 { shared() + 1 }\n",
         ),
     ]);
-    primary.seed_git().expect("seed git repo");
+    primary.seed_git();
     run_acdd(&["build"], primary.root());
 
     let wt_a = primary.path(".worktrees/wt-a");
@@ -786,19 +785,15 @@ fn pf007_worktree_diff_conflict_slice_and_readonly_confinement_contract() {
 
     // 4. Malformed owned overlays (missing overlay_meta / missing overlay_changed_files)
     // emit OVERLAY_UNREADABLE and keep the query successful and read-only.
-    let wt_a_overlay =
-        acdd_code::store::facade::overlay::overlay_path_for_worktree(primary.root(), &wt_a)
-            .expect("wt_a overlay path");
+    let wt_a_overlay = crate::harness::overlay_path_for_worktree(primary.root(), &wt_a)
+        .expect("wt_a overlay path");
     for setup_sql in [
         "CREATE TABLE unrelated (k TEXT);",
         "CREATE TABLE overlay_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); \
          INSERT INTO overlay_meta VALUES ('base_tree_oid', 'deadbeef'), ('schema_version', '20');",
     ] {
         fs::remove_file(&wt_a_overlay).expect("remove previous wt_a overlay");
-        let conn = rusqlite::Connection::open(&wt_a_overlay).expect("create malformed overlay");
-        conn.execute_batch(setup_sql)
-            .expect("seed malformed overlay");
-        drop(conn);
+        crate::sqlite_fixture::sql_exec(&wt_a_overlay, setup_sql).expect("seed malformed overlay");
         let bad_val = m
             .payload("code_map_analyze", json!({"mode": "worktree_diff"}))
             .expect("malformed owned overlay must not abort worktree_diff");

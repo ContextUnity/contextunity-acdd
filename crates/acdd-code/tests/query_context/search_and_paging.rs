@@ -57,6 +57,7 @@ fn exact_symbol_search_uses_fts_candidates_and_keeps_scope_and_kind_filters() {
     .unwrap();
     assert_eq!(exact["nodes"]["total"], 1);
     assert_eq!(exact["nodes"]["items"][0]["name"], "admit");
+    assert_eq!(exact["nodes"]["items"][0]["path"], "pkg/service.py");
     let qualified_name: String = conn
         .query_row(
             "SELECT n.qualname FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE n.name='admit' AND p.path='pkg/service.py'",
@@ -79,6 +80,7 @@ fn exact_symbol_search_uses_fts_candidates_and_keeps_scope_and_kind_filters() {
     )
     .unwrap();
     assert_eq!(qualified["nodes"]["total"], 1);
+    assert_eq!(qualified["nodes"]["items"][0]["name"], "admit");
     assert_eq!(
         symbols::search_with_options(
             &conn,
@@ -102,12 +104,6 @@ fn exact_symbol_search_uses_fts_candidates_and_keeps_scope_and_kind_filters() {
     let plan = serde_json::to_string(&plan).unwrap();
     assert!(plan.contains("node_search"), "{plan}");
     assert!(!plan.contains("SCAN n "), "{plan}");
-    let default: acdd::mcp::tools::inputs::SearchSymbols =
-        serde_json::from_value(serde_json::json!({"pattern":"admit"})).unwrap();
-    assert!(!default.exact);
-    let enabled: acdd::mcp::tools::inputs::SearchSymbols =
-        serde_json::from_value(serde_json::json!({"pattern":"admit", "exact":true})).unwrap();
-    assert!(enabled.exact);
 }
 
 #[test]

@@ -1,14 +1,11 @@
 //! Core read/overview/analyze/build/delta/overlay RPC handlers and dispatch.
 
-use super::codec::{
-    decode_typed, open_reader, open_snapshot_if_present, paged_with_gen, rpc_schema_err,
-    storage_err,
-};
+use super::codec::{decode_typed, open_reader, paged_with_gen, rpc_schema_err, storage_err};
 use super::{
-    analyze_handlers, domain, graph_handlers, lint_handlers, nav_handlers, search_handlers,
+    analyze_handlers, domain, graph_handlers, lint_handlers, nav_handlers, read_handlers,
+    search_handlers,
 };
 use acdd_code::pipeline;
-use acdd_code::reader::{acdd_read_tool, ReadConfig, ReadRequest};
 use acdd_code::spectrum::analyze::AnalyzeRequest;
 use acdd_code::store::facade::overlay::{
     boundary_entry, overlay_path_for_worktree, read_validated_overlay_meta,
@@ -16,13 +13,11 @@ use acdd_code::store::facade::overlay::{
 use acdd_code::store::reader::OverviewOptions;
 use acdd_core::config::resolve_code_db_path;
 use acdd_core::contracts::facts::AnalyzeMode;
-use acdd_core::contracts::model::ReadMode;
 use acdd_core::errors::AcddError;
 use acdd_core::ports::code_client::{
-    AnalyzeSummary, CodeHandshake, CodeReadMode, CodeRequest, CodeResponse, DeltaReport,
-    HookPathSummary, OverlayMetaView, OverviewSummary, ReadContent,
+    AnalyzeSummary, CodeHandshake, CodeRequest, CodeResponse, DeltaReport, HookPathSummary,
+    OverlayMetaView, OverviewSummary,
 };
-use acdd_core::response::{ResponsePolicy, SourceOptions};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
@@ -30,6 +25,22 @@ use std::path::{Path, PathBuf};
 struct RawBuild {
     output_root: String,
     files: u64,
+    #[serde(default)]
+    link_wait_ms: Option<f64>,
+    #[serde(default)]
+    scan_ms: Option<f64>,
+    #[serde(default)]
+    extract_wall_ms: Option<f64>,
+    #[serde(default)]
+    components_ms: Option<f64>,
+    #[serde(default)]
+    persist_ms: Option<f64>,
+    #[serde(default)]
+    verify_ms: Option<f64>,
+    #[serde(default)]
+    publish_ms: Option<f64>,
+    #[serde(default)]
+    elapsed_ms: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -64,6 +75,10 @@ struct RawStandaloneDelta {
     changed_files: Option<u64>,
     #[serde(default)]
     affected_owners: Option<u64>,
+    #[serde(default)]
+    reparsed_files: Option<u64>,
+    #[serde(default)]
+    rewritten_files: Option<u64>,
 }
 
 /// Strict zero-default discriminated decoder for `pipeline::delta_with_selection` outputs.
@@ -97,6 +112,8 @@ pub(super) fn decode_delta(raw: impl serde::Serialize) -> Result<DeltaReport, Ac
             affected_owners: st
                 .affected_owners
                 .ok_or_else(|| rpc_schema_err("delta missing affected_owners"))?,
+            reparsed_files: st.reparsed_files,
+            rewritten_files: st.rewritten_files,
         }),
         other => Err(rpc_schema_err(format!(
             "unexpected delta build_mode '{other}'"
@@ -159,18 +176,6 @@ fn extract_analyze_items_from_raw(mode: AnalyzeMode, a: &RawAnalyze) -> Result<u
     })
 }
 
-fn map_read_mode(mode: CodeReadMode) -> ReadMode {
-    match mode {
-        CodeReadMode::Auto => ReadMode::Auto,
-        CodeReadMode::Lines => ReadMode::Lines,
-        CodeReadMode::Raw => ReadMode::Raw,
-        CodeReadMode::Search => ReadMode::Search,
-        CodeReadMode::Delta => ReadMode::Delta,
-        CodeReadMode::Snippet => ReadMode::Snippet,
-        CodeReadMode::Outline => ReadMode::Outline,
-    }
-}
-
 pub(super) fn handle_request(
     root: &Path,
     db: &Path,
@@ -182,19 +187,31 @@ pub(super) fn handle_request(
             client.check_compatibility(&server)?;
             Ok(CodeResponse::Handshake { server })
         }
-        CodeRequest::Build { output } => {
+        CodeRequest::Build {
+            output,
+            adapter_path,
+        } => {
             let target = output
                 .as_deref()
                 .map(Path::new)
                 .map_or_else(|| db.to_path_buf(), |p| resolve_code_db_path(root, Some(p)));
             let report: RawBuild = decode_typed(
-                pipeline::build(root, &target, None).map_err(storage_err)?,
+                pipeline::build(root, &target, adapter_path.as_deref().map(Path::new))
+                    .map_err(storage_err)?,
                 "build",
             )?;
             Ok(CodeResponse::Build {
                 output_root: report.output_root,
                 files: report.files,
                 output: target.display().to_string(),
+                link_wait_ms: report.link_wait_ms,
+                scan_ms: report.scan_ms,
+                extract_wall_ms: report.extract_wall_ms,
+                components_ms: report.components_ms,
+                persist_ms: report.persist_ms,
+                verify_ms: report.verify_ms,
+                publish_ms: report.publish_ms,
+                elapsed_ms: report.elapsed_ms,
             })
         }
         CodeRequest::HookProbe { paths, searches } => {
@@ -237,6 +254,16 @@ pub(super) fn handle_request(
             path,
             rule_id,
             allow_path,
+            rule_ids,
+            minimum_severity,
+            diff_paths,
+            baseline_ref,
+            staged,
+            no_baseline,
+            no_cache,
+            limit,
+            offset,
+            generation,
         } => lint_handlers::handle_lint_detail(
             root,
             db,
@@ -246,6 +273,16 @@ pub(super) fn handle_request(
                 path: path.as_deref(),
                 rule_id: rule_id.as_ref(),
                 allow_path: allow_path.as_deref(),
+                rule_ids,
+                minimum_severity: *minimum_severity,
+                diff_paths: diff_paths.as_deref(),
+                baseline_ref: baseline_ref.as_deref(),
+                staged: *staged,
+                no_baseline: *no_baseline,
+                no_cache: *no_cache,
+                limit: *limit,
+                offset: *offset,
+                generation: generation.as_deref(),
             },
         ),
         CodeRequest::Read {
@@ -258,21 +295,53 @@ pub(super) fn handle_request(
             regex,
             context,
             baseline,
-        } => handle_read(
+            paths,
+            include_hints,
+            leading_lines,
+            max_body_lines,
+            source_offset,
+            limit,
+            offset,
+            generation,
+            detail,
+            active_node_run,
+            active_node_scope,
+            active_node_baseline,
+            active_node_claim_tree,
+            active_node_in_place,
+            active_node_has_command,
+            admitted_scope,
+            protected_paths,
+        } => read_handlers::handle_read(
             root,
             db,
-            ReadRequest {
-                path: path.clone(),
-                paths: None,
-                selector: selector.clone(),
-                mode: map_read_mode(*mode),
+            read_handlers::ReadArgs {
+                path: path.as_deref(),
+                selector: selector.as_deref(),
+                mode: *mode,
                 start_line: *start_line,
                 line_count: *line_count,
-                pattern: pattern.clone(),
+                pattern: pattern.as_deref(),
                 regex: *regex,
                 context: *context,
-                baseline: baseline.clone(),
-                include_hints: false,
+                baseline: baseline.as_deref(),
+                paths,
+                include_hints: *include_hints,
+                leading_lines: *leading_lines,
+                max_body_lines: *max_body_lines,
+                source_offset: *source_offset,
+                limit: *limit,
+                offset: *offset,
+                generation: generation.as_deref(),
+                detail: detail.as_deref(),
+                active_node_run: active_node_run.as_deref(),
+                active_node_scope: active_node_scope.as_deref(),
+                active_node_baseline: active_node_baseline.as_deref(),
+                active_node_claim_tree: active_node_claim_tree.as_deref(),
+                active_node_in_place: *active_node_in_place,
+                active_node_has_command: *active_node_has_command,
+                admitted_scope,
+                protected_paths,
             },
         ),
         CodeRequest::Search {
@@ -281,20 +350,44 @@ pub(super) fn handle_request(
             path,
             kind,
             limit,
+            exact,
+            offset,
+            generation,
+            detail,
+            scope_name,
+            include_preview,
+            classification,
+            include_pulse,
+            include_excerpt,
+            doc_type,
         } => search_handlers::handle_search(
             root,
             db,
-            query,
-            *scope,
-            path.as_deref(),
-            kind.as_deref(),
-            *limit,
+            search_handlers::SearchArgs {
+                query,
+                scope: *scope,
+                path: path.as_deref(),
+                kind: kind.as_deref(),
+                limit: *limit,
+                exact: *exact,
+                offset: *offset,
+                generation: generation.as_deref(),
+                detail: detail.as_deref(),
+                scope_name: scope_name.as_deref(),
+                include_preview: *include_preview,
+                classification: classification.as_deref(),
+                include_pulse: *include_pulse,
+                include_excerpt: *include_excerpt,
+                doc_type: doc_type.as_deref(),
+            },
         ),
         CodeRequest::AstGrep {
             pattern,
             language,
             path,
             limit,
+            offset,
+            generation,
         } => search_handlers::handle_ast_grep(
             root,
             db,
@@ -302,12 +395,30 @@ pub(super) fn handle_request(
             language.as_deref(),
             path.as_deref(),
             *limit,
+            *offset,
+            generation.as_deref(),
         ),
         CodeRequest::GetDoc {
             target,
             section,
             detail,
-        } => search_handlers::handle_get_doc(root, db, target, section.as_deref(), *detail),
+            limit,
+            offset,
+            generation,
+            include_candidates,
+        } => search_handlers::handle_get_doc(
+            root,
+            db,
+            search_handlers::GetDocArgs {
+                target,
+                section: section.as_deref(),
+                detail: *detail,
+                limit: *limit,
+                offset: *offset,
+                generation: generation.as_deref(),
+                include_candidates: *include_candidates,
+            },
+        ),
         CodeRequest::EditPulse {
             paths,
             git_baseline,
@@ -340,6 +451,8 @@ pub(super) fn handle_request(
             limit,
             offset,
             generation,
+            direction,
+            include_coverage,
         } => graph_handlers::handle_graph_query(
             root,
             db,
@@ -351,6 +464,8 @@ pub(super) fn handle_request(
                 limit: *limit,
                 offset: *offset,
                 generation: generation.as_deref(),
+                direction: *direction,
+                include_coverage: *include_coverage,
             },
         ),
         CodeRequest::Inspect {
@@ -359,6 +474,13 @@ pub(super) fn handle_request(
             limit,
             offset,
             generation,
+            show_source,
+            leading_lines,
+            max_body_lines,
+            source_offset,
+            detail,
+            show_doc,
+            include_coverage,
         } => nav_handlers::handle_inspect(
             root,
             db,
@@ -368,6 +490,13 @@ pub(super) fn handle_request(
                 limit: *limit,
                 offset: *offset,
                 generation: generation.as_deref(),
+                show_source: *show_source,
+                leading_lines: *leading_lines,
+                max_body_lines: *max_body_lines,
+                source_offset: *source_offset,
+                detail: detail.as_deref(),
+                show_doc: *show_doc,
+                include_coverage: *include_coverage,
             },
         ),
         CodeRequest::Explain {
@@ -377,6 +506,13 @@ pub(super) fn handle_request(
             limit,
             offset,
             generation,
+            show_source,
+            leading_lines,
+            max_body_lines,
+            source_offset,
+            detail,
+            show_doc,
+            include_coverage,
         } => nav_handlers::handle_explain(
             root,
             db,
@@ -386,6 +522,13 @@ pub(super) fn handle_request(
                 limit: *limit,
                 offset: *offset,
                 generation: generation.as_deref(),
+                show_source: *show_source,
+                leading_lines: *leading_lines,
+                max_body_lines: *max_body_lines,
+                source_offset: *source_offset,
+                detail: detail.as_deref(),
+                show_doc: *show_doc,
+                include_coverage: *include_coverage,
             },
             *direction,
         ),
@@ -449,6 +592,7 @@ pub(super) fn handle_request(
             limit,
             offset,
             generation,
+            detail,
         } => analyze_handlers::handle_analyze_detail(
             root,
             db,
@@ -461,6 +605,7 @@ pub(super) fn handle_request(
                 limit: *limit,
                 offset: *offset,
                 generation: generation.as_deref(),
+                detail: detail.as_deref(),
             },
         ),
         CodeRequest::Score {
@@ -539,68 +684,6 @@ fn handle_analyze(
         target: target.to_owned(),
         generation: a.generation,
         items,
-    }))
-}
-
-fn handle_read(root: &Path, db: &Path, rreq: ReadRequest) -> Result<CodeResponse, AcddError> {
-    let (adapter, lint_cfg) = acdd_code::scanner::load_workspace(root, None)?;
-    let reader = open_snapshot_if_present(db, root)?.reader;
-    let page = paged_with_gen(None, None, None)?;
-    let source = SourceOptions::resolve(
-        &ResponsePolicy::default(),
-        matches!(rreq.mode, ReadMode::Snippet).then_some(true),
-        None,
-        None,
-        0,
-    )?;
-    let fallback_path = rreq.path.clone().unwrap_or_default();
-    let raw = acdd_read_tool(
-        root,
-        ReadConfig {
-            adapter: &adapter,
-            lint: &lint_cfg,
-        },
-        &rreq,
-        &page,
-        &source,
-        reader.as_ref(),
-        None,
-    )
-    .map_err(storage_err)?;
-    #[derive(Deserialize)]
-    struct RawNodeRef {
-        path: String,
-    }
-    #[derive(Deserialize)]
-    struct RawReadPayload {
-        #[serde(default)]
-        path: Option<String>,
-        #[serde(default)]
-        node: Option<RawNodeRef>,
-        #[serde(default)]
-        content: Option<String>,
-        #[serde(default)]
-        source: Option<String>,
-        #[serde(default)]
-        diff: Option<String>,
-        #[serde(default)]
-        truncated: bool,
-        #[serde(default)]
-        generation: Option<String>,
-    }
-    let meta: RawReadPayload = decode_typed(raw, "read")?;
-    let content = meta.content.or(meta.source).or(meta.diff).ok_or_else(|| {
-        rpc_schema_err("read response missing canonical content/source/diff text")
-    })?;
-    let resolved_path = meta
-        .path
-        .or_else(|| meta.node.map(|n| n.path))
-        .unwrap_or(fallback_path);
-    Ok(CodeResponse::Read(ReadContent {
-        path: resolved_path,
-        content,
-        truncated: meta.truncated,
-        generation: meta.generation,
     }))
 }
 

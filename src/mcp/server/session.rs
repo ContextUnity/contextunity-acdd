@@ -1,13 +1,54 @@
-//! Stdio MCP session lifecycle, parent watchdog, and SIGHUP/binary-drift re-exec.
+//! Stdio MCP session lifecycle, idle `acdd-code` reaper, parent watchdog, and SIGHUP/binary-drift re-exec.
 
-use super::types::{ReloadSignal, Server};
+#[cfg(unix)]
+use super::code_child::cancel_shutdown;
+use super::{
+    code_child::{begin_shutdown, take_if_idle, CodeChildSlot},
+    types::{ReloadSignal, Server},
+};
 use anyhow::Result;
 use rmcp::ServiceExt;
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 const MCP_SESSION_ENV: &str = "ACDD_MCP_SESSION";
 #[cfg(unix)]
 const MCP_RELOAD_PARENT_ENV: &str = "ACDD_MCP_RELOAD_PARENT";
+
+fn idle_reaper_interval(timeout: Duration) -> Duration {
+    (timeout / 4).clamp(Duration::from_millis(25), Duration::from_secs(5))
+}
+
+/// Checks whether the warm `acdd-code stdio-serve` child has been idle for at least `timeout`
+/// and reaps it on a blocking thread without holding the slot lock or stalling the reactor.
+pub(super) async fn reap_idle_child_async(
+    slot: Arc<Mutex<CodeChildSlot>>,
+    timeout: Duration,
+) -> bool {
+    let Some(expired) = take_if_idle(&slot, timeout) else {
+        return false;
+    };
+    if let Err(err) = tokio::task::spawn_blocking(move || drop(expired)).await {
+        eprintln!("acdd-code idle reaper task failed: {err}");
+    }
+    true
+}
+
+/// Waits for any in-flight RPC to finish, fences further spawns, and kills/reaps the warm
+/// `acdd-code stdio-serve` child so `exec()` or process exit never leaves an orphan or zombie.
+async fn shutdown_code_child(slot: Arc<Mutex<CodeChildSlot>>) {
+    if let Err(err) = tokio::task::spawn_blocking(move || {
+        let child = begin_shutdown(&slot);
+        drop(child);
+    })
+    .await
+    {
+        eprintln!("acdd-code child shutdown task failed: {err}");
+    }
+}
 
 fn resumed_initialize_params(server: &Server) -> Option<rmcp::model::InitializeRequestParams> {
     let raw = std::env::var(MCP_SESSION_ENV).ok()?;
@@ -41,7 +82,7 @@ fn parent_is_alive(initial_parent_pid: u32) -> bool {
 #[cfg(unix)]
 async fn parent_exited(initial_parent_pid: u32) {
     while parent_is_alive(initial_parent_pid) {
-        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
     }
 }
 
@@ -52,6 +93,7 @@ pub async fn serve_with_state_config(
     cache_dir: Option<PathBuf>,
     settings: Option<crate::state_bridge::InvocationSettings>,
 ) -> Result<()> {
+    let code_child = Arc::new(Mutex::new(CodeChildSlot::default()));
     #[cfg(unix)]
     {
         let reload_parent = std::env::var(MCP_RELOAD_PARENT_ENV).ok();
@@ -59,12 +101,14 @@ pub async fn serve_with_state_config(
         let initial_parent_pid = reload_parent
             .and_then(|value| value.parse::<u32>().ok())
             .unwrap_or_else(std::os::unix::process::parent_id);
+        let watchdog_child = Arc::clone(&code_child);
         tokio::select! {
-            result = serve_session(root, db, cache_dir, settings, initial_parent_pid) => result,
+            result = serve_session(root, db, cache_dir, settings, code_child, initial_parent_pid) => result,
             _ = parent_exited(initial_parent_pid) => {
                 eprintln!(
                     "acdd: parent process ({initial_parent_pid}) exited; shutting down"
                 );
+                shutdown_code_child(watchdog_child).await;
                 // Tokio's blocking stdin read cannot be cancelled; returning would hang
                 // runtime shutdown while another process still holds the input open.
                 std::process::exit(0)
@@ -73,7 +117,7 @@ pub async fn serve_with_state_config(
     }
     #[cfg(not(unix))]
     {
-        serve_session(root, db, cache_dir, settings).await
+        serve_session(root, db, cache_dir, settings, code_child).await
     }
 }
 
@@ -82,12 +126,16 @@ async fn serve_session(
     db: PathBuf,
     cache_dir: Option<PathBuf>,
     settings: Option<crate::state_bridge::InvocationSettings>,
+    code_child: Arc<Mutex<CodeChildSlot>>,
     #[cfg(unix)] initial_parent_pid: u32,
 ) -> Result<()> {
     let reload_signal = Arc::new(ReloadSignal::new());
     let reload_armed = Arc::clone(&reload_signal.armed);
     let reload_notify = Arc::clone(&reload_signal.notify);
-    let mut server = Server::new(root, db).with_reload_signal(reload_signal);
+    let mut server = Server::new(root, db)
+        .with_code_child_slot(Arc::clone(&code_child))
+        .with_reload_signal(reload_signal);
+    let idle_timeout = server.code_child_idle_timeout;
     let startup_exe = server
         .startup_executable_path()
         .map(std::path::Path::to_path_buf);
@@ -116,6 +164,10 @@ async fn serve_session(
             )
             .await?
     };
+    let tick_period = idle_reaper_interval(idle_timeout);
+    let mut idle_tick =
+        tokio::time::interval_at(tokio::time::Instant::now() + tick_period, tick_period);
+    idle_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -161,16 +213,24 @@ async fn serve_session(
         loop {
             tokio::select! {
                 result = &mut waiting => {
+                    shutdown_code_child(Arc::clone(&code_child)).await;
                     result?;
                     break;
                 }
+                _ = idle_tick.tick() => {
+                    let _ = reap_idle_child_async(Arc::clone(&code_child), idle_timeout).await;
+                }
                 Some(()) = hangup.recv() => {
+                    shutdown_code_child(Arc::clone(&code_child)).await;
                     if let Err(error) = try_reexec() {
+                        cancel_shutdown(&code_child);
                         eprintln!("SIGHUP reload failed: {error}");
                     }
                 }
                 _ = reload_notify.notified() => {
+                    shutdown_code_child(Arc::clone(&code_child)).await;
                     if let Err(error) = try_reexec() {
+                        cancel_shutdown(&code_child);
                         eprintln!("binary-drift reload failed: {error}");
                     }
                 }
@@ -179,8 +239,21 @@ async fn serve_session(
     }
     #[cfg(not(unix))]
     {
-        let _ = (reload_armed, reload_notify);
-        service.waiting().await?;
+        let _ = (reload_armed, reload_notify, startup_exe);
+        let waiting = service.waiting();
+        tokio::pin!(waiting);
+        loop {
+            tokio::select! {
+                result = &mut waiting => {
+                    shutdown_code_child(Arc::clone(&code_child)).await;
+                    result?;
+                    break;
+                }
+                _ = idle_tick.tick() => {
+                    let _ = reap_idle_child_async(Arc::clone(&code_child), idle_timeout).await;
+                }
+            }
+        }
     }
     Ok(())
 }

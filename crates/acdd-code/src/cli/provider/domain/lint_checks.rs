@@ -51,6 +51,8 @@ struct RawLintItem {
 struct RawLintReport {
     summary: RawLintSummary,
     items: Vec<RawLintItem>,
+    #[serde(default)]
+    diff_reuse_hints: Vec<String>,
 }
 
 fn map_category(c: LintCategoryWire) -> LintCategory {
@@ -363,6 +365,7 @@ pub(super) fn run_lint_check(
     let ratchets = collect_ratchet_diagnostics(&reader, req, adapter, &lint);
     if report.summary.errors == 0 {
         let mut diagnostics = ratchets;
+        diagnostics.extend(report.diff_reuse_hints);
         append_cochange_hints(&reader, req, &mut diagnostics);
         if docs_skipped {
             diagnostics.push(
@@ -398,6 +401,7 @@ pub(super) fn run_lint_check(
         .collect::<Vec<_>>()
         .join("; ");
     diagnostics.extend(ratchets);
+    diagnostics.extend(report.diff_reuse_hints);
     let summary = if detail.is_empty() {
         format!(
             "lint.lint failed with {} error(s) and {} warning(s)",

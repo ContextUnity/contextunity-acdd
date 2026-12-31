@@ -136,14 +136,7 @@ fn memory_synthesis_gate_evidence_and_context_delivery_matrix() {
     init_git_repo_on_branch(root, "main");
 
     let adapter = load_adapter(root, None).unwrap();
-    let providers = build_domain_providers(
-        root,
-        &adapter,
-        &crate::common::lint_of(root, &adapter),
-        None,
-        Vec::new(),
-    )
-    .unwrap();
+    let providers = build_domain_providers(root, &adapter, None, Vec::new()).unwrap();
     let mut cfg = base_engine_config(root);
     cfg.spec_collections = adapter.specs.clone();
     let engine = StateEngine::open(cfg, providers).unwrap();
@@ -582,14 +575,7 @@ fn retrospective_ignore_and_diff_aware_memory_ranking_matrix() {
         .any(|s| s.rel_path.contains(".processed/")));
 
     init_git_repo_on_branch(root, "main");
-    let providers = build_domain_providers(
-        root,
-        &adapter,
-        &crate::common::lint_of(root, &adapter),
-        None,
-        Vec::new(),
-    )
-    .unwrap();
+    let providers = build_domain_providers(root, &adapter, None, Vec::new()).unwrap();
     let make_req = |scope: Vec<String>| DomainContextReq {
         run_id: RunId::new("run-diff").unwrap(),
         node_cursor: "t1.review".parse().unwrap(),
@@ -638,44 +624,14 @@ fn retrospective_ignore_and_diff_aware_memory_ranking_matrix() {
 
     // (d) & (e) Hunk-exact `symbols:` ranking + `doc_section` code-map edge boosting.
     let code_db = root.join(".acdd/code-map.sqlite");
-    acdd_code::pipeline::build(root, &code_db, Some(&root.join("acdd.yaml")))
-        .expect("pipeline::build should index src and docs/memories");
-    {
-        // Markdown extraction does not emit `doc_section -> fn` symbol edges from `### rule:` headings;
-        // seed the `documents` edge directly to prove `diff_symbol_sections` boosts un-`symbols:` rules.
-        let conn = rusqlite::Connection::open(&code_db).unwrap();
-        conn.execute_batch(
-            "INSERT OR IGNORE INTO path_dictionary (path) VALUES ('docs/memories/edge_boost.md');
-             INSERT OR IGNORE INTO coverage_evidence (evidence) VALUES ('test-doc-edge');
-             INSERT OR IGNORE INTO nodes (id, kind, name, qualname, path_id, line, end_line, is_test, language, generated, details, node_hash, owner_path_id)
-               SELECT 'doc:edge_boost:zeta', 'doc_section', 'rule: zeta-edge-linked', 'rule: zeta-edge-linked', path_id, 18, 28, 0, 'markdown', 0, '{}', 999001, path_id
-               FROM path_dictionary WHERE path = 'docs/memories/edge_boost.md';",
-        )
-        .unwrap();
-        let inserted = conn
-            .execute(
-                "INSERT OR IGNORE INTO edges (src_hash, kind, dst_hash, path_id, line, evidence_id, confidence_id, occurrence_count)
-                 SELECT 999001, 'documents', n.node_hash, p.path_id, 18, e.evidence_id, e.evidence_id, 1
-                 FROM nodes n, path_dictionary p, coverage_evidence e
-                 WHERE n.name = 'charge' AND p.path = 'docs/memories/edge_boost.md' AND e.evidence = 'test-doc-edge'",
-                [],
-            )
-            .unwrap();
-        assert!(inserted > 0, "expected documents edge to 'charge'");
-    }
+    crate::acdd::support::build_code_map(root, &code_db, Some(&root.join("acdd.yaml")));
     fs::write(
         root.join("src/billing/mod.rs"),
         "pub fn refund() {\n    let _ = 1;\n}\n\npub fn charge() {\n    let _ = 99;\n}\n",
     )
     .unwrap();
-    let providers_code = build_domain_providers(
-        root,
-        &adapter,
-        &crate::common::lint_of(root, &adapter),
-        Some(&code_db),
-        Vec::new(),
-    )
-    .unwrap();
+    let providers_code =
+        build_domain_providers(root, &adapter, Some(&code_db), Vec::new()).unwrap();
     let sym_diff = providers_code
         .provide_context(
             "specs.memories",
@@ -761,14 +717,7 @@ fn retrospective_ignore_and_diff_aware_memory_ranking_matrix() {
 
     let mut wt_cfg = base_engine_config(root);
     wt_cfg.spec_collections = adapter.specs.clone();
-    let providers_wt = build_domain_providers(
-        root,
-        &adapter,
-        &crate::common::lint_of(root, &adapter),
-        Some(&code_db),
-        Vec::new(),
-    )
-    .unwrap();
+    let providers_wt = build_domain_providers(root, &adapter, Some(&code_db), Vec::new()).unwrap();
     let wt_engine = StateEngine::open(wt_cfg, providers_wt).unwrap();
     let wt_run_id = match wt_engine
         .execute(StateCommand::Start(StartReq {

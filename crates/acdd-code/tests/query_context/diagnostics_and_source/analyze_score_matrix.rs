@@ -111,7 +111,7 @@ fn analyze_score_contract_matrix() {
     assert_perf_evaluated(&empty);
     let mut dis_lint: acdd_code::lint_contract::ArchitectureConfig = serde_yaml::from_str("rules:\n  - { id: PERF-OFF, enabled: false, kind: ast_pattern, from: { paths: [\"src/**\"], languages: [\"rust\"] }, ast_pattern: \"x()\", message: \"off\" }\n").unwrap();
     dis_lint.settings = std::collections::BTreeMap::from([(
-        "perf.no_io_in_loop".to_owned(),
+        acdd_code::lint_contract::BuiltinRuleId::PerfNoIoInLoop,
         acdd_code::lint_contract::RuleOverride {
             common: acdd_code::lint_contract::CommonSettings {
                 enabled: Some(false),

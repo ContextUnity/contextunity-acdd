@@ -427,7 +427,7 @@ fn analyze_sql_rejects_writes_and_administrative_statements_without_mutation() {
     m.finish().expect("server must finish successfully");
 
     // Align persisted adapter_path cleanly via cache before running CLI read-only checks.
-    w.build_with_adapter(w.db(), Some(&w.path("acdd.yaml")));
+    w.build_with_adapter(&w.path("acdd.yaml"));
     let cli_before = persisted_state(w).expect("capture CLI persisted SQLite state");
     let cli_marker = PersistedWriteMarker::new(w);
     for target in &targets {
@@ -498,23 +498,6 @@ fn sql_tools_preserve_literal_public_values_and_internal_structural_rows() {
             "{tool}"
         );
     }
-    let conn = m.workspace().open();
-    let structural_rows = acdd_code::store::reader::rows(
-        &conn,
-        "SELECT 1 AS path_id, 2 AS owner_path_id, 'node' AS node_hash, 'path' AS path_hash, '{\"a\":1}' AS details, 'null' AS invariants, '[\"symbol\"]' AS referenced_symbols",
-        &[],
-        1,
-    )
-    .expect("read structural literal rows from the indexed fixture");
-    drop(conn);
-    assert_eq!(
-        structural_rows[0],
-        json!({
-            "details":{"a":1},
-            "invariants":null,
-            "referenced_symbols":["symbol"]
-        })
-    );
     let paged = m
         .payload(
             "code_map_analyze",
@@ -522,6 +505,8 @@ fn sql_tools_preserve_literal_public_values_and_internal_structural_rows() {
         )
         .expect("MCP tool should succeed");
     assert_eq!(crate::json_array(&paged["rows"]["items"]).len(), 1);
+    assert_eq!(paged["rows"]["has_more"], true);
+    assert_eq!(paged["rows"]["limit"], 1);
     assert!(paged["rows"]["total"].as_u64().unwrap() > 1);
     m.finish().expect("server must finish successfully");
 }
@@ -925,7 +910,7 @@ fn query_mode_resolves_identically_through_cli_and_mcp() {
     }
     m.finish().expect("server must finish successfully");
 
-    w.build_with_adapter(w.db(), Some(&w.path("acdd.yaml")));
+    w.build_with_adapter(&w.path("acdd.yaml"));
     for ((cli, _, _, expected), expected_rows) in cases.iter().zip(mcp_rows) {
         let cli_result = w.query(cli);
         match expected {

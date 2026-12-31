@@ -1,5 +1,4 @@
 use super::*;
-use serde_json::json;
 
 fn rrf_corpus() -> &'static crate::common::sqlite::PersistedSnapshot {
     static SNAPSHOT: std::sync::OnceLock<crate::common::sqlite::PersistedSnapshot> =
@@ -204,7 +203,7 @@ fn rrf_multi_signal_ranking_paging_and_pattern_contract() {
 
 #[test]
 fn module_indexed_text_and_snippetless_hits_are_deprioritized() {
-    use crate::common::mcp_harness::McpTestHarness;
+    use acdd_code::reader::codemap::CodeMapReader;
 
     let ws = Workspace::new();
     let pattern = "quartztoken azuretoken";
@@ -233,17 +232,34 @@ fn module_indexed_text_and_snippetless_hits_are_deprioritized() {
         "def concrete_consumer():\n    \"\"\"quartztoken processor\"\"\"\n    return 2\n",
     );
     ws.build();
-    let mut client = McpTestHarness::new(&ws).unwrap();
-    let mut search = |path, limit, offset, generation| {
-        client
-            .payload(
-                "acdd_search",
-                json!({"pattern":pattern,"path":path,"detail":"full",
-                       "limit":limit,"offset":offset,"generation":generation,"include_pulse":false}),
+    let reader = CodeMapReader::open(&ws.db(), ws.root()).unwrap();
+    let search = |path: &str, limit: usize, offset: usize, generation: Option<String>| {
+        let page = QueryOptions::resolve(
+            &ResponsePolicy::default(),
+            Some(limit),
+            offset,
+            Some(Detail::Full),
+            generation,
+        )
+        .unwrap();
+        reader
+            .search_results_with_navigation(
+                ws.root(),
+                pattern,
+                &symbols::SearchOptions {
+                    kind: None,
+                    path: Some(path),
+                    include_docs: false,
+                    exact: false,
+                    classification: None,
+                    page: &page,
+                },
+                false,
+                false,
             )
             .unwrap()
     };
-    let full = search("pkg", 10, 0, Value::Null);
+    let full = search("pkg", 10, 0, None);
     assert_eq!(full["pattern"], pattern);
     let nav_items = full["nodes"]["items"].as_array().unwrap();
     let concrete = nav_items
@@ -268,20 +284,21 @@ fn module_indexed_text_and_snippetless_hits_are_deprioritized() {
         nav_items[module].get("match_snippet").is_none(),
         "module hit has no matching source line snippet: {full}"
     );
-    let mut offset = 0;
-    let mut generation = Value::Null;
+    let mut offset = 0usize;
+    let mut generation: Option<String> = None;
     for expected in nav_items {
         let page = search("pkg", 1, offset, generation);
         assert_eq!(page["nodes"]["items"][0]["id"], expected["id"], "{page}");
         assert_eq!(page["nodes"]["total"], full["nodes"]["total"]);
-        offset = page["nodes"]["next_offset"].as_u64().unwrap_or_default();
-        generation = page["nodes"]["generation"].clone();
+        offset =
+            usize::try_from(page["nodes"]["next_offset"].as_u64().unwrap_or_default()).unwrap();
+        generation = page["nodes"]["generation"].as_str().map(str::to_owned);
     }
     assert_eq!(offset, 0, "last page must terminate");
 
     let mut seen = std::collections::BTreeSet::new();
-    let mut offset = 0;
-    let mut generation = Value::Null;
+    let mut offset = 0usize;
+    let mut generation: Option<String> = None;
     loop {
         // Reach the cutoff with two-hit pages at offsets 496 and 498.
         let limit = if offset < 496 { 31 } else { 2 };
@@ -302,38 +319,26 @@ fn module_indexed_text_and_snippetless_hits_are_deprioritized() {
         let Some(next_offset) = nodes["next_offset"].as_u64() else {
             break;
         };
-        assert_eq!(next_offset, offset + items.len() as u64);
-        offset = next_offset;
-        generation = nodes["generation"].clone();
+        assert_eq!(usize::try_from(next_offset).unwrap(), offset + items.len());
+        offset = usize::try_from(next_offset).unwrap();
+        generation = nodes["generation"].as_str().map(str::to_owned);
     }
     assert_eq!(seen.len(), 501, "paging must reach every matching path");
-    client.finish().unwrap();
 }
 
 #[test]
 fn exact_search_retains_the_matching_symbol_without_reading_graph_tables() {
-    use crate::common::mcp_harness::McpTestHarness;
-    use acdd::mcp::server::Server;
-    use std::sync::{
-        atomic::{AtomicUsize, Ordering},
-        Arc,
-    };
+    use acdd_code::reader::codemap::CodeMapReader;
+    use std::sync::atomic::Ordering;
 
     let ws = Workspace::with_files(&[(
         "pkg/hub.py",
         "def dispatch_hub(item: int) -> str:\n    return str(item)\n",
     )]);
     ws.build();
-    let server = Server::new(ws.root().to_owned(), ws.db())
-        .with_cache_dir(ws.path(".acdd/extraction-cache"));
-    let mut attempts: Arc<AtomicUsize> = Arc::new(AtomicUsize::new(0));
-    server
-        .read(|reader| {
-            attempts = reader.attach_table_read_counter(&["edges", "shared_owners"], true);
-            Ok(Value::Null)
-        })
-        .unwrap();
-    let mut client = McpTestHarness::from_server(server);
+    let reader = CodeMapReader::open(&ws.db(), ws.root()).unwrap();
+    let attempts = reader.attach_table_read_counter(&["edges", "shared_owners"], true);
+    let page = options(30);
     for (pattern, exact, include_pulse, expect_pulse) in [
         ("dispatch_hub", true, None, false),
         ("dispatch_hub", true, Some(true), false),
@@ -341,11 +346,20 @@ fn exact_search_retains_the_matching_symbol_without_reading_graph_tables() {
         ("returns:str", false, Some(false), false),
         ("*dispatch_hub*", false, None, true),
     ] {
-        let result = client
-            .payload(
-                "acdd_search",
-                json!({"pattern":pattern,"kind":"function",
-                "path":"pkg","exact":exact,"include_pulse":include_pulse}),
+        let result = reader
+            .search_results_with_navigation(
+                ws.root(),
+                pattern,
+                &symbols::SearchOptions {
+                    kind: Some("function"),
+                    path: Some("pkg"),
+                    include_docs: false,
+                    exact,
+                    classification: None,
+                    page: &page,
+                },
+                false,
+                include_pulse.unwrap_or(!exact),
             )
             .unwrap();
         assert_eq!(result["pattern"], pattern);
@@ -358,5 +372,4 @@ fn exact_search_retains_the_matching_symbol_without_reading_graph_tables() {
             "{pattern}, exact={exact}, include_pulse={include_pulse:?}"
         );
     }
-    client.finish().unwrap();
 }

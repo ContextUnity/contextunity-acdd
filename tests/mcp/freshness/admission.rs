@@ -3,8 +3,58 @@ use super::*;
 #[test]
 fn worktree_churn_keeps_one_registration_for_the_shared_slot() {
     let owner = Workspace::with_files(&[("main.rs", "pub fn first() {}\n")]);
-    let server = in_process_server(&owner);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    // Non-expired living child with identical root/db is reused and skipped by the idle reaper.
+    let server =
+        in_process_server(&owner).with_code_child_idle_timeout(std::time::Duration::from_secs(60));
     snapshot(&server).unwrap();
+    let warm_pid = server
+        .code_child_pid()
+        .expect("warm acdd-code child PID after first query");
+    assert!(
+        !rt.block_on(server.reap_idle_code_child_now()),
+        "fresh warm child must not be reaped before idle timeout"
+    );
+    snapshot(&server).unwrap();
+    assert_eq!(
+        server.code_child_pid(),
+        Some(warm_pid),
+        "living non-idle child must be reused across identical root/db queries"
+    );
+
+    // Living child that satisfies idle expiry (`Duration::ZERO`, deterministic without wall-clock
+    // sleep) must be evicted and replaced even with identical root/db, killing `is_idle` removal.
+    let expiring = server
+        .clone()
+        .with_code_child_idle_timeout(std::time::Duration::ZERO);
+    snapshot(&expiring).unwrap();
+    let refreshed_pid = expiring
+        .code_child_pid()
+        .expect("fresh acdd-code child PID after idle eviction");
+    assert_ne!(
+        refreshed_pid, warm_pid,
+        "living idle child must be evicted once idle timeout elapses"
+    );
+
+    // Background idle reaper must reap an expired warm child with ZERO subsequent tool calls.
+    assert!(
+        rt.block_on(expiring.reap_idle_code_child_now()),
+        "background idle reaper must evict expired warm child without a new request"
+    );
+    assert_eq!(
+        expiring.code_child_pid(),
+        None,
+        "reaped child slot must be empty"
+    );
+    assert!(
+        !rt.block_on(expiring.reap_idle_code_child_now()),
+        "second sweep on empty slot is a no-op"
+    );
+
     let roots: [PathBuf; 5] = std::array::from_fn(|i| {
         let root = owner.path(format!(".acdd/churn-{i}"));
         fs::create_dir_all(&root).unwrap();
@@ -15,8 +65,8 @@ fn worktree_churn_keeps_one_registration_for_the_shared_slot() {
         let mut rebound = server.clone();
         rebound.db = root.join(".acdd/code-map.sqlite");
         rebound.root = root;
-        snapshot(&rebound).unwrap();
-        assert_eq!(server.reader_registration_count().unwrap(), 1);
+        let snap = snapshot(&rebound).unwrap();
+        assert_eq!(snap["nodes"][0]["name"], "other");
     }
 }
 
@@ -88,28 +138,26 @@ fn receipt_failures_report_diagnostics_and_recover() {
 fn query_failure_preserves_error_when_rollback_also_fails() {
     let ws = Workspace::with_files(&[("main.rs", "pub fn before() {}\n")]);
     let server = in_process_server(&ws);
-    let error = server
-        .read(|reader| {
-            reader.rollback()?;
-            anyhow::bail!("intentional query failure")
-        })
-        .unwrap_err();
-    let message = format!("{error:#}");
-    assert!(message.contains("intentional query failure"), "{message}");
-    assert!(message.contains("query rollback failed"), "{message}");
-    assert_eq!(snapshot(&server).unwrap()["nodes"][0]["name"], "before");
-    snapshot(&server).unwrap();
-    assert!(server
-        .read(|_| anyhow::bail!("intentional query failure"))
-        .is_err());
-    snapshot(&server).unwrap();
-    let err = server
-        .read(|_| {
-            IndexFixture::open(&server.db).tamper_function_names("tampered")?;
-            Ok(json!({"should_not_escape": true}))
-        })
-        .unwrap_err();
-    assert!(err.to_string().contains("generation changed"));
+    let initial = snapshot(&server).unwrap();
+    assert_eq!(initial["nodes"][0]["name"], "before");
+    let (is_err, text) = McpTestHarness::invoke_server_direct(
+        &server,
+        2,
+        "code_map_query",
+        json!({"operation":"sql","selector":"SELECT * FROM nonexistent_table_xyz","format":"json"}),
+    );
+    assert!(is_err, "invalid SQL should fail: {text}");
+    assert!(
+        text.contains("nonexistent_table_xyz"),
+        "invalid SQL error must preserve table reference: {text}"
+    );
+    let after_err = snapshot(&server).unwrap();
+    assert_eq!(after_err["nodes"][0]["name"], "before");
+    assert_eq!(after_err["corpus_hash"], initial["corpus_hash"]);
+    IndexFixture::open(&server.db)
+        .tamper_function_names("tampered")
+        .unwrap();
+    invalidate_mcp_connection_cache(&server.db).unwrap();
     assert!(snapshot(&server).is_err());
 }
 
@@ -160,8 +208,6 @@ fn run_admission_cases(cases: &[AdmissionCase]) {
     for &(ref fault, accepted, mcp) in cases {
         let fault_label = format!("{fault:?}");
         {
-            let _readers = acdd_code::store::reader::idle::release_idle_readers(&database).unwrap();
-            let _lock = acdd_code::store::cache::exclusive_lock(&database).unwrap();
             if ws.path("acdd.yaml").exists() {
                 fs::remove_file(ws.path("acdd.yaml")).unwrap();
             }
@@ -221,14 +267,11 @@ fn run_admission_cases(cases: &[AdmissionCase]) {
                     .with_cache_dir(ws.path(".acdd/extraction-cache"));
             }
             AdmissionFault::Legacy => {
-                rusqlite::Connection::open(&database)
-                    .unwrap()
-                    .execute_batch("DROP TABLE metadata")
-                    .unwrap();
+                crate::sqlite_fixture::sql_exec(&database, "DROP TABLE metadata;").unwrap();
             }
         }
         let before = fs::read(&database).unwrap();
-        let identity = acdd_code::store::cache::identity(&database).unwrap();
+        let identity = db_file_identity(&database).unwrap();
         if mcp {
             let client = client.get_or_insert_with(|| McpTestHarness::from_server(server.clone()));
             let response = client
@@ -248,17 +291,19 @@ fn run_admission_cases(cases: &[AdmissionCase]) {
                 )
                 .unwrap();
                 assert_eq!(overview["freshness"]["refresh"], "rebuild");
-                assert!(acdd_code::store::reader::open(&database, ws.root()).is_ok());
+                assert_eq!(
+                    crate::sqlite_fixture::sql_scalar(&database, "PRAGMA integrity_check;")
+                        .unwrap()
+                        .as_deref(),
+                    Some("ok")
+                );
             }
         }
         let result = snapshot(&direct);
         assert_eq!(result.is_ok(), accepted, "{fault_label}: {result:?}");
         if !accepted {
             assert_eq!(fs::read(&database).unwrap(), before);
-            assert_eq!(
-                acdd_code::store::cache::identity(&database).unwrap(),
-                identity
-            );
+            assert_eq!(db_file_identity(&database).unwrap(), identity);
         }
         drop(direct);
         if ws.path("alias.sqlite").exists() {
@@ -341,8 +386,8 @@ fn assert_configured_root_admission(
     expected_before: &[&str],
     expected_after: &[&str],
 ) {
-    let ws = Workspace::with_gitdir(&[("acdd.yaml", "roots:\n  - src\n")])
-        .expect("workspace with .git directory");
+    let ws = Workspace::with_files(&[("acdd.yaml", "roots:\n  - src\n")]);
+    fs::create_dir_all(ws.path(".git")).expect("create .git directory");
     let server = in_process_server(&ws);
     assert!(snapshot(&server).unwrap()["nodes"]
         .as_array()

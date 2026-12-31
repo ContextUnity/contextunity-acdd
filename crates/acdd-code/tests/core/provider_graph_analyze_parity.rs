@@ -213,6 +213,8 @@ fn check_graph_ops(root: &Path, db: &Path, reader: &CodeMapReader, page: &QueryO
             limit: Some(20),
             offset: Some(0),
             generation: Some(gen.to_owned()),
+            direction: None,
+            include_coverage: false,
         }],
     );
     match &sql_resps[0] {
@@ -251,6 +253,8 @@ fn check_graph_ops(root: &Path, db: &Path, reader: &CodeMapReader, page: &QueryO
             limit: None,
             offset: None,
             generation: None,
+            direction: None,
+            include_coverage: false,
         })
         .collect();
     for resp in call_both_transports(root, db, &bad_reqs) {
@@ -289,6 +293,8 @@ fn check_graph_ops(root: &Path, db: &Path, reader: &CodeMapReader, page: &QueryO
             limit: Some(20),
             offset: Some(0),
             generation: Some(gen.to_owned()),
+            direction: None,
+            include_coverage: false,
         })
         .collect();
     let resps = call_both_transports(root, db, &reqs);
@@ -356,6 +362,13 @@ fn check_nav_and_overview(
             limit: Some(20),
             offset: Some(0),
             generation: Some(gen.into()),
+            show_source: None,
+            leading_lines: None,
+            max_body_lines: None,
+            source_offset: None,
+            detail: None,
+            show_doc: None,
+            include_coverage: false,
         },
         CodeRequest::Inspect {
             selector: "Bot::hi".into(),
@@ -363,6 +376,13 @@ fn check_nav_and_overview(
             limit: Some(20),
             offset: Some(0),
             generation: Some(gen.into()),
+            show_source: None,
+            leading_lines: None,
+            max_body_lines: None,
+            source_offset: None,
+            detail: None,
+            show_doc: None,
+            include_coverage: false,
         },
         CodeRequest::Inspect {
             selector: "solo".into(),
@@ -370,6 +390,13 @@ fn check_nav_and_overview(
             limit: Some(20),
             offset: Some(0),
             generation: None,
+            show_source: None,
+            leading_lines: None,
+            max_body_lines: None,
+            source_offset: None,
+            detail: None,
+            show_doc: None,
+            include_coverage: false,
         },
         CodeRequest::Explain {
             selector: "alpha".into(),
@@ -378,6 +405,13 @@ fn check_nav_and_overview(
             limit: Some(20),
             offset: Some(0),
             generation: Some(gen.into()),
+            show_source: None,
+            leading_lines: None,
+            max_body_lines: None,
+            source_offset: None,
+            detail: None,
+            show_doc: None,
+            include_coverage: false,
         },
         CodeRequest::Explain {
             selector: "alpha".into(),
@@ -386,6 +420,13 @@ fn check_nav_and_overview(
             limit: Some(20),
             offset: Some(0),
             generation: Some(gen.into()),
+            show_source: None,
+            leading_lines: None,
+            max_body_lines: None,
+            source_offset: None,
+            detail: None,
+            show_doc: None,
+            include_coverage: false,
         },
         CodeRequest::Explain {
             selector: "alpha".into(),
@@ -394,6 +435,13 @@ fn check_nav_and_overview(
             limit: Some(20),
             offset: Some(0),
             generation: Some(gen.into()),
+            show_source: None,
+            leading_lines: None,
+            max_body_lines: None,
+            source_offset: None,
+            detail: None,
+            show_doc: None,
+            include_coverage: false,
         },
         CodeRequest::Impact {
             selector: Some("alpha".into()),
@@ -494,9 +542,9 @@ fn check_nav_and_overview(
     match &resps[0] {
         CodeResponse::Inspect(v) => {
             assert_exact_parity("inspect alpha", v, &canon_inspect);
-            assert!(v.summary.calls.inbound.count >= 1 && v.summary.calls.outbound.count >= 1);
-            assert!(v
-                .summary
+            let summary = v.summary.as_ref().expect("inspect alpha summary");
+            assert!(summary.calls.inbound.count >= 1 && summary.calls.outbound.count >= 1);
+            assert!(summary
                 .docstring
                 .as_deref()
                 .is_some_and(|d| d.contains("Greets alpha")));
@@ -519,7 +567,8 @@ fn check_nav_and_overview(
     match &resps[1] {
         CodeResponse::Inspect(v) => {
             assert_exact_parity("inspect method", v, &canon_method);
-            assert!(v.summary.method.is_some());
+            let summary = v.summary.as_ref().expect("inspect method summary");
+            assert!(summary.method.is_some());
         }
         other => panic!("expected Inspect method, got {other:?}"),
     }
@@ -641,7 +690,11 @@ fn check_nav_and_overview(
         .unwrap();
     match &resps[14] {
         CodeResponse::FullOverview(FullOverviewView::Workspace(v)) => {
-            assert_exact_parity("overview default", v, &canon_ov);
+            let mut canonical_view = v.clone();
+            canonical_view.discovery = None;
+            canonical_view.active_rules = None;
+            canonical_view.workspace_root = None;
+            assert_exact_parity("overview default", &canonical_view, &canon_ov);
             assert!(
                 v.skipped_files
                     .as_ref()
@@ -666,7 +719,11 @@ fn check_nav_and_overview(
         .unwrap();
     match &resps[15] {
         CodeResponse::FullOverview(FullOverviewView::Workspace(v)) => {
-            assert_exact_parity("overview subset", v, &canon_sub);
+            let mut canonical_view = v.clone();
+            canonical_view.discovery = None;
+            canonical_view.active_rules = None;
+            canonical_view.workspace_root = None;
+            assert_exact_parity("overview subset", &canonical_view, &canon_sub);
             assert!(v.counts.is_none());
         }
         other => panic!("expected Workspace subset, got {other:?}"),
@@ -714,9 +771,15 @@ fn check_analyze_and_score(
             limit: Some(20),
             offset: Some(0),
             generation: None,
+            detail: None,
         })
         .collect();
     let resps = call_both_transports(root, db, &reqs);
+    let lint_cfg = acdd_code::lint_contract::load_architecture(
+        root,
+        &acdd_core::config::Adapter::default().lint_dirs,
+    )
+    .expect("embedded architecture lint config");
     let mut wt_gen = String::new();
     for ((mode, target, to, cyc), resp) in cases.iter().zip(resps.iter()) {
         let canon = reader
@@ -729,7 +792,7 @@ fn check_analyze_and_score(
                 root: Some(root),
                 base: None,
                 policy: None,
-                lint: None,
+                lint: (*mode == AnalyzeMode::Score).then_some(&lint_cfg),
             })
             .unwrap();
         match resp {
@@ -881,6 +944,7 @@ fn w4c2_graph_navigation_export_overview_analyze_and_score_parity_matrix() {
             limit: Some(10),
             offset: Some(1),
             generation: None,
+            detail: None,
         })
         .unwrap(),
     );
@@ -897,6 +961,7 @@ fn w4c2_graph_navigation_export_overview_analyze_and_score_parity_matrix() {
             limit: Some(10),
             offset: Some(1),
             generation: Some(wt_gen.clone()),
+            detail: None,
         })
         .unwrap(),
     );
@@ -918,6 +983,13 @@ fn w4c2_graph_navigation_export_overview_analyze_and_score_parity_matrix() {
             limit: Some(5),
             offset: Some(0),
             generation: Some("stale-gen-0000".into()),
+            show_source: None,
+            leading_lines: None,
+            max_body_lines: None,
+            source_offset: None,
+            detail: None,
+            show_doc: None,
+            include_coverage: false,
         })
         .unwrap(),
     );
@@ -952,6 +1024,7 @@ fn w4c2_graph_navigation_export_overview_analyze_and_score_parity_matrix() {
             limit: Some(10),
             offset: Some(1),
             generation: Some(wt_gen.clone()),
+            detail: None,
         })
         .unwrap(),
     );
@@ -971,6 +1044,7 @@ fn w4c2_graph_navigation_export_overview_analyze_and_score_parity_matrix() {
             limit: Some(10),
             offset: Some(0),
             generation: None,
+            detail: None,
         })
         .unwrap(),
     );

@@ -85,6 +85,38 @@ impl BaselineSource<'_> {
     }
 }
 
+fn emit_readable_blobs<E>(
+    paths: &[&str],
+    blobs: Vec<Result<Option<String>, E>>,
+    on_source: &mut impl FnMut(&str, Option<&str>),
+) {
+    // A path Git cannot read (for example, non-UTF-8 content) is unknown, never absent.
+    for (&path, blob_res) in paths.iter().zip(blobs) {
+        if let Ok(source) = blob_res {
+            on_source(path, source.as_deref());
+        }
+    }
+}
+
+fn verify_missing_baseline_ref(
+    root: &Path,
+    bref: &str,
+    paths: &[&str],
+    on_source: &mut impl FnMut(&str, Option<&str>),
+) -> bool {
+    if acdd_core::git::ensure_git_repo(root).is_err() {
+        return false;
+    }
+    if acdd_core::git::resolve_git_commit(root, bref).is_err() {
+        let unborn_head = bref == "HEAD" && matches!(acdd_core::git::git_head_oid(root), Ok(None));
+        for &path in paths.iter().filter(|_| unborn_head) {
+            on_source(path, None);
+        }
+        return false;
+    }
+    true
+}
+
 fn load_git_blobs(
     root: &Path,
     git_ref: Option<&str>,
@@ -94,27 +126,22 @@ fn load_git_blobs(
     if paths.is_empty() {
         return true;
     }
-    if acdd_core::git::ensure_git_repo(root).is_err() {
-        return false;
-    }
     let bref = git_ref.unwrap_or("HEAD");
-    // `cat-file` reports every path of an unresolvable revision missing, so resolve it first.
-    if acdd_core::git::resolve_git_commit(root, bref).is_err() {
-        let unborn_head = bref == "HEAD" && matches!(acdd_core::git::git_head_oid(root), Ok(None));
-        for &path in paths.iter().filter(|_| unborn_head) {
-            on_source(path, None);
-        }
-        return false;
-    }
     let specs: Vec<(&str, &str)> = paths.iter().map(|&p| (bref, p)).collect();
-    let Ok(blobs) = acdd_core::git::read_git_blobs_at_paths_batch(root, &specs, &[]) else {
-        return false;
-    };
-    // A path Git cannot read (for example, non-UTF-8 content) is unknown, never absent.
-    for (&path, blob_res) in paths.iter().zip(blobs) {
-        if let Ok(source) = blob_res {
-            on_source(path, source.as_deref());
+    match acdd_core::git::read_git_blobs_at_paths_batch(root, &specs, &[]) {
+        Ok(blobs) => {
+            // Fast path: if at least one path resolved to a blob at `bref`, Git has already proven
+            // both repository validity and revision resolution in a single subprocess spawn.
+            let proven = blobs.iter().any(|res| matches!(res, Ok(Some(_))));
+            if !proven && !verify_missing_baseline_ref(root, bref, paths, &mut on_source) {
+                return false;
+            }
+            emit_readable_blobs(paths, blobs, &mut on_source);
+            true
+        }
+        Err(_) => {
+            let _ = verify_missing_baseline_ref(root, bref, paths, &mut on_source);
+            false
         }
     }
-    true
 }

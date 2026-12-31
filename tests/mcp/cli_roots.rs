@@ -1,5 +1,5 @@
 use crate::common::{cli::run_cli, Workspace};
-use acdd_code::store::reader;
+use crate::sqlite_fixture::{sql_exec, sql_i64, sql_scalar};
 use std::{
     fs,
     process::{Command, Stdio},
@@ -51,31 +51,27 @@ fn build_workspace() -> Workspace {
 }
 
 fn apply_rebuild_reason(workspace: &Workspace, reason: RebuildReason) {
-    let conn = rusqlite::Connection::open(workspace.db()).unwrap();
+    let db = workspace.db();
     match reason {
-        RebuildReason::MissingMetadata => conn
-            .execute_batch(
-                "CREATE INDEX valid_partial_legacy_idx ON files(path) WHERE path IS NOT NULL; DROP TABLE metadata;",
-            )
-            .unwrap(),
+        RebuildReason::MissingMetadata => sql_exec(
+            &db,
+            "CREATE INDEX valid_partial_legacy_idx ON files(path) WHERE path IS NOT NULL; DROP TABLE metadata;",
+        )
+        .unwrap(),
         RebuildReason::SchemaVersion => {
-            conn.execute(
-                "UPDATE metadata SET value='0' WHERE key='schema_version'",
-                [],
-            )
-            .unwrap();
+            sql_exec(&db, "UPDATE metadata SET value='0' WHERE key='schema_version';").unwrap();
         }
         RebuildReason::SemanticsVersion => {
-            conn.execute(
-                "UPDATE metadata SET value='0' WHERE key='index_semantics_version'",
-                [],
+            sql_exec(
+                &db,
+                "UPDATE metadata SET value='0' WHERE key='index_semantics_version';",
             )
             .unwrap();
         }
         RebuildReason::CommitmentAlgorithm => {
-            conn.execute(
-                "UPDATE metadata SET value='0' WHERE key='commitment_algorithm'",
-                [],
+            sql_exec(
+                &db,
+                "UPDATE metadata SET value='0' WHERE key='commitment_algorithm';",
             )
             .unwrap();
         }
@@ -96,20 +92,16 @@ fn corrupt_database(workspace: &Workspace, corruption: Corruption) {
                 Corruption::FtsPage => "doc_search_data",
                 Corruption::FreelistCount => unreachable!(),
             };
-            let (page_size, root_page) = {
-                let conn = rusqlite::Connection::open(workspace.db()).unwrap();
-                let page_size = conn
-                    .query_row("PRAGMA page_size", [], |row| row.get::<_, usize>(0))
-                    .unwrap();
-                let root_page = conn
-                    .query_row(
-                        "SELECT rootpage FROM sqlite_schema WHERE name=?1",
-                        [table],
-                        |row| row.get::<_, usize>(0),
-                    )
-                    .unwrap();
-                (page_size, root_page)
-            };
+            let page_size =
+                usize::try_from(sql_i64(&workspace.db(), "PRAGMA page_size;").unwrap()).unwrap();
+            let root_page = usize::try_from(
+                sql_i64(
+                    &workspace.db(),
+                    &format!("SELECT rootpage FROM sqlite_schema WHERE name='{table}';"),
+                )
+                .unwrap(),
+            )
+            .unwrap();
             bytes[(root_page - 1) * page_size] = 0xff;
         }
     }
@@ -288,19 +280,33 @@ fn query_rebuilds_typed_incompatible_indexes_but_preserves_corrupt_files() {
     for reason in reasons {
         let workspace = build_workspace();
         apply_rebuild_reason(&workspace, reason);
-        let error = reader::open(&workspace.db(), workspace.root()).unwrap_err();
-        assert!(
-            error.to_string().contains("rebuild") || matches!(reason, RebuildReason::SchemaVersion)
-        );
-        assert_no_integrity_snapshot_for_current_process();
-
         let rebuilt = cli(&workspace, &["query", "inspect", "sample.py:sample"]);
         assert!(
             rebuilt.status.success(),
             "{}",
             String::from_utf8_lossy(&rebuilt.stderr)
         );
-        assert!(reader::open(&workspace.db(), workspace.root()).is_ok());
+        let stdout = String::from_utf8_lossy(&rebuilt.stdout);
+        assert!(
+            stdout.contains("sample"),
+            "rebuilt inspect output must include sample symbol: {stdout}"
+        );
+        assert_no_integrity_snapshot_for_current_process();
+        assert_eq!(
+            sql_scalar(&workspace.db(), "PRAGMA integrity_check;")
+                .unwrap()
+                .as_deref(),
+            Some("ok")
+        );
+        let schema_version = sql_scalar(
+            &workspace.db(),
+            "SELECT value FROM metadata WHERE key='schema_version';",
+        )
+        .unwrap();
+        assert!(
+            schema_version.as_deref().is_some_and(|v| v != "0"),
+            "rebuilt metadata must restore non-zero schema_version: {schema_version:?}"
+        );
     }
 
     let corruption_cases = [
@@ -317,19 +323,8 @@ fn query_rebuilds_typed_incompatible_indexes_but_preserves_corrupt_files() {
         apply_rebuild_reason(&workspace, reason);
         corrupt_database(&workspace, corruption);
         let before = fs::read(workspace.db()).unwrap();
-        let error = reader::open(&workspace.db(), workspace.root()).unwrap_err();
-        if matches!(corruption, Corruption::FreelistCount) {
-            assert!(
-                error
-                    .to_string()
-                    .contains("Freelist: size is 0 but should be 1"),
-                "{error:#}"
-            );
-        }
-        assert_eq!(fs::read(workspace.db()).unwrap(), before);
-        assert_no_integrity_snapshot_for_current_process();
-
         assert_corrupt_db_rejected(&workspace, &before);
+        assert_no_integrity_snapshot_for_current_process();
     }
 
     let unreadable_workspace = workspace();
@@ -346,9 +341,7 @@ fn query_rebuilds_typed_incompatible_indexes_but_preserves_corrupt_files() {
 
     let initialized_workspace = workspace();
     fs::create_dir_all(initialized_workspace.db().parent().unwrap()).unwrap();
-    let conn = rusqlite::Connection::open(initialized_workspace.db()).unwrap();
-    conn.execute_batch("PRAGMA user_version=1").unwrap();
-    drop(conn);
+    sql_exec(&initialized_workspace.db(), "PRAGMA user_version=1;").unwrap();
     let before = fs::read(initialized_workspace.db()).unwrap();
     assert_eq!(&before[..16], b"SQLite format 3\0");
     let rebuilt = cli(
@@ -360,6 +353,16 @@ fn query_rebuilds_typed_incompatible_indexes_but_preserves_corrupt_files() {
         "{}",
         String::from_utf8_lossy(&rebuilt.stderr)
     );
+    let rebuilt_stdout = String::from_utf8_lossy(&rebuilt.stdout);
+    assert!(
+        rebuilt_stdout.contains("sample"),
+        "rebuilt inspect output from initialized db must include sample: {rebuilt_stdout}"
+    );
     assert_ne!(fs::read(initialized_workspace.db()).unwrap(), before);
-    assert!(reader::open(&initialized_workspace.db(), initialized_workspace.root()).is_ok());
+    assert_eq!(
+        sql_scalar(&initialized_workspace.db(), "PRAGMA integrity_check;")
+            .unwrap()
+            .as_deref(),
+        Some("ok")
+    );
 }

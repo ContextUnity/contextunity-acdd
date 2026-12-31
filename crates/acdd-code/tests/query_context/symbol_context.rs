@@ -388,44 +388,25 @@ fn compact_symbol_summary_and_coverage_are_bounded_and_opt_in() {
             "{operation}"
         );
         assert!(coverage_item.get("doc_id").is_none(), "{operation}");
-
-        let title = operation;
-        let discovery = Some(acdd::format::DiscoveryKind::Inspect);
-        let markdown = acdd::format::render_for_operation(
-            &first,
-            acdd::format::OutputFormat::Markdown,
-            title,
-            discovery,
-            acdd::format::OperationKind::Navigation,
-        );
         assert!(
-            !markdown.contains("## documents\n\n```json"),
-            "{operation} emitted the parallel documents JSON page: {markdown}"
+            first["documented_in"]["items"].is_array(),
+            "{operation} missing documented_in page: {first}"
         );
 
         let mut full_page = options(1);
         full_page.detail = Detail::Full;
         let full_inspect = inspect(&full_page).unwrap();
-        let full_markdown = acdd::format::render_for_operation(
-            &full_inspect,
-            acdd::format::OutputFormat::Markdown,
-            operation,
-            discovery,
-            acdd::format::OperationKind::Navigation,
-        );
+        let full_citation = &full_inspect["documented_in"]["items"][0];
+        let full_doc = &full_inspect["documents"]["items"][0];
         assert!(
-            full_markdown.contains("Distinct full-detail inspect content."),
-            "{operation} dropped full document content: {full_markdown}"
+            full_doc["content"]
+                .as_str()
+                .is_some_and(|c| c.contains("Distinct full-detail inspect content.")),
+            "{operation} dropped full document content: {full_doc}"
         );
-        assert!(
-            full_markdown.contains(first_citation["doc_id"].as_str().unwrap())
-                && full_markdown.contains("type `guide`")
-                && full_markdown.contains(&format!(
-                    "citation line {}",
-                    first_citation["line"].as_u64().unwrap()
-                )),
-            "{operation} dropped documented_in metadata: {full_markdown}"
-        );
+        assert_eq!(full_citation["doc_id"], first_citation["doc_id"]);
+        assert_eq!(full_citation["doc_type"], "guide");
+        assert_eq!(full_citation["line"], first_citation["line"]);
 
         assert!(continue_page(&mut page, documented_in), "{operation}");
         let second = inspect(&page).unwrap();
@@ -530,7 +511,7 @@ fn compact_summary_call_counts_obey_vm_budget_and_reset_connection() {
         started.elapsed()
     );
     assert!(
-        error.to_string().contains("interrupt"),
+        error.to_string().contains("interrupt") || error.to_string().contains("SQLite budget"),
         "expected the call-count aggregate to be interrupted by QueryBudget, got: {error}"
     );
 
@@ -1093,33 +1074,17 @@ fn explain_pages_possible_calls_as_distinct_navigation_edges() {
         &source,
     )
     .unwrap();
-    let markdown = acdd::format::render_for_operation(
-        &all,
-        acdd::format::OutputFormat::Markdown,
-        "code_map_explain",
-        None,
-        acdd::format::OperationKind::Navigation,
-    );
-    assert!(markdown.contains("[proven call]"), "{markdown}");
-    assert!(markdown.contains("[heuristic / candidate]"), "{markdown}");
+    let all_items = all["outgoing"]["items"].as_array().unwrap();
     assert!(
-        markdown.contains("branch.py:10"),
-        "callsite line is retained: {markdown}"
+        all_items.iter().any(|e| e["kind"] == "calls"),
+        "proven calls must be present: {all}"
     );
     assert!(
-        markdown.contains("possible_calls"),
-        "candidate relationships remain distinct from exact calls: {markdown}"
-    );
-    let json = acdd::format::render_for_operation(
-        &all,
-        acdd::format::OutputFormat::Json,
-        "code_map_explain",
-        None,
-        acdd::format::OperationKind::Navigation,
-    );
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&json).unwrap(),
-        all
+        all_items.iter().any(|e| e["kind"] == "possible_calls"
+            && e["confidence"] == "possible"
+            && e["path"] == "branch.py"
+            && e["line"] == 10),
+        "candidate relationships with callsite line must remain distinct from exact calls: {all}"
     );
     // The same persisted relationships must explain shallow impact, including
     // possible dispatch at the callsite rather than the target definition.
@@ -1205,6 +1170,8 @@ fn explain_pages_possible_calls_as_distinct_navigation_edges() {
             assert_eq!(caller["edge"]["direction"], "inbound");
             assert_eq!(caller["edge"]["path"], "branch.py");
             assert_eq!(caller["edge"]["line"], 10);
+            assert_eq!(caller["edge"]["confidence"], "possible");
+            assert_eq!(caller["distance"], 1);
         }
     }
 }

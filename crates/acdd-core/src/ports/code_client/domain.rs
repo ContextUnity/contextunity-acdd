@@ -268,6 +268,7 @@ pub enum DomainCheckSpecWire {
 pub enum ValidateLintScopeWire {
     Workspace {},
     File { rel_path: String, content: String },
+    DocsCheck {},
 }
 
 /// Closed wire equivalent of `acdd_core::ports::ConfigDiagnostic`.

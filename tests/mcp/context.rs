@@ -3,12 +3,10 @@ use crate::common::{assertions, mcp_client::invalidate_mcp_connection_cache, Wor
 use crate::harness::McpTestHarness;
 use crate::sqlite_fixture::TaskClaimsFixture;
 use acdd::format::OutputFormat;
-use acdd_code::{scanner, spectrum::traversal};
-use acdd_core::response::{ResponsePolicy, MAX_OUTPUT_BYTES};
+use acdd_core::response::MAX_OUTPUT_BYTES;
 use serde_json::{json, Value};
 use std::{fs, time::Duration};
 
-#[cfg(feature = "lang-python")]
 #[path = "context/ast_search.rs"]
 mod ast_search;
 #[path = "context/checkpoints_and_serialization.rs"]

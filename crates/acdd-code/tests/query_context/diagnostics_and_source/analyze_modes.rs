@@ -1,11 +1,9 @@
 use super::*;
-use acdd::format::{render_for_operation, OperationKind, OutputFormat};
 use acdd_code::{
     spectrum::analyze::{analyze_with_mode, AnalyzeMode, AnalyzeRequest},
     store::source::check_sensitive_path_with_case,
 };
 use acdd_core::{config::Adapter, path_policy::WorkspacePathPolicy};
-use serde_json::json;
 
 fn analyze_git(
     conn: &rusqlite::Connection,
@@ -669,61 +667,57 @@ fn analyze_modes_render_compact_markdown_snapshots_across_all_modes() {
     let cochange =
         analyze_managed(&conn, AnalyzeMode::Cochange, &page, &w).expect("cochange should succeed");
 
-    // Compact Markdown presentation snapshots across all 6 code_map_analyze modes
-    let mut cases: Vec<(&str, Value, Vec<&str>)> = vec![
-        (
-            "diff_impact",
-            diff,
-            vec![
-                "# code_map_analyze (diff_impact)",
-                "## Changed symbols",
-                "[signature_touched]",
-                "## Uncovered symbols",
-                "## Affected tests",
-                "## Governed documents",
-            ],
-        ),
-        (
-            "cochange",
-            cochange,
-            vec![
-                "# code_map_analyze (cochange)",
-                "## Unlinked co-change pairs",
-                "<->",
-            ],
-        ),
-    ];
-    for (mode, name, target, to, needles) in [
-        (
-            AnalyzeMode::Hotspots,
-            "hotspots",
-            "pkg",
-            None,
-            vec!["# code_map_analyze (hotspots)", "## Hotspots", "score `"],
-        ),
+    // Structured JSON contract across all 6 code_map_analyze modes
+    assert_eq!(diff["mode"], "diff_impact");
+    assert!(
+        diff["changed_symbols"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["signature_touched"] == true),
+        "{diff}"
+    );
+    assert!(
+        !diff["uncovered_symbols"]["items"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "{diff}"
+    );
+    assert!(
+        !diff["tests"]["items"].as_array().unwrap().is_empty(),
+        "{diff}"
+    );
+    assert!(
+        !diff["affected_docs"]["items"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "{diff}"
+    );
+
+    assert_eq!(cochange["mode"], "cochange");
+    assert!(
+        !cochange["pairs"]["items"].as_array().unwrap().is_empty(),
+        "{cochange}"
+    );
+
+    for (mode, target, to, expected_mode, list_key) in [
+        (AnalyzeMode::Hotspots, "pkg", None, "hotspots", "hotspots"),
         (
             AnalyzeMode::Boundary,
-            "boundary",
             "pkg/service.py",
             None,
-            vec![
-                "# code_map_analyze (boundary)",
-                "## Inbound external callers",
-            ],
+            "boundary",
+            "inbound_callers",
         ),
-        (
-            AnalyzeMode::Path,
-            "path",
-            "invoke",
-            Some("alpha"),
-            vec!["# code_map_analyze (path)", "## Paths", "--["],
-        ),
+        (AnalyzeMode::Path, "invoke", Some("alpha"), "path", "paths"),
         (
             AnalyzeMode::Entrypoints,
-            "entrypoints",
             "alpha",
             None,
-            vec!["# code_map_analyze (entrypoints)", "## Entrypoint roots"],
+            "entrypoints",
+            "roots",
         ),
     ] {
         let val = analyze_with_mode(
@@ -741,34 +735,36 @@ fn analyze_modes_render_compact_markdown_snapshots_across_all_modes() {
             },
         )
         .unwrap();
-        cases.push((name, val, needles));
-    }
-    for (mode, val, needles) in &cases {
-        let md = render_for_operation(
-            val,
-            OutputFormat::Markdown,
-            "code_map_analyze",
-            None,
-            OperationKind::Navigation,
+        assert_eq!(val["mode"], expected_mode, "{val}");
+        let items = val[list_key]
+            .get("items")
+            .and_then(Value::as_array)
+            .or_else(|| val[list_key].as_array())
+            .expect("mode result list");
+        assert!(
+            !items.is_empty(),
+            "mode={expected_mode} empty {list_key}: {val}"
         );
-        for needle in needles {
-            assert!(md.contains(needle), "mode={mode} missing '{needle}':\n{md}");
-        }
     }
 
-    // Summary mode fallback remains untouched (no diagnostic mode suffix)
-    let summary_md = render_for_operation(
-        &json!({"diagnostics":{"total":0,"offset":0,"limit":10,"items":[]}}),
-        OutputFormat::Markdown,
-        "code_map_analyze",
-        None,
-        OperationKind::Navigation,
-    );
-    assert!(
-        summary_md.starts_with("# code_map_analyze\n"),
-        "{summary_md}"
-    );
-    assert!(summary_md.contains("**diagnostics**"), "{summary_md}");
+    // Summary mode omits diagnostic mode suffix
+    let summary = analyze_with_mode(
+        &conn,
+        &AnalyzeRequest {
+            mode: AnalyzeMode::Summary,
+            target: "pkg/service.py",
+            to: None,
+            include_cycles: None,
+            page: &page,
+            root: None,
+            base: None,
+            policy: None,
+            lint: None,
+        },
+    )
+    .unwrap();
+    assert!(summary.get("mode").is_none(), "{summary}");
+    assert!(summary["resolution"].is_object(), "{summary}");
 }
 
 #[test]

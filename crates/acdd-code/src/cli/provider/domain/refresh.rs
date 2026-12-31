@@ -8,18 +8,40 @@ use acdd_code::scanner;
 use acdd_code::store::facade::overlay::{boundary_entry, overlay_path_for_worktree};
 use acdd_core::config::{resolve_code_db_path, Adapter};
 use acdd_core::errors::AcddError;
+use acdd_core::ports::code_client::FreshnessEvidenceView;
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+pub(super) struct RefreshOutcome {
+    pub refreshed: bool,
+    pub refresh_kind: Option<&'static str>,
+    pub freshness: Option<FreshnessEvidenceView>,
+    pub diagnostics: Vec<String>,
+}
+
+fn unix_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
 
 /// Refreshes `db` (or the linked-worktree overlay when applicable) so facts match live files.
-///
-/// Returns `Ok(false)` when the workspace contains zero indexable files and no DB was built.
 pub(super) fn ensure_fresh_index(
     worktree: &Path,
     db: &Path,
     adapter: &Adapter,
     explicit_db: bool,
 ) -> Result<bool, AcddError> {
+    ensure_fresh_index_outcome(worktree, db, adapter, explicit_db).map(|o| o.refreshed)
+}
+
+pub(super) fn ensure_fresh_index_outcome(
+    worktree: &Path,
+    db: &Path,
+    adapter: &Adapter,
+    explicit_db: bool,
+) -> Result<RefreshOutcome, AcddError> {
     if !explicit_db {
         if let Some(primary_root) = boundary_entry(worktree, Some(db)).map_err(storage_err)? {
             return refresh_linked_overlay(worktree, db, &primary_root, adapter);
@@ -33,7 +55,7 @@ fn refresh_linked_overlay(
     db: &Path,
     primary_root: &Path,
     adapter: &Adapter,
-) -> Result<bool, AcddError> {
+) -> Result<RefreshOutcome, AcddError> {
     let primary_db = resolve_code_db_path(primary_root, None);
     if !primary_db.is_file() {
         return Err(storage_err(format!(
@@ -47,7 +69,6 @@ fn refresh_linked_overlay(
         .read_policy(primary_root)
         .map_err(storage_err)?;
     if persisted.digest != adapter.digest
-        || persisted.adapter_path != adapter.adapter_path
         || persisted.linked_workspaces != adapter.linked_workspaces
     {
         return Err(storage_err(
@@ -55,24 +76,39 @@ fn refresh_linked_overlay(
         ));
     }
     let overlay_path = overlay_path_for_worktree(primary_root, worktree).map_err(storage_err)?;
+    let mut overlay_stale = false;
     let (previous, previous_skipped) = if overlay_path.is_file() {
-        let ov_session =
-            CodeMapReader::open_with_overlay(&primary_db, &overlay_path).map_err(storage_err)?;
-        (
-            ov_session.inventory_snapshot().map_err(storage_err)?,
-            ov_session.skipped_files().map_err(storage_err)?,
-        )
+        match CodeMapReader::open_with_overlay(&primary_db, &overlay_path) {
+            Ok(ov_session) => (
+                ov_session.inventory_snapshot().map_err(storage_err)?,
+                ov_session.skipped_files().map_err(storage_err)?,
+            ),
+            Err(err) if err.to_string().contains("OVERLAY_STALE_ANCHOR") => {
+                overlay_stale = true;
+                (
+                    session.reader().inventory_snapshot().map_err(storage_err)?,
+                    session.reader().skipped_files().map_err(storage_err)?,
+                )
+            }
+            Err(err) => return Err(storage_err(err)),
+        }
     } else {
         (
             session.reader().inventory_snapshot().map_err(storage_err)?,
             session.reader().skipped_files().map_err(storage_err)?,
         )
     };
+    let started = Instant::now();
     let watched = scanner::watched_paths(&previous, &previous_skipped, []);
     let scan = scanner::scan_reusing_watching(worktree, adapter, &previous, &watched)
         .map_err(storage_err)?;
     if scan.entries.is_empty() {
-        return Ok(false);
+        return Ok(RefreshOutcome {
+            refreshed: false,
+            refresh_kind: None,
+            freshness: None,
+            diagnostics: Vec::new(),
+        });
     }
     let changed = scanner::diff_inventory_paths(
         &previous,
@@ -81,80 +117,96 @@ fn refresh_linked_overlay(
         &scan.skipped,
         false,
     );
-    if !changed.is_empty() || !overlay_path.is_file() {
+    let mut refresh_kind: Option<&'static str> = None;
+    if !changed.is_empty() || !overlay_path.is_file() || overlay_stale {
         let modified: Vec<_> = changed.into_iter().map(std::path::PathBuf::from).collect();
         drop(session);
         pipeline::delta_with_selection(worktree, db, &modified, adapter.adapter_path.as_deref())
             .map_err(storage_err)?;
+        refresh_kind = Some("delta");
+    } else {
+        drop(session);
     }
-    Ok(true)
+    let overlay_exists = overlay_path.is_file();
+    let reader = if overlay_exists {
+        CodeMapReader::open_with_overlay(&primary_db, &overlay_path).map_err(storage_err)?
+    } else {
+        CodeMapReader::open(&primary_db, primary_root).map_err(storage_err)?
+    };
+    let output_root = reader.metadata_value("output_root").map_err(storage_err)?;
+    let corpus_hash = reader.metadata_value("corpus_hash").map_err(storage_err)?;
+    Ok(RefreshOutcome {
+        refreshed: true,
+        refresh_kind,
+        freshness: Some(FreshnessEvidenceView {
+            status: if overlay_exists {
+                "overlay_composed".to_owned()
+            } else {
+                "source_inventory_matched".to_owned()
+            },
+            output_root,
+            corpus_hash,
+            checked_at_unix_ms: unix_epoch_ms(),
+            files_checked: scan.files,
+            inventory_scan_ms: started.elapsed().as_secs_f64() * 1000.0,
+            refresh: refresh_kind.unwrap_or("overlay").to_owned(),
+        }),
+        diagnostics: Vec::new(),
+    })
 }
 
-fn refresh_standalone(worktree: &Path, db: &Path, adapter: &Adapter) -> Result<bool, AcddError> {
-    let store = CodeMapStore::new(worktree, db);
+fn open_or_rebuild_standalone(
+    worktree: &Path,
+    db: &Path,
+    adapter: &Adapter,
+    store: &CodeMapStore<'_>,
+    diagnostics: &mut Vec<String>,
+    refresh_kind: &mut Option<&'static str>,
+) -> Result<Option<CodeMapReader>, AcddError> {
     let adapter_path = adapter.adapter_path.as_deref();
-    if !db.is_file() {
-        let scan = scanner::scan_with_adapter(worktree, adapter).map_err(storage_err)?;
-        if scan.entries.is_empty() {
-            return Ok(false);
-        }
-        store.build(adapter_path).map_err(storage_err)?;
-        return Ok(true);
-    }
-    store.validate_target().map_err(storage_err)?;
-    let session = match CodeMapReader::open_locked(db, worktree) {
-        Ok(session) => session,
-        Err(err) if err.is_rebuild_required() => {
+    match CodeMapReader::check_rebuild_needed(db, worktree, adapter) {
+        Ok(true) => {
             store.build(adapter_path).map_err(storage_err)?;
-            return Ok(true);
+            *refresh_kind = Some("rebuild");
+            return Ok(None);
+        }
+        Err(err) if err.is_rebuild_required() || err.to_string().contains("rebuild index") => {
+            store.build(adapter_path).map_err(storage_err)?;
+            *refresh_kind = Some("rebuild");
+            return Ok(None);
         }
         Err(err) => return Err(storage_err(err)),
-    };
-    let persisted = session
-        .reader()
-        .read_policy(worktree)
-        .map_err(storage_err)?;
-    if persisted.digest != adapter.digest
-        || persisted.adapter_path != adapter.adapter_path
-        || persisted.linked_workspaces != adapter.linked_workspaces
-    {
-        drop(session);
-        store.build(adapter_path).map_err(storage_err)?;
-        return Ok(true);
+        Ok(false) => {}
     }
-    let previous = session.reader().inventory_snapshot().map_err(storage_err)?;
-    let previous_skipped = session.reader().skipped_files().map_err(storage_err)?;
-    let watched = scanner::watched_paths(&previous, &previous_skipped, []);
-    let scan = scanner::scan_reusing_watching(worktree, adapter, &previous, &watched)
-        .map_err(storage_err)?;
-    let manifests = DependencyRegistry::try_collect_with_paths(
-        worktree,
-        Some(adapter),
-        &scan.dependency_manifests,
-    )
-    .map_err(storage_err)?;
-    let previous_manifest_digest = session.reader().manifest_digest().map_err(storage_err)?;
-    if previous_manifest_digest.as_deref() != Some(manifests.digest()) {
-        drop(session);
-        store.build(adapter_path).map_err(storage_err)?;
-        return Ok(true);
+    match CodeMapReader::open_with_diagnostics(db, worktree, &mut |message| {
+        eprintln!("{message}");
+        diagnostics.push(message);
+    }) {
+        Ok(reader) => Ok(Some(reader)),
+        Err(err) if err.is_rebuild_required() || err.to_string().contains("rebuild index") => {
+            store.build(adapter_path).map_err(storage_err)?;
+            *refresh_kind = Some("rebuild");
+            Ok(None)
+        }
+        Err(err) => Err(storage_err(err)),
     }
+}
+
+fn apply_standalone_diff(
+    worktree: &Path,
+    adapter: &Adapter,
+    store: &CodeMapStore<'_>,
+    changed: BTreeSet<&str>,
+    scan: &scanner::ScanReport,
+    refresh_kind: &mut Option<&'static str>,
+) -> Result<(), AcddError> {
+    let adapter_path = adapter.adapter_path.as_deref();
     let curr_map: BTreeSet<&str> = scan
         .entries
         .iter()
         .map(|e| e.path.as_str())
         .chain(scan.skipped.iter().map(|s| s.path.as_str()))
         .collect();
-    let changed = scanner::diff_inventory_paths(
-        &previous,
-        &previous_skipped,
-        &scan.entries,
-        &scan.skipped,
-        false,
-    );
-    if changed.is_empty() {
-        return Ok(true);
-    }
     let has_excluded = changed
         .iter()
         .any(|p| !curr_map.contains(p) && scan.matched_excluded.contains(*p));
@@ -168,20 +220,119 @@ fn refresh_standalone(worktree: &Path, db: &Path, adapter: &Adapter) -> Result<b
     )
     .map_err(storage_err)?;
     if has_excluded || !exact_unresolved.is_empty() {
-        drop(session);
         store.build(adapter_path).map_err(storage_err)?;
-        return Ok(true);
+        *refresh_kind = Some("rebuild");
+        return Ok(());
     }
     let modified: Vec<_> = changed.into_iter().map(std::path::PathBuf::from).collect();
-    drop(session);
     match store.delta(&modified, adapter_path) {
-        Ok(_) => Ok(true),
-        Err(err) if err.is_source_snapshot_mismatch() => {
+        Ok(_) => {
+            if refresh_kind.is_none() {
+                *refresh_kind = Some("delta");
+            }
+            Ok(())
+        }
+        Err(err)
+            if err.is_source_snapshot_mismatch()
+                || err.is_rebuild_required()
+                || err.to_string().contains("outside admitted inventory") =>
+        {
             store.build(adapter_path).map_err(storage_err)?;
-            Ok(true)
+            *refresh_kind = Some("rebuild");
+            Ok(())
         }
         Err(err) => Err(storage_err(err)),
     }
+}
+
+fn refresh_standalone(
+    worktree: &Path,
+    db: &Path,
+    adapter: &Adapter,
+) -> Result<RefreshOutcome, AcddError> {
+    let store = CodeMapStore::new(worktree, db);
+    let adapter_path = adapter.adapter_path.as_deref();
+    let mut diagnostics = Vec::new();
+    let mut refresh_kind: Option<&'static str> = None;
+
+    for _attempt in 0..3 {
+        let Some(reader) = open_or_rebuild_standalone(
+            worktree,
+            db,
+            adapter,
+            &store,
+            &mut diagnostics,
+            &mut refresh_kind,
+        )?
+        else {
+            continue;
+        };
+        let previous = reader.inventory_snapshot().map_err(storage_err)?;
+        let previous_skipped = reader.skipped_files().map_err(storage_err)?;
+        let started = Instant::now();
+        let watched = scanner::watched_paths(&previous, &previous_skipped, []);
+        let scan = scanner::scan_reusing_watching(worktree, adapter, &previous, &watched)
+            .map_err(storage_err)?;
+        let manifests = DependencyRegistry::try_collect_with_paths(
+            worktree,
+            Some(adapter),
+            &scan.dependency_manifests,
+        )
+        .map_err(storage_err)?;
+        let previous_manifest_digest = reader.manifest_digest().map_err(storage_err)?;
+        if previous_manifest_digest.as_deref() != Some(manifests.digest()) {
+            drop(reader);
+            store.build(adapter_path).map_err(storage_err)?;
+            refresh_kind = Some("rebuild");
+            continue;
+        }
+        let inventory_scan_ms = started.elapsed().as_secs_f64() * 1000.0;
+        let changed = scanner::diff_inventory_paths(
+            &previous,
+            &previous_skipped,
+            &scan.entries,
+            &scan.skipped,
+            false,
+        );
+        if changed.is_empty() {
+            let output_root = reader.metadata_value("output_root").map_err(storage_err)?;
+            let corpus_hash = reader.metadata_value("corpus_hash").map_err(storage_err)?;
+            return Ok(RefreshOutcome {
+                refreshed: true,
+                refresh_kind,
+                freshness: Some(FreshnessEvidenceView {
+                    status: "source_inventory_matched".to_owned(),
+                    output_root,
+                    corpus_hash,
+                    checked_at_unix_ms: unix_epoch_ms(),
+                    files_checked: scan.files,
+                    inventory_scan_ms,
+                    refresh: refresh_kind.unwrap_or("none").to_owned(),
+                }),
+                diagnostics,
+            });
+        }
+        drop(reader);
+        apply_standalone_diff(worktree, adapter, &store, changed, &scan, &mut refresh_kind)?;
+    }
+    let reader = CodeMapReader::open(db, worktree).map_err(storage_err)?;
+    let output_root = reader.metadata_value("output_root").map_err(storage_err)?;
+    let corpus_hash = reader.metadata_value("corpus_hash").map_err(storage_err)?;
+    let files_checked = reader.inventory_snapshot().map_err(storage_err)?.len();
+    Ok(RefreshOutcome {
+        refreshed: true,
+        refresh_kind,
+        freshness: Some(FreshnessEvidenceView {
+            status: "source_inventory_matched".to_owned(),
+            output_root,
+            corpus_hash,
+            checked_at_unix_ms: unix_epoch_ms(),
+            files_checked,
+            inventory_scan_ms: 0.0,
+            refresh: refresh_kind.unwrap_or("none").to_owned(),
+        }),
+        diagnostics,
+    })
 }
 
 #[cfg(test)]

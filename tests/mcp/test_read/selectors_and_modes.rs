@@ -79,9 +79,24 @@ fn acdd_read_symbol_alias_matches_selector_with_and_without_path() {
         assert_eq!(actual["node"]["path"], expected_path);
     }
     let mut rejected = vec![
-        (json!({"selector":"repeated"}), "ambiguous"),
-        (json!({"symbol":"repeated"}), "ambiguous"),
+        (json!({"selector":"repeated"}), "ambiguous_selector"),
+        (json!({"symbol":"repeated"}), "ambiguous_selector"),
     ];
+    let (_, repeated_err) = client
+        .call("acdd_read", json!({"selector":"repeated","format":"json"}))
+        .expect("MCP transport");
+    assert_eq!(repeated_err["result"]["isError"], true, "{repeated_err}");
+    let repeated_payload: Value = serde_json::from_str(
+        repeated_err["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .expect("structured same-name ambiguity JSON");
+    assert_eq!(
+        repeated_payload["code"], "AMBIGUOUS_SELECTOR",
+        "{repeated_payload}"
+    );
+    assert_eq!(repeated_payload["candidates"].as_array().unwrap().len(), 2);
     rejected.extend(
         [
             ("example", "example"),
@@ -160,20 +175,25 @@ fn acdd_read_validates_ranges_and_argument_names_at_the_mcp_seam() {
         ("src/lib.rs", "pub fn value() {}\n"),
         ("test.txt", "hello\n"),
     ]);
-    let disabled_build = acdd_code::pipeline::build(
+    let disabled_build = crate::harness::run_code_rpc(
         workspace.root(),
         &workspace.path(".acdd/code-map.sqlite"),
-        None,
+        &acdd_core::ports::code_client::CodeRequest::Build {
+            output: None,
+            adapter_path: None,
+        },
     )
-    .unwrap_err();
-    assert_eq!(
-        disabled_build
-            .chain()
-            .find_map(|cause| cause.downcast_ref::<acdd_core::errors::AcddError>())
-            .expect("FeatureDisabled AcddError")
-            .code,
-        acdd_core::errors::ErrorCode::FeatureDisabled
-    );
+    .expect("acdd-code RPC should respond");
+    match disabled_build {
+        acdd_core::ports::code_client::CodeResponse::Error { code, .. } => {
+            assert_eq!(
+                code.parse::<acdd_core::errors::ErrorCode>().ok(),
+                Some(acdd_core::errors::ErrorCode::FeatureDisabled),
+                "unexpected code: {code}"
+            );
+        }
+        other => panic!("expected FeatureDisabled error, got: {other:?}"),
+    }
     assert!(!workspace.path(".acdd/code-map.sqlite").exists());
     let mut client = McpTestHarness::new(&workspace).expect("MCP initialize");
     for lines in [
@@ -550,14 +570,14 @@ fn acdd_read_delta_uses_the_admitted_linked_git_context() {
         primary.write(format!("[linked]/{path}"), "decoy-before\n");
     }
     linked.write("nested/secrets/token.txt", "secret-before\n");
-    primary.seed_git().expect("seed primary Git baseline");
-    linked.seed_git().expect("seed linked Git baseline");
+    primary.seed_git();
+    linked.seed_git();
     primary
-        .create_git_tags(&["primary-only"])
-        .expect("tag primary baseline");
+        .run_git(&["tag", "primary-only"])
+        .expect("git tag primary-only");
     linked
-        .create_git_tags(&["linked-only"])
-        .expect("tag linked baseline");
+        .run_git(&["tag", "linked-only"])
+        .expect("git tag linked-only");
     for path in paths {
         linked.write(path, "linked-after\n");
         primary.write(format!("[linked]/{path}"), "decoy-after\n");

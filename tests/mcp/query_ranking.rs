@@ -1,10 +1,7 @@
-#[cfg(feature = "lang-python")]
 mod python_ranking {
     use crate::common::Workspace;
-    use crate::harness::WorkspaceSnapshot;
-    use acdd_code::store::{reader, symbols};
+    use crate::harness::{McpTestHarness, WorkspaceSnapshot};
     use acdd_core::response::{Detail, QueryOptions, ResponsePolicy};
-    use rusqlite::Connection;
     use serde_json::{json, Value};
     use std::sync::OnceLock;
 
@@ -51,34 +48,39 @@ mod python_ranking {
     }
 
     fn try_search(
-        conn: &Connection,
+        client: &mut McpTestHarness,
         pattern: &str,
         kind: Option<&str>,
         path: Option<&str>,
         page: &QueryOptions,
     ) -> anyhow::Result<Value> {
-        symbols::search_with_options(
-            conn,
-            pattern,
-            &symbols::SearchOptions {
-                kind,
-                path,
-                include_docs: false,
-                exact: false,
-                classification: None,
-                page,
-            },
-        )
+        let mut args = json!({
+            "pattern": pattern,
+            "limit": page.limit,
+            "offset": page.offset,
+            "detail": "full",
+            "format": "json"
+        });
+        if let Some(kind) = kind {
+            args["kind"] = json!(kind);
+        }
+        if let Some(path) = path {
+            args["path"] = json!(path);
+        }
+        if let Some(gen) = &page.generation {
+            args["generation"] = json!(gen);
+        }
+        client.payload("acdd_search", args).map_err(Into::into)
     }
 
     fn search(
-        conn: &Connection,
+        client: &mut McpTestHarness,
         pattern: &str,
         kind: Option<&str>,
         path: Option<&str>,
         page: &QueryOptions,
     ) -> Value {
-        try_search(conn, pattern, kind, path, page).unwrap()
+        try_search(client, pattern, kind, path, page).unwrap()
     }
 
     fn names(result: &Value) -> Vec<&str> {
@@ -93,9 +95,9 @@ mod python_ranking {
     #[test]
     fn hybrid_search_ranks_connected_exact_symbols_before_path_order() {
         let ws = base_workspace();
-        let conn = reader::open(&ws.db(), ws.root()).unwrap();
+        let mut client = McpTestHarness::new(&ws).expect("MCP initialize");
         let options = full_page(10);
-        let result = search(&conn, "process", Some("function"), None, &options);
+        let result = search(&mut client, "process", Some("function"), None, &options);
         let nodes = result["nodes"]["items"].as_array().unwrap();
         assert_eq!(result["nodes"]["total"], 2);
         assert_eq!(nodes.len(), 2);
@@ -108,7 +110,7 @@ mod python_ranking {
         assert_eq!(nodes[1]["name"], "process");
         assert_eq!(nodes[0]["match_reason"], "exact_name");
 
-        let prefix = search(&conn, "process_*", Some("function"), None, &options);
+        let prefix = search(&mut client, "process_*", Some("function"), None, &options);
         let nodes = prefix["nodes"]["items"].as_array().unwrap();
         assert_eq!(prefix["nodes"]["total"], 2);
         assert_eq!(
@@ -116,12 +118,13 @@ mod python_ranking {
             "connected prefix matches receive the same graph ranking regardless of identifier punctuation"
         );
         assert_eq!(nodes[1]["path"], "a.py");
+        client.finish().expect("server must finish successfully");
     }
 
     #[test]
     fn signature_and_decorator_filters_select_functions_and_reject_invalid_filters() {
         let ws = base_workspace();
-        let conn = reader::open(&ws.db(), ws.root()).unwrap();
+        let mut client = McpTestHarness::new(&ws).expect("MCP initialize");
         let options = full_page(10);
         for (pattern, expected) in [
             ("GateProfile", &["returns_gate", "typed_query"][..]),
@@ -137,7 +140,7 @@ mod python_ranking {
             ("@pytest.fixture", &["typed_query"][..]),
         ] {
             let result = search(
-                &conn,
+                &mut client,
                 pattern,
                 Some("function"),
                 Some("signature.py"),
@@ -150,7 +153,7 @@ mod python_ranking {
         for invalid in ["takes:", "returns:*", "takes:Gate*"] {
             assert!(
                 try_search(
-                    &conn,
+                    &mut client,
                     invalid,
                     Some("function"),
                     Some("signature.py"),
@@ -160,14 +163,15 @@ mod python_ranking {
                 "invalid filter accepted: {invalid}"
             );
         }
+        client.finish().expect("server must finish successfully");
     }
 
     #[test]
     fn type_search_paginates_in_ranked_order_and_matches_underscores_and_attributes() {
         let ws = base_workspace();
-        let conn = reader::open(&ws.db(), ws.root()).unwrap();
+        let mut client = McpTestHarness::new(&ws).expect("MCP initialize");
         let options = full_page(10);
-        let all_types = search(&conn, "GateProfile", None, None, &options);
+        let all_types = search(&mut client, "GateProfile", None, None, &options);
         let all_names = names(&all_types);
         assert_eq!(all_names.first(), Some(&"GateProfile"));
         assert!(
@@ -185,7 +189,7 @@ mod python_ranking {
                 generation.clone(),
             )
             .unwrap();
-            let result = search(&conn, "GateProfile", None, None, &page);
+            let result = search(&mut client, "GateProfile", None, None, &page);
             if generation.is_none() {
                 generation = result["nodes"]["generation"].as_str().map(str::to_owned);
             }
@@ -201,7 +205,7 @@ mod python_ranking {
             "pagination must retain ranked order"
         );
         let underscored = search(
-            &conn,
+            &mut client,
             "Gate_Profile",
             None,
             Some("underscored.py"),
@@ -213,14 +217,21 @@ mod python_ranking {
             underscored_names.contains(&"accepts_profile"),
             "{underscored}"
         );
-        let attributes = search(&conn, "derive", Some("struct"), Some("types.rs"), &options);
+        let attributes = search(
+            &mut client,
+            "derive",
+            Some("struct"),
+            Some("types.rs"),
+            &options,
+        );
         assert_eq!(attributes["nodes"]["items"][0]["name"], "Example");
+        client.finish().expect("server must finish successfully");
     }
 
     #[test]
     fn mcp_and_cli_signature_and_scoped_prefix_searches_agree() {
         let ws = base_workspace();
-        let mut client = crate::harness::McpTestHarness::new(&ws).expect("MCP initialize");
+        let mut client = McpTestHarness::new(&ws).expect("MCP initialize");
         let mcp = client
             .payload(
                 "acdd_search",
@@ -277,10 +288,10 @@ mod python_ranking {
             "def updated(value: NewProfile) -> NewResult:\n    return value\n",
         );
         ws.write("types.rs", "struct Example {}\n");
-        crate::harness::with_build_permit(|| ws.delta(&["signature.py", "types.rs"]));
-        let incremental = ws.open();
+        crate::harness::delta_workspace_json(&ws, &ws.db(), &["signature.py", "types.rs"]).unwrap();
+        let mut client = McpTestHarness::new(&ws).expect("MCP initialize");
         let changed = search(
-            &incremental,
+            &mut client,
             "NewProfile",
             Some("function"),
             Some("signature.py"),
@@ -288,7 +299,7 @@ mod python_ranking {
         );
         assert_eq!(changed["nodes"]["items"][0]["name"], "updated");
         let old = search(
-            &incremental,
+            &mut client,
             "GateProfile",
             Some("function"),
             Some("signature.py"),
@@ -296,30 +307,31 @@ mod python_ranking {
         );
         assert_eq!(old["nodes"]["total"], 0);
         let removed_attribute = search(
-            &incremental,
+            &mut client,
             "derive",
             Some("struct"),
             Some("types.rs"),
             &options,
         );
         assert_eq!(removed_attribute["nodes"]["total"], 0);
-        let incremental_root = crate::sqlite_fixture::output_root(&incremental).unwrap();
-        drop(incremental);
+        let incremental_root = crate::sqlite_fixture::output_root(&ws.db()).unwrap();
         let cold_path = ws.root().join(".acdd/signature-cold.sqlite");
         crate::harness::with_build_permit(|| ws.build_to(&cold_path));
-        let cold = reader::open(&cold_path, ws.root()).unwrap();
-        let cold_root = crate::sqlite_fixture::output_root(&cold).unwrap();
+        let cold_root = crate::sqlite_fixture::output_root(&cold_path).unwrap();
         assert_eq!(
             incremental_root, cold_root,
             "signature FTS must be cold/delta deterministic"
         );
-        drop(cold);
         crate::sqlite_fixture::mark_legacy_index_semantics(&cold_path).unwrap();
-        let error = reader::open(&cold_path, ws.root()).unwrap_err();
-        assert!(
-            error.to_string().contains("incompatible index semantics"),
-            "{error:#}"
-        );
+        let mut legacy_client =
+            McpTestHarness::with_root_and_db(ws.root(), &cold_path, "legacy-sem")
+                .expect("MCP initialize for legacy db");
+        let rebuilt = legacy_client
+            .payload("code_map_overview", json!({"format": "json"}))
+            .expect("legacy semantics should trigger rebuild");
+        assert_eq!(rebuilt["freshness"]["refresh"], "rebuild");
+        legacy_client.finish().expect("legacy client finish");
+        client.finish().expect("server must finish successfully");
     }
 
     /// Builds the ranking workspace plus the linked workspace it references; both must outlive the test.
@@ -363,10 +375,16 @@ mod python_ranking {
     #[test]
     fn exact_ranking_roles_linked_hits_and_pagination_survive_a_large_catalog() {
         let (ws, _linked) = rank_workspaces();
-        let conn = reader::open(&ws.db(), ws.root()).unwrap();
+        let mut client = McpTestHarness::new(&ws).expect("MCP initialize");
         let options = full_page(10);
         let mut page_options = full_page(100);
-        let exact = search(&conn, "rankterm", Some("function"), None, &page_options);
+        let exact = search(
+            &mut client,
+            "rankterm",
+            Some("function"),
+            None,
+            &page_options,
+        );
         let exact_nodes = exact["nodes"]["items"].as_array().unwrap();
         assert_eq!(exact["nodes"]["total"], 2);
         assert_eq!(exact_nodes.len(), 2);
@@ -375,16 +393,34 @@ mod python_ranking {
         assert_eq!(exact_nodes[0]["path"], "exact_z.py");
         assert_eq!(exact_nodes[1]["path"], "exact_a.py");
         assert_eq!(exact_nodes[0]["match_reason"], "exact_name");
-        let test_role = search(&conn, "test_search_role", Some("function"), None, &options);
+        let test_role = search(
+            &mut client,
+            "test_search_role",
+            Some("function"),
+            None,
+            &options,
+        );
         assert_eq!(test_role["nodes"]["items"][0]["name"], "test_search_role");
-        let linked_hit = search(&conn, "linked_uri_symbol", Some("function"), None, &options);
+        let linked_hit = search(
+            &mut client,
+            "linked_uri_symbol",
+            Some("function"),
+            None,
+            &options,
+        );
         assert_eq!(
             linked_hit["nodes"]["items"][0]["path"],
             "[library]/linked module+%#1.py"
         );
         let mut all = Vec::new();
         loop {
-            let result = search(&conn, "rankterm*", Some("function"), None, &page_options);
+            let result = search(
+                &mut client,
+                "rankterm*",
+                Some("function"),
+                None,
+                &page_options,
+            );
             let page = &result["nodes"];
             assert_eq!(page["total"], 503);
             all.extend(page["items"].as_array().unwrap().iter().cloned());
@@ -410,10 +446,17 @@ mod python_ranking {
             .all(|item| ids.contains(item["id"].as_str().unwrap())));
         page_options.offset = 501;
         page_options.limit = 2;
-        let tail = search(&conn, "rankterm*", Some("function"), None, &page_options);
+        let tail = search(
+            &mut client,
+            "rankterm*",
+            Some("function"),
+            None,
+            &page_options,
+        );
         assert_eq!(tail["nodes"]["items"], json!(&all[501..]));
         assert_eq!(tail["nodes"]["total"], 503);
         assert_eq!(tail["nodes"]["has_more"], false);
+        client.finish().expect("server must finish successfully");
     }
 
     #[test]
@@ -421,8 +464,14 @@ mod python_ranking {
         use acdd::format::{self, OperationKind, OutputFormat};
 
         let (ws, linked) = rank_workspaces();
-        let conn = reader::open(&ws.db(), ws.root()).unwrap();
-        let exact = search(&conn, "rankterm", Some("function"), None, &full_page(100));
+        let mut client = McpTestHarness::new(&ws).expect("MCP initialize");
+        let exact = search(
+            &mut client,
+            "rankterm",
+            Some("function"),
+            None,
+            &full_page(100),
+        );
         let exact_nodes = exact["nodes"]["items"].as_array().unwrap();
         // Preserve reader JSON and render the ranked search through actual MCP Markdown.
         assert_eq!(
@@ -436,7 +485,6 @@ mod python_ranking {
             .unwrap(),
             exact
         );
-        let mut client = crate::harness::McpTestHarness::new(&ws).expect("MCP initialize");
         let (_, response) = client.call("acdd_search", json!({"pattern":"rankterm","kind":"function","limit":100,"detail":"full","format":"markdown"})).expect("MCP transport");
         assert_ne!(response["result"]["isError"], true, "{response}");
         let markdown = response["result"]["content"][0]["text"].as_str().unwrap();

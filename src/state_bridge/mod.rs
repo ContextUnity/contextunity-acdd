@@ -1,12 +1,11 @@
-//! Host bridge wiring `acdd-core`, `acdd-index`, and `acdd-state`.
+//! Host bridge wiring `acdd-core` and `acdd-state` with `SubprocessCodeProvider`.
 
 pub(crate) mod code_domain;
-mod common;
-mod diff_paths;
+pub(crate) mod common;
+pub(crate) mod diff_paths;
 pub(crate) mod docs_domain;
 #[cfg(feature = "lint")]
 pub(crate) mod lint_domain;
-mod overview;
 pub mod services;
 pub(crate) mod spec_collection;
 pub(crate) mod spec_domain;
@@ -14,20 +13,16 @@ mod specs_digest;
 pub(crate) mod worktree_db;
 mod worktree_scope;
 
-pub(crate) use code_domain::{
-    budget_exhaustion_hint, lint_if_enabled, run_score_with_baseline_typed, AnalyzeDispatchInput,
-    CodeCommand, CodeEnv, CodeImpact, CodeQuery, QueryMode,
-};
-#[cfg(feature = "lint")]
-pub(crate) use code_domain::{trimmed_rule_ids, CodeLint, LintAction, LintDiffSelector};
+pub(crate) use code_domain::budget_exhaustion_hint;
 #[cfg(test)]
 pub(crate) use common::state_engine_config;
 pub use common::InvocationSettings;
-pub(crate) use overview::overview;
+pub(crate) use common::{code_provider_for, SubprocessCodeProvider};
 #[cfg(not(feature = "lint"))]
 pub(crate) use services::lint_not_compiled;
 pub use services::{
-    active_node_context, build_domain_providers, compiled_subsystems, WorkspaceServices,
+    active_node_context, build_domain_providers, compiled_subsystems, ActiveNodeContext,
+    WorkspaceServices,
 };
 
 pub(super) fn to_acdd_err(
@@ -39,7 +34,6 @@ pub(super) fn to_acdd_err(
         .cloned()
         .unwrap_or_else(|| acdd_core::errors::AcddError::new(fallback, format!("{err:#}")))
 }
-pub(crate) use worktree_db::open_strict_readonly_code_snapshot;
 
 use acdd_core::config::Adapter;
 use acdd_core::errors::{AcddError, ErrorCode};

@@ -1,6 +1,5 @@
 use crate::cache_fixture::{CacheFixture, RebuildCause};
 use crate::harness::McpTestHarness;
-use acdd_code::pipeline;
 use serde_json::json;
 
 #[test]
@@ -33,33 +32,20 @@ fn mcp_cold_and_adapter_rebuilds_succeed_without_extraction_cache_dir() {
 #[test]
 fn shared_server_constructor_cold_admission_creates_no_extraction_cache_dir() {
     let workspace = CacheFixture::new();
-    let page = acdd_core::response::QueryOptions::resolve(
-        &acdd_core::response::ResponsePolicy::default(),
-        Some(10),
-        0,
-        None,
-        None,
-    )
-    .unwrap();
-    let opts = acdd_code::spectrum::traversal::GraphQueryOptions {
-        lint: None,
-        depth: 1,
-        direction: acdd_code::spectrum::traversal::ImpactDirection::Inbound,
-        coverage: acdd_core::response::CoverageOptions::default(),
-        page: &page,
-    };
-    let symbols = crate::common::mcp_client::in_process_server(&workspace)
-        .read(|reader| {
-            let res = reader.query_with_path_options(
-                "sql",
-                Some("SELECT count(*) AS cnt FROM nodes WHERE name='isolated'"),
-                None,
-                &opts,
-            )?;
-            Ok(serde_json::json!({"symbols": res["rows"]["items"][0]["cnt"]}))
-        })
-        .expect("admit real shared server");
-    assert_eq!(symbols["symbols"], 1);
+    let server = crate::common::mcp_client::in_process_server(&workspace);
+    let (is_err, text) = McpTestHarness::invoke_server_direct(
+        &server,
+        1,
+        "code_map_query",
+        json!({
+            "operation": "sql",
+            "selector": "SELECT count(*) AS cnt FROM nodes WHERE name='isolated'",
+            "format": "json"
+        }),
+    );
+    assert!(!is_err, "admit real shared server failed: {text}");
+    let res: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(res["rows"]["items"][0]["cnt"], 1);
     assert!(workspace.db().is_file());
     assert!(!workspace.directory().exists());
 }
@@ -87,13 +73,8 @@ fn prepare_fallback_case(case: RebuildCause) -> (CacheFixture, std::path::PathBu
 fn every_delta_rebuild_fallback_preserves_the_explicit_cache_directory() {
     for case in RebuildCause::ALL {
         let (workspace, directory, changed) = prepare_fallback_case(case);
-        let result = pipeline::delta_with_selection(
-            workspace.root(),
-            &workspace.db(),
-            &[changed.into()],
-            None,
-        )
-        .unwrap();
+        let result =
+            crate::harness::delta_workspace_json(&workspace, &workspace.db(), &[changed]).unwrap();
         assert!(result.is_object(), "{case:?}: {result}");
         assert_isolated_cache(&workspace, &directory, &format!("{case:?}"));
     }
@@ -111,7 +92,8 @@ fn concurrent_workspace_delta_fallbacks_use_distinct_local_caches() {
     let counts = std::thread::scope(|scope| {
         let handles = [&first, &second].map(|workspace| {
             scope.spawn(move || {
-                workspace.delta(&["src/main.rs"]);
+                crate::harness::delta_workspace_json(workspace, &workspace.db(), &["src/main.rs"])
+                    .unwrap();
                 (
                     workspace.isolated_symbol_count().unwrap(),
                     workspace.directory().exists(),
@@ -226,18 +208,18 @@ fn mcp_source_inventory_rebuild_succeeds_without_extraction_cache() {
 #[test]
 fn selected_git_worktrees_keep_the_explicit_session_cache() {
     let workspace = CacheFixture::new();
-    workspace.seed_git().expect("seed real Git baseline");
+    workspace.seed_git();
     let linked = workspace.path(".worktrees/049-cache");
-    workspace
-        .run_git(&[
+    drop(
+        workspace.run_git(&[
             "worktree",
             "add",
             "--detach",
             linked
                 .to_str()
                 .expect("worktree path should be valid UTF-8"),
-        ])
-        .expect("create real selected worktree");
+        ]),
+    );
     // Place a stale legacy per-worktree DB on disk; it must be ignored and untouched.
     let stale_wt_db = linked.join(".acdd/code-map.sqlite");
     std::fs::create_dir_all(stale_wt_db.parent().unwrap()).unwrap();
@@ -270,8 +252,7 @@ fn selected_git_worktrees_keep_the_explicit_session_cache() {
     // Warm-cache primary rebuild while overlay file identity stays unchanged:
     // the server must detect primary drift, refresh cleanly, and leave stale DB untouched.
     let overlay_path =
-        acdd_code::store::facade::overlay::overlay_path_for_worktree(workspace.root(), &linked)
-            .expect("overlay path");
+        crate::harness::overlay_path_for_worktree(workspace.root(), &linked).expect("overlay path");
     assert!(overlay_path.is_file(), "overlay must exist after query");
     let overlay_bytes_before = std::fs::read(&overlay_path).expect("read overlay before");
     workspace.write(

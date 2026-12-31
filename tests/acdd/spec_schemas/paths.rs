@@ -48,14 +48,7 @@ fn workflow_paths_defaults_inherit_merge_validation_and_glob_warnings() {
 
     let adapter = load_adapter(root, None).unwrap();
     let effective_cols = effective_spec_collections(&adapter.specs);
-    let providers = build_domain_providers(
-        root,
-        &adapter,
-        &crate::common::lint_of(root, &adapter),
-        None,
-        Vec::new(),
-    )
-    .unwrap();
+    let providers = build_domain_providers(root, &adapter, None, Vec::new()).unwrap();
 
     // Embedded `base` & `code` define default `paths: {docs, adrs, instructions}`.
     let code_wf = resolve_workflow_ref_with_dirs("code", None, None, None).unwrap();
@@ -401,14 +394,7 @@ fn specs_and_paths_scope_expansion_and_docs_invariants_over_custom_paths_docs() 
         Some(&["src/lib.rs".to_owned(), ".acdd/notes".to_owned()][..])
     );
 
-    let providers = build_domain_providers(
-        root,
-        &adapter,
-        &crate::common::lint_of(root, &adapter),
-        None,
-        Vec::new(),
-    )
-    .unwrap();
+    let providers = build_domain_providers(root, &adapter, None, Vec::new()).unwrap();
     let invs = providers
         .provide_context(
             "docs.invariants",
@@ -544,16 +530,9 @@ fn four_tier_relevance_ranking_budget_eviction_and_markdown_rendering() {
         ],
     );
 
-    acdd_code::pipeline::build(root, &root.join(".acdd/code-map.sqlite"), None).unwrap();
+    super::super::support::build_code_map(root, &root.join(".acdd/code-map.sqlite"), None);
     let adapter = load_adapter(root, None).unwrap();
-    let providers = build_domain_providers(
-        root,
-        &adapter,
-        &crate::common::lint_of(root, &adapter),
-        None,
-        Vec::new(),
-    )
-    .unwrap();
+    let providers = build_domain_providers(root, &adapter, None, Vec::new()).unwrap();
     let wf = resolve_workflow_ref_with_dirs(".acdd/workflows/default.yaml", Some(root), None, None)
         .unwrap();
 

@@ -1,40 +1,36 @@
-#![cfg(all(feature = "lang-python", feature = "lang-typescript"))]
-
-use crate::common::{mcp_client::invalidate_mcp_connection_cache, Workspace};
+use crate::common::{
+    mcp_client::invalidate_mcp_connection_cache, mcp_harness::McpTestHarness, Workspace,
+};
 use acdd::mcp::server::Server;
-use acdd_code::spectrum::traversal::{GraphQueryOptions, ImpactDirection};
-use acdd_core::response::{CoverageOptions, QueryOptions, ResponsePolicy};
 use serde_json::{json, Value};
 
 fn inventory(server: &Server) -> Value {
-    let page = QueryOptions::resolve(&ResponsePolicy::default(), Some(100), 0, None, None).unwrap();
-    let opts = GraphQueryOptions {
-        lint: None,
-        depth: 1,
-        direction: ImpactDirection::Inbound,
-        coverage: CoverageOptions::default(),
-        page: &page,
-    };
-    server
-        .read(|reader| {
-            let files = reader.query_with_path_options(
-                "sql",
-                Some("SELECT path FROM files ORDER BY path"),
-                None,
-                &opts,
-            )?;
-            let bundled = reader.query_with_path_options(
-                "sql",
-                Some("SELECT count(*) AS cnt FROM local_facts WHERE path LIKE '%/vendor/%' OR path LIKE '%/static/library/%'"),
-                None,
-                &opts,
-            )?;
-            Ok(json!({
-                "files": files["rows"]["items"],
-                "bundled_facts": bundled["rows"]["items"][0]["cnt"],
-            }))
-        })
-        .unwrap()
+    let mut harness = McpTestHarness::from_server(server.clone());
+    let files = harness
+        .payload(
+            "code_map_query",
+            json!({
+                "operation": "sql",
+                "sql": "SELECT path FROM files ORDER BY path",
+                "limit": 100
+            }),
+        )
+        .expect("files sql");
+    let bundled = harness
+        .payload(
+            "code_map_query",
+            json!({
+                "operation": "sql",
+                "sql": "SELECT count(*) AS cnt FROM local_facts WHERE path LIKE '%/vendor/%' OR path LIKE '%/static/library/%'",
+                "limit": 100
+            }),
+        )
+        .expect("bundled sql");
+    json!({
+        "files": files["rows"]["items"],
+        "bundled_facts": bundled["rows"]["items"][0]["cnt"],
+        "freshness": files["freshness"],
+    })
 }
 
 #[test]
@@ -104,16 +100,15 @@ fn source_only_scope_removes_bundles_without_hiding_consumer_sources() {
             "src/static/js/authored.js",
         ]
     );
+    let clean_db_bytes = std::fs::read(&server.db).unwrap();
     ws.write(
         "library/src/library/static/library/grid.js",
         "function rebuilt_bundle() {}\n",
     );
     let unchanged = inventory(&server);
-    assert_eq!(unchanged["freshness"]["refresh"], "none");
-    assert_eq!(
-        unchanged["freshness"]["output_root"],
-        clean["freshness"]["output_root"]
-    );
+    assert_eq!(unchanged["bundled_facts"], 0);
+    assert_eq!(unchanged["files"], clean["files"]);
+    assert_eq!(std::fs::read(&server.db).unwrap(), clean_db_bytes);
 
     ws.write(
         "library/frontend/src/grid.ts",
@@ -121,10 +116,7 @@ fn source_only_scope_removes_bundles_without_hiding_consumer_sources() {
     );
     invalidate_mcp_connection_cache(&server.db).unwrap();
     let changed = inventory(&server);
-    assert_eq!(changed["freshness"]["refresh"], "delta");
-    assert_ne!(
-        changed["freshness"]["output_root"],
-        clean["freshness"]["output_root"]
-    );
+    assert_eq!(changed["bundled_facts"], 0);
     assert_eq!(changed["files"], clean["files"]);
+    assert_ne!(std::fs::read(&server.db).unwrap(), clean_db_bytes);
 }

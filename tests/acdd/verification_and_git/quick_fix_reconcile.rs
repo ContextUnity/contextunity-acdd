@@ -182,8 +182,7 @@ fn code_diff_bounds_enforces_line_limit_and_new_file_ban() {
     let t2_new = TreeOid::new(git_cmd(repo, &["rev-parse", "HEAD^{tree}"])).unwrap();
 
     let adapter = acdd_core::config::Adapter::default();
-    let arch = acdd_code::lint_contract::ArchitectureConfig::default();
-    let provider = acdd::state_bridge::build_domain_providers(repo, &adapter, &arch, None, vec![])
+    let provider = acdd::state_bridge::build_domain_providers(repo, &adapter, None, vec![])
         .expect("domain providers");
     let make_req = |cand: Option<TreeOid>, gate_trees: BTreeMap<String, TreeOid>| DomainCheckReq {
         run_id: RunId::new("run-db").unwrap(),
@@ -397,8 +396,7 @@ gates:
 
     let cfg = base_engine_config(repo);
     let adapter = acdd_core::config::Adapter::default();
-    let arch = acdd_code::lint_contract::ArchitectureConfig::default();
-    let prov = acdd::state_bridge::build_domain_providers(repo, &adapter, &arch, None, vec![])
+    let prov = acdd::state_bridge::build_domain_providers(repo, &adapter, None, vec![])
         .expect("domain providers");
     let eng = StateEngine::open(cfg.clone(), Arc::clone(&prov)).unwrap();
     let q = StateQueryEngine::open_read_only(cfg, prov).unwrap();

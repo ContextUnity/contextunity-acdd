@@ -93,33 +93,19 @@ fn shared_mcp_harness_supports_server_rpc_and_cli_seams() {
 
     let server =
         in_process_server(&workspace).with_cache_dir(workspace.path(".acdd/extraction-cache"));
-    let page = acdd_core::response::QueryOptions::resolve(
-        &acdd_core::response::ResponsePolicy::default(),
-        Some(10),
-        0,
-        None,
-        None,
-    )
-    .unwrap();
-    let opts = acdd_code::spectrum::traversal::GraphQueryOptions {
-        lint: None,
-        depth: 1,
-        direction: acdd_code::spectrum::traversal::ImpactDirection::Inbound,
-        coverage: acdd_core::response::CoverageOptions::default(),
-        page: &page,
-    };
-    let stored_nodes = server
-        .read(|reader| {
-            let res = reader.query_with_path_options(
-                "sql",
-                Some("SELECT count(*) AS cnt FROM nodes"),
-                None,
-                &opts,
-            )?;
-            Ok(res["rows"]["items"][0]["cnt"].clone())
-        })
-        .unwrap();
-    assert!(stored_nodes.as_i64().unwrap() > 0);
+    let (is_err, text) = McpTestHarness::invoke_server_direct(
+        &server,
+        1,
+        "code_map_query",
+        json!({
+            "operation": "sql",
+            "selector": "SELECT count(*) AS cnt FROM nodes",
+            "format": "json"
+        }),
+    );
+    assert!(!is_err, "direct server SQL failed: {text}");
+    let stored_nodes: Value = serde_json::from_str(&text).unwrap();
+    assert!(stored_nodes["rows"]["items"][0]["cnt"].as_i64().unwrap() > 0);
 
     let mut client = McpTestHarness::from_server(server);
     let response = client
@@ -637,11 +623,11 @@ fn mcp_relative_worktrees_custom_dbs_and_extra_providers_contract() {
         ("docs/adr/0001-custom-db.md", "---\ntitle: Custom DB ADR\ndoc_type: adr\n---\n# Custom DB ADR\n"),
         (".acdd/workflows/default.yaml", "version: 2\ngit:\n  isolation: in_place\n  worktrees: manual\npaths:\n  adrs: [\"docs/adr/**\"]\nagents:\n  worker: {mode: subagent}\ngates:\n  - id: execute\n    agent: worker\n    proof: none\n    checks: []\n    context: [paths.adrs]\n    save:\n      handoff:\n        commit_scope: false\n        archive: false\n        prune: true\n"),
     ]);
-    workspace.seed_git().unwrap();
+    workspace.seed_git();
     let rel_wt = workspace.path(".worktrees/wt-rel");
     workspace
         .run_git(&["worktree", "add", "--detach", rel_wt.to_str().unwrap()])
-        .unwrap();
+        .expect("git worktree add");
     let (custom_code_db, wt_code_db, custom_state_db) = (
         workspace.path(".acdd/custom-code.sqlite"),
         rel_wt.join(".acdd/custom-code.sqlite"),
@@ -649,7 +635,15 @@ fn mcp_relative_worktrees_custom_dbs_and_extra_providers_contract() {
     );
     crate::harness::with_build_permit(|| workspace.build_to(&custom_code_db));
     crate::harness::with_build_permit(|| {
-        acdd_code::pipeline::build(&rel_wt, &wt_code_db, None).unwrap();
+        crate::harness::run_code_rpc(
+            &rel_wt,
+            &wt_code_db,
+            &acdd_core::ports::code_client::CodeRequest::Build {
+                output: None,
+                adapter_path: None,
+            },
+        )
+        .unwrap();
     });
 
     let server = Server::new(workspace.root().to_path_buf(), custom_code_db.clone())
@@ -678,7 +672,7 @@ fn mcp_relative_worktrees_custom_dbs_and_extra_providers_contract() {
         rel_wt.canonicalize().unwrap(),
         workspace.root().canonicalize().unwrap(),
     );
-    let adapter = acdd_code::scanner::load_adapter_with_lint(workspace.root(), None).unwrap();
+    let adapter = acdd_core::config::load_adapter(workspace.root(), None).unwrap();
     for (idx, (label, wt_sel, exp_wt)) in [
         ("rel", ".worktrees/wt-rel", &canon_wt),
         ("bare", "wt-rel", &canon_wt),
@@ -801,7 +795,6 @@ fn mcp_relative_worktrees_custom_dbs_and_extra_providers_contract() {
     let custom_providers = build_domain_providers(
         workspace.root(),
         &adapter,
-        &crate::common::lint_of(workspace.root(), &adapter),
         Some(custom_code_db.as_path()),
         vec![Arc::new(ProbeProvider)],
     )
@@ -839,14 +832,8 @@ fn mcp_relative_worktrees_custom_dbs_and_extra_providers_contract() {
             .unwrap(),
         DomainCheckOutcome::Passed { .. }
     ));
-    let default_providers = build_domain_providers(
-        workspace.root(),
-        &adapter,
-        &crate::common::lint_of(workspace.root(), &adapter),
-        None,
-        Vec::new(),
-    )
-    .unwrap();
+    let default_providers =
+        build_domain_providers(workspace.root(), &adapter, None, Vec::new()).unwrap();
     let FreshnessObservation::Passed {
         execution_digest_salt: Some(custom_salt),
         ..

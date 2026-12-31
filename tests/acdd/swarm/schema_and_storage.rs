@@ -23,14 +23,8 @@ use std::path::Path;
 fn embedded_and_repo_workflows_parse_and_validate_under_v2_swarm_schema() {
     let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let adapter = load_adapter(repo_root, None).expect("load repo adapter");
-    let providers = build_domain_providers(
-        repo_root,
-        &adapter,
-        &crate::common::lint_of(repo_root, &adapter),
-        None,
-        Vec::new(),
-    )
-    .expect("build providers");
+    let providers =
+        build_domain_providers(repo_root, &adapter, None, Vec::new()).expect("build providers");
     let opts = WorkflowValidationOptions {
         domain_providers: Some(&providers),
         acdd_modules: Some(&adapter.modules),
@@ -309,34 +303,30 @@ fn sqlite_v3_to_v4_migration_is_idempotent_and_preserves_existing_rows() {
     let tmp = ScopedTempDir::create("acdd-swarm-v4-mig").expect("tempdir");
     let db_path = tmp.path().join("state.sqlite");
 
-    {
-        let conn = rusqlite::Connection::open(&db_path).expect("open seed db");
-        conn.execute_batch(schema::SCHEMA_V1_SQL)
-            .expect("apply v1 sql");
-        conn.execute_batch(
-            "INSERT INTO _sqlite_meta (id, schema_version, write_seq, last_backup_seq) VALUES (1, 3, 7, 0);
-             ALTER TABLE runs ADD COLUMN spec_id TEXT;
-             ALTER TABLE runs ADD COLUMN attached_specs_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(attached_specs_json));
-             INSERT INTO runs (
-                 run_id, run_name, workspace, profile_id, profile_json,
-                 spec_digest, is_ephemeral, isolation, trace_id, status, created_at
-             ) VALUES (
-                 'run-v3', 'run-v3', '/tmp/ws', 'code', '{}',
-                 'digest-v3', 0, 'in_place', 'trace-v3', 'active', '2026-01-01T00:00:00Z'
-             );
-             INSERT INTO gate_nodes (
-                 run_id, node_id, kind, gate_id, seq_order, status, isolation
-             ) VALUES (
-                 'run-v3', 'root:build', 'root_gate', 'build', 0, 'ready', 'in_place'
-             );
-             INSERT INTO blackboard (
-                 run_id, node_id, author, topic, status, payload, created_at
-             ) VALUES (
-                 'run-v3', 'root:build', 'worker-1', 'notes', 'open', 'v3 note', '2026-01-01T00:00:00Z'
-             );",
-        )
-        .expect("seed v3 state");
-    }
+    crate::acdd::support::seed_legacy_state_db(
+        &db_path,
+        "INSERT INTO _sqlite_meta (id, schema_version, write_seq, last_backup_seq) VALUES (1, 3, 7, 0);
+         ALTER TABLE runs ADD COLUMN spec_id TEXT;
+         ALTER TABLE runs ADD COLUMN attached_specs_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(attached_specs_json));
+         PRAGMA user_version = 3;
+         INSERT INTO runs (
+             run_id, run_name, workspace, profile_id, profile_json,
+             spec_digest, is_ephemeral, isolation, trace_id, status, created_at
+         ) VALUES (
+             'run-v3', 'run-v3', '/tmp/ws', 'code', '{}',
+             'digest-v3', 0, 'in_place', 'trace-v3', 'active', '2026-01-01T00:00:00Z'
+         );
+         INSERT INTO gate_nodes (
+             run_id, node_id, kind, gate_id, seq_order, status, isolation
+         ) VALUES (
+             'run-v3', 'root:build', 'root_gate', 'build', 0, 'ready', 'in_place'
+         );
+         INSERT INTO blackboard (
+             run_id, node_id, author, topic, status, payload, created_at
+         ) VALUES (
+             'run-v3', 'root:build', 'worker-1', 'notes', 'open', 'v3 note', '2026-01-01T00:00:00Z'
+         );",
+    );
 
     let backend = SqliteStateBackend::open(&db_path).expect("migrate v3 -> v5");
     assert_eq!(
@@ -352,38 +342,48 @@ fn sqlite_v3_to_v4_migration_is_idempotent_and_preserves_existing_rows() {
         backend2.read_meta().expect("meta2").schema_version,
         schema::CURRENT_SCHEMA_VERSION
     );
-    drop(backend2);
 
-    let conn = rusqlite::Connection::open(&db_path).expect("inspect v4 schema");
-    let bb_cols: Vec<String> = conn
-        .prepare("PRAGMA table_info(blackboard)")
-        .unwrap()
-        .query_map([], |r| r.get(1))
-        .unwrap()
-        .map(Result::unwrap)
-        .collect();
+    let (bb_cols, gn_cols, payload, mentions, seq) = backend2
+        .inspect_read_only(|conn| {
+            let to_err = |e: Box<dyn std::error::Error>| {
+                acdd_core::errors::AcddError::new(ErrorCode::StorageError, e.to_string())
+            };
+            let bb_cols: Vec<String> = {
+                let mut stmt = conn
+                    .prepare("PRAGMA table_info(blackboard)")
+                    .map_err(|e| to_err(Box::new(e)))?;
+                let rows = stmt
+                    .query_map([], |r| r.get::<_, String>(1))
+                    .map_err(|e| to_err(Box::new(e)))?;
+                rows.map(|r| r.map_err(|e| to_err(Box::new(e))))
+                    .collect::<Result<Vec<_>, _>>()?
+            };
+            let gn_cols: Vec<String> = {
+                let mut stmt = conn
+                    .prepare("PRAGMA table_info(gate_nodes)")
+                    .map_err(|e| to_err(Box::new(e)))?;
+                let rows = stmt
+                    .query_map([], |r| r.get::<_, String>(1))
+                    .map_err(|e| to_err(Box::new(e)))?;
+                rows.map(|r| r.map_err(|e| to_err(Box::new(e))))
+                    .collect::<Result<Vec<_>, _>>()?
+            };
+            let (payload, mentions, seq): (String, String, i64) = conn
+                .query_row(
+                    "SELECT payload, mentions_json, seq FROM blackboard WHERE run_id = 'run-v3'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .map_err(|e| to_err(Box::new(e)))?;
+            Ok((bb_cols, gn_cols, payload, mentions, seq))
+        })
+        .expect("inspect v4 schema");
     for col in ["mentions_json", "thread_id", "seq"] {
         assert!(bb_cols.iter().any(|c| c == col), "missing blackboard.{col}");
     }
-
-    let gn_cols: Vec<String> = conn
-        .prepare("PRAGMA table_info(gate_nodes)")
-        .unwrap()
-        .query_map([], |r| r.get(1))
-        .unwrap()
-        .map(Result::unwrap)
-        .collect();
     for col in ["last_session_id", "reuse_count", "last_context_tokens"] {
         assert!(gn_cols.iter().any(|c| c == col), "missing gate_nodes.{col}");
     }
-
-    let (payload, mentions, seq): (String, String, i64) = conn
-        .query_row(
-            "SELECT payload, mentions_json, seq FROM blackboard WHERE run_id = 'run-v3'",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .expect("preserved v3 blackboard row");
     assert_eq!(payload, "v3 note");
     assert_eq!(mentions, "[]");
     assert!(seq >= 1);

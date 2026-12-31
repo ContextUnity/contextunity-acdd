@@ -119,6 +119,14 @@ mod binary_identity_guard {
             .or_else(|_| std::fs::copy(env!("CARGO_BIN_EXE_acdd"), &binary).map(|_| ()))
             .unwrap();
         set_executable(&binary);
+        let code_src = crate::common::acdd_code_bin();
+        let code_dst = workspace.path(".acdd/acdd-code");
+        if code_src.is_file() && !code_dst.exists() {
+            std::fs::hard_link(&code_src, &code_dst)
+                .or_else(|_| std::fs::copy(&code_src, &code_dst).map(|_| ()))
+                .unwrap();
+            set_executable(&code_dst);
+        }
         binary
     }
 
@@ -172,14 +180,11 @@ mod binary_identity_guard {
         drop(warm_client);
 
         // Confirm the SQLite index never received `after_drift`.
-        let conn = rusqlite::Connection::open(workspace.db()).unwrap();
-        let count: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM nodes WHERE name = 'after_drift'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
+        let count = crate::sqlite_fixture::sql_i64(
+            &workspace.db(),
+            "SELECT COUNT(*) FROM nodes WHERE name = 'after_drift';",
+        )
+        .unwrap();
         assert_eq!(
             count, 0,
             "stale server must not publish delta after binary drift"
@@ -200,6 +205,32 @@ mod binary_identity_guard {
         let mut client = StdioClient::with_binary(&workspace, &binary).unwrap();
         let pid = client.child().id();
         warm_then_drift_source(&mut client, &workspace);
+
+        #[cfg(target_os = "linux")]
+        let child_pids_of = |parent_pid: u32| -> Vec<u32> {
+            let mut out = Vec::new();
+            if let Ok(tasks) = std::fs::read_dir(format!("/proc/{parent_pid}/task")) {
+                for task in tasks.flatten() {
+                    if let Ok(text) = std::fs::read_to_string(task.path().join("children")) {
+                        for tok in text.split_whitespace() {
+                            if let Ok(cpid) = tok.parse::<u32>() {
+                                out.push(cpid);
+                            }
+                        }
+                    }
+                }
+            }
+            out.sort_unstable();
+            out.dedup();
+            out
+        };
+        #[cfg(target_os = "linux")]
+        let pre_drift_children = child_pids_of(pid);
+        #[cfg(target_os = "linux")]
+        assert!(
+            !pre_drift_children.is_empty(),
+            "warm MCP server should hold a live acdd-code child before reload"
+        );
 
         // Move running image to `.bak` and place a distinct valid binary at `.acdd/server`.
         std::fs::rename(&binary, &backup).unwrap();
@@ -246,6 +277,11 @@ mod binary_identity_guard {
                 observed, new_inode,
                 "server must re-exec stable path `.acdd/server`, not `.bak`"
             );
+            let remaining = child_pids_of(pid);
+            assert!(
+                pre_drift_children.iter().all(|c| !remaining.contains(c)),
+                "binary-drift reload leaked or zombied pre-reload acdd-code child: before={pre_drift_children:?}, after={remaining:?}"
+            );
         }
         assert_eq!(client.child().id(), pid);
 
@@ -269,16 +305,55 @@ mod binary_identity_guard {
             post_text.contains("after_drift") && post_reload["result"]["isError"] == json!(false),
             "re-exec'd server should index and serve after_drift, got: {post_text}"
         );
+
+        // Also verify SIGHUP reload reaps its warm `acdd-code` child cleanly with zero zombies.
+        #[cfg(target_os = "linux")]
+        {
+            let pre_sighup_children = child_pids_of(pid);
+            assert!(
+                !pre_sighup_children.is_empty(),
+                "post-reload query should warm a fresh acdd-code child before SIGHUP"
+            );
+            // SAFETY: `pid` is our live child MCP server process.
+            assert_eq!(
+                unsafe { libc::kill(pid as libc::pid_t, libc::SIGHUP) },
+                0,
+                "send SIGHUP to live MCP server"
+            );
+            let sighup_deadline = Instant::now() + Duration::from_secs(10);
+            while pre_sighup_children
+                .iter()
+                .any(|c| child_pids_of(pid).contains(c))
+                && Instant::now() < sighup_deadline
+            {
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            let after_sighup_children = child_pids_of(pid);
+            assert!(
+                pre_sighup_children
+                    .iter()
+                    .all(|c| !after_sighup_children.contains(c)),
+                "SIGHUP reload leaked or zombied warm acdd-code child: before={pre_sighup_children:?}, after={after_sighup_children:?}"
+            );
+            let after_sighup = client
+                .request_value_with_timeout(
+                    "tools/call",
+                    json!({ "name": "acdd_search", "arguments": { "query": "after_drift" } }),
+                    Duration::from_secs(5),
+                )
+                .expect("server must keep serving cleanly after SIGHUP reload");
+            assert!(
+                after_sighup.to_string().contains("after_drift")
+                    && after_sighup["result"]["isError"] == json!(false),
+                "{after_sighup}"
+            );
+        }
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn startup_replacement_before_identity_capture_blocks_stale_db_write() {
         use acdd::mcp::server::Server;
-        use rmcp::{
-            model::{CallToolRequestParams, CallToolResponse},
-            ServerHandler,
-        };
         use std::io::{BufRead, BufReader, Write};
         use std::process::{Command, Stdio};
 
@@ -324,27 +399,9 @@ mod binary_identity_guard {
 
             let server = Server::new(workspace_root.clone(), db_path.clone())
                 .with_cache_dir(workspace_root.join(".acdd/extraction-cache"));
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap();
-            let res = rt.block_on(async {
-                let ctx = crate::common::mcp_harness::McpTestHarness::direct_request_context(1);
-                let req = CallToolRequestParams::new("code_map_overview".to_owned())
-                    .with_arguments(serde_json::Map::new());
-                let CallToolResponse::Complete(res) = server.call_tool(req, ctx).await.unwrap()
-                else {
-                    panic!("incomplete");
-                };
-                res
-            });
-            let text = res
-                .content
-                .first()
-                .and_then(|c| c.as_text())
-                .map(|t| t.text.as_str())
-                .unwrap_or("");
-            assert_eq!(res.is_error, Some(true), "expected drift rejection: {text}");
+            let (is_error, text) =
+                call_tool_sync(&server, "code_map_overview", serde_json::Map::new());
+            assert_eq!(is_error, Some(true), "expected drift rejection: {text}");
             if mode == "rename_to_backup" || cfg!(target_os = "macos") {
                 assert!(
                     text.contains("BINARY_DRIFT_UNAVAILABLE"),
@@ -436,9 +493,40 @@ mod binary_identity_guard {
     }
 
     #[cfg(target_os = "linux")]
+    fn call_tool_sync(
+        server: &acdd::mcp::server::Server,
+        name: &str,
+        args: serde_json::Map<String, serde_json::Value>,
+    ) -> (Option<bool>, String) {
+        use rmcp::{
+            model::{CallToolRequestParams, CallToolResponse},
+            ServerHandler,
+        };
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let res = rt.block_on(async {
+            let ctx = crate::common::mcp_harness::McpTestHarness::direct_request_context(1);
+            let req = CallToolRequestParams::new(name.to_owned()).with_arguments(args);
+            let CallToolResponse::Complete(res) = server.call_tool(req, ctx).await.unwrap() else {
+                panic!("incomplete");
+            };
+            res
+        });
+        let text = res
+            .content
+            .first()
+            .and_then(|c| c.as_text())
+            .map(|t| t.text.clone())
+            .unwrap_or_default();
+        (res.is_error, text)
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
     fn cold_staged_publication_aborts_under_generation_lock_on_binary_drift() {
-        use acdd_code::pipeline::{build_with_selection_and_guard, hooks::PipelineTestHooks};
+        use acdd::mcp::server::Server;
         use std::process::Command;
 
         if std::env::var_os("ACDD_COLD_TOCTOU_CHILD").is_some() {
@@ -454,40 +542,24 @@ mod binary_identity_guard {
                 ExecutableDrift::Current
             );
 
-            let bin_for_hook = runner_bin.clone();
-            let hooks = PipelineTestHooks::before_generation_lock(move |_| {
-                let mut bytes = std::fs::read(&bin_for_hook).unwrap();
-                bytes.extend_from_slice(b"\0v2-during-staging");
-                let next = bin_for_hook.with_extension("next");
-                std::fs::write(&next, &bytes).unwrap();
-                set_executable(&next);
-                std::fs::rename(&next, &bin_for_hook).unwrap();
-            });
-            let guard = || -> anyhow::Result<()> {
-                match identity.check_current(None)? {
-                    ExecutableDrift::Current => Ok(()),
-                    ExecutableDrift::Replaced { live_path } => {
-                        anyhow::bail!("BINARY_DRIFT_RELOAD: changed at {}", live_path.display())
-                    }
-                    ExecutableDrift::Missing { live_path } => {
-                        anyhow::bail!(
-                            "BINARY_DRIFT_UNAVAILABLE: missing at {}",
-                            live_path.display()
-                        )
-                    }
-                }
-            };
-            let err = build_with_selection_and_guard(
-                &workspace_root,
-                &db_path,
-                None,
-                Some(hooks),
-                Some(&guard),
-            )
-            .unwrap_err();
+            let server = Server::new(workspace_root.clone(), db_path.clone())
+                .with_cache_dir(workspace_root.join(".acdd/extraction-cache"));
+
+            // Replace the running binary on disk before staged publication runs.
+            let mut bytes = std::fs::read(&runner_bin).unwrap();
+            bytes.extend_from_slice(b"\0v2-during-staging");
+            let next = runner_bin.with_extension("next");
+            std::fs::write(&next, &bytes).unwrap();
+            set_executable(&next);
+            std::fs::rename(&next, &runner_bin).unwrap();
+
+            let mut args = serde_json::Map::new();
+            args.insert("query".to_owned(), serde_json::json!("after_stage"));
+            let (is_error, text) = call_tool_sync(&server, "acdd_search", args);
+            assert_eq!(is_error, Some(true), "expected drift rejection: {text}");
             assert!(
-                err.to_string().contains("BINARY_DRIFT_RELOAD"),
-                "expected BINARY_DRIFT_RELOAD from cold generation-lock guard, got: {err:#}"
+                text.contains("BINARY_DRIFT_RELOAD"),
+                "expected BINARY_DRIFT_RELOAD from binary-drift guard, got: {text}"
             );
             return;
         }

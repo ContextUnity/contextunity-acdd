@@ -1,6 +1,3 @@
-use crate::common::cli as in_process_cli;
-use crate::common::mcp_harness as in_process;
-
 use super::*;
 
 #[path = "diagnostics_and_source/analyze_modes.rs"]

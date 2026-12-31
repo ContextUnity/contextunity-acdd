@@ -13,13 +13,11 @@ mod protocol;
 mod security;
 mod shell;
 
-use acdd_code::reader::codemap::LockedCodeMapSession;
-use acdd_code::scanner::{is_rel_path_ignored, IgnoreCache};
 use acdd_core::config::hooks::{HookMode, ToolMatcherKind as Kind};
 use acdd_core::config::{Adapter, ACDD_CONFIG_FILE};
-use acdd_code::lint_contract::LintConfig;
 use acdd_core::fs::confined_io::checked_child;
 use acdd_core::path_policy::resolve_relative_path;
+use acdd_core::ports::code_client::{CodeProviderClient, CodeRequest, CodeResponse};
 use clap::{Args, Subcommand};
 use decision::Surface;
 use guard::{GuardPolicyKind, GuardedVerdict, RuleClass};
@@ -63,7 +61,6 @@ pub(super) struct HookEnv<'a> {
     pub db: &'a Path,
     pub state_db: Option<&'a Path>,
     pub adapter: &'a Adapter,
-    pub lint: &'a acdd_code::lint_contract::ArchitectureConfig,
 }
 
 /// `false` before any I/O when hooks are switched off by `ACDD_HOOKS=off` or the workspace has no `acdd.yaml`.
@@ -101,6 +98,23 @@ pub(super) fn run(
     Ok(())
 }
 
+fn append_ignore_lines(path: &Path, lines: &mut Vec<String>) {
+    // allow-discard: absent or unreadable ignore files are skipped in hook evaluation
+    if let Ok(content) = std::fs::read_to_string(path) {
+        lines.extend(content.lines().map(str::to_owned));
+    }
+}
+
+fn build_checkout_gitignore(root: &Path) -> Option<acdd_core::fs::walk::PathPatterns> {
+    let mut lines = Vec::new();
+    append_ignore_lines(&root.join(".gitignore"), &mut lines);
+    append_ignore_lines(&root.join(".git").join("info").join("exclude"), &mut lines);
+    if lines.is_empty() {
+        return None;
+    }
+    // allow-discard: malformed gitignore lines fail open in read-only hook
+    acdd_core::fs::walk::PathPatterns::gitignore(&lines, false).ok()
+}
 fn evaluate(
     env: &HookEnv<'_>,
     call: &ToolCall,
@@ -120,14 +134,24 @@ fn evaluate(
     }
     // allow-discard: hook evaluation returns None if target root cannot be canonicalized
     let canonical = acdd_core::fs::canonicalize_path(env.target_root).ok()?;
-    let cache = std::cell::RefCell::new(IgnoreCache::default());
+    let walk_ignore =
+        acdd_core::fs::walk::CompiledWalkIgnore::new(env.adapter.ignored_names.clone());
+    let gitignore_cache: std::cell::RefCell<
+        std::collections::HashMap<PathBuf, Option<acdd_core::fs::walk::PathPatterns>>,
+    > = std::cell::RefCell::new(std::collections::HashMap::new());
     let ignored_in = |checkout_canonical: &Path, rel: &str| {
-        is_rel_path_ignored(
-            checkout_canonical,
-            rel,
-            Some(env.adapter),
-            &mut cache.borrow_mut(),
-        )
+        if walk_ignore.skips_rel_path(rel) {
+            return true;
+        }
+        let mut cache = gitignore_cache.borrow_mut();
+        let gitignore = cache
+            .entry(checkout_canonical.to_path_buf())
+            .or_insert_with(|| build_checkout_gitignore(checkout_canonical));
+        gitignore.as_ref().is_some_and(|gi| {
+            gi.matches_path_or_parents(rel)
+                || (checkout_canonical.join(rel).is_dir()
+                    && gi.matches_path_or_parents(&format!("{rel}/_")))
+        })
     };
     let resolve =
         |raw: &str| context::resolve_within(env.target_root, &canonical, call.cwd.as_deref(), raw);
@@ -184,10 +208,19 @@ fn evaluate(
     // Stage 2 (Detectors): query live index snapshot, or degrade gracefully to `acdd.yaml` facts when a primary
     // index exists but the linked worktree overlay is stale/unreadable; unindexed repos stay fail-open.
     let (paths, searches) = decision::plan(&intents);
-    let snapshot_facts = open_snapshot_for(env, &resolved_checkout).and_then(|snap| {
-        // allow-discard: hook degrades to acdd.yaml facts if overlay query fails
-        snap.reader().hook_facts(&paths, &searches).ok()
-    });
+    let provider =
+        crate::state_bridge::code_provider_for(env.root, &resolved_checkout, Some(env.db));
+    // allow-discard: hook degrades to acdd.yaml facts if acdd-code or overlay query fails
+    let snapshot_facts = match provider.call(&CodeRequest::HookProbe {
+        paths: paths.clone(),
+        searches,
+    }) {
+        Ok(CodeResponse::HookProbe { paths, symbols }) => Some(decision::HookFacts {
+            paths,
+            symbols: symbols.into_iter().collect(),
+        }),
+        _ => None,
+    };
     let (facts, index_degraded) = match snapshot_facts {
         Some(facts) => (facts, false),
         None if env.db.is_file() => (
@@ -237,16 +270,10 @@ fn evaluate(
     })
 }
 
-fn open_snapshot(env: &HookEnv<'_>) -> Option<LockedCodeMapSession> {
-    open_snapshot_for(env, env.target_root)
-}
-
-fn open_snapshot_for(env: &HookEnv<'_>, checkout_root: &Path) -> Option<LockedCodeMapSession> {
-    crate::state_bridge::open_strict_readonly_code_snapshot(env.root, checkout_root, Some(env.db))
-}
-
-/// Scope verdict for the call's write targets under the claim active in the target checkout; without a readable
-/// index the hook allows (missing-index fail-open precedes the claim lookup).
+/// Scope verdict for the call's write targets under the active state claim in the target checkout.
+///
+/// State-claim scope enforcement runs independently of any disposable code-map snapshot; optional
+/// `PreEditShields` are requested from `acdd-code` only when a readable snapshot exists.
 fn evaluate_write(
     env: &HookEnv<'_>,
     call: &ToolCall,
@@ -264,7 +291,6 @@ fn evaluate_write(
     if targets.is_empty() {
         return None;
     }
-    let snapshot = open_snapshot(env)?;
     // allow-discard: hook fails open when claim context unavailable
     let claim = crate::state_bridge::active_node_context(
         env.target_root,
@@ -292,12 +318,25 @@ fn evaluate_write(
         .filter(|t| t.1)
         .map(|t| t.0.clone())
         .collect();
-    let shields = acdd_code::reader::shields::outline_pre_edit_shields(
-        snapshot.reader(),
-        env.lint,
-        &writable,
-        protected,
+    let (wt_db, primary_db) = crate::state_bridge::worktree_db::worktree_code_db_candidate(
+        env.root,
+        env.target_root,
+        Some(env.db),
     );
+    let has_code_snapshot = wt_db.is_file() || primary_db.is_file();
+    let shields = if writable.is_empty() || !has_code_snapshot {
+        std::collections::BTreeMap::new()
+    } else {
+        let provider =
+            crate::state_bridge::code_provider_for(env.root, env.target_root, Some(env.db));
+        match provider.call(&CodeRequest::PreEditShields {
+            paths: writable,
+            protected: protected.to_vec(),
+        }) {
+            Ok(CodeResponse::PreEditShields { shields }) => shields,
+            _ => std::collections::BTreeMap::new(),
+        }
+    };
     let decision = admitted
         .iter()
         .map(|(path, writable)| {

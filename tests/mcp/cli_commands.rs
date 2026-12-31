@@ -217,7 +217,12 @@ mod output_failures {
             if case == "success" {
                 assert_succeeded(&output, case);
             } else {
-                assert_failed_with(&output, "documentation check failed", case);
+                assert!(
+                    !output.status.success() && stderr(&output).is_empty(),
+                    "{case}: {:?} {}",
+                    output.status.code(),
+                    stderr(&output)
+                );
             }
         }
     }
@@ -353,7 +358,7 @@ fn cli_writer_handles_broken_pipe_and_docs_check_write_failures() {
         } else {
             let error = result.expect_err(case);
             assert!(
-                error.to_string().contains("documentation check failed"),
+                error.to_string().contains("ACDD_WORKFLOW_SCHEMA_INVALID"),
                 "{case}: {error}"
             );
         }
@@ -538,4 +543,238 @@ fn sibling_delegation_resolves_table_and_fails_closed_when_missing() {
         assert_eq!(out.status.code(), Some(2), "{path_env}: {}", stderr(&out));
         assert_failed_with(&out, "SIBLING_BINARY_MISSING", path_env);
     }
+
+    // Providerless pure-FS read parity between CLI and MCP when `acdd-code` is absent:
+    // supports `lines`, `raw`, `search` (literal + regex + context), rejects `--selector` with
+    // `SIBLING_BINARY_MISSING`, and bounds >1.6 MiB raw reads without blowing output budgets.
+    let read_ws = Workspace::new();
+    read_ws.write(
+        "src/sample.rs",
+        "line_one\nneedle_alpha\nmiddle_line\nneedle_beta\nline_five\n",
+    );
+    read_ws.write("huge.txt", &"x".repeat(1_700_000));
+    let run_providerless_cli = |args: &[&str]| {
+        let mut cmd = Command::new(&acdd_copy);
+        crate::common::isolate_acdd_env(&mut cmd)
+            .env("PATH", "")
+            .arg("-C")
+            .arg(read_ws.root())
+            .args(args);
+        run_stable(&mut cmd)
+    };
+    let cli_search = run_providerless_cli(&[
+        "--format",
+        "json",
+        "read",
+        "src/sample.rs",
+        "--mode",
+        "search",
+        "--pattern",
+        "needle_beta",
+        "--context",
+        "1",
+    ]);
+    assert!(cli_search.status.success(), "{}", stderr(&cli_search));
+    let cli_search_val: Value = serde_json::from_slice(&cli_search.stdout).unwrap();
+    assert_eq!(cli_search_val["fallback"], "pure_fs");
+    assert_eq!(cli_search_val["mode"], "search");
+    let search_text = cli_search_val["content"].as_str().unwrap();
+    assert!(
+        search_text.contains("3: middle_line")
+            && search_text.contains("4: needle_beta")
+            && search_text.contains("5: line_five"),
+        "{cli_search_val}"
+    );
+    let cli_regex = run_providerless_cli(&[
+        "--format",
+        "json",
+        "read",
+        "src/sample.rs",
+        "--pattern",
+        "needle_(alpha|beta)",
+        "--regex",
+    ]);
+    assert!(cli_regex.status.success(), "{}", stderr(&cli_regex));
+    let cli_regex_val: Value = serde_json::from_slice(&cli_regex.stdout).unwrap();
+    assert_eq!(cli_regex_val["mode"], "search");
+    assert!(cli_regex_val["content"]
+        .as_str()
+        .unwrap()
+        .contains("needle_alpha"));
+    assert!(cli_regex_val["content"]
+        .as_str()
+        .unwrap()
+        .contains("needle_beta"));
+
+    let cli_selector_err = run_providerless_cli(&[
+        "--format",
+        "json",
+        "read",
+        "src/sample.rs",
+        "--selector",
+        "needle_alpha",
+    ]);
+    assert_eq!(cli_selector_err.status.code(), Some(2));
+    assert_failed_with(&cli_selector_err, "SIBLING_BINARY_MISSING", "selector read");
+
+    for fmt in ["json", "markdown"] {
+        let huge = run_providerless_cli(&["--format", fmt, "read", "huge.txt", "--mode", "raw"]);
+        assert!(
+            huge.status.success(),
+            "providerless {fmt} raw read of 1.7MB file must return bounded truncated output: {}",
+            stderr(&huge)
+        );
+        if fmt == "json" {
+            let huge_val: Value = serde_json::from_slice(&huge.stdout).unwrap();
+            assert_eq!(huge_val["truncated"], true, "{huge_val}");
+            assert_eq!(huge_val["fallback"], "pure_fs");
+            assert!(!huge_val["content"].as_str().unwrap().is_empty());
+        } else {
+            let md = String::from_utf8_lossy(&huge.stdout);
+            assert!(md.contains("truncated=true"), "{md}");
+        }
+    }
+
+    // Mirror the same providerless checks over MCP stdio (`acdd_read`).
+    let mut mcp_cmd = Command::new(&acdd_copy);
+    crate::common::isolate_acdd_env(&mut mcp_cmd)
+        .env("PATH", "")
+        .arg("-C")
+        .arg(read_ws.root())
+        .arg("serve");
+    let mut mcp_client = crate::common::mcp_client::StdioClient::with_command(&mut mcp_cmd)
+        .expect("providerless MCP serve");
+    let mcp_call = |client: &mut crate::common::mcp_client::StdioClient, args: Value| {
+        client
+            .request_value(
+                "tools/call",
+                serde_json::json!({ "name": "acdd_read", "arguments": args }),
+            )
+            .expect("MCP transport")
+    };
+    let mcp_search_resp = mcp_call(
+        &mut mcp_client,
+        serde_json::json!({
+            "path": "src/sample.rs",
+            "mode": "search",
+            "pattern": "needle_beta",
+            "context": 1,
+            "format": "json"
+        }),
+    );
+    assert_eq!(
+        mcp_search_resp["result"]["isError"], false,
+        "{mcp_search_resp}"
+    );
+    let mcp_search: Value = serde_json::from_str(
+        mcp_search_resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(mcp_search["fallback"], "pure_fs");
+    assert_eq!(mcp_search["content"], cli_search_val["content"]);
+    let mcp_huge_resp = mcp_call(
+        &mut mcp_client,
+        serde_json::json!({ "path": "huge.txt", "mode": "raw", "format": "json" }),
+    );
+    assert_eq!(mcp_huge_resp["result"]["isError"], false, "{mcp_huge_resp}");
+    let mcp_huge: Value = serde_json::from_str(
+        mcp_huge_resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(mcp_huge["truncated"], true, "{mcp_huge}");
+    assert_eq!(mcp_huge["fallback"], "pure_fs");
+    // Escaped control-char Raw + Lines continuation parity on CLI and MCP (default & 4096-byte caps).
+    std::fs::write(read_ws.path("ctrl_raw.txt"), "\x01".repeat(96 * 1024)).unwrap();
+    let cli_ctrl_default =
+        run_providerless_cli(&["--format", "json", "read", "ctrl_raw.txt", "--mode", "raw"]);
+    assert!(
+        cli_ctrl_default.status.success(),
+        "{}",
+        stderr(&cli_ctrl_default)
+    );
+    let cli_ctrl_default_val: Value = serde_json::from_slice(&cli_ctrl_default.stdout).unwrap();
+    assert_eq!(
+        cli_ctrl_default_val["truncated"], true,
+        "{cli_ctrl_default_val}"
+    );
+    assert!(
+        !cli_ctrl_default_val["content"].as_str().unwrap().is_empty(),
+        "{cli_ctrl_default_val}"
+    );
+
+    let capped_ws = Workspace::new();
+    std::fs::write(
+        capped_ws.path("acdd.yaml"),
+        "response:\n  max_output_bytes: 4096\n",
+    )
+    .unwrap();
+    std::fs::write(capped_ws.path("ctrl_raw.txt"), "\x01".repeat(96 * 1024)).unwrap();
+    std::fs::write(
+        capped_ws.path("ctrl_lines.txt"),
+        format!("{}\nnext\n", "\x01".repeat(600)),
+    )
+    .unwrap();
+    for (file, mode, expect_next) in [
+        ("ctrl_raw.txt", "raw", None),
+        ("ctrl_lines.txt", "lines", Some(2u64)),
+    ] {
+        let mut cmd = Command::new(&acdd_copy);
+        crate::common::isolate_acdd_env(&mut cmd)
+            .env("PATH", "")
+            .arg("-C")
+            .arg(capped_ws.root())
+            .args(["--format", "json", "read", file, "--mode", mode]);
+        let out = run_stable(&mut cmd);
+        assert!(out.status.success(), "{file}/{mode}: {}", stderr(&out));
+        let val: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(val["truncated"], true, "{val}");
+        assert!(!val["content"].as_str().unwrap().is_empty(), "{val}");
+        assert_eq!(val["next_start_line"].as_u64(), expect_next, "{val}");
+    }
+    let mut capped_mcp_cmd = Command::new(&acdd_copy);
+    crate::common::isolate_acdd_env(&mut capped_mcp_cmd)
+        .env("PATH", "")
+        .arg("-C")
+        .arg(capped_ws.root())
+        .arg("serve");
+    let mut capped_mcp = crate::common::mcp_client::StdioClient::with_command(&mut capped_mcp_cmd)
+        .expect("capped providerless MCP serve");
+    for (file, mode, expect_next) in [
+        ("ctrl_raw.txt", "raw", None),
+        ("ctrl_lines.txt", "lines", Some(2u64)),
+    ] {
+        let resp = mcp_call(
+            &mut capped_mcp,
+            serde_json::json!({ "path": file, "mode": mode, "format": "json" }),
+        );
+        assert_eq!(resp["result"]["isError"], false, "{resp}");
+        let val: Value =
+            serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(val["truncated"], true, "{val}");
+        assert!(!val["content"].as_str().unwrap().is_empty(), "{val}");
+        assert_eq!(val["next_start_line"].as_u64(), expect_next, "{val}");
+    }
+    drop(capped_mcp);
+
+    let mcp_sel_err = mcp_call(
+        &mut mcp_client,
+        serde_json::json!({
+            "path": "src/sample.rs",
+            "selector": "needle_alpha",
+            "format": "json"
+        }),
+    );
+    assert_eq!(mcp_sel_err["result"]["isError"], true, "{mcp_sel_err}");
+    assert!(
+        mcp_sel_err["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("SIBLING_BINARY_MISSING"),
+        "{mcp_sel_err}"
+    );
+    drop(mcp_client);
 }

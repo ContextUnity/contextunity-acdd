@@ -1,13 +1,54 @@
 //! MCP-specific workspaces, shared snapshots, and indexed observations.
 
 pub use crate::common::mcp_harness::{HarnessError, HarnessResult, McpTestHarness};
-use crate::common::workspace::{ConcurrencyGate, Workspace};
+use crate::common::Workspace;
+use acdd_core::ports::code_client::{CodeRequest, CodeResponse};
 use std::{
     fs,
+    io::Write,
     ops::{Deref, DerefMut},
     path::{Path, PathBuf},
-    sync::{Arc, OnceLock},
+    process::{Command, Stdio},
+    sync::{Arc, Condvar, Mutex, OnceLock},
 };
+
+struct ConcurrencyGate {
+    limit: usize,
+    active: Mutex<usize>,
+    available: Condvar,
+}
+
+impl ConcurrencyGate {
+    const fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            active: Mutex::new(0),
+            available: Condvar::new(),
+        }
+    }
+
+    fn run<T>(&self, action: impl FnOnce() -> T) -> T {
+        let mut guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        while *guard >= self.limit {
+            guard = self
+                .available
+                .wait(guard)
+                .unwrap_or_else(|e| e.into_inner());
+        }
+        *guard += 1;
+        drop(guard);
+        struct Release<'a>(&'a ConcurrencyGate);
+        impl Drop for Release<'_> {
+            fn drop(&mut self) {
+                let mut guard = self.0.active.lock().unwrap_or_else(|e| e.into_inner());
+                *guard = guard.saturating_sub(1);
+                self.0.available.notify_one();
+            }
+        }
+        let _release = Release(self);
+        action()
+    }
+}
 
 static MCP_BUILD_GATE: ConcurrencyGate = ConcurrencyGate::new(4);
 
@@ -15,12 +56,136 @@ pub fn with_build_permit<T>(run: impl FnOnce() -> T) -> T {
     MCP_BUILD_GATE.run(run)
 }
 
-pub fn build_workspace(workspace: &Workspace) -> serde_json::Value {
+pub fn build_workspace(workspace: &Workspace) {
     with_build_permit(|| workspace.build())
 }
 
-/// Captures an immutable workspace tree (and optional `.git` / prebuilt index) in RAM so tests
-/// materialize isolated local workspaces without repeating `seed_git()` or `Workspace::build()`.
+/// Sends a single typed [`CodeRequest`] to `acdd-code stdio-oneshot` and returns its [`CodeResponse`].
+pub fn run_code_rpc(root: &Path, db: &Path, request: &CodeRequest) -> anyhow::Result<CodeResponse> {
+    let mut cmd = Command::new(crate::common::acdd_code_bin());
+    cmd.arg("--root")
+        .arg(root)
+        .arg("--db")
+        .arg(db)
+        .arg("stdio-oneshot")
+        .env(
+            "ACDD_EXTRACTION_CACHE_DIR",
+            root.join(".acdd/extraction-cache"),
+        )
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    crate::common::isolate_acdd_env(&mut cmd);
+    let mut child = cmd.spawn()?;
+    {
+        let mut stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("acdd-code stdin not piped"))?;
+        let line = serde_json::to_string(request)?;
+        writeln!(stdin, "{line}")?;
+        stdin.flush()?;
+    }
+    let output = child.wait_with_output()?;
+    if !output.status.success() {
+        anyhow::bail!(
+            "acdd-code stdio-oneshot failed ({}): stdout={} stderr={}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let first_line = stdout
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .ok_or_else(|| anyhow::anyhow!("empty stdout from acdd-code stdio-oneshot"))?;
+    Ok(serde_json::from_str(first_line)?)
+}
+
+/// Runs `CodeRequest::Build` via `acdd-code stdio-oneshot` and returns the JSON payload.
+pub fn build_workspace_json(workspace: &Workspace, db: &Path) -> anyhow::Result<serde_json::Value> {
+    match with_build_permit(|| {
+        run_code_rpc(
+            workspace.root(),
+            db,
+            &CodeRequest::Build {
+                output: None,
+                adapter_path: None,
+            },
+        )
+    })? {
+        resp @ CodeResponse::Build { .. } => Ok(serde_json::to_value(&resp)?),
+        CodeResponse::Error { code, message } => anyhow::bail!("{code}: {message}"),
+        other => anyhow::bail!("unexpected Build response: {other:?}"),
+    }
+}
+
+/// Runs `CodeRequest::Delta` via `acdd-code stdio-oneshot` and returns the JSON payload.
+pub fn delta_workspace_json(
+    workspace: &Workspace,
+    db: &Path,
+    modified: &[&str],
+) -> anyhow::Result<serde_json::Value> {
+    let req = CodeRequest::Delta {
+        modified: modified.iter().map(|s| (*s).to_owned()).collect(),
+        adapter: None,
+    };
+    match with_build_permit(|| run_code_rpc(workspace.root(), db, &req))? {
+        CodeResponse::Delta { report } => {
+            let mut val = serde_json::to_value(&report)?;
+            if let Some(mode) = val.get("build_mode").and_then(|v| v.as_str()) {
+                let camel = match mode {
+                    "incremental_delta" => Some("IncrementalDelta"),
+                    "cold" => Some("Cold"),
+                    "overlay" => Some("Overlay"),
+                    _ => None,
+                };
+                if let Some(c) = camel {
+                    val["build_mode"] = serde_json::json!(c);
+                }
+            }
+            Ok(val)
+        }
+        CodeResponse::Error { code, message } => anyhow::bail!("{code}: {message}"),
+        other => anyhow::bail!("unexpected Delta response: {other:?}"),
+    }
+}
+
+/// Computes the primary-anchored overlay SQLite path `<primary>/.acdd/overlays/<slug>-<hash>.sqlite`.
+pub fn overlay_path_for_worktree(
+    primary_root: &Path,
+    worktree_root: &Path,
+) -> anyhow::Result<PathBuf> {
+    let primary_canon = acdd_core::fs::workspace_paths::canonical_root(primary_root)?;
+    let wt_canon = acdd_core::fs::workspace_paths::canonical_root(worktree_root)?;
+    let raw_name = wt_canon
+        .file_name()
+        .map(|n| n.to_string_lossy())
+        .unwrap_or_default();
+    let mut slug: String = raw_name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .take(40)
+        .collect();
+    if slug.is_empty() {
+        slug.push_str("wt");
+    }
+    let digest = acdd_core::format::hash::sha256_bytes(wt_canon.to_string_lossy().as_bytes());
+    let short: String = digest.iter().take(6).map(|b| format!("{b:02x}")).collect();
+    let rel = Path::new(".acdd/overlays").join(format!("{slug}-{short}.sqlite"));
+    acdd_core::config::checked_child(&primary_canon, &rel)
+        .map_err(|err| anyhow::anyhow!("confine overlay path '{}': {err}", rel.display()))
+}
+
+/// Captures an immutable workspace tree (and optional `.git` / prebuilt index flag) in RAM so tests
+/// materialize isolated local workspaces without repeating `seed_git()`.
 pub struct WorkspaceSnapshot {
     dirs: Vec<PathBuf>,
     files: Vec<(PathBuf, Vec<u8>)>,
@@ -39,12 +204,7 @@ impl WorkspaceSnapshot {
     fn capture_inner(files: &[(&str, &str)], seed_git: bool, build_index: bool) -> Self {
         let workspace = Workspace::with_files(files);
         if seed_git {
-            workspace
-                .seed_git()
-                .expect("capture snapshot git seed should succeed");
-        }
-        if build_index {
-            with_build_permit(|| workspace.build());
+            workspace.seed_git();
         }
         let root = workspace.root();
         let mut dirs = Vec::new();
@@ -62,7 +222,8 @@ impl WorkspaceSnapshot {
                     || matches!(
                         rel.to_str(),
                         Some(
-                            ".acdd/code-map.sqlite.lock"
+                            ".acdd/code-map.sqlite"
+                                | ".acdd/code-map.sqlite.lock"
                                 | ".acdd/code-map.sqlite.verified.json"
                                 | ".acdd/code-map.sqlite-wal"
                                 | ".acdd/code-map.sqlite-shm"
@@ -104,92 +265,7 @@ impl WorkspaceSnapshot {
             workspace.write_bytes(path, bytes);
         }
         if self.has_indexed_db {
-            use acdd_code::{
-                models::FileEntry,
-                store::commitments::{
-                    core::compute_merkle_root, read_metadata, write_metadata, MetadataKey as K,
-                },
-            };
-
-            let conn = rusqlite::Connection::open(workspace.db()).unwrap();
-            conn.execute_batch("PRAGMA synchronous = OFF;").unwrap();
-            let canonical_root = workspace.canonical_root().to_string_lossy().into_owned();
-            write_metadata(&conn, K::WorkspaceRoot, &canonical_root).unwrap();
-
-            let raw_inventory = read_metadata(&conn, K::InventorySnapshot).unwrap();
-            let mut entries: Vec<FileEntry> = serde_json::from_str(&raw_inventory).unwrap();
-            for entry in &mut entries {
-                let path = workspace.path(&entry.path);
-                if let Ok(meta) = fs::symlink_metadata(&path) {
-                    if !meta.file_type().is_symlink() && meta.is_file() {
-                        entry.mtime_ns = meta
-                            .modified()
-                            .unwrap_or(std::time::SystemTime::UNIX_EPOCH)
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .unwrap_or_default()
-                            .as_nanos();
-                        #[cfg(unix)]
-                        {
-                            use std::os::unix::fs::MetadataExt;
-                            entry.identity = [
-                                meta.dev(),
-                                meta.ino(),
-                                meta.ctime()
-                                    .cast_unsigned()
-                                    .wrapping_mul(1_000_000_000)
-                                    .wrapping_add(meta.ctime_nsec().cast_unsigned()),
-                            ];
-                        }
-                    }
-                }
-            }
-            write_metadata(
-                &conn,
-                K::InventorySnapshot,
-                &serde_json::to_string(&entries).unwrap(),
-            )
-            .unwrap();
-            write_metadata(
-                &conn,
-                K::CorpusHash,
-                &acdd_core::format::hash::sha256_serde_json_hex(&entries).unwrap(),
-            )
-            .unwrap();
-
-            let domains = conn
-                .prepare("SELECT domain, CASE WHEN typeof(digest)='blob' THEN lower(hex(digest)) ELSE digest END FROM domain_commitments WHERE owner_id=0 ORDER BY domain")
-                .unwrap()
-                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-                .unwrap()
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap();
-            let merkle_keys = [
-                K::SchemaVersion.as_str(),
-                K::IndexSemanticsVersion.as_str(),
-                K::IndexerEngine.as_str(),
-                K::WorkspaceRoot.as_str(),
-                K::Adapter.as_str(),
-                K::CorpusHash.as_str(),
-                K::CommitmentAlgorithm.as_str(),
-                K::InventorySnapshot.as_str(),
-                K::ManifestDigest.as_str(),
-            ];
-            let metadata = conn
-                .prepare("SELECT key, value FROM metadata WHERE key IN (?1,?2,?3,?4,?5,?6,?7,?8,?9) ORDER BY key")
-                .unwrap()
-                .query_map(merkle_keys, |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-                .unwrap()
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap();
-            let output_root = compute_merkle_root(&domains, &metadata);
-            write_metadata(&conn, K::OutputRoot, &output_root).unwrap();
-            drop(conn);
-            acdd_code::store::cache::publish_verified(
-                &workspace.db(),
-                &workspace.canonical_root(),
-                &output_root,
-            )
-            .unwrap();
+            build_workspace(&workspace);
         }
         workspace
     }

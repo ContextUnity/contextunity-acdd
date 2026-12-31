@@ -62,7 +62,7 @@ fn run_git(root: &Path, args: &[&str]) {
 }
 
 fn build_db(root: &Path) {
-    acdd_code::pipeline::build(root, &root.join(".acdd/code-map.sqlite"), None).unwrap();
+    super::support::build_code_map(root, &root.join(".acdd/code-map.sqlite"), None);
 }
 
 /// Live git workspace with a mutated public signature plus the composite provider.
@@ -126,14 +126,7 @@ impl Fx {
         )
         .unwrap();
 
-        let provider = build_domain_providers(
-            root,
-            &Adapter::default(),
-            &crate::common::lint_of(root, &Adapter::default()),
-            None,
-            Vec::new(),
-        )
-        .unwrap();
+        let provider = build_domain_providers(root, &Adapter::default(), None, Vec::new()).unwrap();
         let seam_req = DomainCheckReq {
             run_id: RunId::new("r1").unwrap(),
             node_cursor: "t1.build".parse().unwrap(),
@@ -1046,14 +1039,7 @@ fn code_seam_live_overlay_matches_selectors_and_fails_closed() {
                 DomainCheckOutcome::Passed { .. }
             )
         };
-    let provider = build_domain_providers(
-        root,
-        &Adapter::default(),
-        &crate::common::lint_of(root, &Adapter::default()),
-        None,
-        Vec::new(),
-    )
-    .unwrap();
+    let provider = build_domain_providers(root, &Adapter::default(), None, Vec::new()).unwrap();
 
     let entry_req = req("src/engine.rs", "tests/seam_test.rs::calls_entry");
     for (symbol, expect) in [
@@ -1082,14 +1068,7 @@ fn code_seam_live_overlay_matches_selectors_and_fails_closed() {
         sensitive: vec!["src/secret.rs".to_owned()],
         ..Adapter::default()
     };
-    let guarded = build_domain_providers(
-        root,
-        &sensitive,
-        &crate::common::lint_of(root, &sensitive),
-        None,
-        Vec::new(),
-    )
-    .unwrap();
+    let guarded = build_domain_providers(root, &sensitive, None, Vec::new()).unwrap();
     assert!(!passes(&guarded, &secret_req, &hidden), "sensitive path");
     assert!(
         !passes(&guarded, &secret_req, &json!({})),
@@ -1125,7 +1104,7 @@ fn code_seam_live_overlay_matches_selectors_and_fails_closed() {
     // Stale index: an indexed edge into a now-sensitive or oversized destination that the scope walk
     // no longer reaches must not satisfy the seam walk.
     write("src/big.rs", "pub fn heavy() -> i32 { 1 }\n");
-    acdd_code::pipeline::build(root, &root.join(".acdd/code-map.sqlite"), None).unwrap();
+    super::support::build_code_map(root, &root.join(".acdd/code-map.sqlite"), None);
     write(".ignore", "src/secret.rs\n");
     let wide_req = req("src/*.rs", "tests/seam_test.rs::calls_secret");
     assert!(passes(&provider, &wide_req, &json!({})), "indexed hop");

@@ -68,7 +68,7 @@ fn collect_git_diff_paths_raw(
 
 /// Collect workspace-relative staged changes (`--cached`) against `HEAD`.
 #[cfg(feature = "lint")]
-pub(super) fn collect_staged_diff_paths(worktree: &Path) -> BTreeSet<String> {
+pub(crate) fn collect_staged_diff_paths(worktree: &Path) -> BTreeSet<String> {
     collect_nul_git_paths_raw(
         worktree,
         &[
@@ -88,7 +88,7 @@ pub(super) fn collect_staged_diff_paths(worktree: &Path) -> BTreeSet<String> {
 
 /// Collect workspace-relative tracked changes against `baseline_ref` (or `HEAD`) plus untracked
 /// non-ignored files in `worktree`. Works uniformly for code, docs, workflows, and instructions.
-pub(super) fn collect_active_diff_paths(
+pub(crate) fn collect_active_diff_paths(
     worktree: &Path,
     baseline_ref: Option<&str>,
 ) -> BTreeSet<String> {
@@ -103,4 +103,48 @@ pub(super) fn collect_active_diff_paths(
         is_non_meta_rel,
     ));
     paths
+}
+
+/// Resolves `--staged`, `--changed`, or `--base` diff scoping into `(diff_paths, baseline_ref, staged)`.
+#[cfg(feature = "lint")]
+pub(crate) fn resolve_lint_diff_scope(
+    worktree: &Path,
+    staged: bool,
+    changed: bool,
+    base: Option<&str>,
+) -> anyhow::Result<(Option<Vec<String>>, Option<String>, bool)> {
+    match (staged, changed, base) {
+        (false, false, None) => Ok((None, None, false)),
+        (true, false, None) => {
+            acdd_core::git::ensure_git_repo(worktree)?;
+            let head = acdd_core::git::git_head_oid(worktree)?.map(|_| "HEAD".to_owned());
+            let paths = collect_staged_diff_paths(worktree).into_iter().collect();
+            Ok((Some(paths), head, true))
+        }
+        (false, true, None) => {
+            acdd_core::git::ensure_git_repo(worktree)?;
+            let head = acdd_core::git::git_head_oid(worktree)?.map(|_| "HEAD".to_owned());
+            let mut paths = collect_active_diff_paths(worktree, None);
+            if head.is_none() {
+                paths.extend(collect_staged_diff_paths(worktree));
+            }
+            Ok((Some(paths.into_iter().collect()), head, false))
+        }
+        (false, false, Some(base_ref)) => {
+            acdd_core::git::ensure_git_repo(worktree)?;
+            let trimmed = base_ref.trim();
+            anyhow::ensure!(
+                !trimmed.is_empty() && !trimmed.starts_with('-'),
+                "invalid --base ref '{base_ref}'"
+            );
+            let resolved = acdd_core::git::resolve_git_tree_or_commit(worktree, trimmed).is_ok();
+            let paths = collect_active_diff_paths(worktree, resolved.then_some(trimmed));
+            Ok((
+                Some(paths.into_iter().collect()),
+                Some(trimmed.to_owned()),
+                false,
+            ))
+        }
+        _ => anyhow::bail!("--staged, --changed, and --base are mutually exclusive"),
+    }
 }

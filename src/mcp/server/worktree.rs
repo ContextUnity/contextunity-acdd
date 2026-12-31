@@ -1,8 +1,10 @@
 //! Explicit worktree and linked-workspace target root/database resolution.
 
 use super::types::{rebase_invocation_settings, Server};
-use acdd_code::scanner;
-use acdd_core::fs::path_identity::{canonicalize_macos_var, canonicalize_path};
+use acdd_core::{
+    config::Adapter,
+    fs::path_identity::{canonicalize_macos_var, canonicalize_path},
+};
 use anyhow::Result;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -10,11 +12,11 @@ use std::{
 };
 
 impl Server {
-    /// Resolves an explicit worktree using a caller-supplied root [`scanner::Adapter`] when available.
+    /// Resolves an explicit worktree using a caller-supplied root [`Adapter`] when available.
     pub(crate) fn resolve_target_root_and_db_with_adapter(
         &self,
         requested_worktree: Option<&str>,
-        root_adapter: Option<&scanner::Adapter>,
+        root_adapter: Option<&Adapter>,
     ) -> Result<(PathBuf, PathBuf)> {
         let root = canonicalize_path(&self.root)?;
         let target = match requested_worktree {

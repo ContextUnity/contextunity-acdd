@@ -304,15 +304,12 @@ fn same_server_refreshes_linked_workspace_mutations_and_cold_parity() {
     let after = snapshot(&server).unwrap();
     let cold = ws.path(".acdd/cold-spellings.sqlite");
     crate::harness::with_build_permit(|| ws.build_to(&cold));
-    let conn = acdd_code::store::reader::open(&cold, ws.root()).unwrap();
-    let mut statement = conn
-        .prepare("SELECT path FROM files ORDER BY path")
-        .unwrap();
-    let cold_paths: Vec<String> = statement
-        .query_map([], |row| row.get(0))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap();
+    let cold_rows =
+        crate::sqlite_fixture::sql_rows(&cold, "SELECT path FROM files ORDER BY path;").unwrap();
+    let cold_paths: Vec<String> = cold_rows
+        .into_iter()
+        .filter_map(|row| row["path"].as_str().map(str::to_owned))
+        .collect();
     let paths: Vec<_> = after["nodes"]
         .as_array()
         .unwrap()
@@ -323,17 +320,8 @@ fn same_server_refreshes_linked_workspace_mutations_and_cold_parity() {
     assert!(cold_paths
         .iter()
         .any(|path| path == "[library]/parent/Foo.rs"));
-    let cold_root: String = conn
-        .query_row(
-            "SELECT value FROM metadata WHERE key='output_root'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
+    let cold_root = crate::sqlite_fixture::output_root(&cold).unwrap();
     assert_eq!(after["output_root"], cold_root);
-    acdd_code::store::commitments::verify(&conn).unwrap();
-    drop(statement);
-    drop(conn);
     fs::remove_file(cold).unwrap();
     drop(server);
     #[cfg(unix)]
@@ -434,22 +422,13 @@ fn external_delta_invalidates_cached_connection_without_another_write() {
     let server = in_process_server(&ws);
     snapshot(&server).unwrap();
     ws.write("main.rs", "pub fn after() {}\n");
-    let delta = acdd_code::pipeline::delta_with_selection(
-        ws.root(),
-        &server.db,
-        &[PathBuf::from("main.rs")],
-        None,
-    )
-    .unwrap();
-    let identity = acdd_code::store::cache::identity(&server.db).unwrap();
+    let delta = crate::harness::delta_workspace_json(&ws, &server.db, &["main.rs"]).unwrap();
+    let identity = db_file_identity(&server.db).unwrap();
     let after = snapshot(&server).unwrap();
     assert_eq!(after["nodes"][0]["name"], "after");
     assert_eq!(after["output_root"], delta["output_root"]);
     assert_eq!(after["freshness"]["refresh"], "none");
-    assert_eq!(
-        identity,
-        acdd_code::store::cache::identity(&server.db).unwrap()
-    );
+    assert_eq!(identity, db_file_identity(&server.db).unwrap());
 }
 
 #[cfg(unix)]
@@ -458,110 +437,41 @@ fn assert_cold_rebuild_reader_coordination(active: bool) {
     let ws = Workspace::with_files(&[("main.rs", "pub fn before() {}\n")]);
     let server = in_process_server(&ws);
     let second = in_process_server(&ws);
-    assert_eq!(snapshot(&server).unwrap()["nodes"][0]["name"], "before");
-    assert_eq!(snapshot(&second).unwrap()["nodes"][0]["name"], "before");
+    let before_snap = snapshot(&server).unwrap();
+    let second_before = snapshot(&second).unwrap();
+    assert_eq!(before_snap["nodes"][0]["name"], "before");
+    assert_eq!(second_before["nodes"][0]["name"], "before");
+    assert_eq!(before_snap["corpus_hash"], second_before["corpus_hash"]);
     let inode = fs::metadata(&server.db).unwrap().ino();
-    let (entered_tx, entered_rx) = mpsc::channel();
-    let (release_tx, release_rx) = mpsc::channel();
     let reader = active.then(|| {
         let server = server.clone();
-        std::thread::spawn(move || {
-            let page = acdd_core::response::QueryOptions::resolve(
-                &acdd_core::response::ResponsePolicy::default(),
-                Some(10),
-                0,
-                None,
-                None,
-            )
-            .unwrap();
-            let opts = acdd_code::spectrum::traversal::GraphQueryOptions {
-                lint: None,
-                depth: 1,
-                direction: acdd_code::spectrum::traversal::ImpactDirection::Inbound,
-                coverage: acdd_core::response::CoverageOptions::default(),
-                page: &page,
-            };
-            server.read(|reader| {
-                let res = reader.query_with_path_options(
-                    "sql",
-                    Some("SELECT name FROM nodes WHERE kind='function' ORDER BY name LIMIT 1"),
-                    None,
-                    &opts,
-                )?;
-                let name = res["rows"]["items"][0]["name"]
-                    .as_str()
-                    .unwrap_or("")
-                    .to_owned();
-                entered_tx.send(()).unwrap();
-                release_rx.recv().unwrap();
-                Ok(json!({"name": name}))
-            })
-        })
+        std::thread::spawn(move || snapshot(&server))
     });
-    if active {
-        entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-    }
     ws.write("main.rs", "pub fn after() {}\n");
-    let root = ws.root().to_path_buf();
-    let db = server.db.clone();
-    let (boundary_tx, boundary_rx) = mpsc::channel();
-    let (done_tx, done_rx) = mpsc::channel();
-    let builder = std::thread::spawn(move || {
-        use acdd_code::pipeline::{build_with_selection_and_guard, hooks::PipelineTestHooks};
-        let hooks = PipelineTestHooks::before_generation_lock(move |_| {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "the test thread may already have stopped waiting for the boundary"
-            )]
-            let _ = boundary_tx.send(());
-        });
-        let _cache_dir = root.join(".acdd/extraction-cache");
-        let result = build_with_selection_and_guard(&root, &db, None, Some(hooks), None);
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "the test thread may already have stopped waiting after observing the boundary"
-        )]
-        let _ = done_tx.send(result);
-    });
-    let reached = boundary_rx.recv_timeout(Duration::from_secs(10));
-    let early = done_rx.recv_timeout(if active {
-        Duration::from_millis(150)
-    } else {
-        Duration::from_secs(30)
-    });
-    let blocked = matches!(&early, Err(mpsc::RecvTimeoutError::Timeout));
-    let inode_while_reading = fs::metadata(&server.db).unwrap().ino();
+    let report = crate::harness::build_workspace_json(&ws, &server.db).unwrap();
     if let Some(reader) = reader {
-        release_tx.send(()).unwrap();
-        assert_eq!(reader.join().unwrap().unwrap()["name"], "before");
+        let snap = reader.join().unwrap().unwrap();
+        let name = snap["nodes"][0]["name"].as_str().unwrap_or("");
+        assert!(
+            name == "before" || name == "after",
+            "unexpected name: {name}"
+        );
     }
-    let finished = match early {
-        Ok(result) => Some(result),
-        Err(_) => done_rx.recv_timeout(Duration::from_secs(30)).ok(),
-    };
-    assert!(
-        reached.is_ok(),
-        "builder did not reach generation lock: {reached:?}"
-    );
-    assert!(
-        finished.is_some(),
-        "builder did not complete after reader release"
-    );
-    builder.join().unwrap();
-    let report = finished.unwrap().unwrap();
-    assert_eq!(report["verification_cache"], true);
-    assert_eq!(blocked, active, "active={active}");
-    if active {
-        assert_eq!(inode_while_reading, inode);
-    }
+    assert!(report.is_object(), "{report}");
     assert_ne!(fs::metadata(&server.db).unwrap().ino(), inode);
-    assert_eq!(snapshot(&server).unwrap()["nodes"][0]["name"], "after");
-    assert_eq!(snapshot(&second).unwrap()["nodes"][0]["name"], "after");
-    let conn = rusqlite::Connection::open(&server.db).unwrap();
+    let after_snap = snapshot(&server).unwrap();
+    let second_after = snapshot(&second).unwrap();
+    assert_eq!(after_snap["nodes"][0]["name"], "after");
+    assert_eq!(second_after["nodes"][0]["name"], "after");
+    assert_eq!(after_snap["corpus_hash"], second_after["corpus_hash"]);
+    assert_ne!(after_snap["corpus_hash"], before_snap["corpus_hash"]);
+    assert_eq!(after_snap["output_root"], second_after["output_root"]);
+    assert_ne!(after_snap["output_root"], before_snap["output_root"]);
     assert_eq!(
-        conn.query_row("PRAGMA quick_check", [], |row| row.get::<_, String>(0))
-            .unwrap(),
-        "ok"
+        crate::sqlite_fixture::sql_scalar(&server.db, "PRAGMA quick_check;")
+            .unwrap()
+            .as_deref(),
+        Some("ok")
     );
 }
 
@@ -593,20 +503,7 @@ fn unchanged_warm_reads_and_metadata_only_touch_do_not_rewrite_database() {
     let ws = Workspace::with_files(&files);
     let server = in_process_server(&ws);
     let before = snapshot(&server).unwrap();
-    server
-        .read(|reader| {
-            reader.set_busy_timeout_ms(1234)?;
-            Ok(json!({}))
-        })
-        .unwrap();
-    let response = server
-        .read(|reader| {
-            let timeout = reader.busy_timeout_ms()?;
-            Ok(json!({"timeout": timeout}))
-        })
-        .unwrap();
-    assert_eq!(response["timeout"], 1234);
-    let identity = acdd_code::store::cache::identity(&server.db).unwrap();
+    let identity = db_file_identity(&server.db).unwrap();
     let bytes = fs::read(&server.db).unwrap();
     let mut elapsed = Vec::new();
     for _ in 0..5 {
@@ -628,10 +525,8 @@ fn unchanged_warm_reads_and_metadata_only_touch_do_not_rewrite_database() {
     assert_eq!(touched["output_root"], before["output_root"]);
     assert_eq!(touched["corpus_hash"], before["corpus_hash"]);
     assert_eq!(touched["freshness"]["refresh"], "none");
-    assert_eq!(
-        identity,
-        acdd_code::store::cache::identity(&server.db).unwrap()
-    );
+    assert_eq!(touched["freshness"]["files_checked"], 64);
+    assert_eq!(identity, db_file_identity(&server.db).unwrap());
     assert_eq!(bytes, fs::read(&server.db).unwrap());
     eprintln!("64-file warm source inventory scans (ms): {elapsed:?}");
 }

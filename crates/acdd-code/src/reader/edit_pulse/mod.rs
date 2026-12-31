@@ -9,16 +9,19 @@ pub mod types;
 pub use crate::models::tags::RatchetKind;
 pub use types::EditPulseRequest;
 
-use crate::lint_contract::{ArchitectureConfig, BuiltinRuleId};
+use crate::lint_contract::{ArchitectureConfig, BuiltinRuleId, RuleOption};
+use crate::models::details::NodeDetailFlags;
 use crate::semantic::typed_facts::TypedFacts;
 use crate::spectrum::lint::hygiene::baseline_source::BaselineSource;
-use crate::spectrum::lint::syntax::changed_baseline_callables;
+use crate::spectrum::lint::syntax::{
+    changed_baseline_callables, cognitive_score, is_callable, MovedOrigin,
+};
 use crate::spectrum::traversal::duplicates::{
     callable_baseline_set, collect_symbol_duplicates_with_live, DuplicateScanRequest,
     LiveDuplicateFile,
 };
-use crate::store::test_scope::compute_test_scope;
-use acdd_core::file_roles::FileRoleClassifier;
+use crate::store::test_scope::{compute_test_scope, node_test_spans};
+use acdd_core::file_roles::{is_test_line, FileRoleClassifier};
 use acdd_core::path_policy::normalize_rel_path;
 use anyhow::Result;
 use rusqlite::Connection;
@@ -260,6 +263,134 @@ fn extract_live_files(
     Ok((live_code, base_typed_by_idx, live_docs))
 }
 
+type BaselineMap = HashMap<String, Option<String>>;
+type ChangedOrigins = Vec<(String, Option<String>)>;
+
+/// Loads direct baseline blobs for `admitted_files` in one `git cat-file --batch` call and
+/// queries `git diff --name-status` only when a live file is absent at `rev` (rename origin check).
+fn load_live_baselines(
+    canonical_root: &Path,
+    rev: &str,
+    admitted_files: &[(String, String)],
+) -> (Option<BaselineMap>, Option<ChangedOrigins>) {
+    let source = BaselineSource::Git(canonical_root, Some(rev));
+    let direct_paths: Vec<&str> = admitted_files.iter().map(|(p, _)| p.as_str()).collect();
+    let mut sources: HashMap<String, Option<String>> = HashMap::new();
+    let available = source.read(&direct_paths, |path, src| {
+        sources.insert(path.to_owned(), src.map(str::to_owned));
+    });
+    if !available {
+        return (None, None);
+    }
+    let missing_live: Vec<&str> = admitted_files
+        .iter()
+        .filter(|(p, _)| sources.get(p.as_str()).is_some_and(Option::is_none))
+        .map(|(p, _)| p.as_str())
+        .collect();
+    if missing_live.is_empty() {
+        return (Some(sources), None);
+    }
+    let changed = source.changed_origins();
+    let renamed_from: HashMap<&str, &str> = changed
+        .iter()
+        .filter_map(|(origin, renamed_to)| Some((renamed_to.as_deref()?, origin.as_str())))
+        .collect();
+    let rename_origins: Vec<(&str, &str)> = missing_live
+        .iter()
+        .filter_map(|&live_path| {
+            renamed_from
+                .get(live_path)
+                .copied()
+                .map(|origin| (live_path, origin))
+        })
+        .collect();
+    if !rename_origins.is_empty() {
+        let origin_paths: Vec<&str> = rename_origins.iter().map(|&(_, origin)| origin).collect();
+        let mut origin_sources: HashMap<String, Option<String>> = HashMap::new();
+        if source.read(&origin_paths, |path, src| {
+            origin_sources.insert(path.to_owned(), src.map(str::to_owned));
+        }) {
+            for (live_path, origin) in rename_origins {
+                if let Some(src) = origin_sources.get(origin) {
+                    sources.insert(live_path.to_owned(), src.clone());
+                }
+            }
+        }
+    }
+    (Some(sources), Some(changed))
+}
+
+/// Returns `true` when any non-test production file introduces a callable absent at its baseline
+/// identity that could receive move credit from deleted baseline files (public or over complexity).
+fn has_new_ratchet_candidate(
+    arch: &ArchitectureConfig,
+    live_code: &[LiveCodeFile],
+    base_typed: &[Option<TypedFacts>],
+    baselines: Option<&HashMap<String, Option<String>>>,
+) -> bool {
+    let Some(baselines) = baselines else {
+        return false;
+    };
+    let cc = arch
+        .settings
+        .rule(BuiltinRuleId::SyntaxCognitiveComplexityExceeded);
+    let cc_enabled = cc.enabled();
+    let cc_limit = cc.limit(RuleOption::MaxCognitiveComplexity);
+    for (live, base) in live_code.iter().zip(base_typed) {
+        if live.file_is_test {
+            continue;
+        }
+        let base_facts = match (baselines.get(&live.path), base) {
+            (Some(None), _) => None,
+            (Some(Some(_)), Some(b)) => Some(b),
+            _ => continue,
+        };
+        let base_spans = base_facts.map_or_else(Vec::new, |b| node_test_spans(&b.facts.nodes));
+        let base_qualnames: HashSet<&str> = base_facts
+            .into_iter()
+            .flat_map(|b| b.facts.nodes.iter())
+            .filter(|n| {
+                is_callable(n.kind)
+                    && !n.is_test
+                    && !n.generated
+                    && !is_test_line(&base_spans, false, n.line)
+            })
+            .map(|n| n.qualname.as_str())
+            .collect();
+        for node in &live.typed.facts.nodes {
+            if !is_callable(node.kind)
+                || node.is_test
+                || node.generated
+                || is_test_line(&live.test_spans, false, node.line)
+                || base_qualnames.contains(node.qualname.as_str())
+            {
+                continue;
+            }
+            let is_public = NodeDetailFlags::from_value(&node.details).is_public;
+            let over_cc = cc_enabled && cognitive_score(&node.details).unwrap_or(0) > cc_limit;
+            if is_public || over_cc {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Loads deleted-file baseline callables lazily for A/D split-move credit.
+fn load_deleted_origins(
+    canonical_root: &Path,
+    rev: &str,
+    cached_changed: Option<Vec<(String, Option<String>)>>,
+    roles: &FileRoleClassifier,
+) -> Vec<MovedOrigin> {
+    let source = BaselineSource::Git(canonical_root, Some(rev));
+    let changed = cached_changed.unwrap_or_else(|| source.changed_origins());
+    let deleted = changed
+        .into_iter()
+        .filter(|(origin, to)| to.is_none() && !canonical_root.join(origin).exists());
+    changed_baseline_callables(&source, deleted, |p| roles.classify(p)).1
+}
+
 /// Evaluates confined live files strictly in RAM + optional read-only SQLite snapshot `conn`; the
 /// facade's `evaluate_edit_pulse` admits that snapshot.
 pub(crate) fn evaluate(
@@ -281,30 +412,10 @@ pub(crate) fn evaluate(
 
     // Per readable path: `Some(source)` at the baseline (a Git-renamed file's from its origin path), `None` absent there;
     // `None` without a requested or available baseline revision, so ratchets never treat existing files as new.
-    // Callables of deleted baseline files: the origins of A/D split moves (staged or not) that Git pairs as no rename.
-    let mut deleted_origins = Vec::new();
-    let baselines: Option<HashMap<String, Option<String>>> = request.git_baseline.and_then(|rev| {
-        let source = BaselineSource::Git(&canonical_root, Some(rev));
-        let changed = source.changed_origins();
-        let renamed_from: HashMap<&str, &str> = (changed.iter())
-            .filter_map(|(origin, renamed_to)| Some((renamed_to.as_deref()?, origin.as_str())))
-            .collect();
-        let deleted = (changed.iter())
-            .filter(|(origin, to)| to.is_none() && !canonical_root.join(origin).exists())
-            .cloned();
-        deleted_origins = changed_baseline_callables(&source, deleted, |p| roles.classify(p)).1;
-        let origins: Vec<(&String, &str)> = (admitted_files.iter())
-            .map(|(p, _)| (p, renamed_from.get(p.as_str()).copied().unwrap_or(p)))
-            .collect();
-        let paths: Vec<&str> = origins.iter().map(|(_, origin)| *origin).collect();
-        let mut sources = HashMap::new();
-        let read = |path: &str, source: Option<&str>| {
-            sources.insert(path.to_owned(), source.map(str::to_owned));
-        };
-        let available = source.read(&paths, read);
-        let at_live = |(p, o): &(&String, &str)| Some(((*p).clone(), sources.get(*o)?.clone()));
-        available.then(|| origins.iter().filter_map(at_live).collect())
-    });
+    let (baselines, cached_changed) = match request.git_baseline {
+        Some(rev) => load_live_baselines(&canonical_root, rev, &admitted_files),
+        None => (None, None),
+    };
 
     let (arch_cfg, loaded_rules) = rules::resolve_live_rules(
         conn.map(|c| c as &dyn crate::store::lattice::LintLattice),
@@ -325,6 +436,21 @@ pub(crate) fn evaluate(
     )?;
 
     if !live_code.is_empty() {
+        // Callables of deleted baseline files: loaded lazily only when a live production callable
+        // absent at baseline could receive A/D split-move credit.
+        let deleted_origins = match request.git_baseline {
+            Some(rev)
+                if has_new_ratchet_candidate(
+                    &arch_cfg,
+                    &live_code,
+                    &base_typed_by_idx,
+                    baselines.as_ref(),
+                ) =>
+            {
+                load_deleted_origins(&canonical_root, rev, cached_changed, &roles)
+            }
+            _ => Vec::new(),
+        };
         let live = (&live_code[..], &base_typed_by_idx[..]);
         let (baselines, findings) = (baselines.as_ref(), &mut report.findings);
         ratchets::push_ratchet_findings(&arch_cfg, live, baselines, deleted_origins, findings);

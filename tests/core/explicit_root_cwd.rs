@@ -46,39 +46,34 @@ fn explicit_root_is_independent_of_process_cwd() {
             "cwd {cwd:?}: {}",
             String::from_utf8_lossy(&output.stderr)
         );
-        let db = rusqlite::Connection::open(db_path).unwrap();
-        let calls: i64 = db
-            .query_row(
-                "SELECT count(*) FROM edges e JOIN nodes s ON s.node_hash=e.src_hash JOIN nodes d ON d.node_hash=e.dst_hash WHERE e.kind='calls' AND s.name='probe' AND d.name='work'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
+        let query_count = |sql: &str| -> i64 {
+            let res = workspace.sql_json(Some(&db_path), sql);
+            res["rows"]["items"][0]["cnt"]
+                .as_i64()
+                .unwrap_or_else(|| panic!("expected cnt in sql_res: {res}"))
+        };
+        let calls = query_count(
+            "SELECT count(*) AS cnt FROM edges e JOIN nodes s ON s.node_hash=e.src_hash JOIN nodes d ON d.node_hash=e.dst_hash WHERE e.kind='calls' AND s.name='probe' AND d.name='work'",
+        );
         assert_eq!(calls, 1, "explicit-root import resolution at cwd {cwd:?}");
-        let methods: i64 = db
-            .query_row(
-                "SELECT count(*) FROM edges e JOIN nodes s ON s.node_hash=e.src_hash JOIN nodes d ON d.node_hash=e.dst_hash WHERE e.kind='calls' AND s.name='probe' AND d.name='finish'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
+        let methods = query_count(
+            "SELECT count(*) AS cnt FROM edges e JOIN nodes s ON s.node_hash=e.src_hash JOIN nodes d ON d.node_hash=e.dst_hash WHERE e.kind='calls' AND s.name='probe' AND d.name='finish'",
+        );
         assert_eq!(
             methods, 1,
             "cross-crate imported Node receiver at cwd {cwd:?}"
         );
-        let borrowed: i64 = db
-            .query_row(
-                "SELECT count(*) FROM edges e JOIN nodes s ON s.node_hash=e.src_hash JOIN nodes d ON d.node_hash=e.dst_hash WHERE e.kind='calls' AND s.name='borrowed' AND d.name='finish'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
+        let borrowed = query_count(
+            "SELECT count(*) AS cnt FROM edges e JOIN nodes s ON s.node_hash=e.src_hash JOIN nodes d ON d.node_hash=e.dst_hash WHERE e.kind='calls' AND s.name='borrowed' AND d.name='finish'",
+        );
         assert_eq!(
             borrowed, 1,
             "cross-crate glob parameter identity at cwd {cwd:?}"
         );
         for expression in ["node.visible", "node.internal", "node.private"] {
-            let reads: i64 = db.query_row("SELECT count(*) FROM resolution_coverage c JOIN coverage_expressions x USING(expression_id) JOIN path_dictionary p USING(path_id) WHERE p.path='crates/right/src/lib.rs' AND x.expression=?1", [expression], |row| row.get(0)).unwrap();
+            let reads = query_count(&format!(
+                "SELECT count(*) AS cnt FROM resolution_coverage c JOIN coverage_expressions x USING(expression_id) JOIN path_dictionary p USING(path_id) WHERE p.path='crates/right/src/lib.rs' AND x.expression='{expression}'"
+            ));
             assert_eq!(
                 reads, 0,
                 "ordinary field reads must not expand reference inventory at cwd {cwd:?}: {expression}"

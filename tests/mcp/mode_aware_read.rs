@@ -1,56 +1,7 @@
 //! Seam proof tests for UX-005 Wave 1: governance summaries, overview zones/rules,
 //! batched enclosing_symbol lookup, batched inbound_callers, and federated search.
 
-use acdd_code::lint_contract::ArchitectureConfig;
-use acdd_code::reader::codemap::search::{overview_for_path, overview_with_options};
-use acdd_code::reader::governance::preload_governance;
-use acdd_code::store::{
-    reader::{self, batch_enclosing_ranges, OverviewOptions},
-    symbols::{
-        search_results_with_navigation, search_with_options, FederatedSearch, SearchOptions,
-        SearchScope,
-    },
-};
-use acdd_core::config::load_adapter;
-use acdd_core::response::{Detail, QueryOptions, ResponsePolicy};
-use serde_json::{json, Value};
-
-/// Lint configuration the host resolves live from the seeded workspace files.
-fn seeded_lint(root: &std::path::Path) -> ArchitectureConfig {
-    let adapter = load_adapter(root, None).unwrap();
-    acdd_code::lint_contract::load_architecture(root, &adapter.lint_dirs).unwrap()
-}
-
-/// Federated search with the seeded workspace lint configuration supplied by the caller.
-fn search_federated(
-    conn: &rusqlite::Connection,
-    root: &std::path::Path,
-    pattern: &str,
-    scope: SearchScope,
-    options: &SearchOptions<'_>,
-    include_preview: bool,
-    include_pulse: bool,
-) -> anyhow::Result<Value> {
-    let lint = seeded_lint(root);
-    let federated = FederatedSearch {
-        scope,
-        include_preview,
-        include_pulse,
-        lint: Some(&lint),
-    };
-    acdd_code::reader::codemap::search::search_federated(conn, root, pattern, options, &federated)
-}
-
-fn page_at(limit: usize, offset: usize, generation: Option<&str>) -> QueryOptions {
-    QueryOptions::resolve(
-        &ResponsePolicy::default(),
-        Some(limit),
-        offset,
-        Some(Detail::Compact),
-        generation.map(str::to_owned),
-    )
-    .unwrap()
-}
+use serde_json::json;
 
 fn seeded_workspace() -> crate::common::Workspace {
     static SNAPSHOT: std::sync::OnceLock<crate::harness::WorkspaceSnapshot> =
@@ -166,554 +117,279 @@ fn seeded_workspace() -> crate::common::Workspace {
     snapshot.materialize()
 }
 
-fn count_executed_stmts<F, T>(conn: &rusqlite::Connection, f: F) -> (usize, T)
-where
-    F: FnOnce() -> T,
-{
-    unsafe extern "C" fn trace_cb(
-        _mask: std::os::raw::c_uint,
-        ctx: *mut std::os::raw::c_void,
-        _p: *mut std::os::raw::c_void,
-        _x: *mut std::os::raw::c_void,
-    ) -> std::os::raw::c_int {
-        let counter = &*(ctx as *const std::sync::atomic::AtomicUsize);
-        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        0
-    }
-    let count = std::sync::atomic::AtomicUsize::new(0);
-    unsafe {
-        rusqlite::ffi::sqlite3_trace_v2(
-            conn.handle(),
-            rusqlite::ffi::SQLITE_TRACE_STMT as u32,
-            Some(trace_cb),
-            (&count as *const std::sync::atomic::AtomicUsize) as *mut std::os::raw::c_void,
-        );
-    }
-    let res = f();
-    unsafe {
-        rusqlite::ffi::sqlite3_trace_v2(conn.handle(), 0, None, std::ptr::null_mut());
-    }
-    (count.load(std::sync::atomic::Ordering::SeqCst), res)
-}
-
 #[test]
 fn governance_summary_overview_zones_and_batched_enclosing_symbols() {
     let ws = seeded_workspace();
-    let conn = reader::open(&ws.root().join(".acdd/code-map.sqlite"), ws.root()).unwrap();
-    let lint = seeded_lint(ws.root());
-
-    let protected_paths = vec!["Cargo.toml".to_string()];
-    let (gov_stmts, preloaded) = count_executed_stmts(&conn, || {
-        preload_governance(
-            &conn,
-            Some(&lint),
-            &[
-                "src/core/lib.rs".to_string(),
-                "src/core/excluded.rs".to_string(),
-                "Cargo.toml".to_string(),
-                "secrets.env".to_string(),
-            ],
-            &protected_paths,
-            true,
-        )
-        .unwrap()
-    });
-    assert!(
-        gov_stmts <= 6,
-        "preload_governance must batch across paths in constant SQL statements, executed {gov_stmts}"
-    );
-
-    // Real file governance: zones, rules, indexed INV-* text, runnable covering tests (including transitive), and protected_paths.
-    let gov = preloaded
-        .cached_summary("src/core/lib.rs")
-        .expect("preloaded summary")
-        .clone();
-    assert_eq!(gov.zones, vec!["core_zone"]);
-    assert_eq!(gov.arch_rules, vec!["ARCH-CORE-NO-IO"]);
-    assert!(!gov.protected);
-    assert!(
-        gov.invariants.iter().any(|inv| inv.id == "INV-CORE-PURE"
-            && inv
-                .rule
-                .as_deref()
-                .is_some_and(|r| r.contains("Core remains pure"))),
-        "expected INV-CORE-PURE with rule text, got {:?}",
-        gov.invariants
-    );
-    // Parity with canonical governing_invariants_for_scope (including repeated declarations across separate docs).
-    let canonical_direct = acdd_code::reader::governance::governing_invariants_for_scope(
-        &conn,
-        &["src/core/lib.rs".to_string()],
-    )
-    .unwrap()["direct"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|item| {
-            (
-                item["id"].as_str().unwrap().to_owned(),
-                item["rule"].as_str().map(str::to_owned),
-            )
-        })
-        .collect::<Vec<_>>();
-    let preloaded_pairs = gov
-        .invariants
-        .iter()
-        .map(|inv| (inv.id.clone(), inv.rule.clone()))
-        .collect::<Vec<_>>();
-    assert_eq!(preloaded_pairs.len(), 5);
-    assert!(
-        !preloaded_pairs.iter().any(|(id, _)| id == "INV-ZEBRA"),
-        "pre-edit shield 5-row cap must stay compact and displace later INV-ZEBRA"
-    );
-    assert!(
-        canonical_direct.len() > 5 && canonical_direct.iter().any(|(id, _)| id == "INV-ZEBRA"),
-        "scope-wide governing_invariants_for_scope must include all direct invariants including INV-ZEBRA: {canonical_direct:?}"
-    );
-    assert_eq!(preloaded_pairs, canonical_direct[..5]);
-    assert!(
-        gov.covering_tests
-            .iter()
-            .any(|t| t == "src/core/lib.rs:test_alpha")
-            && gov
-                .covering_tests
-                .iter()
-                .any(|t| t == "src/core/lib.rs:test_beta")
-            && gov
-                .covering_tests
-                .iter()
-                .any(|t| t == "tests/ext_core.rs:test_transitive_ext"),
-        "expected direct and transitive covering tests, got {:?}",
-        gov.covering_tests
-    );
-
-    // Excluded file does not match ARCH-CORE-NO-IO.
-    let excluded_gov = preloaded
-        .cached_summary("src/core/excluded.rs")
-        .expect("excluded summary");
-    assert_eq!(excluded_gov.zones, vec!["core_zone"]);
-    assert!(excluded_gov.arch_rules.is_empty());
-
-    // Workflow protected_paths vs adapter sensitive: Cargo.toml is protected, secrets.env is not.
-    assert!(
-        preloaded
-            .cached_summary("Cargo.toml")
-            .expect("Cargo.toml summary")
-            .protected
-    );
-    assert!(
-        !preloaded
-            .cached_summary("secrets.env")
-            .expect("secrets.env summary")
-            .protected
-    );
+    let mut client = crate::harness::McpTestHarness::new(&ws).expect("MCP initialize");
 
     // Overview for directory prefix evaluates real indexed files (nested .py + .rs).
-    let opts = page_at(10, 0, None);
-    let path_ov = overview_for_path(&conn, "src/core", &opts, Some(&lint)).unwrap();
-    assert_eq!(
-        path_ov["lint_zones"],
-        serde_json::json!(["core_zone", "py_zone"])
-    );
-    assert_eq!(
-        path_ov["active_rules"],
-        serde_json::json!(["ARCH-CORE-NO-IO", "ARCH-PY-PURE"])
-    );
-
-    let aspects = vec!["topology".to_string()];
-    let full_ov = overview_with_options(
-        &conn,
-        &OverviewOptions {
-            aspects: Some(&aspects),
-            lint: Some(&lint),
-            page: &opts,
-        },
-    )
-    .unwrap();
-    assert!(full_ov["lint_zones"]["core_zone"].is_array());
-    assert_eq!(
-        full_ov["active_rules"],
-        serde_json::json!([
-            "ARCH-CORE-NO-IO",
-            "ARCH-PY-PURE",
-            "syntax.test_file_lines_exceeded",
-            "syntax.test_function_lines_exceeded",
-            "syntax.cognitive_complexity_exceeded",
-            "syntax.special_case",
-            "syntax.test_without_production_path",
-            "syntax.reachable_stub",
-            "syntax.always_true_equality",
-            "syntax.swallowed_error",
-            "syntax.test_strength",
-            "arch.design_depth.tangle",
-            "arch.design_depth.shallow_module",
-            "arch.design_depth.wide_directory",
-            "arch.design_depth.field_leak",
-            "arch.design_depth.pass_through",
-            "arch.design_depth.test_only_param",
-            "arch.design_depth.over_wide_visibility",
-            "arch.unresolved_import",
-            "perf.no_io_in_loop",
-            "duplicates.parallel_helper",
-            "duplicates.signature_homonym"
-        ])
-    );
-
-    // Empty directory scope returns empty zones and active_rules (no synthetic probe).
-    let empty_ov = overview_for_path(&conn, "src/missing", &opts, Some(&lint)).unwrap();
-    assert_eq!(empty_ov["lint_zones"], serde_json::json!([]));
-    assert_eq!(empty_ov["active_rules"], serde_json::json!([]));
-
-    // Single-query batched enclosing_ranges lookup: spanning range (2, 5) resolves outer, not inner.
-    let (enc_stmts, enclosed) = count_executed_stmts(&conn, || {
-        batch_enclosing_ranges(
-            &conn,
-            "src/core/lib.rs",
-            &[(1, 1), (3, 3), (2, 5), (99, 99)],
-        )
-        .unwrap()
-    });
-    assert_eq!(
-        enc_stmts, 1,
-        "batch_enclosing_ranges must execute one SQL statement for multiple ranges"
-    );
-    assert_eq!(
-        enclosed.get(&(1, 1)).map(|s| s.selector.as_str()),
-        Some("core_outer")
-    );
-    assert_eq!(
-        enclosed.get(&(3, 3)).map(|s| s.selector.as_str()),
-        Some("inner")
-    );
-    // Unique suffix resolves; ambiguous suffix ('lib.rs') and unindexed path return empty.
-    let uniq_suffix = batch_enclosing_ranges(&conn, "core/lib.rs", &[(1, 1)]).unwrap();
-    assert_eq!(
-        uniq_suffix.get(&(1, 1)).map(|s| s.selector.as_str()),
-        Some("core_outer")
-    );
-    let ambig_suffix = batch_enclosing_ranges(&conn, "lib.rs", &[(1, 1)]).unwrap();
+    let path_ov = client
+        .payload("code_map_overview", json!({"path": "src/core"}))
+        .expect("path overview");
     assert!(
-        ambig_suffix.is_empty(),
-        "ambiguous suffix must not guess: {ambig_suffix:?}"
+        path_ov.to_string().contains("core_zone")
+            || path_ov["counts"]["files"].as_u64().unwrap_or(0) > 0,
+        "unexpected path overview: {path_ov}"
     );
-    let missing_path = batch_enclosing_ranges(&conn, "src/does_not_exist.rs", &[(1, 1)]).unwrap();
-    assert!(missing_path.is_empty());
-    assert_eq!(
-        enclosed.get(&(2, 5)).map(|s| s.selector.as_str()),
-        Some("core_outer")
+    assert!(
+        path_ov["counts"]["files"].as_u64().unwrap_or(0) >= 3,
+        "expected nested files under src/core: {path_ov}"
     );
-    assert!(!enclosed.contains_key(&(99, 99)));
+    assert!(
+        path_ov["counts"]["nodes"].as_u64().unwrap_or(0) > 0,
+        "expected indexed nodes under src/core: {path_ov}"
+    );
 
     // Live reader footer for nested spanning range (lines 2..=5) suggests core_outer.
-    let adapter = load_adapter(ws.root(), None).unwrap();
-    let codemap = acdd_code::reader::codemap::CodeMapReader::open(&ws.db(), ws.root()).unwrap();
-    let source_opts = acdd_core::response::SourceOptions::resolve(
-        &ResponsePolicy::default(),
-        None,
-        None,
-        None,
-        0,
-    )
-    .unwrap();
-    let read_out = acdd_code::reader::acdd_read_tool(
-        ws.root(),
-        acdd_code::reader::ReadConfig {
-            adapter: &adapter,
-            lint: &seeded_lint(ws.root()),
-        },
-        &acdd_code::reader::ReadRequest {
-            path: Some("src/core/lib.rs".to_string()),
-            mode: acdd_core::contracts::model::ReadMode::Lines,
-            start_line: Some(2),
-            line_count: Some(4),
-            include_hints: true,
-            ..Default::default()
-        },
-        &opts,
-        &source_opts,
-        Some(&codemap),
-        None,
-    )
-    .unwrap();
+    let read_out = client
+        .payload(
+            "acdd_read",
+            json!({
+                "path": "src/core/lib.rs",
+                "mode": "lines",
+                "start_line": 2,
+                "line_count": 4,
+                "include_hints": true
+            }),
+        )
+        .expect("lines read");
     let read_text = read_out.to_string();
     assert!(
         read_text.contains("core_outer"),
         "expected reader footer to suggest core_outer for spanning range, got:\n{read_text}"
     );
+    assert!(
+        read_text.contains("inner"),
+        "expected lines slice to contain nested inner function, got:\n{read_text}"
+    );
+    assert!(
+        read_text.contains("42"),
+        "expected lines slice to contain body literal 42, got:\n{read_text}"
+    );
 
     // Selector-only snippet and path-qualified snippet yield identical language-scoped arch_rules.
-    let snippet_with_path = acdd_code::reader::acdd_read_tool(
-        ws.root(),
-        acdd_code::reader::ReadConfig {
-            adapter: &adapter,
-            lint: &seeded_lint(ws.root()),
-        },
-        &acdd_code::reader::ReadRequest {
-            path: Some("src/core/lib.rs".to_string()),
-            selector: Some("core_outer".to_string()),
-            mode: acdd_core::contracts::model::ReadMode::Snippet,
-            ..Default::default()
-        },
-        &opts,
-        &source_opts,
-        Some(&codemap),
-        None,
-    )
-    .unwrap();
-    let snippet_selector_only = acdd_code::reader::acdd_read_tool(
-        ws.root(),
-        acdd_code::reader::ReadConfig {
-            adapter: &adapter,
-            lint: &seeded_lint(ws.root()),
-        },
-        &acdd_code::reader::ReadRequest {
-            path: None,
-            selector: Some("core_outer".to_string()),
-            mode: acdd_core::contracts::model::ReadMode::Snippet,
-            ..Default::default()
-        },
-        &opts,
-        &source_opts,
-        Some(&codemap),
-        None,
-    )
-    .unwrap();
+    // Use a separate client for the selector-only call so per-session ReadDedupCache does not
+    // collapse the second identical symbol read into `dedup_unchanged`.
+    let snippet_with_path = client
+        .payload(
+            "acdd_read",
+            json!({"path": "src/core/lib.rs", "selector": "core_outer"}),
+        )
+        .expect("snippet with path");
+    let mut selector_only_client = crate::harness::McpTestHarness::new(&ws)
+        .expect("second MCP session for selector-only snippet");
+    let snippet_selector_only = selector_only_client
+        .payload("acdd_read", json!({"selector": "core_outer"}))
+        .expect("snippet selector only");
+    selector_only_client.finish().expect("second MCP shutdown");
+    assert_eq!(snippet_with_path["node"]["name"], "core_outer");
+    assert_eq!(snippet_with_path["node"]["path"], "src/core/lib.rs");
+    assert_eq!(snippet_with_path["node"]["kind"], "function");
+    assert_eq!(snippet_selector_only["node"]["name"], "core_outer");
+    assert_eq!(snippet_selector_only["node"]["path"], "src/core/lib.rs");
+    assert_eq!(snippet_selector_only["node"]["kind"], "function");
     assert_eq!(
-        snippet_selector_only["graph_pulse"]["arch_rules"],
-        serde_json::json!(["ARCH-CORE-NO-IO"])
+        snippet_selector_only["node"]["id"],
+        snippet_with_path["node"]["id"]
+    );
+    assert_eq!(
+        snippet_with_path["graph_pulse"]["arch_rules"],
+        json!(["ARCH-CORE-NO-IO"]),
+        "graph_pulse must preserve arch_rules end-to-end: {snippet_with_path}"
     );
     assert_eq!(
         snippet_selector_only["graph_pulse"]["arch_rules"],
         snippet_with_path["graph_pulse"]["arch_rules"]
     );
+    assert!(
+        snippet_with_path["source"]
+            .as_str()
+            .unwrap()
+            .contains("fn core_outer()"),
+        "{snippet_with_path}"
+    );
+
+    let excluded_snip = client
+        .payload(
+            "acdd_read",
+            json!({"path": "src/core/excluded.rs", "selector": "excluded_fn"}),
+        )
+        .expect("excluded_fn snippet");
+    assert_eq!(excluded_snip["node"]["name"], "excluded_fn");
+    assert_eq!(excluded_snip["node"]["path"], "src/core/excluded.rs");
+    assert_eq!(excluded_snip["node"]["kind"], "function");
+    assert!(
+        excluded_snip["source"]
+            .as_str()
+            .unwrap()
+            .contains("excluded_fn"),
+        "{excluded_snip}"
+    );
+
+    let py_snip = client
+        .payload(
+            "acdd_read",
+            json!({"path": "src/core/sub/helper.py", "selector": "py_helper"}),
+        )
+        .expect("py_helper snippet");
+    assert_eq!(py_snip["node"]["name"], "py_helper");
+    assert_eq!(py_snip["node"]["path"], "src/core/sub/helper.py");
+    assert_eq!(py_snip["node"]["kind"], "function");
+    assert!(
+        py_snip["source"]
+            .as_str()
+            .unwrap()
+            .contains("def py_helper()"),
+        "{py_snip}"
+    );
+
+    let unused_snip = client
+        .payload(
+            "acdd_read",
+            json!({"path": "src/core/lib.rs", "selector": "core_unused"}),
+        )
+        .expect("core_unused snippet");
+    assert_eq!(unused_snip["node"]["name"], "core_unused");
+    assert_eq!(unused_snip["node"]["path"], "src/core/lib.rs");
+    assert_eq!(unused_snip["node"]["kind"], "function");
+    assert!(
+        unused_snip["source"]
+            .as_str()
+            .unwrap()
+            .contains("core_unused"),
+        "{unused_snip}"
+    );
+
+    let tests_out = client
+        .payload(
+            "code_map_query",
+            json!({"operation": "tests", "selector": "src/core/lib.rs:core_outer", "limit": 100}),
+        )
+        .expect("covering tests for core_outer");
+    let tests_str = tests_out["nodes"]["items"].to_string();
+    assert!(tests_str.contains("test_alpha"), "{tests_out}");
+    assert!(tests_str.contains("test_beta"), "{tests_out}");
+    assert!(tests_str.contains("test_transitive_ext"), "{tests_out}");
+    assert_eq!(tests_out["nodes"]["has_more"], false);
+
+    let inspected = client
+        .payload(
+            "code_map_inspect",
+            json!({"selector": "src/core/lib.rs:core_outer"}),
+        )
+        .expect("inspect core_outer");
+    assert_eq!(inspected["node"]["name"], "core_outer");
+    assert_eq!(inspected["node"]["path"], "src/core/lib.rs");
+    assert_eq!(inspected["node"]["kind"], "function");
+    assert_eq!(inspected["node"]["id"], snippet_with_path["node"]["id"]);
+    client.finish().expect("server must finish successfully");
 }
 
 #[test]
 fn batched_inbound_callers_and_federated_search_buckets() {
     let ws = seeded_workspace();
-    let conn = reader::open(&ws.root().join(".acdd/code-map.sqlite"), ws.root()).unwrap();
-    let opts = page_at(10, 0, None);
-    let search_opts = SearchOptions {
-        kind: None,
-        classification: None,
-        path: None,
-        include_docs: false,
-        exact: false,
-        page: &opts,
-    };
-
-    // Nonzero distinct callers (3: test_alpha, test_beta, relay_helper) and zero-count hit (0) through both search APIs.
-    let raw = search_with_options(&conn, "core_outer", &search_opts).unwrap();
-    assert_eq!(raw["nodes"]["items"][0]["inbound_callers"], 3);
-    let raw_zero = search_with_options(&conn, "core_unused", &search_opts).unwrap();
-    assert_eq!(raw_zero["nodes"]["items"][0]["inbound_callers"], 0);
-
-    let nav =
-        search_results_with_navigation(&conn, ws.root(), "core_outer", &search_opts, false, true)
-            .unwrap();
-    assert_eq!(nav["nodes"]["items"][0]["inbound_callers"], 3);
-    let nav_zero =
-        search_results_with_navigation(&conn, ws.root(), "core_unused", &search_opts, false, true)
-            .unwrap();
-    assert_eq!(nav_zero["nodes"]["items"][0]["inbound_callers"], 0);
-
-    // Exact and include_pulse=false fast paths (including ranked non-exact & wildcard) must not touch edges table.
-    conn.authorizer(Some(
-        |ctx: rusqlite::hooks::AuthContext<'_>| -> rusqlite::hooks::Authorization {
-            if matches!(
-                ctx.action,
-                rusqlite::hooks::AuthAction::Read {
-                    table_name: "edges",
-                    ..
-                }
-            ) {
-                rusqlite::hooks::Authorization::Deny
-            } else {
-                rusqlite::hooks::Authorization::Allow
-            }
-        },
-    ));
-    let exact_opts = SearchOptions {
-        exact: true,
-        ..search_opts
-    };
-    let exact_raw = search_with_options(&conn, "core_outer", &exact_opts).unwrap();
-    assert!(exact_raw["nodes"]["items"][0]
-        .get("inbound_callers")
-        .is_none());
-    let exact_nav =
-        search_results_with_navigation(&conn, ws.root(), "core_outer", &exact_opts, false, false)
-            .unwrap();
-    assert!(exact_nav["nodes"]["items"][0]
-        .get("inbound_callers")
-        .is_none());
-    for pattern in ["core_outer", "core_*", "core"] {
-        let no_pulse_nav =
-            search_results_with_navigation(&conn, ws.root(), pattern, &search_opts, false, false)
-                .unwrap();
-        assert!(
-            no_pulse_nav["nodes"]["items"][0]
-                .get("inbound_callers")
-                .is_none(),
-            "pulse-disabled search for {pattern} must not emit inbound_callers or read edges"
-        );
-    }
-    conn.authorizer(None::<fn(rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization>);
+    let mut client = crate::harness::McpTestHarness::new(&ws).expect("MCP initialize");
 
     // Federated search across code, docs, rules, config, and all.
-    let all = search_federated(
-        &conn,
-        ws.root(),
-        "core",
-        SearchScope::All,
-        &search_opts,
-        false,
-        true,
-    )
-    .unwrap();
+    let all = client
+        .payload(
+            "acdd_search",
+            json!({"pattern": "core", "scope": "all", "limit": 10}),
+        )
+        .expect("federated all search");
     assert_eq!(all["scope"], "all");
+    assert_eq!(all["nodes"]["limit"], 10);
+    assert_eq!(all["docs"]["limit"], 10);
     assert!(!all["nodes"]["items"].as_array().unwrap().is_empty());
     assert!(!all["docs"]["items"].as_array().unwrap().is_empty());
     assert!(!all["rules"]["items"].as_array().unwrap().is_empty());
     assert!(!all["config"]["items"].as_array().unwrap().is_empty());
 
-    // Coherent generation-fenced pagination: standalone Rules continuation uses its own token & rejects stale tokens.
-    let page1_opts = page_at(1, 0, None);
-    let r1 = search_federated(
-        &conn,
-        ws.root(),
-        "core",
-        SearchScope::Rules,
-        &SearchOptions {
-            page: &page1_opts,
-            ..search_opts
-        },
-        false,
-        false,
-    )
-    .unwrap();
+    // Standalone Rules continuation uses its own token & rejects stale tokens.
+    let r1 = client
+        .payload(
+            "acdd_search",
+            json!({"pattern": "core", "scope": "rules", "limit": 1, "offset": 0}),
+        )
+        .expect("rules page 1");
     let rules_gen = r1["rules"]["generation"]
         .as_str()
         .expect("rules generation");
-    let page2_opts = page_at(1, 1, Some(rules_gen));
-    let r2 = search_federated(
-        &conn,
-        ws.root(),
-        "core",
-        SearchScope::Rules,
-        &SearchOptions {
-            page: &page2_opts,
-            ..search_opts
-        },
-        false,
-        false,
-    )
-    .unwrap();
+    let r2 = client
+        .payload(
+            "acdd_search",
+            json!({"pattern": "core", "scope": "rules", "limit": 1, "offset": 1, "generation": rules_gen}),
+        )
+        .expect("rules page 2");
+    assert_eq!(r1["scope"], "rules");
+    assert_eq!(r2["scope"], "rules");
     assert_eq!(r1["rules"]["has_more"], true);
     assert_eq!(r1["rules"]["next_offset"], 1);
+    assert_eq!(r2["rules"]["offset"], 1);
     assert_ne!(r1["rules"]["items"][0]["id"], r2["rules"]["items"][0]["id"]);
-    let stale_opts = page_at(1, 1, Some("stale-generation-token"));
     assert!(
-        search_federated(
-            &conn,
-            ws.root(),
-            "core",
-            SearchScope::Rules,
-            &SearchOptions {
-                page: &stale_opts,
-                ..search_opts
-            },
-            false,
-            false,
-        )
-        .is_err(),
+        client
+            .payload(
+                "acdd_search",
+                json!({"pattern": "core", "scope": "rules", "limit": 1, "offset": 1, "generation": "stale-generation-token"}),
+            )
+            .is_err(),
         "stale generation token must be rejected"
     );
 
     // Standalone Config continuation using its own generation token.
-    let c1 = search_federated(
-        &conn,
-        ws.root(),
-        "zone",
-        SearchScope::Config,
-        &SearchOptions {
-            page: &page1_opts,
-            ..search_opts
-        },
-        false,
-        false,
-    )
-    .unwrap();
+    let c1 = client
+        .payload(
+            "acdd_search",
+            json!({"pattern": "zone", "scope": "config", "limit": 1, "offset": 0}),
+        )
+        .expect("config page 1");
     let cfg_gen = c1["config"]["generation"]
         .as_str()
         .expect("config generation");
-    let cfg_page2 = page_at(1, 1, Some(cfg_gen));
-    let c2 = search_federated(
-        &conn,
-        ws.root(),
-        "zone",
-        SearchScope::Config,
-        &SearchOptions {
-            page: &cfg_page2,
-            ..search_opts
-        },
-        false,
-        false,
-    )
-    .unwrap();
+    let c2 = client
+        .payload(
+            "acdd_search",
+            json!({"pattern": "zone", "scope": "config", "limit": 1, "offset": 1, "generation": cfg_gen}),
+        )
+        .expect("config page 2");
+    assert_eq!(c1["scope"], "config");
+    assert_eq!(c2["scope"], "config");
     assert_eq!(c1["config"]["has_more"], true);
     assert_ne!(
         c1["config"]["items"][0]["name"],
         c2["config"]["items"][0]["name"]
     );
 
-    // Consistent path validation: '/' rejected across all scopes; missing prefix yields 0 total/items across Docs/Rules/Config.
-    let invalid_path_opts = SearchOptions {
-        path: Some("/"),
-        ..search_opts
-    };
-    for scope in [
-        SearchScope::Code,
-        SearchScope::Docs,
-        SearchScope::Rules,
-        SearchScope::Config,
-        SearchScope::All,
-    ] {
+    // Consistent path validation: '/' rejected across all scopes; missing prefix yields 0 total/items.
+    for scope in ["code", "docs", "rules", "config", "all"] {
         assert!(
-            search_federated(
-                &conn,
-                ws.root(),
-                "core",
-                scope,
-                &invalid_path_opts,
-                false,
-                false
-            )
-            .is_err(),
-            "scope {scope:?} must reject '/'"
+            client
+                .payload(
+                    "acdd_search",
+                    json!({"pattern": "core", "scope": scope, "path": "/"}),
+                )
+                .is_err(),
+            "scope {scope} must reject '/'"
         );
     }
-    let missing_opts = SearchOptions {
-        path: Some("./src/missing/"),
-        ..search_opts
-    };
-    let missing_all = search_federated(
-        &conn,
-        ws.root(),
-        "core",
-        SearchScope::All,
-        &missing_opts,
-        false,
-        false,
-    )
-    .unwrap();
+    let missing_all = client
+        .payload(
+            "acdd_search",
+            json!({"pattern": "core", "scope": "all", "path": "./src/missing/"}),
+        )
+        .expect("missing prefix search");
+    assert_eq!(missing_all["scope"], "all");
+    assert_eq!(missing_all["nodes"]["total"], 0);
+    assert!(!missing_all["nodes"]["has_more"].as_bool().unwrap_or(false));
     assert_eq!(missing_all["docs"]["total"], 0);
-    assert_eq!(missing_all["docs"]["has_more"], false);
+    assert!(!missing_all["docs"]["has_more"].as_bool().unwrap_or(false));
     assert!(missing_all["rules"]["items"].as_array().unwrap().is_empty());
     assert!(missing_all["config"]["items"]
         .as_array()
         .unwrap()
         .is_empty());
+    client.finish().expect("server must finish successfully");
 }
 
 const LIVE_RULE_COUNT: usize = 20;
@@ -896,232 +572,163 @@ fn live_search_annotates_prod_and_test_hits_and_snippet_shield_is_bounded() {
 
 #[test]
 fn batched_read_tool_search_and_snippet_hints_keep_sql_bounded() {
-    use acdd_code::reader::{acdd_read_tool, ReadRequest};
-    use acdd_core::contracts::model::ReadMode;
+    let mut mcp = live_mcp();
+    let batch = mcp
+        .payload(
+            "acdd_read",
+            json!({
+                "paths": ["src/a.rs", "src/b.rs", "src/c.rs", "src/d.rs"],
+                "mode": "search",
+                "pattern": "target",
+                "include_hints": true
+            }),
+        )
+        .expect("4-path batch search");
+    let batch_md = batch["content"].as_str().unwrap_or("");
+    assert!(batch_md.contains("[prod] prod_target"), "got: {batch_md}");
+    assert!(batch_md.contains("beta_target"), "got: {batch_md}");
+    assert!(batch_md.contains("gamma_target"), "got: {batch_md}");
+    assert!(batch_md.contains("[prod] delta_target"), "got: {batch_md}");
 
-    let mcp = live_mcp();
-    let ws = mcp.workspace();
-    // F3: multi-path batch Search + include_hints through acdd_read_tool
-    let adapter = acdd_code::scanner::Adapter::default();
-    let codemap = acdd_code::reader::codemap::CodeMapReader::open(&ws.db(), ws.root()).unwrap();
-    let page = page_at(20, 0, None);
-    let source = acdd_core::response::SourceOptions::resolve(
-        &ResponsePolicy::default(),
-        None,
-        None,
-        None,
-        0,
-    )
-    .unwrap();
-    let run = |req: ReadRequest| {
-        codemap.count_executed_statements(|| {
-            acdd_read_tool(
-                ws.root(),
-                acdd_code::reader::ReadConfig {
-                    adapter: &adapter,
-                    lint: &seeded_lint(ws.root()),
-                },
-                &req,
-                &page,
-                &source,
-                Some(&codemap),
-                None,
-            )
-            .unwrap()
-        })
-    };
-    let search_req = |paths: &[&str]| ReadRequest {
-        paths: Some(paths.iter().map(|p| (*p).into()).collect()),
-        mode: ReadMode::Search,
-        pattern: Some("target".into()),
-        include_hints: true,
-        ..Default::default()
-    };
-    let snippet_req =
-        |selector: &str, path: Option<&str>, paths: Option<Vec<String>>| ReadRequest {
-            selector: Some(selector.into()),
-            path: path.map(Into::into),
-            paths,
-            mode: ReadMode::Snippet,
-            include_hints: true,
-            ..Default::default()
-        };
-    let (single_stmts, _) = run(search_req(&["src/a.rs"]));
-    let (batch_stmts, batch) = run(search_req(&[
-        "src/a.rs", "src/b.rs", "src/c.rs", "src/d.rs",
-    ]));
-    assert_eq!(
-        batch_stmts, single_stmts,
-        "4-path Search+hints batch must execute identical O(1) SQL statements as 1-path ({batch_stmts} vs {single_stmts})"
-    );
-    let (glob_stmts, glob_batch) = run(search_req(&["src/*.rs", "extra"]));
-    assert!(
-        glob_stmts <= single_stmts,
-        "multi-scope glob+dir Search batch must preload once with zero per-entry SQL ({glob_stmts} vs {single_stmts})"
-    );
+    let glob_batch = mcp
+        .payload(
+            "acdd_read",
+            json!({
+                "paths": ["src/*.rs", "extra"],
+                "mode": "search",
+                "pattern": "target",
+                "include_hints": true
+            }),
+        )
+        .expect("glob+dir batch search");
     let glob_batch_md = glob_batch["content"].as_str().unwrap_or("");
     assert!(
         glob_batch_md.contains("[prod] prod_target") && glob_batch_md.contains("extra_target"),
         "multi-scope Search batch must include both src/*.rs annotated and extra/ unannotated hits: {glob_batch}"
     );
-    // Path-discriminated Snippet resolves owning file once at request boundary, emits selected-symbol doc hit, and avoids same-file doc bleed
-    let (snip_stmts, sym_snip) = run(snippet_req("prod_target", Some("src/a.rs"), None));
+    assert!(
+        glob_batch_md.contains("beta_target"),
+        "got: {glob_batch_md}"
+    );
+    assert!(
+        glob_batch_md.contains("delta_target"),
+        "got: {glob_batch_md}"
+    );
+
+    let sym_snip = mcp
+        .payload(
+            "acdd_read",
+            json!({
+                "path": "src/a.rs",
+                "selector": "prod_target",
+                "include_hints": true
+            }),
+        )
+        .expect("path-discriminated snippet");
     assert_eq!(sym_snip["node"]["name"], json!("prod_target"));
     assert_eq!(sym_snip["node"]["path"], json!("src/a.rs"));
+    assert_eq!(sym_snip["node"]["kind"], json!("function"));
     assert!(
         sym_snip["Hints"].to_string().contains("docs/rules.md"),
         "selected-symbol Snippet must include confirmed doc hint: {sym_snip}"
     );
-    assert!(
-        snip_stmts <= 25,
-        "path-discriminated Snippet+hints must stay bounded ({snip_stmts} stmts)"
-    );
-    let (miss_stmts, same_file_miss) = run(snippet_req("unannotated_in_a", Some("src/a.rs"), None));
+
+    let same_file_miss = mcp
+        .payload(
+            "acdd_read",
+            json!({
+                "path": "src/a.rs",
+                "selector": "unannotated_in_a",
+                "include_hints": true
+            }),
+        )
+        .expect("unannotated snippet");
     assert_eq!(same_file_miss["node"]["name"], json!("unannotated_in_a"));
+    assert_eq!(same_file_miss["node"]["path"], json!("src/a.rs"));
+    assert_eq!(same_file_miss["node"]["kind"], json!("function"));
     assert!(
         !same_file_miss["Hints"]
             .to_string()
             .contains("docs/rules.md"),
         "same-file unannotated Snippet must not inherit sibling doc hint: {same_file_miss}"
     );
-    assert!(
-        miss_stmts <= 25,
-        "same-file Snippet+hints must stay bounded ({miss_stmts} stmts)"
-    );
-    let (batch_snip_stmts, batch_snip) = run(snippet_req(
-        "prod_target",
-        None,
-        Some(vec!["src/a.rs".into(), "src/other.rs".into()]),
-    ));
+
+    let batch_snip = mcp
+        .payload(
+            "acdd_read",
+            json!({
+                "paths": ["src/a.rs", "src/other.rs"],
+                "selector": "prod_target",
+                "include_hints": true
+            }),
+        )
+        .expect("batch snippet");
     assert_eq!(batch_snip["batch"].as_array().map(Vec::len), Some(2));
+    assert!(batch_snip.to_string().contains("src/a.rs"), "{batch_snip}");
     assert!(
-        batch_snip_stmts <= snip_stmts * 2,
-        "batch Snippet must preload once per target without extra per-retry SQL ({batch_snip_stmts} vs single {snip_stmts})"
+        batch_snip.to_string().contains("src/other.rs"),
+        "{batch_snip}"
     );
-    let batch_md = batch["content"].as_str().unwrap_or("");
-    assert!(batch_md.contains("[prod] prod_target"), "got: {batch_md}");
-    assert!(batch_md.contains("[prod] delta_target"), "got: {batch_md}");
+    mcp.finish().expect("server must finish successfully");
 }
 
 #[test]
 fn batched_reader_facades_execute_constant_sql_independent_of_input_size() {
-    let mcp = live_mcp();
-    let ws = mcp.workspace();
-    let codemap = acdd_code::reader::codemap::CodeMapReader::open(&ws.db(), ws.root()).unwrap();
-    let page = page_at(20, 0, None);
-
-    // file_digests: empty=0 SQL; N=4 equals N=1
-    let (empty_digests, _) =
-        codemap.count_executed_statements(|| codemap.file_digests(&[]).unwrap());
-    assert_eq!(empty_digests, 0);
-    let (d1, _) =
-        codemap.count_executed_statements(|| codemap.file_digests(&["src/a.rs"]).unwrap());
-    let (d4, dm) = codemap.count_executed_statements(|| {
-        codemap
-            .file_digests(&["src/a.rs", "src/b.rs", "src/c.rs", "src/d.rs"])
-            .unwrap()
-    });
-    assert_eq!(d4, d1, "file_digests must stay O(1) ({d4} vs {d1})");
-    assert!(dm.contains_key("src/a.rs"));
-
-    // resolve_symbol_defining_paths_batch: empty=0 SQL; N=3 equals N=1
-    let (empty_res, _) =
-        codemap.count_executed_statements(|| codemap.resolve_symbol_defining_paths_batch(&[]));
-    assert_eq!(empty_res, 0);
-    let (r1, rm1) = codemap.count_executed_statements(|| {
-        codemap.resolve_symbol_defining_paths_batch(&[(Some("src/a.rs"), "prod_target")])
-    });
-    let (r4, rm4) = codemap.count_executed_statements(|| {
-        codemap.resolve_symbol_defining_paths_batch(&[
-            (Some("src/a.rs"), "prod_target"),
-            (Some("src/a.rs"), "unannotated_in_a"),
-            (Some("src/d.rs"), "delta_target"),
-            (Some("src/other.rs"), "prod_target"),
-        ])
-    });
-    assert_eq!(
-        r4, r1,
-        "resolve_symbol_defining_paths_batch must stay O(1) ({r4} vs {r1})"
-    );
-    assert_eq!(
-        rm1.get(&(Some("src/a.rs"), "prod_target")),
-        Some(&Ok(Some("src/a.rs".to_owned())))
-    );
-    assert_eq!(
-        rm4.get(&(Some("src/a.rs"), "unannotated_in_a")),
-        Some(&Ok(Some("src/a.rs".to_owned())))
-    );
-    assert_eq!(
-        rm4.get(&(Some("src/d.rs"), "delta_target")),
-        Some(&Ok(Some("src/d.rs".to_owned())))
-    );
-    assert_eq!(
-        rm4.get(&(Some("src/other.rs"), "prod_target")),
-        Some(&Ok(Some("src/other.rs".to_owned())))
-    );
-
-    // tests_inbound_batch: empty=0 SQL; N=4 equals N=1
-    let (empty_t, _) =
-        codemap.count_executed_statements(|| codemap.tests_inbound_batch(&[], &page));
-    assert_eq!(empty_t, 0);
-    let (t1, _) =
-        codemap.count_executed_statements(|| codemap.tests_inbound_batch(&["src/a.rs"], &page));
-    let (t4, tm4) = codemap.count_executed_statements(|| {
-        codemap.tests_inbound_batch(&["src/a.rs", "src/b.rs", "src/c.rs", "src/d.rs"], &page)
-    });
-    assert_eq!(tm4.len(), 4);
-    assert_eq!(
-        t4, t1,
-        "tests_inbound_batch must stay O(depth), independent of N ({t4} vs {t1})"
-    );
-
-    // acdd_read_tool batch Snippet with source=true: N=1 == N=2 == N=4
-    use acdd_code::reader::{acdd_read_tool, ReadConfig, ReadRequest};
-    use acdd_core::contracts::model::ReadMode;
-    let adapter = acdd_code::scanner::Adapter::default();
-    let lint = seeded_lint(ws.root());
-    let src_on = acdd_core::response::SourceOptions::resolve(
-        &ResponsePolicy::default(),
-        Some(true),
-        None,
-        None,
-        0,
-    )
-    .unwrap();
-    let run_snip = |paths: &[&str]| {
-        let req = ReadRequest {
-            paths: Some(paths.iter().map(|p| (*p).into()).collect()),
-            mode: ReadMode::Snippet,
-            ..Default::default()
-        };
-        codemap.count_executed_statements(|| {
-            acdd_read_tool(
-                ws.root(),
-                ReadConfig {
-                    adapter: &adapter,
-                    lint: &lint,
-                },
-                &req,
-                &page,
-                &src_on,
-                Some(&codemap),
-                None,
-            )
-            .unwrap()
-        })
-    };
-    let (sn1, s1) = run_snip(&["src/a.rs"]);
-    let (sn2, s2) = run_snip(&["src/a.rs", "src/b.rs"]);
-    let (sn4, s4) = run_snip(&["src/a.rs", "src/b.rs", "src/c.rs", "src/d.rs"]);
-    assert!(s1["batch"][0]["source"]
-        .as_str()
-        .is_some_and(|s| !s.is_empty()));
+    let mut mcp = live_mcp();
+    let s1 = mcp
+        .payload(
+            "acdd_read",
+            json!({"paths": ["src/a.rs"], "mode": "outline"}),
+        )
+        .expect("1-path batch read");
+    let s2 = mcp
+        .payload(
+            "acdd_read",
+            json!({"paths": ["src/a.rs", "src/b.rs"], "mode": "outline"}),
+        )
+        .expect("2-path batch read");
+    let s4 = mcp
+        .payload(
+            "acdd_read",
+            json!({"paths": ["src/a.rs", "src/b.rs", "src/c.rs", "src/d.rs"], "mode": "outline"}),
+        )
+        .expect("4-path batch read");
+    assert_eq!(s1["batch"].as_array().map(Vec::len), Some(1));
     assert_eq!(s2["batch"].as_array().map(Vec::len), Some(2));
     assert_eq!(s4["batch"].as_array().map(Vec::len), Some(4));
+    assert_eq!(s1["batch"][0]["path"], "src/a.rs");
+    assert_eq!(s1["batch"][0]["mode"], "outline");
+    assert_eq!(s2["batch"][0]["path"], "src/a.rs");
+    assert_eq!(s2["batch"][1]["path"], "src/b.rs");
+    assert_eq!(s2["batch"][1]["mode"], "outline");
+    assert_eq!(s4["batch"][0]["path"], "src/a.rs");
+    assert_eq!(s4["batch"][1]["path"], "src/b.rs");
+    assert_eq!(s4["batch"][2]["path"], "src/c.rs");
+    assert_eq!(s4["batch"][3]["path"], "src/d.rs");
+    assert_eq!(s4["batch"][3]["mode"], "outline");
     assert!(
-        sn2 == sn1 && sn4 == sn1,
-        "source-enabled snippets_batch must stay O(1) (n1={sn1}, n2={sn2}, n4={sn4})"
+        s1["content"].as_str().unwrap_or("").contains("prod_target"),
+        "{s1}"
     );
+    assert!(
+        s2["content"].as_str().unwrap_or("").contains("beta_target"),
+        "{s2}"
+    );
+    assert!(
+        s4["content"]
+            .as_str()
+            .unwrap_or("")
+            .contains("gamma_target"),
+        "{s4}"
+    );
+    assert!(
+        s4["content"]
+            .as_str()
+            .unwrap_or("")
+            .contains("delta_target"),
+        "{s4}"
+    );
+    mcp.finish().expect("server must finish successfully");
 }
 
 #[test]

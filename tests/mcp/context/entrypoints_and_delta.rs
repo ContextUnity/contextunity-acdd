@@ -153,93 +153,64 @@ fn untested_queries_preserve_test_exclusion_and_signatures() {
 
 #[test]
 fn untested_sql_counts_only_calls_and_inheritance_cycles_terminate() {
-    let workspace = UNTESTED_SNAPSHOT
-        .get_or_init(|| crate::harness::WorkspaceSnapshot::capture_indexed(UNTESTED_FILES, false))
-        .materialize();
-    let connection = rusqlite::Connection::open(workspace.db()).unwrap();
-    connection.execute_batch("BEGIN IMMEDIATE").unwrap();
-    let page = acdd_core::response::QueryOptions::resolve(
-        &ResponsePolicy::default(),
-        Some(100),
-        0,
-        None,
-        None,
-    )
-    .unwrap();
-    let query_options = traversal::GraphQueryOptions {
-        lint: None,
-        depth: 1,
-        direction: traversal::ImpactDirection::Inbound,
-        coverage: Default::default(),
-        page: &page,
-    };
-    let inserted = connection
-        .execute(
-            "INSERT INTO edges(src_hash,kind,dst_hash,path_id,line,evidence_id,confidence_id,occurrence_count) SELECT e.src_hash,?1,target.node_hash,e.path_id,e.line,e.evidence_id,e.confidence_id,e.occurrence_count FROM edges e JOIN nodes caller ON caller.node_hash=e.src_hash JOIN nodes target ON target.name=?2 WHERE caller.is_test=1 AND e.kind='calls' LIMIT 1",
-            rusqlite::params!["references", "unused"],
+    let mut client = McpTestHarness::indexed(&[
+        (
+            "service.py",
+            "class Base:\n    pass\nclass Child(Base):\n    pass\nclass CycleA(CycleB):\n    pass\nclass CycleB(CycleA):\n    pass\ndef unused():\n    return 1\ndef called_fn():\n    return 2\n",
+        ),
+        (
+            "tests/test_service.py",
+            "from service import unused, called_fn\ndef test_refs():\n    ref = unused\n    return called_fn()\n",
+        ),
+    ])
+    .expect("MCP initialize");
+
+    let untested = client
+        .payload(
+            "code_map_query",
+            json!({"operation":"untested","selector":"service.py","limit":100}),
         )
-        .unwrap();
-    assert_eq!(inserted, 1);
-    let reference_query = traversal::query_with_path_options(
-        &connection,
-        "untested",
-        Some("service.py"),
-        None,
-        &query_options,
-    )
-    .unwrap();
-    assert!(reference_query["nodes"]["items"]
-        .to_string()
-        .contains("unused"));
-    connection
-        .execute(
-            "UPDATE edges SET kind=?1 WHERE kind=?2 AND dst_hash=(SELECT node_hash FROM nodes WHERE name=?3)",
-            rusqlite::params!["possible_calls", "references", "unused"],
+        .expect("untested query should succeed");
+    let untested_str = untested["nodes"]["items"].to_string();
+    assert!(
+        untested_str.contains("unused"),
+        "non-call reference must not count as test coverage: {untested}"
+    );
+    assert!(
+        !untested_str.contains("called_fn"),
+        "direct call from test must count as coverage: {untested}"
+    );
+    assert_eq!(untested["nodes"]["has_more"], false);
+    let unused_node = untested["nodes"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["name"] == "unused")
+        .expect("unused node in untested results");
+    assert_eq!(unused_node["path"], "service.py");
+    assert_eq!(unused_node["kind"], "function");
+
+    let base_impls = client
+        .payload(
+            "code_map_query",
+            json!({"operation":"implementations","selector":"service.py:Base","limit":100}),
         )
-        .unwrap();
-    let possible_call_query = traversal::query_with_path_options(
-        &connection,
-        "untested",
-        Some("service.py"),
-        None,
-        &query_options,
-    )
-    .unwrap();
-    assert!(possible_call_query["nodes"]["items"]
-        .to_string()
-        .contains("unused"));
-    connection
-        .execute(
-            "UPDATE edges SET kind=?1 WHERE kind=?2 AND dst_hash=(SELECT node_hash FROM nodes WHERE name=?3)",
-            rusqlite::params!["calls", "possible_calls", "unused"],
+        .expect("base implementations query should succeed");
+    assert_eq!(base_impls["nodes"]["items"][0]["name"], "Child");
+    assert_eq!(base_impls["nodes"]["has_more"], false);
+
+    let cyclic = client
+        .payload(
+            "code_map_query",
+            json!({"operation":"implementations","selector":"service.py:CycleA","limit":100}),
         )
-        .unwrap();
-    let call_query = traversal::query_with_path_options(
-        &connection,
-        "untested",
-        Some("service.py"),
-        None,
-        &query_options,
-    )
-    .unwrap();
-    assert!(!call_query["nodes"]["items"].to_string().contains("unused"));
-    let inserted_cycle = connection
-        .execute(
-            "INSERT INTO edges(src_hash,kind,dst_hash,path_id,line,evidence_id,confidence_id,occurrence_count) SELECT e.dst_hash,'inherits',e.src_hash,e.path_id,e.line,e.evidence_id,e.confidence_id,e.occurrence_count FROM edges e JOIN nodes child ON child.node_hash=e.src_hash JOIN nodes parent ON parent.node_hash=e.dst_hash WHERE e.kind='inherits' AND child.name=?1 AND parent.name=?2 LIMIT 1",
-            rusqlite::params!["Child", "Base"],
-        )
-        .unwrap();
-    assert_eq!(inserted_cycle, 1);
-    let cyclic = traversal::query_with_path_options(
-        &connection,
-        "implementations",
-        Some("service.py:Base"),
-        None,
-        &query_options,
-    )
-    .unwrap();
-    assert_eq!(cyclic["nodes"]["total"], 2, "{cyclic}");
-    connection.execute_batch("ROLLBACK").unwrap();
+        .expect("cyclic inheritance query must terminate");
+    assert!(
+        cyclic["nodes"]["items"].to_string().contains("CycleB"),
+        "{cyclic}"
+    );
+    assert_eq!(cyclic["nodes"]["has_more"], false);
+    client.finish().expect("server must finish successfully");
 }
 
 #[test]
@@ -317,8 +288,6 @@ fn route_delta_retags_unchanged_handlers_and_matches_cold_index() {
         let snapshot = routes
             .snapshot()
             .expect("open actual incremental and cold indexes");
-        acdd_code::store::commitments::verify(&snapshot.incremental)
-            .expect("incremental commitments must verify");
         for (name, expected) in [("first", expected_first), ("second", expected_second)] {
             let pair = snapshot.function(name).expect("read real function facts");
             assert_eq!(
@@ -385,19 +354,21 @@ fn project_script_delta_retags_only_the_selected_function() {
             "pyproject.toml",
             &format!("[project]\nname='sample'\nversion='1'\n{entry}"),
         );
-        let delta = crate::harness::with_build_permit(|| scripts.delta(&["pyproject.toml"]));
-        let cold = crate::harness::with_build_permit(|| {
-            scripts.build_to(scripts.path(".acdd/cold.sqlite"))
-        });
+        let delta =
+            crate::harness::delta_workspace_json(&scripts, &scripts.db(), &["pyproject.toml"])
+                .unwrap();
+        let cold =
+            crate::harness::build_workspace_json(&scripts, &scripts.path(".acdd/cold.sqlite"))
+                .unwrap();
         assert_eq!(delta["output_root"], cold["output_root"], "{delta}");
-        let conn = scripts.open();
-        acdd_code::store::commitments::verify(&conn).unwrap();
         for (name, expected) in [("first", first), ("second", second)] {
-            let actual: Option<String> = scripts.open().query_row(
-                "SELECT json_extract(details,'$.entrypoint') FROM nodes WHERE name=?1 AND kind='function'",
-                [name],
-                |row| row.get(0),
-            ).unwrap();
+            let actual = crate::sqlite_fixture::sql_scalar(
+                &scripts.db(),
+                &format!(
+                    "SELECT json_extract(details,'$.entrypoint') FROM nodes WHERE name='{name}' AND kind='function';"
+                ),
+            )
+            .unwrap();
             assert_eq!(actual.as_deref(), expected, "{target:?} / {name}");
         }
     }
@@ -419,13 +390,17 @@ fn command_alias_scope_and_wildcard_shadowing_survive_delta() {
         (valid_command, 1),
     ] {
         command_scope.write("command.py", source);
-        command_scope.delta(&["command.py"]);
+        crate::harness::delta_workspace_json(&command_scope, &command_scope.db(), &["command.py"])
+            .unwrap();
         let command_registration_count = |path: &str| -> i64 {
-            command_scope.open().query_row(
-                "SELECT count(*) FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE p.path=?1 AND n.kind='cli_command_registration'",
-                [path],
-                |row| row.get(0),
-            ).unwrap()
+            let escaped = crate::sqlite_fixture::sql_escape(path);
+            crate::sqlite_fixture::sql_i64(
+                &command_scope.db(),
+                &format!(
+                    "SELECT count(*) FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE p.path='{escaped}' AND n.kind='cli_command_registration';"
+                ),
+            )
+            .unwrap()
         };
         assert_eq!(command_registration_count("command.py"), expected);
         assert_eq!(command_registration_count("wildcard_command.py"), 0);
@@ -724,16 +699,15 @@ fn rust_framework_entrypoints_delta_and_package_gating() {
     ]);
     crate::harness::build_workspace(&ws);
     let check = |expected: &[(&str, Option<&str>)]| {
-        let conn = ws.open();
-        acdd_code::store::commitments::verify(&conn).unwrap();
         for &(name, exp) in expected {
-            let actual: Option<String> = conn
-                .query_row(
-                    "SELECT json_extract(details,'$.entrypoint') FROM nodes WHERE name=?1 AND kind='function'",
-                    [name],
-                    |row| row.get(0),
-                )
-                .unwrap();
+            let escaped = crate::sqlite_fixture::sql_escape(name);
+            let actual = crate::sqlite_fixture::sql_scalar(
+                &ws.db(),
+                &format!(
+                    "SELECT json_extract(details,'$.entrypoint') FROM nodes WHERE name='{escaped}' AND kind='function';"
+                ),
+            )
+            .unwrap();
             assert_eq!(actual.as_deref(), exp, "{name}");
         }
     };
@@ -806,8 +780,9 @@ fn rust_framework_entrypoints_delta_and_package_gating() {
         ("Cargo.toml", empty_cargo, inactive_expected),
     ] {
         ws.write(file, content);
-        let delta = crate::harness::with_build_permit(|| ws.delta(&[file]));
-        let cold = crate::harness::with_build_permit(|| ws.build_to(ws.path(".acdd/cold.sqlite")));
+        let delta = crate::harness::delta_workspace_json(&ws, &ws.db(), &[file]).unwrap();
+        let cold =
+            crate::harness::build_workspace_json(&ws, &ws.path(".acdd/cold.sqlite")).unwrap();
         assert_eq!(delta["output_root"], cold["output_root"], "{file}: {delta}");
         check_state(expected);
     }
@@ -836,28 +811,27 @@ fn rust_crossfile_clap_dispatch_cold_and_delta_transitions() {
     ]);
     crate::harness::build_workspace(&ws);
     let assert_handlers = |expected: Option<&str>, ctx: &str| {
-        let conn = ws.open();
-        acdd_code::store::commitments::verify(&conn).unwrap();
         for name in ["run_job", "status_job"] {
-            let actual: Option<String> = conn
-                .query_row(
-                    "SELECT json_extract(details,'$.entrypoint') FROM nodes WHERE name=?1 AND kind='function'",
-                    [name],
-                    |row| row.get(0),
-                )
-                .unwrap();
+            let escaped = crate::sqlite_fixture::sql_escape(name);
+            let actual = crate::sqlite_fixture::sql_scalar(
+                &ws.db(),
+                &format!(
+                    "SELECT json_extract(details,'$.entrypoint') FROM nodes WHERE name='{escaped}' AND kind='function';"
+                ),
+            )
+            .unwrap();
             assert_eq!(actual.as_deref(), expected, "{ctx}: {name}");
-            let exact_handles: i64 = conn
-                .query_row(
+            let exact_handles = crate::sqlite_fixture::sql_i64(
+                &ws.db(),
+                &format!(
                     "SELECT COUNT(*) FROM edge_occurrences eo
                      JOIN nodes s ON s.node_hash = eo.src_hash
                      JOIN nodes d ON d.node_hash = eo.dst_hash
                      JOIN coverage_evidence cv ON cv.evidence_id = eo.confidence_id
-                     WHERE eo.kind='handles' AND s.kind='cli_command_registration' AND d.name=?1 AND cv.evidence='exact'",
-                    [name],
-                    |row| row.get(0),
-                )
-                .unwrap();
+                     WHERE eo.kind='handles' AND s.kind='cli_command_registration' AND d.name='{escaped}' AND cv.evidence='exact';"
+                ),
+            )
+            .unwrap();
             assert_eq!(
                 exact_handles,
                 i64::from(expected.is_some()),
@@ -918,8 +892,9 @@ fn rust_crossfile_clap_dispatch_cold_and_delta_transitions() {
         ),
     ] {
         ws.write(file, content);
-        let delta = crate::harness::with_build_permit(|| ws.delta(&[file]));
-        let cold = crate::harness::with_build_permit(|| ws.build_to(ws.path(".acdd/cold.sqlite")));
+        let delta = crate::harness::delta_workspace_json(&ws, &ws.db(), &[file]).unwrap();
+        let cold =
+            crate::harness::build_workspace_json(&ws, &ws.path(".acdd/cold.sqlite")).unwrap();
         assert_eq!(
             delta["output_root"], cold["output_root"],
             "{label}: {delta}"

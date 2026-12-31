@@ -64,12 +64,7 @@ pub(crate) struct DocsDomainProvider {
 
 impl DocsDomainProvider {
     /// Construct a `DocsDomainProvider` bound to `root`, workspace `config`, and an optional explicit `code_db` path.
-    pub fn with_code_db(
-        root: PathBuf,
-        config: Adapter,
-        _lint: acdd_code::lint_contract::ArchitectureConfig,
-        code_db: Option<PathBuf>,
-    ) -> Self {
+    pub fn with_code_db(root: PathBuf, config: Adapter, code_db: Option<PathBuf>) -> Self {
         Self {
             root,
             config,
@@ -710,7 +705,10 @@ mod tests {
 
         let prov_primary = code_provider_for(&primary, &primary, None);
         match prov_primary
-            .call(&CodeRequest::Build { output: None })
+            .call(&CodeRequest::Build {
+                output: None,
+                adapter_path: None,
+            })
             .expect("primary build")
         {
             CodeResponse::Build { .. } => {}

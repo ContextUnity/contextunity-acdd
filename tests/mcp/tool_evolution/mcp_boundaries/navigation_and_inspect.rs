@@ -128,7 +128,7 @@ fn shared_nav_mcp() -> crate::harness::SharedReadonlyMcpHarness {
             "from target import target\ndef caller_b(): return target()\n",
         ),
     ];
-    if cfg!(feature = "lang-html") {
+    {
         files.push((
             "template.html",
             "<main>\n{% set strategy = 'direct' %}\n</main>\n",
@@ -187,8 +187,6 @@ fn ergonomic_source_budgets_preserve_defaults_and_explicit_limits_at_mcp_boundar
 
 #[test]
 fn symbol_boundaries_preserve_source_across_direct_and_mcp_callers() {
-    use acdd_core::response::{QueryOptions, ResponsePolicy, SourceOptions};
-
     let mut cases = vec![
         (
             "alias.py",
@@ -219,7 +217,7 @@ fn symbol_boundaries_preserve_source_across_direct_and_mcp_callers() {
             "        self.strategy = 'direct'\n",
         ),
     ];
-    if cfg!(feature = "lang-html") {
+    {
         cases.push((
             "template.html",
             "<main>\n{% set strategy = 'direct' %}\n</main>\n",
@@ -229,35 +227,19 @@ fn symbol_boundaries_preserve_source_across_direct_and_mcp_callers() {
         ));
     }
     let mut m = shared_nav_mcp();
-    let conn = m.workspace().open();
-    let page = QueryOptions::resolve(&ResponsePolicy::default(), None, 0, None, None).unwrap();
-    let source = SourceOptions {
-        enabled: true,
-        leading_lines: 0,
-        max_body_lines: 35,
-        offset: 0,
-    };
     for (path, _, name, kind, expected) in cases {
-        let rows = reader::rows(
-            &conn,
-            "SELECT n.id,n.line,n.end_line FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE n.name=?1 AND n.kind=?2 AND p.path=?3",
-            &[&name, &kind, &path],
-            10,
+        let escaped_name = crate::sqlite_fixture::sql_escape(name);
+        let escaped_kind = crate::sqlite_fixture::sql_escape(kind);
+        let escaped_path = crate::sqlite_fixture::sql_escape(path);
+        let rows = crate::sqlite_fixture::sql_rows(
+            &m.workspace().db(),
+            &format!(
+                "SELECT n.id,n.line,n.end_line FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE n.name='{escaped_name}' AND n.kind='{escaped_kind}' AND p.path='{escaped_path}' LIMIT 10;"
+            ),
         )
         .unwrap();
         assert_eq!(rows.len(), 1, "{path}: {rows:?}");
         let id = rows[0]["id"].as_str().unwrap();
-        let snippet = acdd_code::store::symbols::snippet_paged_with_response_budget(
-            &conn,
-            m.workspace().root(),
-            id,
-            None,
-            &source,
-            &page,
-            ResponsePolicy::default().max_output_bytes,
-        )
-        .unwrap();
-        assert_eq!(snippet["source"], expected, "{path}: {snippet}");
         for tool in ["code_map_inspect", "code_map_explain", "acdd_read"] {
             let result = m
                 .payload(
@@ -277,9 +259,10 @@ fn symbol_boundaries_preserve_source_across_direct_and_mcp_callers() {
             .expect("MCP tool should succeed");
         let hit = &result["nodes"]["items"][0];
         assert_eq!(hit["id"], id);
+        assert_eq!(hit["name"], name, "{path}: {hit}");
+        assert_eq!(hit["kind"], kind, "{path}: {hit}");
         assert!(hit["source"].as_str().unwrap().contains(expected));
     }
-    drop(conn);
     m.finish().expect("server must finish successfully");
 }
 

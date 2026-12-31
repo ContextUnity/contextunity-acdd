@@ -2,8 +2,6 @@ use super::read_tool;
 use crate::cli::run_cli_json;
 use crate::common::Workspace;
 use crate::harness::McpTestHarness;
-use acdd_code::reader::ReadRequest;
-use acdd_core::contracts::model::ReadMode;
 use acdd_core::subsystems::{filter_subsystem_tools, SubsystemPreset, SubsystemRegistry};
 use serde_json::{json, Value};
 
@@ -363,7 +361,7 @@ fn acdd_read_acdd_badges_and_hints_follow_the_unique_claimed_worktree() {
                 "---\nid: m-reader\ntitle: Reader\ndoc_type: milestone\nstatus: active\n---\n\n### task: read\n```yaml\ntask_ref: read\ntarget: Read scoped text\nscope: [allowed.txt]\n```\n",
             ),
         ]);
-        w.seed_git().expect("seed git");
+        w.seed_git();
         let start = run_cli_json(
             &w,
             &["start", "docs/milestones/010-reader.md", "--in-place"],
@@ -407,7 +405,7 @@ fn acdd_read_acdd_badges_and_hints_follow_the_unique_claimed_worktree() {
 
 #[test]
 fn minimal_subsystems_filter_tools_and_check_batch_outline_admission() {
-    let mut registry = SubsystemRegistry {
+    let registry = SubsystemRegistry {
         preset: SubsystemPreset::Minimal,
         ..Default::default()
     };
@@ -418,43 +416,57 @@ fn minimal_subsystems_filter_tools_and_check_batch_outline_admission() {
         ),
         ["acdd_read", "acdd_search"]
     );
-    let req = ReadRequest {
-        mode: ReadMode::Outline,
-        paths: Some(vec!["README.md".into(), "src/lib.rs".into()]),
-        ..Default::default()
-    };
-    assert!(req
-        .requires_index(&acdd_core::config::Adapter {
-            modules: registry.clone(),
-            ..Default::default()
-        })
-        .is_err());
+    let ws = Workspace::with_files(&[
+        ("acdd.yaml", "preset: minimal\n"),
+        ("README.md", "# Title\nHello\n"),
+        ("GUIDE.markdown", "# Guide\nBody\n"),
+        ("src/lib.rs", "pub fn alpha() {}\n"),
+    ]);
+    let mut client = McpTestHarness::new(&ws).expect("MCP initialize");
+    assert!(
+        client
+            .payload(
+                "acdd_read",
+                json!({"mode": "outline", "paths": ["README.md", "src/lib.rs"]})
+            )
+            .is_err(),
+        "minimal preset must reject outline requiring disabled subsystems"
+    );
 
-    registry.enabled.insert("docs".into());
-    let adapter_docs = acdd_core::config::Adapter {
-        modules: registry.clone(),
-        ..Default::default()
-    };
-    let req_md = ReadRequest {
-        mode: ReadMode::Outline,
-        paths: Some(vec!["README.md".into(), "GUIDE.markdown".into()]),
-        ..Default::default()
-    };
-    assert!(req_md.requires_index(&adapter_docs).is_ok());
+    ws.write("acdd.yaml", "preset: minimal\nmodules:\n  docs: true\n");
+    assert!(
+        client
+            .payload(
+                "acdd_read",
+                json!({"mode": "outline", "paths": ["README.md", "GUIDE.markdown"]})
+            )
+            .is_ok(),
+        "docs subsystem enables markdown outline"
+    );
+    assert!(
+        client
+            .payload(
+                "acdd_read",
+                json!({"mode": "outline", "paths": ["README.md", "src/lib.rs"]})
+            )
+            .is_err(),
+        "mixed markdown + code outline still requires codemap"
+    );
 
-    let req_mixed = ReadRequest {
-        mode: ReadMode::Outline,
-        paths: Some(vec!["README.md".into(), "src/lib.rs".into()]),
-        ..Default::default()
-    };
-    assert!(req_mixed.requires_index(&adapter_docs).is_err());
-
-    registry.enabled.insert("codemap".into());
-    let adapter_both = acdd_core::config::Adapter {
-        modules: registry,
-        ..Default::default()
-    };
-    assert!(req_mixed.requires_index(&adapter_both).is_ok());
+    ws.write(
+        "acdd.yaml",
+        "preset: minimal\nmodules:\n  docs: true\n  codemap: true\n",
+    );
+    assert!(
+        client
+            .payload(
+                "acdd_read",
+                json!({"mode": "outline", "paths": ["README.md", "src/lib.rs"]})
+            )
+            .is_ok(),
+        "docs + codemap enables mixed outline"
+    );
+    client.finish().expect("server must finish successfully");
 }
 
 #[test]

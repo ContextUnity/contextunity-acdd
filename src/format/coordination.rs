@@ -1,17 +1,21 @@
 use super::core::is_freshness_envelope;
 use super::core::{render_field, render_markdown, render_markdown_fields};
 use super::fields::{page_items, text_field, u64_field};
-use super::text::{append_fenced_block, escape_label, escape_text, inline_code};
+use super::text::{
+    append_fenced_block, escape_label, escape_text, inline_code, spotlight_untrusted,
+};
 use acdd_core::ports::DomainToolOutput;
 use acdd_core::subsystems::PresentationKey;
 use serde_json::Value;
 
-/// Render a [`DomainToolOutput`] returned by an external `DomainProvider` plugin tool.
+/// Render a [`DomainToolOutput`] returned by an external `DomainProvider` plugin tool with
+/// deterministic provenance spotlighting on Markdown output.
 pub fn render_plugin_tool_markdown(tool_name: &str, output: &DomainToolOutput) -> String {
-    match output {
+    let body = match output {
         DomainToolOutput::Markdown(text) => text.clone(),
         DomainToolOutput::Json(value) => render_markdown(value, tool_name),
-    }
+    };
+    spotlight_untrusted(tool_name, &body)
 }
 
 /// Renders search results and document pages from the sections and relation pages supplied by

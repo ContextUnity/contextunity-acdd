@@ -3,9 +3,16 @@
 use super::guard::{GuardPolicyKind, GuardedVerdict, RuleClass};
 use super::protocol::{HookDecision, ToolCall};
 use super::shell::{self, quote, ShellAction};
-use acdd_code::reader::codemap::hook_facts::{HookFacts, HookPathFact};
 use acdd_core::config::hooks::{HookMode, ToolMatcherKind as Kind};
-use std::collections::BTreeSet;
+use acdd_core::ports::code_client::HookPathSummary;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Batched hook probe facts returned by `CodeRequest::HookProbe`.
+#[derive(Debug, Default)]
+pub(super) struct HookFacts {
+    pub(super) paths: BTreeMap<String, HookPathSummary>,
+    pub(super) symbols: BTreeSet<(String, String)>,
+}
 
 /// Whole-file native reads longer than this many lines are redirected to ACDD.
 const READ_LINES_THRESHOLD: u32 = 150;
@@ -146,7 +153,7 @@ fn scope(surface: Surface, path: &str) -> String {
 fn read_hint(
     surface: Surface,
     path: &str,
-    fact: HookPathFact,
+    fact: HookPathSummary,
     limit: Option<u64>,
     wrapper: bool,
 ) -> Option<String> {
@@ -290,7 +297,7 @@ pub(super) fn decide_write(
 mod tests {
     use super::*;
 
-    fn facts(path: &str, fact: HookPathFact, symbol: Option<&str>) -> HookFacts {
+    fn facts(path: &str, fact: HookPathSummary, symbol: Option<&str>) -> HookFacts {
         HookFacts {
             paths: [(path.to_owned(), fact)].into(),
             symbols: symbol
@@ -302,15 +309,15 @@ mod tests {
 
     #[test]
     fn decision_matrix() {
-        let file = |lines, is_doc| HookPathFact {
+        let file = |lines, is_doc| HookPathSummary {
             is_file: true,
             is_doc,
             lines,
             is_dir: false,
         };
-        let dir = HookPathFact {
+        let dir = HookPathSummary {
             is_dir: true,
-            ..HookPathFact::default()
+            ..HookPathSummary::default()
         };
         let search = |path: &str, pattern: &str| Intent::Search {
             path: path.into(),
@@ -332,7 +339,7 @@ mod tests {
             (search("src", "-x"), facts("src", dir, None), Surface::Cli, block("Run `acdd search --path=src -- -x` instead of raw text search on indexed code.")),
             (search("src", "Foo"), HookFacts { symbols: [("lib".into(), "Foo".into())].into(), ..facts("src", dir, None) }, Surface::Cli,
                 block("Run `acdd search --path=src Foo` instead of raw text search on indexed code.")),
-            (search("tmp", "x"), facts("tmp", HookPathFact::default(), None), Surface::Cli, HookDecision::Allow),
+            (search("tmp", "x"), facts("tmp", HookPathSummary::default(), None), Surface::Cli, HookDecision::Allow),
             (read("a.rs", None, false), facts("a.rs", file(151, false), None), Surface::Cli, block("Run `acdd read --mode outline a.rs` (151 lines), then `--selector <Sym>` for one symbol.")),
             (read("a b.rs", None, false), facts("a b.rs", file(151, false), None), Surface::Cli, block("Run `acdd read --mode outline 'a b.rs'` (151 lines), then `--selector <Sym>` for one symbol.")),
             (read("a.rs", Some(80), false), facts("a.rs", file(151, false), None), Surface::Cli, HookDecision::Allow),

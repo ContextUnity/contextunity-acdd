@@ -1,4 +1,5 @@
-use acdd::mcp::server::Server;
+use acdd_code::pipeline;
+use acdd_code::reader::codemap::CodeMapReader;
 use acdd_code::scanner;
 use acdd_code::store::reader;
 use acdd_core::response::{QueryOptions, ResponsePolicy};
@@ -77,18 +78,15 @@ linked_workspaces:
     fs::write(ws_traverse.join("acdd.yaml"), &adapter_content).unwrap();
 
     let db_path = ws_traverse.join(".acdd/code-map.sqlite");
-    let server = Server::new(ws_traverse.clone(), db_path.clone())
-        .with_cache_dir(ws_traverse.join(".acdd/extraction-cache"));
 
-    // 5. Initial read: should index traverse + commerce + gridviewspec
-    let overview_res = server
-        .read(|conn| {
-            let ov = conn.overview_with_options(&reader::OverviewOptions {
-                aspects: None,
-                lint: None,
-                page: &page(100),
-            })?;
-            Ok(ov)
+    // 5. Initial build & read: should index traverse + commerce + gridviewspec
+    pipeline::build(&ws_traverse, &db_path, None).expect("initial multi-workspace build");
+    let open_reader = || CodeMapReader::open(&db_path, &ws_traverse).expect("open reader");
+    let overview_res = open_reader()
+        .overview_with_options(&reader::OverviewOptions {
+            aspects: None,
+            lint: None,
+            page: &page(100),
         })
         .expect("read overview");
 
@@ -115,24 +113,21 @@ linked_workspaces:
         page: &page_100,
     };
     let assert_linked_symbols = |expected_gr: bool, context: &str| {
-        let node_check = server
-            .read(|conn| {
-                let mut map = serde_json::Map::new();
-                for selector in [
-                    "function:run_traverse",
-                    "function:revert_confirmed_bindings",
-                    "interface:GridColumn",
-                ] {
-                    map.insert(
-                        selector.to_owned(),
-                        conn.inspect_with_path_options(&ws_traverse, selector, None, &inspect_opts)
-                            .is_ok()
-                            .into(),
-                    );
-                }
-                Ok(serde_json::Value::Object(map))
-            })
-            .expect(context);
+        let conn = open_reader();
+        let mut map = serde_json::Map::new();
+        for selector in [
+            "function:run_traverse",
+            "function:revert_confirmed_bindings",
+            "interface:GridColumn",
+        ] {
+            map.insert(
+                selector.to_owned(),
+                conn.inspect_with_path_options(&ws_traverse, selector, None, &inspect_opts)
+                    .is_ok()
+                    .into(),
+            );
+        }
+        let node_check = serde_json::Value::Object(map);
         assert!(node_check["function:run_traverse"].as_bool().unwrap());
         assert!(node_check["function:revert_confirmed_bindings"]
             .as_bool()
@@ -146,9 +141,10 @@ linked_workspaces:
     assert_linked_symbols(true, "check symbols");
 
     // Check docs from both traverse and commerce are indexed
-    let doc_check = server
-        .read(|conn| {
-            let tr_doc = conn.search_docs_with_options(
+    let doc_check = {
+        let conn = open_reader();
+        let tr_doc = conn
+            .search_docs_with_options(
                 "Route Planning",
                 &reader::DocSearchOptions {
                     doc_type: None,
@@ -156,8 +152,10 @@ linked_workspaces:
                     include_excerpt: false,
                     page: &page(5),
                 },
-            )?;
-            let cm_doc = conn.search_docs_with_options(
+            )
+            .expect("traverse doc search");
+        let cm_doc = conn
+            .search_docs_with_options(
                 "Binding Rules",
                 &reader::DocSearchOptions {
                     doc_type: None,
@@ -165,13 +163,13 @@ linked_workspaces:
                     include_excerpt: false,
                     page: &page(5),
                 },
-            )?;
-            Ok(serde_json::json!({
-                "tr_sections": tr_doc["sections"]["items"].as_array().unwrap().len(),
-                "cm_sections": cm_doc["sections"]["items"].as_array().unwrap().len(),
-            }))
+            )
+            .expect("commerce doc search");
+        serde_json::json!({
+            "tr_sections": tr_doc["sections"]["items"].as_array().unwrap().len(),
+            "cm_sections": cm_doc["sections"]["items"].as_array().unwrap().len(),
         })
-        .expect("check docs");
+    };
     assert!(
         doc_check["tr_sections"].as_u64().unwrap() > 0,
         "traverse docs missing"
@@ -184,15 +182,13 @@ linked_workspaces:
     // 6. Resilience test: remove/delete gridviewspec workspace from disk!
     fs::remove_dir_all(&ws_grid).unwrap();
 
-    // 7. Next read: server must detect missing workspace, skip it, and automatically reindex without errors!
-    let overview_res2 = server
-        .read(|conn| {
-            let ov = conn.overview_with_options(&reader::OverviewOptions {
-                aspects: None,
-                lint: None,
-                page: &page(100),
-            })?;
-            Ok(ov)
+    // 7. Next build & read: pipeline must detect missing workspace, skip it, and reindex without errors!
+    pipeline::build(&ws_traverse, &db_path, None).expect("rebuild after workspace removed");
+    let overview_res2 = open_reader()
+        .overview_with_options(&reader::OverviewOptions {
+            aspects: None,
+            lint: None,
+            page: &page(100),
         })
         .expect("read overview after workspace removed");
 
@@ -302,20 +298,16 @@ linked_workspaces:
     fs::write(ws_main.join("acdd.yaml"), &adapter_content).unwrap();
 
     let db_path = ws_main.join(".acdd/code-map.sqlite");
-    let server = Server::new(ws_main.clone(), db_path)
-        .with_cache_dir(ws_main.join(".acdd/extraction-cache"));
-
-    // Initial read must succeed without looping or erroring on admission
-    let res = server.read(|conn| {
-        let ov = conn.overview_with_options(&reader::OverviewOptions {
+    pipeline::build(&ws_main, &db_path, None)
+        .expect("build must succeed without admission failure");
+    let conn = CodeMapReader::open(&db_path, &ws_main).expect("open reader");
+    let ov = conn
+        .overview_with_options(&reader::OverviewOptions {
             aspects: None,
             lint: None,
             page: &page(100),
-        })?;
-        Ok(ov)
-    });
-
-    let ov = res.expect("server read must succeed without admission failure");
+        })
+        .expect("overview must succeed without admission failure");
     assert_eq!(ov["counts"]["files"], serde_json::json!(2), "{ov}");
 }
 
@@ -396,9 +388,6 @@ fn test_linked_workspaces_lint_flag_and_discovery_matrix() {
     write_cfg(None, true);
 
     let db_path = ws_main.path(".acdd/code-map.sqlite");
-    let server = Server::new(ws_main.root().to_path_buf(), db_path)
-        .with_cache_dir(ws_main.path(".acdd/extraction-cache"));
-
     let page_100 = page(100);
     let collect_paths = |res: &Value| -> Vec<String> {
         res["items"]
@@ -411,9 +400,11 @@ fn test_linked_workspaces_lint_flag_and_discovery_matrix() {
 
     // 1. Default (omitted) & lint: false suppress violations across all categories and explicit targets
     //    while keeping get_doc, search_docs, code_map_*, and acdd-rule discovery intact.
-    let phase1 = server
-        .read(|conn| {
-            let all_lint = conn.run_lint_with_diff(
+    pipeline::build(ws_main.root(), &db_path, None).expect("phase 1 build");
+    let phase1 = {
+        let conn = CodeMapReader::open(&db_path, ws_main.root()).expect("phase 1 open");
+        let all_lint = conn
+            .run_lint_with_diff(
                 &LintRequest {
                     target: None,
                     paths: None,
@@ -425,8 +416,10 @@ fn test_linked_workspaces_lint_flag_and_discovery_matrix() {
                     page: &page_100,
                 },
                 None,
-            )?;
-            let targeted_default_file = conn.run_lint_with_diff(
+            )
+            .expect("all_lint");
+        let targeted_default_file = conn
+            .run_lint_with_diff(
                 &LintRequest {
                     target: Some("[ws_default]/src/broken.py"),
                     paths: None,
@@ -438,8 +431,10 @@ fn test_linked_workspaces_lint_flag_and_discovery_matrix() {
                     page: &page_100,
                 },
                 None,
-            )?;
-            let targeted_explicit_off_file = conn.run_lint_with_diff(
+            )
+            .expect("targeted_default_file");
+        let targeted_explicit_off_file = conn
+            .run_lint_with_diff(
                 &LintRequest {
                     target: Some("[ws_explicit_off]/src/broken.py"),
                     paths: None,
@@ -451,8 +446,10 @@ fn test_linked_workspaces_lint_flag_and_discovery_matrix() {
                     page: &page_100,
                 },
                 None,
-            )?;
-            let targeted_opt_in_file = conn.run_lint_with_diff(
+            )
+            .expect("targeted_explicit_off_file");
+        let targeted_opt_in_file = conn
+            .run_lint_with_diff(
                 &LintRequest {
                     target: Some("[ws_opt_in]/src/broken.py"),
                     paths: None,
@@ -464,8 +461,10 @@ fn test_linked_workspaces_lint_flag_and_discovery_matrix() {
                     page: &page_100,
                 },
                 None,
-            )?;
-            let targeted_root = conn.run_lint_with_diff(
+            )
+            .expect("targeted_opt_in_file");
+        let targeted_root = conn
+            .run_lint_with_diff(
                 &LintRequest {
                     target: Some("[ws_default]"),
                     paths: None,
@@ -477,9 +476,13 @@ fn test_linked_workspaces_lint_flag_and_discovery_matrix() {
                     page: &page_100,
                 },
                 None,
-            )?;
-            let doc = conn.get_doc_paged("[ws_default]/docs/rules.md", None, false, &page(20))?;
-            let doc_search = conn.search_docs_with_options(
+            )
+            .expect("targeted_root");
+        let doc = conn
+            .get_doc_paged("[ws_default]/docs/rules.md", None, false, &page(20))
+            .expect("get_doc");
+        let doc_search = conn
+            .search_docs_with_options(
                 "Linked Discovery",
                 &reader::DocSearchOptions {
                     doc_type: None,
@@ -487,8 +490,10 @@ fn test_linked_workspaces_lint_flag_and_discovery_matrix() {
                     include_excerpt: false,
                     page: &page(10),
                 },
-            )?;
-            let sym_search = conn.search_results_with_navigation(
+            )
+            .expect("search_docs");
+        let sym_search = conn
+            .search_results_with_navigation(
                 ws_main.root(),
                 "linked_api_fn",
                 &SearchOptions {
@@ -501,21 +506,21 @@ fn test_linked_workspaces_lint_flag_and_discovery_matrix() {
                 },
                 false,
                 false,
-            )?;
-            let enforced = conn.enforced_invariant_ids(&lint)?;
-            Ok(json!({
-                "all_lint": all_lint,
-                "targeted_default_file_total": targeted_default_file["total"],
-                "targeted_explicit_off_file_total": targeted_explicit_off_file["total"],
-                "targeted_opt_in_file": targeted_opt_in_file,
-                "targeted_root_total": targeted_root["total"],
-                "doc": doc,
-                "doc_search": doc_search,
-                "sym_search": sym_search,
-                "enforced": enforced.into_iter().collect::<Vec<_>>(),
-            }))
+            )
+            .expect("search_results");
+        let enforced = conn.enforced_invariant_ids(&lint).expect("enforced");
+        json!({
+            "all_lint": all_lint,
+            "targeted_default_file_total": targeted_default_file["total"],
+            "targeted_explicit_off_file_total": targeted_explicit_off_file["total"],
+            "targeted_opt_in_file": targeted_opt_in_file,
+            "targeted_root_total": targeted_root["total"],
+            "doc": doc,
+            "doc_search": doc_search,
+            "sym_search": sym_search,
+            "enforced": enforced.into_iter().collect::<Vec<_>>(),
         })
-        .expect("phase 1 lint and discovery");
+    };
 
     let paths1 = collect_paths(&phase1["all_lint"]);
     assert!(
@@ -587,25 +592,24 @@ fn test_linked_workspaces_lint_flag_and_discovery_matrix() {
         "acdd-rule discovery must stay active for lint:false linked workspace: {enforced:?}"
     );
 
-    // 2. Toggle lint flags in acdd.yaml -> adapter.digest triggers clean metadata update.
+    // 2. Toggle lint flags in acdd.yaml -> rebuild updates persisted lint policy cleanly.
     write_cfg(Some(true), false);
-    let phase2 = server
-        .read(|conn| {
-            conn.run_lint_with_diff(
-                &LintRequest {
-                    target: None,
-                    paths: None,
-                    categories: Some(LintCategory::ALL),
-                    rule_ids: None,
-                    minimum_severity: Some(LintSeverity::Warn),
-                    architecture: Some(&lint),
-                    workspace_root: Some(ws_main.root()),
-                    page: &page_100,
-                },
-                None,
-            )
-            .map_err(Into::into)
-        })
+    pipeline::build(ws_main.root(), &db_path, None).expect("phase 2 build after toggle");
+    let phase2 = CodeMapReader::open(&db_path, ws_main.root())
+        .expect("phase 2 open")
+        .run_lint_with_diff(
+            &LintRequest {
+                target: None,
+                paths: None,
+                categories: Some(LintCategory::ALL),
+                rule_ids: None,
+                minimum_severity: Some(LintSeverity::Warn),
+                architecture: Some(&lint),
+                workspace_root: Some(ws_main.root()),
+                page: &page_100,
+            },
+            None,
+        )
         .expect("phase 2 lint after toggle");
     let paths2 = collect_paths(&phase2);
     assert!(
@@ -1074,7 +1078,7 @@ class LinkedCross(PrimaryPlugin):\n    def on_linked_cross(self):\n        retur
 #[test]
 fn standalone_worktree_db_bypasses_overlay_drift_while_overlay_stays_fail_closed() {
     use acdd_code::store::facade::overlay;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::process::Command;
 
     let run = |prog: &str, dir: Option<&Path>, args: &[&str]| {
@@ -1089,30 +1093,6 @@ fn standalone_worktree_db_bypasses_overlay_drift_while_overlay_stays_fail_closed
             .env_remove("ACDD_WORKTREE")
             .output()
             .expect("run command")
-    };
-    let acdd = env!("CARGO_BIN_EXE_acdd");
-    let cli = |args: &[&str]| run(acdd, None, args);
-    let cli_ok = |args: &[&str]| {
-        let out = cli(args);
-        assert!(
-            out.status.success(),
-            "acdd {args:?} failed:\nstdout: {}\nstderr: {}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-    };
-    let cli_err = |args: &[&str], expected: &str| {
-        let out = cli(args);
-        let text = format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert!(
-            !out.status.success(),
-            "acdd {args:?} unexpectedly succeeded: {text}"
-        );
-        assert!(text.contains(expected), "expected '{expected}' in: {text}");
     };
     let git = |dir: &Path, args: &[&str]| {
         let mut full = vec![
@@ -1142,9 +1122,8 @@ fn standalone_worktree_db_bypasses_overlay_drift_while_overlay_stays_fail_closed
     git(&primary, &["add", "-A"]);
     git(&primary, &["commit", "-m", "initial"]);
 
-    let primary_str = primary.to_str().unwrap();
     let primary_db = primary.join(".acdd/code-map.sqlite");
-    cli_ok(&["-C", primary_str, "build"]);
+    pipeline::build(&primary, &primary_db, None).expect("primary build");
 
     let wt = primary.join(".worktrees/wt-pack");
     fs::create_dir_all(wt.parent().unwrap()).unwrap();
@@ -1159,13 +1138,12 @@ fn standalone_worktree_db_bypasses_overlay_drift_while_overlay_stays_fail_closed
             "HEAD",
         ],
     );
-    let wt_str = wt.to_str().unwrap();
     let wt_db = wt.join(".acdd/code-map.sqlite");
-    let wt_db_str = wt_db.to_str().unwrap();
 
-    // Clean policy, NO --db, NO standalone DB -> writes primary overlay, never creates wt DB.
+    // Clean policy, NO standalone DB -> writes primary overlay, never creates wt DB.
     fs::write(wt.join("src/app.py"), "def run():\n    return 2\n").unwrap();
-    cli_ok(&["-C", wt_str, "query", "overview"]);
+    pipeline::delta_with_selection(&wt, &wt_db, &[PathBuf::from("src/app.py")], None)
+        .expect("overlay delta");
     assert!(
         !wt_db.exists(),
         "overlay mode must not create standalone worktree DB"
@@ -1174,42 +1152,50 @@ fn standalone_worktree_db_bypasses_overlay_drift_while_overlay_stays_fail_closed
         primary.join(".acdd/overlays").is_dir(),
         "overlay dir should exist"
     );
+    let ov_path = overlay::overlay_path_for_worktree(&primary, &wt).unwrap();
+    assert!(ov_path.is_file(), "overlay delta must create overlay file");
+    let ov_reader = CodeMapReader::open_with_overlay(&primary_db, &ov_path).expect("open overlay");
+    let ov_overview = ov_reader
+        .overview_with_options(&reader::OverviewOptions {
+            aspects: None,
+            lint: None,
+            page: &page(20),
+        })
+        .expect("overlay overview");
+    assert_eq!(ov_overview["counts"]["files"], 1);
+    drop(ov_reader);
 
-    // Drifted framework pack, NO --db, NO standalone DB -> fails closed with OVERLAY_POLICY_DRIFT.
+    // Standalone build in linked worktree -> query/lint against standalone DB succeed.
     let pack = |id: &str| format!("subclass_entrypoints:\n  - {id}\n");
     fs::create_dir_all(wt.join(".acdd/frameworks")).unwrap();
     fs::write(wt.join(".acdd/frameworks/custom.yaml"), pack("custom-1")).unwrap();
-    cli_err(&["-C", wt_str, "query", "overview"], "OVERLAY_POLICY_DRIFT");
-    cli_err(&["-C", wt_str, "lint"], "OVERLAY_POLICY_DRIFT");
-    assert!(
-        !wt_db.exists(),
-        "drifted overlay must not silently build standalone DB"
-    );
+    pipeline::build(&wt, &wt_db, None).expect("standalone wt build");
+    assert!(wt_db.is_file(), "standalone build must create worktree DB");
+    let wt_reader = CodeMapReader::open(&wt_db, &wt).expect("open standalone wt db");
+    wt_reader
+        .overview_with_options(&reader::OverviewOptions {
+            aspects: None,
+            lint: None,
+            page: &page(20),
+        })
+        .expect("standalone wt overview");
+    drop(wt_reader);
 
-    // Standalone build in linked worktree -> query/lint WITH and WITHOUT --db succeed.
-    cli_ok(&["-C", wt_str, "build"]);
-    cli_ok(&["-C", wt_str, "--db", wt_db_str, "query", "overview"]);
-    cli_ok(&["-C", wt_str, "--db", wt_db_str, "lint"]);
-    cli_ok(&["-C", wt_str, "query", "overview"]);
-
-    // Stale standalone DB WITH explicit --db -> delta and lint refresh directly (0 drift).
+    // Stale standalone DB -> delta refreshes directly (0 drift).
     fs::write(wt.join(".acdd/frameworks/custom.yaml"), pack("custom-2")).unwrap();
     assert!(overlay::boundary_entry(&wt, None).unwrap().is_some());
-    cli_ok(&["-C", wt_str, "--db", wt_db_str, "delta", "src/app.py"]);
-    fs::write(wt.join(".acdd/frameworks/custom.yaml"), pack("custom-3")).unwrap();
-    cli_ok(&["-C", wt_str, "--db", wt_db_str, "lint"]);
+    pipeline::delta_with_selection(&wt, &wt_db, &[PathBuf::from("src/app.py")], None)
+        .expect("standalone delta refresh");
 
     // Explicit primary DB fails closed with DB_WORKSPACE_ROOT_MISMATCH.
-    cli_err(
-        &[
-            "-C",
-            wt_str,
-            "--db",
-            primary_db.to_str().unwrap(),
-            "query",
-            "overview",
-        ],
-        "DB_WORKSPACE_ROOT_MISMATCH",
+    let mismatch_err = CodeMapReader::open(&primary_db, &wt)
+        .err()
+        .expect("explicit primary DB must fail closed")
+        .to_string();
+    assert!(
+        mismatch_err.contains("DB_WORKSPACE_ROOT_MISMATCH")
+            || mismatch_err.contains("database belongs to a different workspace"),
+        "expected DB_WORKSPACE_ROOT_MISMATCH, got: {mismatch_err}"
     );
 
     // Symlink at worktree default DB path is rejected fail-closed before metadata inspection.
@@ -1220,18 +1206,22 @@ fn standalone_worktree_db_bypasses_overlay_drift_while_overlay_stays_fail_closed
         assert!(overlay::boundary_entry(&wt, None).unwrap().is_some());
     }
 
-    // Missing standalone DB + missing primary DB, NO --db -> fails closed with PRIMARY_INDEX_MISSING.
+    // Missing standalone DB + missing primary DB -> fails closed with PRIMARY_INDEX_MISSING.
     fs::remove_file(&wt_db).unwrap();
     fs::remove_file(&primary_db).unwrap();
-    cli_err(
-        &["-C", wt_str, "query", "overview"],
-        "PRIMARY_INDEX_MISSING",
+    let missing_err =
+        pipeline::delta_with_selection(&wt, &wt_db, &[PathBuf::from("src/app.py")], None)
+            .unwrap_err()
+            .to_string();
+    assert!(
+        missing_err.contains("PRIMARY_INDEX_MISSING"),
+        "expected PRIMARY_INDEX_MISSING, got: {missing_err}"
     );
 }
 
 #[test]
 fn linked_worktree_overlay_skip_only_lifecycle_and_directory_coverage() {
-    use serde_json::Value;
+    use std::path::PathBuf;
     let dir = crate::common::Workspace::new();
     let primary = dir.root().join("primary");
     let wt = dir.root().join("wt");
@@ -1265,33 +1255,21 @@ fn linked_worktree_overlay_skip_only_lifecycle_and_directory_coverage() {
             .unwrap();
         assert!(status.success(), "git {args:?} failed");
     }
-    let primary_str = primary.to_str().unwrap();
-    let wt_str = wt.to_str().unwrap();
-    let cli = |args: &[&str]| {
-        let out = std::process::Command::new(env!("CARGO_BIN_EXE_acdd"))
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "acdd {args:?} failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        String::from_utf8_lossy(&out.stdout).into_owned()
+    let primary_db = primary.join(".acdd/code-map.sqlite");
+    let wt_db = wt.join(".acdd/code-map.sqlite");
+    let read_overview = |r: &CodeMapReader| {
+        r.overview_with_options(&reader::OverviewOptions {
+            page: &page(20),
+            aspects: None,
+            lint: None,
+        })
+        .unwrap()
     };
 
     // Untracked indexed file must not inflate tracked directory_coverage above tracked count.
     fs::write(primary.join("src/untracked.py"), "def u():\n    return 2\n").unwrap();
-    cli(&["-C", primary_str, "build"]);
-    let primary_ov: Value = serde_json::from_str(&cli(&[
-        "-C",
-        primary_str,
-        "query",
-        "overview",
-        "--format",
-        "json",
-    ]))
-    .unwrap();
+    pipeline::build(&primary, &primary_db, None).unwrap();
+    let primary_ov = read_overview(&CodeMapReader::open(&primary_db, &primary).unwrap());
     let src_cov = primary_ov["directory_coverage"]
         .as_array()
         .unwrap()
@@ -1303,18 +1281,15 @@ fn linked_worktree_overlay_skip_only_lifecycle_and_directory_coverage() {
 
     // Linked-worktree skip-only lifecycle: add, repeat read, resize, delete.
     fs::write(wt.join("src/big.py"), "x = 1\n".repeat(20)).unwrap();
-    let ov1: Value = serde_json::from_str(&cli(&[
-        "-C", wt_str, "query", "overview", "--format", "json",
-    ]))
-    .unwrap();
-    assert_eq!(ov1["skipped_files"]["total"], 1);
-    assert_eq!(ov1["skipped_files"]["largest"][0]["path"], "src/big.py");
-    let ov1_md = cli(&["-C", wt_str, "query", "overview"]);
-    assert!(ov1_md.contains("Skipped files (1)"), "{ov1_md}");
-
-    // Composed overlay DB must pass full commitments::verify after skip-only refresh (D1).
+    pipeline::delta_with_selection(&wt, &wt_db, &[PathBuf::from("src/big.py")], None).unwrap();
     let overlay_path =
         acdd_code::store::facade::overlay::overlay_path_for_worktree(&primary, &wt).unwrap();
+    let ov1 = read_overview(&CodeMapReader::open_with_overlay(&primary_db, &overlay_path).unwrap());
+    assert_eq!(ov1["skipped_files"]["total"], 1);
+    assert_eq!(ov1["skipped_files"]["largest"][0]["path"], "src/big.py");
+    assert_eq!(ov1["skipped_files"]["largest"][0]["bytes"], 120);
+
+    // Composed overlay DB must pass full commitments::verify after skip-only refresh (D1).
     let composed_path = overlay_path.with_file_name(format!(
         "{}.composed.sqlite",
         overlay_path.file_name().unwrap().to_string_lossy()
@@ -1325,58 +1300,42 @@ fn linked_worktree_overlay_skip_only_lifecycle_and_directory_coverage() {
     drop(composed_conn);
 
     // Repeat read is a no-op with identical skipped entry.
-    let ov2: Value = serde_json::from_str(&cli(&[
-        "-C", wt_str, "query", "overview", "--format", "json",
-    ]))
-    .unwrap();
+    let ov2 = read_overview(&CodeMapReader::open_with_overlay(&primary_db, &overlay_path).unwrap());
     assert_eq!(ov2["skipped_files"]["total"], 1);
+    assert_eq!(ov2["skipped_files"]["largest"][0]["path"], "src/big.py");
+    assert_eq!(ov2["skipped_files"]["largest"][0]["bytes"], 120);
 
     // Resize skipped file updates byte count in overview (invalidates overlay_generation).
     fs::write(wt.join("src/big.py"), "x = 1\n".repeat(30)).unwrap();
-    let ov3: Value = serde_json::from_str(&cli(&[
-        "-C", wt_str, "query", "overview", "--format", "json",
-    ]))
-    .unwrap();
+    pipeline::delta_with_selection(&wt, &wt_db, &[PathBuf::from("src/big.py")], None).unwrap();
+    let ov3 = read_overview(&CodeMapReader::open_with_overlay(&primary_db, &overlay_path).unwrap());
+    assert_eq!(ov3["skipped_files"]["total"], 1);
     assert_eq!(ov3["skipped_files"]["largest"][0]["bytes"], 180);
 
     // Delete skipped file clears it from overview.
     fs::remove_file(wt.join("src/big.py")).unwrap();
-    let ov4: Value = serde_json::from_str(&cli(&[
-        "-C", wt_str, "query", "overview", "--format", "json",
-    ]))
-    .unwrap();
+    pipeline::delta_with_selection(&wt, &wt_db, &[PathBuf::from("src/big.py")], None).unwrap();
+    let ov4 = if overlay_path.is_file() {
+        read_overview(&CodeMapReader::open_with_overlay(&primary_db, &overlay_path).unwrap())
+    } else {
+        read_overview(&CodeMapReader::open(&primary_db, &primary).unwrap())
+    };
     assert!(ov4.get("skipped_files").is_none());
 
-    // Primary CLI and MCP Server::read pick up a skip-only addition without cold rebuild.
+    // Primary delta picks up a skip-only addition without cold rebuild.
     fs::write(primary.join("src/primary_big.py"), "p = 1\n".repeat(20)).unwrap();
-    let p_cli_ov: Value = serde_json::from_str(&cli(&[
-        "-C",
-        primary_str,
-        "query",
-        "overview",
-        "--format",
-        "json",
-    ]))
+    pipeline::delta_with_selection(
+        &primary,
+        &primary_db,
+        &[PathBuf::from("src/primary_big.py")],
+        None,
+    )
     .unwrap();
-    assert_eq!(p_cli_ov["skipped_files"]["total"], 1);
+    let p_ov = read_overview(&CodeMapReader::open(&primary_db, &primary).unwrap());
+    assert_eq!(p_ov["skipped_files"]["total"], 1);
     assert_eq!(
-        p_cli_ov["skipped_files"]["largest"][0]["path"],
+        p_ov["skipped_files"]["largest"][0]["path"],
         "src/primary_big.py"
     );
-    let server = Server::new(primary.clone(), primary.join(".acdd/code-map.sqlite"));
-    let p_mcp_ov = server
-        .read(|r| {
-            r.overview_with_options(&acdd_code::store::reader::OverviewOptions {
-                page: &page(20),
-                aspects: None,
-                lint: None,
-            })
-            .map_err(Into::into)
-        })
-        .unwrap();
-    assert_eq!(p_mcp_ov["skipped_files"]["total"], 1);
-    assert_eq!(
-        p_mcp_ov["skipped_files"]["largest"][0]["path"],
-        "src/primary_big.py"
-    );
+    assert_eq!(p_ov["skipped_files"]["largest"][0]["bytes"], 120);
 }

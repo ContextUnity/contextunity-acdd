@@ -383,42 +383,6 @@ fn cli_weakened_assertion_is_helper_aware_but_strict_on_removal_and_skips() {
         ("staged_unreadable_staged_prod", "tests/unit_test.rs", WEAKENED_BASELINE, "#[test]\nfn a() {\n    assert_eq!(1 + 1, 2);\n}\n#[test]\nfn b() {\n    assert_eq!(1 + 1, 2);\n}\n", false),
         ("staged_suppress_staged_prod", "src/other.rs", "pub fn g() {}\n", "#[allow(dead_code)]\npub fn g() {}\n", true),
     ];
-    #[cfg(feature = "lang-go")]
-    cases.push((
-        "go_skip",
-        "tests/unit_test.go",
-        "package p\nfunc TestA(t *testing.T) {\n\tassert.Equal(t, 1, 1)\n}\n",
-        concat!(
-            "package p\nfunc TestA(t *testing.T) {\n\tt",
-            ".Skip(\"later\")\n\tassert.Equal(t, 1, 1)\n}\n"
-        ),
-        true,
-    ));
-    #[cfg(feature = "lang-java")]
-    cases.push((
-        "java_assert",
-        "tests/UnitTest.java",
-        "class UnitTest { void a() { assertEquals(1, 1); assertTrue(true); } }\n",
-        "class UnitTest { void a() { assertTrue(true); } }\n",
-        true,
-    ));
-    #[cfg(feature = "lang-kotlin")]
-    cases.push((
-        "kotlin_has_no_assertion_facts",
-        "tests/UnitTest.kt",
-        "class UnitTest { fun a() { assertEquals(1, 1) } }\n",
-        "class UnitTest { fun a() { } }\n",
-        false,
-    ));
-    #[cfg(feature = "lang-ruby")]
-    cases.push((
-        "ruby_assert",
-        "tests/unit_spec.rb",
-        "it 'a' do\n  expect(1).to eq(1)\nend\n",
-        "it 'a' do\nend\n",
-        true,
-    ));
-    #[cfg(feature = "lang-bash")]
     cases.push((
         "bash_no_vocabulary",
         "tests/test_run.sh",

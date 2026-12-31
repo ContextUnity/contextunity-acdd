@@ -1,13 +1,9 @@
 use super::support::{git_cmd, init_git_repo_on_branch, pass_review_json};
 use crate::common::Workspace;
 use acdd::state_bridge::build_domain_providers;
-use acdd_code::lint_contract::{LintCategory, LintSeverity, DEFAULT_LINT_ALLOW_PATH};
-use acdd_code::{reader::codemap::CodeMapReader, spectrum::lint as db_lint};
 use acdd_core::contracts::ids::{GateId, NodeCursor, RunId, RunName, WorkerId};
-use acdd_core::errors::ErrorCode;
 use acdd_core::path_policy::WorkspacePathPolicy;
 use acdd_core::ports::{DomainCheckOutcome, DomainCheckReq, FreshnessObservation};
-use acdd_core::response::{QueryOptions, ResponsePolicy};
 use acdd_state::types::SubmitAction;
 use acdd_state::usecases::dto::{ClaimReq, StartReq, SubmitReq, VerifyReq};
 use acdd_state::usecases::{StateCommand, StateCommandOutput, StateEngine};
@@ -15,16 +11,11 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::Path;
 
+const DEFAULT_LINT_ALLOW_PATH: &str = ".acdd/lint/allow.yaml";
+
 fn open_engine(ws: &Workspace) -> StateEngine {
     let adapter = acdd_core::config::load_adapter(ws.root(), None).unwrap();
-    let providers = build_domain_providers(
-        ws.root(),
-        &adapter,
-        &crate::common::lint_of(ws.root(), &adapter),
-        None,
-        Vec::new(),
-    )
-    .unwrap();
+    let providers = build_domain_providers(ws.root(), &adapter, None, Vec::new()).unwrap();
     let mut cfg = super::support::base_engine_config(ws.root());
     cfg.code_db_path = Some(acdd_core::config::resolve_code_db_path(ws.root(), None));
     cfg.spec_collections = adapter.specs.clone();
@@ -58,34 +49,40 @@ fn claim_node(
     *resp
 }
 
-fn lint_all_dead_tails(root: &Path, db_path: &Path, custom_allow: Option<&Path>) -> Value {
-    let (_, lint) = acdd_code::scanner::load_workspace(root, None).unwrap();
-    let session = CodeMapReader::open_locked(db_path, root).unwrap();
-    let page = QueryOptions::resolve(&ResponsePolicy::default(), Some(100), 0, None, None).unwrap();
-    let cats = [LintCategory::DeadTails];
-    let req = db_lint::LintRequest {
-        target: None,
-        paths: None,
-        categories: Some(&cats),
-        rule_ids: None,
-        minimum_severity: Some(LintSeverity::Error),
-        architecture: Some(&lint),
-        workspace_root: Some(root),
-        page: &page,
-    };
-    match custom_allow {
-        Some(p) => session
-            .reader()
-            .run_lint_with_diff(
-                &req,
-                Some(&db_lint::LintDiffContext {
-                    custom_allow_path: Some(p),
-                    ..Default::default()
-                }),
-            )
-            .unwrap(),
-        None => session.reader().run_lint_with_diff(&req, None).unwrap(),
+fn run_lint_dead_tails_raw(
+    root: &Path,
+    db_path: &Path,
+    custom_allow: Option<&Path>,
+) -> std::process::Output {
+    let db_str = db_path.to_string_lossy().into_owned();
+    let allow_str = custom_allow.map(|p| p.to_string_lossy().into_owned());
+    let mut args = vec![
+        "--db",
+        db_str.as_str(),
+        "--format",
+        "json",
+        "lint",
+        "--categories",
+        "dead_tails",
+        "--severity",
+        "error",
+    ];
+    if let Some(allow) = allow_str.as_deref() {
+        args.push("--allow-file");
+        args.push(allow);
     }
+    crate::common::cli::run_acdd_with_root("--root", root, &args)
+}
+
+fn lint_all_dead_tails(root: &Path, db_path: &Path, custom_allow: Option<&Path>) -> Value {
+    let out = run_lint_dead_tails_raw(root, db_path, custom_allow);
+    serde_json::from_slice(&out.stdout).unwrap_or_else(|err| {
+        panic!(
+            "acdd lint --format json output invalid ({err}); status={:?}, stderr={}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        )
+    })
 }
 
 /// Regenerates the dead-tails allow baseline through the operator CLI and returns its JSON report.
@@ -112,78 +109,6 @@ fn write_allow_cli(root: &Path) -> Value {
 
 #[test]
 fn allow_baseline_suppresses_accepted_allows_removal_fails_new_and_isolates_adapter() {
-    // 0. LintAllowFile schema validation & roundtrip matrix.
-    let allow = acdd_code::lint_contract::LintAllowFile::from_entries(vec![
-        acdd_code::lint_contract::LintAllowEntry::from_parts(
-            "dead_tails.unreachable".parse().unwrap(),
-            "./src\\lib.rs",
-            Some("src.lib.old"),
-            None,
-        ),
-        acdd_code::lint_contract::LintAllowEntry::from_parts(
-            "dead_tails.unreachable".parse().unwrap(),
-            "src/lib.rs",
-            Some("src.lib.old"),
-            None,
-        ),
-    ]);
-    assert_eq!(allow.entries.len(), 1);
-    assert_eq!(
-        allow.entries[0].reason, None,
-        "a legacy entry has no reason"
-    );
-    assert_eq!(
-        acdd_code::lint_contract::LintAllowFile::parse_yaml(&allow.to_yaml().unwrap()).unwrap(),
-        allow
-    );
-    // A reason is kept verbatim, survives the YAML roundtrip, and never splits one finding into two
-    // entries: an explicit reason wins over a legacy reasonless copy in any input order, and
-    // conflicting reasons resolve to the lexicographically first one.
-    let with_reason = |reason: &str| acdd_code::lint_contract::LintAllowEntry {
-        reason: Some(reason.to_owned()),
-        ..allow.entries[0].clone()
-    };
-    for (entries, kept) in [
-        (
-            vec![
-                with_reason(" accepted facade "),
-                with_reason("other wording"),
-            ],
-            " accepted facade ",
-        ),
-        (
-            vec![allow.entries[0].clone(), with_reason("owner accepted")],
-            "owner accepted",
-        ),
-        (
-            vec![with_reason("owner accepted"), allow.entries[0].clone()],
-            "owner accepted",
-        ),
-    ] {
-        let reasoned = acdd_code::lint_contract::LintAllowFile::from_entries(entries);
-        assert_eq!(reasoned.entries.len(), 1);
-        assert_eq!(reasoned.entries[0].reason.as_deref(), Some(kept));
-        assert_eq!(
-            acdd_code::lint_contract::LintAllowFile::parse_yaml(&reasoned.to_yaml().unwrap())
-                .unwrap(),
-            reasoned
-        );
-    }
-    for raw in [
-        "version: 1\nextra: true\n",
-        "version: 2\nentries: []\n",
-        "version: 1\nentries:\n  - rule_id: x\n    path: ../escape.rs\n",
-        "version: 1\nentries:\n  - rule_id: \" \"\n    path: src/lib.rs\n",
-        "version: 1\nentries:\n  - rule_id: x\n    path: src/lib.rs\n    reason: \" \"\n",
-    ] {
-        assert_eq!(
-            acdd_code::lint_contract::LintAllowFile::parse_yaml(raw)
-                .unwrap_err()
-                .code,
-            ErrorCode::WorkflowSchemaInvalid
-        );
-    }
-
     let ws = Workspace::with_files(&[
         ("acdd.yaml", "roots: [src]\n"),
         (
@@ -204,6 +129,11 @@ fn allow_baseline_suppresses_accepted_allows_removal_fails_new_and_isolates_adap
     let baseline_report = lint_all_dead_tails(root, &db_path, None);
     assert_eq!(
         baseline_report["summary"]["errors"], 2,
+        "{baseline_report:?}"
+    );
+    assert_eq!(
+        baseline_report["items"].as_array().unwrap().len(),
+        2,
         "{baseline_report:?}"
     );
 
@@ -228,6 +158,11 @@ fn allow_baseline_suppresses_accepted_allows_removal_fails_new_and_isolates_adap
         "{suppressed_report:?}"
     );
     assert_eq!(suppressed_report["summary"]["suppressed"], 2);
+    assert_eq!(
+        suppressed_report["items"].as_array().unwrap().len(),
+        0,
+        "{suppressed_report:?}"
+    );
 
     // 4. Line shifts in the same file still match the stable allow key.
     fs::write(
@@ -238,6 +173,10 @@ fn allow_baseline_suppresses_accepted_allows_removal_fails_new_and_isolates_adap
     ws.delta(&["src/lib.rs"]);
     let shifted_report = lint_all_dead_tails(root, &db_path, None);
     assert_eq!(shifted_report["summary"]["errors"], 0, "{shifted_report:?}");
+    assert_eq!(
+        shifted_report["summary"]["suppressed"], 2,
+        "{shifted_report:?}"
+    );
 
     // 5. Adding a new finding fails only on the new finding.
     fs::write(
@@ -248,7 +187,9 @@ fn allow_baseline_suppresses_accepted_allows_removal_fails_new_and_isolates_adap
     ws.delta(&["src/lib.rs"]);
     let added_report = lint_all_dead_tails(root, &db_path, None);
     assert_eq!(added_report["summary"]["errors"], 1, "{added_report:?}");
+    assert_eq!(added_report["summary"]["suppressed"], 2, "{added_report:?}");
     assert_eq!(added_report["items"][0]["symbol"], "src.lib.new_unlisted");
+    assert_eq!(added_report["items"][0]["path"], "src/lib.rs");
 
     // 6. Removing a listed finding (plus the new one) never fails even while allow.yaml still lists it.
     fs::write(
@@ -260,6 +201,10 @@ fn allow_baseline_suppresses_accepted_allows_removal_fails_new_and_isolates_adap
     let removed_report = lint_all_dead_tails(root, &db_path, None);
     assert_eq!(removed_report["summary"]["errors"], 0, "{removed_report:?}");
     assert_eq!(
+        removed_report["summary"]["suppressed"], 1,
+        "{removed_report:?}"
+    );
+    assert_eq!(
         fs::read(root.join(DEFAULT_LINT_ALLOW_PATH)).unwrap(),
         allow_before_bytes,
         "lint runs must never mutate allow.yaml"
@@ -268,100 +213,88 @@ fn allow_baseline_suppresses_accepted_allows_removal_fails_new_and_isolates_adap
     // 6b. Regeneration keeps the reason of each finding still present, also when the file repeats
     //     that finding as a legacy reasonless entry, and drops removed findings.
     let allow_path = root.join(DEFAULT_LINT_ALLOW_PATH);
-    let mut reasoned_allow = acdd_code::lint_contract::LintAllowFile::parse_yaml(
-        &fs::read_to_string(&allow_path).unwrap(),
-    )
-    .unwrap();
-    let mut legacy_copies = String::new();
-    for entry in &mut reasoned_allow.entries {
-        let symbol = entry.symbol.clone().unwrap();
-        legacy_copies += &format!(
-            "- rule_id: {}\n  path: {}\n  symbol: {symbol}\n",
-            entry.rule_id, entry.path
+    let mut parsed: serde_yaml::Value =
+        serde_yaml::from_str(&fs::read_to_string(&allow_path).unwrap()).unwrap();
+    let entries = parsed["entries"].as_sequence_mut().unwrap();
+    let mut extra_legacy = Vec::new();
+    for entry in entries.iter_mut() {
+        let map = entry.as_mapping_mut().unwrap();
+        let symbol = map["symbol"].as_str().unwrap().to_owned();
+        let mut legacy = serde_yaml::Mapping::new();
+        legacy.insert(serde_yaml::Value::from("rule_id"), map["rule_id"].clone());
+        legacy.insert(serde_yaml::Value::from("path"), map["path"].clone());
+        legacy.insert(serde_yaml::Value::from("symbol"), map["symbol"].clone());
+        extra_legacy.push(serde_yaml::Value::Mapping(legacy));
+        map.insert(
+            serde_yaml::Value::from("reason"),
+            serde_yaml::Value::from(format!("owner keeps {symbol}")),
         );
-        entry.reason = Some(format!("owner keeps {symbol}"));
     }
-    fs::write(
-        &allow_path,
-        reasoned_allow.to_yaml().unwrap() + &legacy_copies,
-    )
-    .unwrap();
+    entries.extend(extra_legacy);
+    fs::write(&allow_path, serde_yaml::to_string(&parsed).unwrap()).unwrap();
     assert_eq!(write_allow_cli(root)["allow_baseline"]["entries"], 1);
     let regenerated = fs::read_to_string(&allow_path).unwrap();
-    let kept = acdd_code::lint_contract::LintAllowFile::parse_yaml(&regenerated).unwrap();
-    assert_eq!(kept.entries.len(), 1, "{regenerated}");
+    let kept: serde_yaml::Value = serde_yaml::from_str(&regenerated).unwrap();
+    let kept_entries = kept["entries"].as_sequence().unwrap();
+    assert_eq!(kept_entries.len(), 1, "{regenerated}");
     assert_eq!(
-        kept.entries[0].reason.as_deref(),
+        kept_entries[0]["reason"].as_str(),
         Some("owner keeps src.lib.accepted_two")
     );
-    assert_eq!(regenerated, kept.to_yaml().unwrap(), "deterministic YAML");
+    assert_eq!(
+        kept_entries[0]["symbol"].as_str(),
+        Some("src.lib.accepted_two")
+    );
+    assert_eq!(kept_entries[0]["path"].as_str(), Some("src/lib.rs"));
+    assert_eq!(write_allow_cli(root)["allow_baseline"]["entries"], 1);
+    assert_eq!(
+        fs::read_to_string(&allow_path).unwrap(),
+        regenerated,
+        "deterministic YAML"
+    );
 
     // 7. Malformed / unknown-field allow file fails closed with WorkflowSchemaInvalid;
     //    path traversal and symlink escapes fail closed.
-    fs::write(
-        root.join(".acdd/lint/bad_allow.yaml"),
-        "version: 1\nentries:\n  - rule_id: dead_tails.unused_public_api\n    path: src/lib.rs\n    line: 4\n",
-    )
-    .unwrap();
-    let bad_err =
-        db_lint::allow::load_allow_file(root, Some(Path::new(".acdd/lint/bad_allow.yaml")))
-            .unwrap_err();
-    let bad_acdd = bad_err
-        .chain()
-        .find_map(|cause| cause.downcast_ref::<acdd_core::errors::AcddError>())
-        .unwrap();
-    assert_eq!(bad_acdd.code, ErrorCode::WorkflowSchemaInvalid);
-
-    assert!(db_lint::allow::load_allow_file(root, Some(Path::new("../escape.yaml"))).is_err());
-    #[cfg(unix)]
-    {
-        let outside = root.parent().unwrap().join("outside_allow.yaml");
-        fs::write(&outside, "version: 1\nentries: []\n").unwrap();
-        std::os::unix::fs::symlink(&outside, root.join(".acdd/lint/link_allow.yaml")).unwrap();
-        assert!(db_lint::allow::load_allow_file(
-            root,
-            Some(Path::new(".acdd/lint/link_allow.yaml"))
-        )
-        .is_err());
-    }
-}
-
-#[test]
-fn outgoing_seams_defers_declared_public_api_on_task_gates_only() {
-    // 0. LintAllowFile schema validation & roundtrip matrix.
-    let allow = acdd_code::lint_contract::LintAllowFile::from_entries(vec![
-        acdd_code::lint_contract::LintAllowEntry::from_parts(
-            "dead_tails.unreachable".parse().unwrap(),
-            "./src\\lib.rs",
-            Some("src.lib.old"),
-            None,
-        ),
-        acdd_code::lint_contract::LintAllowEntry::from_parts(
-            "dead_tails.unreachable".parse().unwrap(),
-            "src/lib.rs",
-            Some("src.lib.old"),
-            None,
-        ),
-    ]);
-    assert_eq!(allow.entries.len(), 1);
-    assert_eq!(
-        acdd_code::lint_contract::LintAllowFile::parse_yaml(&allow.to_yaml().unwrap()).unwrap(),
-        allow
-    );
     for raw in [
         "version: 1\nextra: true\n",
         "version: 2\nentries: []\n",
         "version: 1\nentries:\n  - rule_id: x\n    path: ../escape.rs\n",
         "version: 1\nentries:\n  - rule_id: \" \"\n    path: src/lib.rs\n",
+        "version: 1\nentries:\n  - rule_id: x\n    path: src/lib.rs\n    reason: \" \"\n",
+        "version: 1\nentries:\n  - rule_id: dead_tails.unused_public_api\n    path: src/lib.rs\n    line: 4\n",
     ] {
-        assert_eq!(
-            acdd_code::lint_contract::LintAllowFile::parse_yaml(raw)
-                .unwrap_err()
-                .code,
-            ErrorCode::WorkflowSchemaInvalid
+        fs::write(root.join(".acdd/lint/bad_allow.yaml"), raw).unwrap();
+        let bad_out =
+            run_lint_dead_tails_raw(root, &db_path, Some(Path::new(".acdd/lint/bad_allow.yaml")));
+        assert!(
+            !bad_out.status.success(),
+            "malformed allow file must fail closed: {raw}"
+        );
+        let stderr = String::from_utf8_lossy(&bad_out.stderr);
+        assert!(
+            stderr.contains("WORKFLOW_SCHEMA_INVALID") || stderr.contains("invalid"),
+            "unexpected stderr for {raw}: {stderr}"
         );
     }
 
+    let esc_out = run_lint_dead_tails_raw(root, &db_path, Some(Path::new("../escape.yaml")));
+    assert!(!esc_out.status.success(), "traversal allow path must fail");
+    #[cfg(unix)]
+    {
+        let outside = root.parent().unwrap().join("outside_allow.yaml");
+        fs::write(&outside, "version: 1\nentries: []\n").unwrap();
+        std::os::unix::fs::symlink(&outside, root.join(".acdd/lint/link_allow.yaml")).unwrap();
+        let sym_out = run_lint_dead_tails_raw(
+            root,
+            &db_path,
+            Some(Path::new(".acdd/lint/link_allow.yaml")),
+        );
+        assert!(!sym_out.status.success(), "symlink allow path must fail");
+    }
+}
+
+#[test]
+fn outgoing_seams_defers_declared_public_api_on_task_gates_only() {
     let ws = Workspace::with_files(&[
         (
             ".gitignore",
@@ -499,14 +432,9 @@ scope: [src/lib.rs]
     ws.build();
 
     let adapter = acdd_core::config::load_adapter(ws.root(), None).unwrap();
-    let providers = build_domain_providers(
-        ws.root(),
-        &adapter,
-        &crate::common::lint_of(ws.root(), &adapter),
-        None,
-        Vec::new(),
-    )
-    .unwrap();
+    assert_eq!(adapter.roots.len(), 1);
+    assert_eq!(adapter.specs.len(), 1);
+    let providers = build_domain_providers(ws.root(), &adapter, None, Vec::new()).unwrap();
     let engine = open_engine(&ws);
 
     let StateCommandOutput::Start(started) = engine
@@ -691,6 +619,30 @@ scope: [src/lib.rs]
     assert_ne!(
         salt_with_seams, salt_no_seams,
         "live digest must bind deferred_public_seams"
+    );
+    let FreshnessObservation::Passed {
+        execution_digest_salt: salt_one_seam,
+        ..
+    } = providers
+        .observe_freshness(
+            "lint.lint",
+            &json!({"categories": ["dead_tails"]}),
+            &DomainCheckReq {
+                deferred_public_seams: vec!["crate::declared_seam".into()],
+                ..task_req.clone()
+            },
+        )
+        .unwrap()
+    else {
+        panic!("expected freshness pass");
+    };
+    assert_ne!(
+        salt_one_seam, salt_with_seams,
+        "live digest must distinguish partial vs full deferred_public_seams"
+    );
+    assert_ne!(
+        salt_one_seam, salt_no_seams,
+        "live digest must distinguish single deferred seam from empty seams"
     );
 
     // 3. Removing undeclared_extra lets t1.build verify & submit pass!

@@ -1,28 +1,10 @@
-//! Worktree file enumeration via `acdd_core::fs::walk` (with compiler-pinned `index_generation` stub for W5 `score_baseline.rs`).
+//! Worktree file enumeration via `acdd_core::fs::walk`.
 
-use acdd_code::reader::codemap::CodeMapReader;
 use acdd_core::fs::confined_io::checked_child;
 use acdd_core::fs::walk::{nested_files_ignoring, WalkOptions};
 use acdd_core::path_policy::{expand_glob_braces, normalize_rel_path, WorkspacePathPolicy};
-use acdd_core::response::{Detail, QueryOptions};
 use std::collections::BTreeSet;
 use std::path::Path;
-
-/// Compiler-pinned transitional stub for untouched W5 `score_baseline.rs`.
-pub(super) fn index_generation(reader: Option<&CodeMapReader>) -> String {
-    let Some(reader) = reader else {
-        return "no-index".to_owned();
-    };
-    let opts = QueryOptions {
-        limit: 1,
-        offset: 0,
-        detail: Detail::Compact,
-        generation: None,
-    };
-    reader // allow-discard: unreadable index reports "unknown" generation
-        .generation(&opts)
-        .unwrap_or_else(|_| "unknown".to_owned())
-}
 
 /// Expand `scope` entries (paths, directories, globs) into admitted candidate files of `worktree`.
 pub(super) fn collect_scoped_worktree_files(

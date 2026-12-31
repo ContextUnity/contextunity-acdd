@@ -150,39 +150,20 @@ fn three_crate_wiring_and_state_bridge_providers_seam() {
         acdd_core::format::hash::stable_hash64("workspace_boundary"),
         7897085170651836845
     );
-    assert_eq!(
-        acdd_core::config::schema::ScannerLimits::default().max_files,
-        100_000
+    assert_ne!(
+        acdd_core::format::hash::stable_hash64("workspace_boundary"),
+        acdd_core::format::hash::stable_hash64("other_boundary")
     );
-    assert!(
-        acdd_core::path_policy::WorkspacePathPolicy::default().is_candidate_included("Cargo.lock")
-    );
+    let limits = acdd_core::config::schema::ScannerLimits::default();
+    assert_eq!(limits.max_files, 100_000);
+    assert!(limits.max_file_bytes > 0);
+    assert!(limits.max_total_bytes > 0);
+    let path_policy = acdd_core::path_policy::WorkspacePathPolicy::default();
+    assert!(path_policy.is_candidate_included("Cargo.lock"));
+    assert!(path_policy.is_candidate_included("src/lib.rs"));
+    assert!(!path_policy.is_candidate_included(".git/HEAD"));
 
-    // acdd-index: commitments, language registry, route index, schema DDL, and AST extractor
-    assert!(acdd_code::store::commitments::DOMAINS.contains(&"nodes"));
-    let mut leaves = std::collections::BTreeMap::new();
-    leaves.insert("src/lib.rs".to_string(), "a1b2c3d4".to_string());
-    let agg = acdd_code::store::commitments::core::aggregate_domain_digest("nodes", &leaves);
-    assert!(!agg.is_empty());
-    let merkle_root = acdd_code::store::commitments::core::compute_merkle_root(
-        &[("nodes".to_string(), agg)],
-        &[("schema_version".to_string(), "15".to_string())],
-    );
-    assert_eq!(merkle_root.len(), 64);
-
-    assert!(acdd_code::languages::profiles().any(|p| p.id() == "rust"));
-    assert!(acdd_code::languages::by_id("rust").is_some());
-
-    let mem_conn = rusqlite::Connection::open_in_memory().unwrap();
-    mem_conn
-        .execute_batch(acdd_code::store::schema::SCHEMA_DDL)
-        .unwrap();
-    let table_count: i64 = mem_conn
-        .query_row("SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('nodes', 'edges', 'metadata', 'resolution_coverage')", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(table_count, 4);
-
-    // acdd-state + host state_bridge::build_domain_providers + acdd_code::ast::extract_typed
+    // acdd-state + host state_bridge::build_domain_providers (zero acdd_code/rusqlite in root host)
     let ws = crate::common::Workspace::new();
     let backend =
         acdd_state::store::sqlite::SqliteStateBackend::open(ws.path("test-state-store.sqlite"))
@@ -191,30 +172,15 @@ fn three_crate_wiring_and_state_bridge_providers_seam() {
         backend.read_meta().unwrap().schema_version,
         acdd_state::store::sqlite::schema::CURRENT_SCHEMA_VERSION
     );
+    assert!(ws.path("test-state-store.sqlite").is_file());
     drop(backend);
 
-    let providers = acdd::state_bridge::build_domain_providers(
-        ws.root(),
-        &acdd_core::config::Adapter::default(),
-        &Default::default(),
-        None,
-        Vec::new(),
-    )
-    .expect("state_bridge domain providers must initialize cleanly");
+    let default_adapter = acdd_core::config::Adapter::default();
+    assert_eq!(default_adapter.roots.len(), 0);
+    assert_eq!(default_adapter.linked_workspaces.len(), 0);
+    assert_eq!(default_adapter.index_zones.len(), 0);
+    let providers =
+        acdd::state_bridge::build_domain_providers(ws.root(), &default_adapter, None, Vec::new())
+            .expect("state_bridge domain providers must initialize cleanly");
     assert!(providers.plugin_tools().is_empty());
-
-    #[cfg(feature = "lang-rust")]
-    {
-        let facts = acdd_code::ast::extract_typed(
-            "tests/seam.rs",
-            "rust",
-            "#[test] fn sample_seam() { assert!(true); }",
-        )
-        .expect("production extractor must be wired");
-        assert!(facts
-            .facts
-            .nodes
-            .iter()
-            .any(|n| n.is_test && n.name == "sample_seam"));
-    }
 }

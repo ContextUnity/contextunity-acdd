@@ -4,16 +4,12 @@
 )]
 
 use crate::format::OutputFormat;
-#[cfg(feature = "lint")]
-use acdd_code::lint_contract::{LintCategory, LintSeverity};
+use acdd_core::contracts::facts::AnalyzeMode;
+use acdd_core::contracts::model::ReadMode;
+use acdd_core::ports::code_client::{CodeSearchScope, LintCategoryWire, LintSeverityWire};
 use acdd_core::response::{
     Detail, QueryOptions, ResponsePolicy, SourceOptions, SymbolClassification,
 };
-// Without the `lint` feature `code_map_lint` keeps its input shape and answers `FEATURE_NOT_COMPILED`.
-#[cfg(not(feature = "lint"))]
-type LintCategory = String;
-#[cfg(not(feature = "lint"))]
-type LintSeverity = String;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -65,13 +61,103 @@ fn resolve_selector_alias<'a>(
 }
 
 fn analyze_mode_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-    let modes: Vec<&str> = acdd_code::spectrum::analyze::AnalyzeMode::ALL
-        .iter()
-        .map(|m| m.as_str())
-        .collect();
+    let modes: Vec<&str> = AnalyzeMode::ALL.iter().map(AnalyzeMode::as_str).collect();
     serde_json::json!({ "type": "string", "enum": modes })
         .try_into()
         .expect("analyze mode schema is a JSON object")
+}
+
+/// Host-owned layered reader input shared by MCP tool handlers.
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+pub struct ReadRequest {
+    /// Relative file path.
+    pub path: Option<String>,
+    /// Batch file paths.
+    #[serde(default)]
+    pub paths: Option<Vec<String>>,
+    /// Symbol selector (auto -> snippet).
+    pub selector: Option<String>,
+    /// auto|lines|raw|search|delta|snippet|outline.
+    #[serde(default)]
+    #[schemars(with = "String")]
+    pub mode: ReadMode,
+    /// 1-based first line.
+    pub start_line: Option<usize>,
+    /// Max lines.
+    pub line_count: Option<usize>,
+    /// Search pattern (literal unless regex).
+    pub pattern: Option<String>,
+    /// Regex search.
+    #[serde(default)]
+    pub regex: bool,
+    /// Context lines per side.
+    pub context: Option<usize>,
+    /// Git rev for delta.
+    pub baseline: Option<String>,
+    /// Include Hints footer.
+    #[serde(default)]
+    pub include_hints: bool,
+}
+
+impl ReadRequest {
+    /// Resolve automatic mode without requiring an index.
+    #[must_use]
+    pub fn resolved_mode(&self) -> ReadMode {
+        match self.mode {
+            ReadMode::Auto if self.selector.is_some() => ReadMode::Snippet,
+            ReadMode::Auto if self.pattern.is_some() => ReadMode::Search,
+            ReadMode::Auto => ReadMode::Lines,
+            mode => mode,
+        }
+    }
+}
+
+fn has_unsafe_symlink_ancestor(path: &std::path::Path) -> bool {
+    path.ancestors().any(|component| {
+        !acdd_core::fs::path_identity::is_system_root_symlink(component)
+            && std::fs::symlink_metadata(component)
+                .is_ok_and(|metadata| metadata.file_type().is_symlink())
+    })
+}
+
+fn relativize_workspace_input(raw: &str, root: &std::path::Path) -> Option<String> {
+    let candidate = std::path::Path::new(raw);
+    let has_parent_dir = candidate
+        .components()
+        .any(|part| part == std::path::Component::ParentDir);
+    if !candidate.is_absolute() || has_parent_dir || has_unsafe_symlink_ancestor(candidate) {
+        return None;
+    }
+    if let Ok(rel) = candidate.strip_prefix(root) {
+        return Some(rel.to_string_lossy().into_owned());
+    }
+    if let (Some(canon_path), Ok(canon_root)) = (
+        acdd_core::fs::path_identity::canonicalize_with_missing_tail(candidate),
+        acdd_core::fs::path_identity::canonicalize_path(root),
+    ) {
+        if let Ok(rel) = canon_path.strip_prefix(&canon_root) {
+            return Some(rel.to_string_lossy().into_owned());
+        }
+    }
+    let root_trimmed = root.to_string_lossy();
+    let rest = raw.strip_prefix(root_trimmed.trim_end_matches('/'))?;
+    if rest.is_empty() {
+        return Some(String::new());
+    }
+    rest.starts_with([std::path::MAIN_SEPARATOR, '/'])
+        .then(|| rest[1..].to_owned())
+}
+
+fn parse_search_scope(raw: &str) -> anyhow::Result<CodeSearchScope> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "code" => Ok(CodeSearchScope::Code),
+        "docs" => Ok(CodeSearchScope::Docs),
+        // `CodeSearchScope` currently only defines All|Code|Docs.
+        "rules" | "config" | "all" => Ok(CodeSearchScope::All),
+        other => anyhow::bail!(
+            "unsupported search scope '{other}'; expected one of: all, code, docs, rules, config"
+        ),
+    }
 }
 
 #[derive(Default, Deserialize, JsonSchema)]
@@ -243,7 +329,7 @@ pub enum LinesInput {
 /// Layered code/config reader request.
 pub struct Snippet {
     #[serde(flatten)]
-    pub read: acdd_code::reader::ReadRequest,
+    pub read: ReadRequest,
     #[schemars(skip)]
     pub symbol: Option<String>,
     #[schemars(skip)]
@@ -318,13 +404,13 @@ impl Snippet {
             start_line = start_line.or(Some(1));
             line_count = line_count.or(Some(end.saturating_sub(start) + 1));
         }
-        let strip = |p: String| acdd_code::reader::strip_root_path(&p, root).unwrap_or(p);
+        let strip = |p: String| relativize_workspace_input(&p, root).unwrap_or(p);
         let path = path.map(strip);
         let paths = read
             .paths
             .as_ref()
             .map(|ps| ps.iter().cloned().map(strip).collect());
-        self.read = acdd_code::reader::ReadRequest {
+        self.read = ReadRequest {
             selector,
             path,
             paths,
@@ -430,18 +516,18 @@ impl SearchSymbols {
         )
     }
 
-    pub(super) fn resolve_scope(&self) -> anyhow::Result<acdd_code::store::symbols::SearchScope> {
+    pub(super) fn resolve_scope(&self) -> anyhow::Result<CodeSearchScope> {
         match self
             .scope
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            Some(raw) => raw.parse(),
+            Some(raw) => parse_search_scope(raw),
             None if self.doc_type.is_some() || self.component.is_some() || self.include_excerpt => {
-                Ok(acdd_code::store::symbols::SearchScope::Docs)
+                Ok(CodeSearchScope::Docs)
             }
-            None => Ok(acdd_code::store::symbols::SearchScope::Code),
+            None => Ok(CodeSearchScope::Code),
         }
     }
 }
@@ -646,11 +732,11 @@ pub struct Lint {
     #[schemars(skip)]
     pub file_path: Option<String>,
     /// Categories (default: arch, syntax, docs).
-    pub categories: Option<Vec<LintCategory>>,
+    pub categories: Option<Vec<LintCategoryWire>>,
     /// Exact rule IDs.
     pub rules: Option<Vec<String>>,
     /// Min severity: warn|error.
-    pub severity: Option<LintSeverity>,
+    pub severity: Option<LintSeverityWire>,
     /// List active rules instead of running lint.
     #[serde(default)]
     pub list_rules: bool,

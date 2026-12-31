@@ -46,3 +46,14 @@ pub(super) fn escape_label(value: &str) -> String {
 pub(super) fn escape_text(value: &str) -> String {
     value.replace(['\n', '\r'], " ")
 }
+
+/// Deterministically spotlights untrusted/external tool output in Markdown without altering JSON
+/// schemas or mutating the inner payload beyond fence-safe wrapping.
+pub(super) fn spotlight_untrusted(source_label: &str, text: &str) -> String {
+    let label = escape_text(source_label).replace("-->", "--\\>");
+    if text.ends_with('\n') {
+        format!("<!-- untrusted-provenance: {label} -->\n{text}<!-- /untrusted-provenance -->\n")
+    } else {
+        format!("<!-- untrusted-provenance: {label} -->\n{text}\n<!-- /untrusted-provenance -->")
+    }
+}

@@ -6,7 +6,6 @@ version = 4
 name = "acdd"
 version = "0.9.5"
 dependencies = [
- "acdd-code",
  "acdd-core",
  "acdd-state",
  "agent-client-protocol",
@@ -20,7 +19,6 @@ dependencies = [
  "rayon",
  "regex",
  "rmcp",
- "rusqlite",
  "schemars",
  "serde",
  "serde_json",
@@ -28,7 +26,6 @@ dependencies = [
  "sha2 0.10.9",
  "tokio",
  "toml",
- "tree-sitter",
  "walkdir",
 ]
 

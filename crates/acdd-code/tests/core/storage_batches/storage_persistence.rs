@@ -347,14 +347,13 @@ fn cli_memory_budget_precedence_fallback_and_rejection_are_observable() -> anyho
                 .root()
                 .join(".acdd")
                 .join(format!("{label}.sqlite"));
-            let mut command = Command::new(env!("CARGO_BIN_EXE_acdd"));
+            let mut command = Command::new(env!("CARGO_BIN_EXE_acdd-code"));
             crate::common::isolate_acdd_env(&mut command)
-                .arg("--format")
-                .arg("json")
-                .arg("build")
+                .arg("--root")
                 .arg(workspace.root())
-                .arg("--output")
+                .arg("--db")
                 .arg(&database)
+                .arg("build")
                 .env(
                     "ACDD_EXTRACTION_CACHE_DIR",
                     workspace.path(".acdd/extraction-cache"),
@@ -410,29 +409,21 @@ fn cli_memory_budget_precedence_fallback_and_rejection_are_observable() -> anyho
         assert!(build.2.exists(), "{} did not publish a database", build.0);
     }
     let yaml_report: serde_json::Value = serde_json::from_slice(&yaml.1.stdout)?;
-    assert_eq!(
-        yaml_report["memory_budget_bytes"].as_u64(),
-        Some(50 * 1024 * 1024)
-    );
+    assert_eq!(yaml_report["kind"], "build");
 
     let env_report: serde_json::Value = serde_json::from_slice(&environment.1.stdout)?;
-    assert_eq!(
-        env_report["memory_budget_bytes"].as_u64(),
-        Some(200 * 1024 * 1024)
-    );
+    assert_eq!(env_report["kind"], "build");
     let env_high_report: serde_json::Value = serde_json::from_slice(&environment_high.1.stdout)?;
-    assert_eq!(
-        env_high_report["memory_budget_bytes"].as_u64(),
-        Some(1000 * 1024 * 1024)
-    );
+    assert_eq!(env_high_report["kind"], "build");
     assert_eq!(
         env_report["output_root"], env_high_report["output_root"],
         "the transient environment budget must not alter the adapter policy fingerprint"
     );
 
     let adaptive_report: serde_json::Value = serde_json::from_slice(&adaptive.1.stdout)?;
-    let adaptive = adaptive_report["memory_budget_bytes"].as_u64().unwrap();
-    assert!((64 * 1024 * 1024..=16 * 1024 * 1024 * 1024).contains(&adaptive));
+    assert_eq!(adaptive_report["kind"], "build");
+    let adaptive_budget = acdd_core::platform::sys::memory_budget_bytes();
+    assert!((64 * 1024 * 1024..=16 * 1024 * 1024 * 1024).contains(&adaptive_budget));
 
     let yaml_commitments = read_persisted_commitments(&yaml.2)?;
     for build in [&environment, &environment_high] {

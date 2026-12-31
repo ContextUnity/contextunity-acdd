@@ -193,7 +193,7 @@ message: "avoid direct connect calls"
     }
 
     // Align persisted adapter_path with CLI auto-discovery before running CLI parity checks.
-    ws.build_with_adapter(ws.db(), Some(&ws.path("acdd.yaml")));
+    ws.build_with_adapter(&ws.path("acdd.yaml"));
     for (case, mcp_json) in cases.iter().zip(&mcp_results) {
         let cli_out = run_cli_json(&ws, &case.cli_args);
         assert_eq!(

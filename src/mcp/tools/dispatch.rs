@@ -4,7 +4,7 @@ use super::super::{
 };
 use super::state_tools::operation_kind;
 use crate::format::{OperationKind, OutputFormat};
-use acdd_code::scanner;
+use acdd_core::config::Adapter;
 use acdd_core::contracts::ids::NodeCursor;
 use acdd_core::contracts::schema::AdditionalPropertiesDef;
 use acdd_core::errors::{AcddError, ErrorCode};
@@ -466,7 +466,7 @@ struct PreparedCall {
     target_root: PathBuf,
     target_db: PathBuf,
     adapter: RequestAdapter,
-    loaded_adapter: Option<std::sync::Arc<scanner::Adapter>>,
+    loaded_adapter: Option<std::sync::Arc<Adapter>>,
     providers: Option<std::sync::Arc<acdd_core::ports::CompositeDomainProvider>>,
     span_ctx: Option<acdd_core::platform::telemetry::WorktreeSpanContext>,
     early_response: Option<CallToolResult>,

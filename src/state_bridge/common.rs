@@ -380,6 +380,33 @@ fn map_provider_error(code: &str, message: &str) -> AcddError {
     AcddError::new(err_code, message.to_owned())
 }
 
+/// Runs `acdd-code --root <root> lint eval` as a confined subprocess and returns its raw JSON stdout.
+pub(crate) fn run_code_lint_eval(
+    root: &Path,
+    rules: Option<&[String]>,
+) -> Result<Vec<u8>, AcddError> {
+    let binary = discover_code_provider_binary()?;
+    let mut cmd = Command::new(&binary);
+    cmd.arg("--root").arg(root).arg("lint").arg("eval");
+    if let Some(rules) = rules.filter(|r| !r.is_empty()) {
+        cmd.arg("--rule").arg(rules.join(","));
+    }
+    let out = cmd.output().map_err(|err| {
+        AcddError::new(
+            ErrorCode::SiblingBinaryMissing,
+            format!("failed to spawn '{}': {err}", binary.display()),
+        )
+    })?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(AcddError::new(
+            ErrorCode::StorageError,
+            format!("acdd-code lint eval failed: {}", stderr.trim()),
+        ));
+    }
+    Ok(out.stdout)
+}
+
 fn reap_and_stderr(child: &mut Child, stderr_h: Option<JoinHandle<String>>) -> String {
     drop(child.kill());
     drop(child.wait());
@@ -389,6 +416,42 @@ fn reap_and_stderr(child: &mut Child, stderr_h: Option<JoinHandle<String>>) -> S
     } else {
         format!("; stderr: {}", s.trim())
     }
+}
+
+/// Spawns a persistent `acdd-code stdio-serve` child process with sanitized `ACDD_*` env.
+pub(crate) fn spawn_code_stdio_child(
+    root: &Path,
+    db: &Path,
+    cache_dir: Option<&Path>,
+) -> Result<std::process::Child, AcddError> {
+    let binary = discover_code_provider_binary()?;
+    let mut cmd = std::process::Command::new(&binary);
+    cmd.arg("--root").arg(root);
+    let default_db = acdd_core::config::resolve_code_db_path(root, None);
+    if db != default_db {
+        cmd.arg("--db").arg(db);
+    }
+    cmd.arg("stdio-serve")
+        .current_dir(root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit());
+    let acdd_keys: Vec<_> = std::env::vars_os()
+        .map(|(key, _)| key)
+        .filter(|key| key.to_str().is_some_and(|k| k.starts_with("ACDD_")))
+        .collect();
+    for key in acdd_keys {
+        cmd.env_remove(key);
+    }
+    if let Some(dir) = cache_dir {
+        cmd.env("ACDD_EXTRACTION_CACHE_DIR", dir);
+    }
+    cmd.spawn().map_err(|err| {
+        AcddError::new(
+            ErrorCode::SiblingBinaryMissing,
+            format!("failed to spawn '{}': {err}", binary.display()),
+        )
+    })
 }
 
 /// Isolated oneshot subprocess adapter implementing [`CodeProviderClient`].
@@ -408,7 +471,7 @@ impl SubprocessCodeProvider {
             root,
             db,
             explicit_binary: None,
-            timeout: Duration::from_secs(30),
+            timeout: Duration::from_secs(120),
             verified_handshake: Mutex::new(None),
         }
     }
@@ -421,7 +484,7 @@ impl SubprocessCodeProvider {
             root,
             db,
             explicit_binary: Some(binary),
-            timeout: Duration::from_secs(30),
+            timeout: Duration::from_secs(120),
             verified_handshake: Mutex::new(None),
         }
     }
@@ -476,12 +539,7 @@ impl SubprocessCodeProvider {
         }
     }
 
-    fn run_oneshot(
-        &self,
-        binary: &Path,
-        subcommand: &str,
-        request: &CodeRequest,
-    ) -> Result<CodeResponse, AcddError> {
+    fn build_provider_command(&self, binary: &Path, subcommand: &str) -> Command {
         let mut cmd = Command::new(binary);
         cmd.arg("--root").arg(&self.root);
         let default_db = acdd_core::config::resolve_code_db_path(&self.root, None);
@@ -493,19 +551,20 @@ impl SubprocessCodeProvider {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        let cache_dir = std::env::var_os("ACDD_EXTRACTION_CACHE_DIR");
         for (key, _) in std::env::vars_os() {
             if key.to_str().is_some_and(|k| k.starts_with("ACDD_")) {
                 cmd.env_remove(key);
             }
         }
-        let mut child = cmd.spawn().map_err(|err| {
-            AcddError::new(
-                ErrorCode::SiblingBinaryMissing,
-                format!("failed to spawn '{}': {err}", binary.display()),
-            )
-        })?;
-        // Drain stderr concurrently (capped in memory, remaining discarded) to prevent pipe deadlock.
-        let stderr_handle = child.stderr.take().map(|mut err_pipe| {
+        if let Some(dir) = cache_dir {
+            cmd.env("ACDD_EXTRACTION_CACHE_DIR", dir);
+        }
+        cmd
+    }
+
+    fn spawn_stderr_drain(stderr: Option<std::process::ChildStderr>) -> Option<JoinHandle<String>> {
+        stderr.map(|mut err_pipe| {
             std::thread::spawn(move || {
                 let mut buf = Vec::new();
                 if let Err(err) = (&mut err_pipe).take(MAX_STDERR_BYTES).read_to_end(&mut buf) {
@@ -514,10 +573,52 @@ impl SubprocessCodeProvider {
                 drop(std::io::copy(&mut err_pipe, &mut std::io::sink()));
                 String::from_utf8_lossy(&buf).into_owned()
             })
+        })
+    }
+
+    fn spawn_frame_reader(
+        stdout: std::process::ChildStdout,
+        expected_frames: usize,
+    ) -> mpsc::Receiver<Result<Vec<CodeResponse>, AcddError>> {
+        let (frame_tx, frame_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            let mut frames = Vec::with_capacity(expected_frames);
+            for _ in 0..expected_frames {
+                match read_ndjson_frame::<_, CodeResponse>(&mut reader, MAX_CODE_RPC_FRAME_BYTES) {
+                    Ok(Some(resp)) => frames.push(resp),
+                    Ok(None) => break,
+                    Err(err) => {
+                        drop(frame_tx.send(Err(err)));
+                        return;
+                    }
+                }
+            }
+            drop(frame_tx.send(Ok(frames)));
         });
+        frame_rx
+    }
+
+    fn run_frames(
+        &self,
+        binary: &Path,
+        subcommand: &str,
+        requests: &[&CodeRequest],
+    ) -> Result<Vec<CodeResponse>, AcddError> {
+        let mut cmd = self.build_provider_command(binary, subcommand);
+        let mut child = cmd.spawn().map_err(|err| {
+            AcddError::new(
+                ErrorCode::SiblingBinaryMissing,
+                format!("failed to spawn '{}': {err}", binary.display()),
+            )
+        })?;
+        // Drain stderr concurrently (capped in memory, remaining discarded) to prevent pipe deadlock.
+        let stderr_handle = Self::spawn_stderr_drain(child.stderr.take());
         let deadline = Instant::now() + self.timeout;
         let write_err = child.stdin.take().and_then(|mut stdin| {
-            write_ndjson_frame(&mut stdin, request, MAX_CODE_RPC_FRAME_BYTES).err()
+            requests
+                .iter()
+                .find_map(|req| write_ndjson_frame(&mut stdin, req, MAX_CODE_RPC_FRAME_BYTES).err())
         });
         let Some(stdout) = child.stdout.take() else {
             let s = reap_and_stderr(&mut child, stderr_handle);
@@ -526,24 +627,44 @@ impl SubprocessCodeProvider {
                 format!("acdd-code stdout pipe missing{s}"),
             ));
         };
-        let (frame_tx, frame_rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            let res = read_ndjson_frame::<_, CodeResponse>(
-                &mut BufReader::new(stdout),
-                MAX_CODE_RPC_FRAME_BYTES,
-            );
-            drop(frame_tx.send(res));
-        });
-        let mut frame_res = None;
-        let status = loop {
-            if frame_res.is_none() {
-                if let Ok(res) = frame_rx.try_recv() {
-                    frame_res = Some(res);
-                }
+        let frame_rx = Self::spawn_frame_reader(stdout, requests.len());
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let frames_res = match frame_rx.recv_timeout(remaining) {
+            Ok(res) => res,
+            Err(_) => {
+                let s = reap_and_stderr(&mut child, stderr_handle);
+                return Err(AcddError::new(
+                    ErrorCode::StorageError,
+                    format!(
+                        "acdd-code timed out after {}ms{s}",
+                        self.timeout.as_millis()
+                    ),
+                ));
             }
+        };
+        let mut poll_step = 0u32;
+        let status = loop {
             match child.try_wait() {
-                Ok(Some(st)) => break Some(st),
-                Ok(None) => {}
+                Ok(Some(st)) => break st,
+                Ok(None) if Instant::now() >= deadline => {
+                    let s = reap_and_stderr(&mut child, stderr_handle);
+                    return Err(AcddError::new(
+                        ErrorCode::StorageError,
+                        format!(
+                            "acdd-code timed out after {}ms{s}",
+                            self.timeout.as_millis()
+                        ),
+                    ));
+                }
+                Ok(None) => {
+                    if poll_step == 0 {
+                        std::thread::yield_now();
+                    } else {
+                        let sleep_us = (100u64 << (poll_step - 1).min(5)).min(2_000);
+                        std::thread::sleep(Duration::from_micros(sleep_us));
+                    }
+                    poll_step = poll_step.saturating_add(1);
+                }
                 Err(err) => {
                     let suffix = reap_and_stderr(&mut child, stderr_handle);
                     return Err(AcddError::new(
@@ -552,25 +673,6 @@ impl SubprocessCodeProvider {
                     ));
                 }
             }
-            let now = Instant::now();
-            if now >= deadline {
-                break None;
-            }
-            std::thread::sleep(
-                deadline
-                    .saturating_duration_since(now)
-                    .min(Duration::from_millis(5)),
-            );
-        };
-        let Some(status) = status else {
-            let s = reap_and_stderr(&mut child, stderr_handle);
-            return Err(AcddError::new(
-                ErrorCode::StorageError,
-                format!(
-                    "acdd-code timed out after {}ms{s}",
-                    self.timeout.as_millis()
-                ),
-            ));
         };
         let stderr_suffix = stderr_handle
             .and_then(|h| h.join().ok())
@@ -582,20 +684,25 @@ impl SubprocessCodeProvider {
                 format!("{}{stderr_suffix}", err.message),
             ));
         }
-        let frame_res = frame_res.unwrap_or_else(|| {
-            frame_rx
-                .recv_timeout(Duration::from_millis(50))
-                .unwrap_or(Ok(None))
-        });
-        let frame = frame_res
+        let frames = frames_res
             .map_err(|err| AcddError::new(err.code, format!("{}{stderr_suffix}", err.message)))?;
-        match frame {
-            Some(resp) => Ok(resp),
-            None => Err(AcddError::new(
+        if frames.is_empty() {
+            return Err(AcddError::new(
                 ErrorCode::StorageError,
                 format!("acdd-code exited ({status}) with empty response{stderr_suffix}"),
-            )),
+            ));
         }
+        Ok(frames)
+    }
+
+    fn run_oneshot(
+        &self,
+        binary: &Path,
+        subcommand: &str,
+        request: &CodeRequest,
+    ) -> Result<CodeResponse, AcddError> {
+        let mut frames = self.run_frames(binary, subcommand, &[request])?;
+        Ok(frames.remove(0))
     }
 }
 
@@ -605,14 +712,49 @@ impl CodeProviderClient for SubprocessCodeProvider {
             let server = self.verify_handshake()?;
             return Ok(CodeResponse::Handshake { server });
         }
-        self.verify_handshake()?;
+        let already_verified = self
+            .verified_handshake
+            .lock()
+            .ok()
+            .and_then(|g| *g)
+            .is_some();
         let binary = self.resolve_binary()?;
-        let subcommand = if matches!(request, CodeRequest::HookProbe { .. }) {
-            "hook-probe"
+        let resp = if already_verified {
+            let subcommand = if matches!(request, CodeRequest::HookProbe { .. }) {
+                "hook-probe"
+            } else {
+                "stdio-oneshot"
+            };
+            self.run_oneshot(&binary, subcommand, request)?
         } else {
-            "stdio-oneshot"
+            let expected = CodeHandshake::current()?;
+            let hs_req = CodeRequest::Handshake { client: expected };
+            let mut frames = self.run_frames(&binary, "stdio-serve", &[&hs_req, request])?;
+            match frames.remove(0) {
+                CodeResponse::Handshake { server } => {
+                    server.check_compatibility(&expected)?;
+                    if let Ok(mut guard) = self.verified_handshake.lock() {
+                        *guard = Some(server);
+                    }
+                }
+                CodeResponse::Error { code, message } => {
+                    return Err(map_provider_error(&code, &message));
+                }
+                other => {
+                    return Err(AcddError::new(
+                        ErrorCode::CodeProviderVersionSkew,
+                        format!("unexpected handshake response from acdd-code: {other:?}"),
+                    ));
+                }
+            }
+            frames.into_iter().next().ok_or_else(|| {
+                AcddError::new(
+                    ErrorCode::StorageError,
+                    "acdd-code stdio-serve exited after handshake without answering request",
+                )
+            })?
         };
-        match self.run_oneshot(&binary, subcommand, request)? {
+        match resp {
             CodeResponse::Error { code, message } => Err(map_provider_error(&code, &message)),
             ok => Ok(ok),
         }
@@ -740,7 +882,6 @@ mod tests {
             None,
             Some(PathBuf::from(".acdd/code-map.sqlite")),
             std::sync::Arc::new(acdd_core::config::Adapter::default()),
-            std::sync::Arc::new(acdd_code::lint_contract::ArchitectureConfig::default()),
             std::sync::Arc::new(
                 acdd_core::ports::CompositeDomainProvider::with_module_flags(
                     Vec::new(),
@@ -768,7 +909,7 @@ mod tests {
             );
             let cases = [
                 ("skew", format!("read _; printf '%s\\n' '{bad}'"), "CodeProviderVersionSkew"),
-                ("err", format!("read l; case \"$l\" in *handshake*) printf '%s\\n' '{ok}';; *) printf '%s\\n' '{{\"kind\":\"error\",\"code\":\"AMBIGUOUS_SELECTOR\",\"message\":\"boom\"}}';; esac"), "AmbiguousSelector"),
+                ("err", format!("while IFS= read -r l; do case \"$l\" in *handshake*) printf '%s\\n' '{ok}';; *) printf '%s\\n' '{{\"kind\":\"error\",\"code\":\"AMBIGUOUS_SELECTOR\",\"message\":\"boom\"}}';; esac; done"), "AmbiguousSelector"),
                 ("over", format!("read _; printf '%{}s\\n' '' | tr ' ' x", MAX_CODE_RPC_FRAME_BYTES + 16), "WorkflowSchemaInvalid"),
                 ("hang", "sleep 5".to_owned(), "timed out"),
                 ("linger", format!("read _; printf '%s\\n' '{ok}'; sleep 5"), "timed out"),
@@ -842,7 +983,10 @@ mod tests {
 
         let prov_primary = code_provider_for(&primary, &primary, None);
         match prov_primary
-            .call(&CodeRequest::Build { output: None })
+            .call(&CodeRequest::Build {
+                output: None,
+                adapter_path: None,
+            })
             .expect("primary build")
         {
             CodeResponse::Build { .. } => {}

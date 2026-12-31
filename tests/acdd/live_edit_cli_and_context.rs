@@ -881,11 +881,26 @@ fn cli_pre_tool_hook_decision_matrix_is_silent_when_off_and_never_writes_state()
             .all(|(name, bytes)| first.get(name) == Some(bytes)),
         "{first:?}"
     );
-    // Without a readable index the live claim's otherwise-denied write allows silently.
+    // Without a code-map snapshot, state-claim scope enforcement MUST still deny out-of-scope
+    // writes, while in-scope writes degrade cleanly without shields and without creating a snapshot.
     let parked = ws.root().join(".acdd/tmp/parked.sqlite");
     std::fs::create_dir_all(parked.parent().expect("tmp")).expect("tmp dir");
     std::fs::rename(&db, &parked).expect("park index");
-    assert_hook_rows(ws.root(), &[(&[], other.clone(), None)]);
+    assert_hook_rows(
+        ws.root(),
+        &[
+            (&[], other.clone(), Some("is outside the scope")),
+            (
+                &[],
+                hook_tool("Edit", r#"{"file_path":"src/scoped.rs"}"#),
+                None,
+            ),
+        ],
+    );
+    assert!(
+        !db.exists(),
+        "pre-tool hook without code-map snapshot must not create code-map.sqlite"
+    );
     std::fs::rename(&parked, &db).expect("restore index");
     ws.write("acdd.yaml", "roots: [.]\nmodules:\n  code: true\n  docs: true\n  state: true\nhooks:\n  scope_guard: false\n");
     assert_hook_rows(ws.root(), &[(&[], other.clone(), None)]);

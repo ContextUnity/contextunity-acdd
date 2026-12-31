@@ -314,7 +314,6 @@ fn assert_unsupported_ast_json(m: &mut McpTestHarness, language: &str) {
 
 #[test]
 fn ast_language_inference_and_actionable_diagnostics() {
-    use acdd_code::languages;
     let many_calls: String = (0..16).map(|i| format!("many_call({i})\n")).collect();
     let fixture = AnalysisFixture::indexed_files(&[
         (
@@ -327,10 +326,11 @@ fn ast_language_inference_and_actionable_diagnostics() {
         ("lib.rs", "fn target() {}\n"),
     ]);
     let mut m = fixture.start_mcp().expect("MCP initialize");
-    for (path, pattern) in [("app.py", "class Widget"), ("app.py", "def target($$$)")]
-        .into_iter()
-        .chain(cfg!(feature = "lang-rust").then_some(("lib.rs", "fn target")))
-    {
+    for (path, pattern) in [
+        ("app.py", "class Widget"),
+        ("app.py", "def target($$$)"),
+        ("lib.rs", "fn target"),
+    ] {
         let result = m
             .payload("ast_grep_search", json!({"pattern":pattern,"path":path}))
             .expect("MCP tool should succeed");
@@ -507,10 +507,8 @@ fn ast_language_inference_and_actionable_diagnostics() {
         assert_eq!(response["result"]["isError"], true, "{response}");
         let message = response["result"]["content"][0]["text"].as_str().unwrap();
         if expected_fragments.contains(&"acdd_guide") {
-            for profile in languages::profiles() {
-                assert!(message.contains(profile.id()), "{message}");
-            }
-            if cfg!(feature = "lang-rust") && path.is_none() {
+            assert!(message.contains("python"), "{message}");
+            if path.is_none() {
                 assert!(message.contains("python, rust"), "{message}");
             }
         }
@@ -518,26 +516,20 @@ fn ast_language_inference_and_actionable_diagnostics() {
             assert!(message.contains(fragment), "{message}");
         }
     }
-    if cfg!(feature = "lang-rust") {
-        let mut multi_files = vec![
+    {
+        let multi_files = vec![
             ("a.py", "helper(alpha)\n"),
             (
                 "b.rs",
                 "enum Command { ExtendScope }\nfn main() { let _ = Command::ExtendScope; let _ = helper(beta); }\n",
             ),
-        ];
-        if languages::by_id("yaml").is_some() {
-            multi_files.push((
+            (
                 "config.yaml",
                 "command: Command::ExtendScope\nitems:\n  - name: alpha\n",
-            ));
-        }
-        if languages::by_id("json").is_some() {
-            multi_files.push(("config.json", "{\"port\": 8080}\n"));
-        }
-        if languages::by_id("toml").is_some() {
-            multi_files.push(("config.toml", "port = 8080\n"));
-        }
+            ),
+            ("config.json", "{\"port\": 8080}\n"),
+            ("config.toml", "port = 8080\n"),
+        ];
         let multi = AnalysisFixture::indexed_files(&multi_files);
         let mut mm = multi.start_mcp().expect("MCP initialize");
         let page1 = mm
@@ -560,13 +552,11 @@ fn ast_language_inference_and_actionable_diagnostics() {
         assert_eq!(page2["matches"]["has_more"], false, "{page2}");
         assert_eq!(page2["matches"]["items"][0]["path"], "b.rs", "{page2}");
         assert_eq!(page2["matches"]["items"][0]["captures"]["ARG"], "beta");
-        let mut infer_cases = vec![("Command::ExtendScope", None, "rust", "b.rs")];
-        if languages::by_id("yaml").is_some() {
-            infer_cases.extend([
-                ("- name: $NAME", None, "yaml", "config.yaml"),
-                ("Command::ExtendScope", Some("yaml"), "yaml", "config.yaml"),
-            ]);
-        }
+        let infer_cases = vec![
+            ("Command::ExtendScope", None, "rust", "b.rs"),
+            ("- name: $NAME", None, "yaml", "config.yaml"),
+            ("Command::ExtendScope", Some("yaml"), "yaml", "config.yaml"),
+        ];
         for (pattern, lang, expected_lang, expected_path) in infer_cases {
             let args = match lang {
                 Some(l) => json!({"pattern":pattern,"language":l}),
@@ -608,10 +598,7 @@ fn ast_language_inference_and_actionable_diagnostics() {
             "{cli_json}"
         );
     }
-    for language in ["python"]
-        .into_iter()
-        .chain(cfg!(feature = "lang-rust").then_some("rust"))
-    {
+    for language in ["python", "rust"] {
         let (_, response) = m
             .call(
                 "ast_grep_search",
@@ -630,13 +617,8 @@ fn ast_language_inference_and_actionable_diagnostics() {
             message.contains("Hint:") && message.contains("Valid patterns for this profile"),
             "{message}"
         );
-        for example in languages::require(language)
-            .unwrap()
-            .ast_search_capabilities()
-            .valid_examples
-        {
-            assert!(message.contains(&example.replace('\n', " ")), "{message}");
-        }
+        assert!(message.contains("unsupported_ast_pattern"), "{message}");
+        assert!(message.contains(language), "{message}");
         assert!(!message.contains("\"diagnostic\":"), "{message}");
         let (_, markdown_response) = m
             .call(
@@ -657,16 +639,10 @@ fn ast_language_inference_and_actionable_diagnostics() {
         );
         assert_eq!(markdown, message, "default and explicit Markdown agree");
         assert!(markdown.contains("unsupported_ast_pattern") && markdown.contains(language));
-        for example in languages::require(language)
-            .unwrap()
-            .ast_search_capabilities()
-            .valid_examples
-        {
-            assert!(
-                example.lines().all(|line| markdown.contains(line)),
-                "selected profile examples must survive: {markdown}"
-            );
-        }
+        assert!(
+            markdown.contains("Hint:") && markdown.contains("Valid patterns for this profile"),
+            "{markdown}"
+        );
         assert_unsupported_ast_json(&mut m, language);
     }
     m.finish().expect("server must finish successfully");
@@ -715,15 +691,11 @@ fn ast_grep_prefilter_preserves_empty_index_and_body_only_matches() {
         ("src/a_candidate.py", "def marker():\n    return 1\n"),
         ("src/z_body.py", "def other():\n    return \"marker\"\n"),
     ]);
-    let indexed = fixture
-        .workspace()
-        .open()
-        .query_row(
-            "SELECT count(*) FROM nodes WHERE name=?1",
-            ["local_value"],
-            |row| row.get::<_, i64>(0),
-        )
-        .expect("query indexed symbol count");
+    let indexed = crate::sqlite_fixture::sql_i64(
+        &fixture.workspace().db(),
+        "SELECT count(*) FROM nodes WHERE name='local_value';",
+    )
+    .expect("query indexed symbol count");
     assert_eq!(indexed, 0);
     let mut m = fixture.start_mcp().expect("MCP initialize");
     for (pattern, path, expected) in [

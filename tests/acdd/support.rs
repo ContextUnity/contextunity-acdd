@@ -141,7 +141,7 @@ impl TestProvider {
                 actions: vec![],
                 checks: vec![CheckCapability {
                     name: "lint".to_owned(),
-                    input_schema: acdd_code::lint_contract::lint_check_input_schema(),
+                    input_schema: acdd_core::ports::lint_check_input_schema(),
                     observes_changed_paths: true,
                 }],
                 context: vec![ContextCapability::simple("edit_pulse")],
@@ -303,4 +303,58 @@ pub(crate) fn pass_review_json(contours: &[&str], summary: &str) -> Value {
         "contours": map,
         "summary": summary,
     })
+}
+
+pub(crate) fn build_code_map(root: &Path, db_path: &Path, config: Option<&Path>) -> Value {
+    let db_str = db_path.to_string_lossy().into_owned();
+    let cfg_str = config.map(|p| p.to_string_lossy().into_owned());
+    let mut args = vec!["--db", db_str.as_str(), "--format", "json"];
+    if let Some(cfg) = cfg_str.as_deref() {
+        args.push("--config");
+        args.push(cfg);
+    }
+    args.push("build");
+    let out = crate::common::cli::run_acdd_with_root("--root", root, &args);
+    crate::common::assertions::assert_command_succeeded(&out);
+    serde_json::from_slice(&out.stdout).expect("acdd --format json build should emit JSON")
+}
+
+/// Resets an existing or fresh `state.sqlite` back to `SCHEMA_V1_SQL` and executes `seed_sql`
+/// via `acdd_state`'s test-support `SqliteStateBackend::inspect_writer` (zero `rusqlite` imports).
+pub(crate) fn seed_legacy_state_db(db_path: &Path, seed_sql: &str) {
+    let seed_backend =
+        acdd_state::store::sqlite::SqliteStateBackend::open(db_path).expect("open seed state db");
+    seed_backend
+        .inspect_writer(|conn| {
+            let to_err = |e: Box<dyn std::error::Error>| {
+                acdd_core::errors::AcddError::new(
+                    acdd_core::errors::ErrorCode::StorageError,
+                    e.to_string(),
+                )
+            };
+            conn.execute_batch("PRAGMA foreign_keys = OFF;")
+                .map_err(|e| to_err(Box::new(e)))?;
+            let tables: Vec<String> = {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+                    )
+                    .map_err(|e| to_err(Box::new(e)))?;
+                let rows = stmt
+                    .query_map([], |r| r.get::<_, String>(0))
+                    .map_err(|e| to_err(Box::new(e)))?;
+                rows.map(|r| r.map_err(|e| to_err(Box::new(e))))
+                    .collect::<Result<Vec<_>, _>>()?
+            };
+            for table in tables {
+                conn.execute_batch(&format!("DROP TABLE IF EXISTS \"{table}\";"))
+                    .map_err(|e| to_err(Box::new(e)))?;
+            }
+            conn.execute_batch(acdd_state::store::sqlite::schema::SCHEMA_V1_SQL)
+                .map_err(|e| to_err(Box::new(e)))?;
+            conn.execute_batch(seed_sql)
+                .map_err(|e| to_err(Box::new(e)))?;
+            Ok(())
+        })
+        .expect("seed legacy state db");
 }

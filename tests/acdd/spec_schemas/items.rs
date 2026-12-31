@@ -24,15 +24,14 @@ use acdd_core::spec::{
 };
 use acdd_state::context::render_claim_prompt_markdown;
 use acdd_state::harness::RunHarness;
-use acdd_state::store::sqlite::migrations::{ensure_schema, read_meta};
-use acdd_state::store::sqlite::schema::{CURRENT_SCHEMA_VERSION, SCHEMA_V1_SQL};
+use acdd_state::store::sqlite::schema::CURRENT_SCHEMA_VERSION;
+use acdd_state::store::sqlite::SqliteStateBackend;
 use acdd_state::types::{AttachedSpecItemSummary, AttachedSpecRecord};
 use acdd_state::usecases::{
     ClaimReq, ClearReq, StartReq, StateCommand, StateCommandOutput, StateEngine, StateEngineConfig,
     SyncReq,
 };
 use acdd_state::validate::validate_workspace;
-use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
@@ -134,14 +133,7 @@ findings:
 
 fn open_engine_for_root(root: &Path) -> StateEngine {
     let adapter = load_adapter(root, None).unwrap();
-    let providers = build_domain_providers(
-        root,
-        &adapter,
-        &crate::common::lint_of(root, &adapter),
-        None,
-        Vec::new(),
-    )
-    .unwrap();
+    let providers = build_domain_providers(root, &adapter, None, Vec::new()).unwrap();
     let cfg = StateEngineConfig {
         workspace_root: root.to_path_buf(),
         worktree: root.to_path_buf(),
@@ -285,14 +277,7 @@ acceptance_criteria: [ok]
 ",
     )
     .unwrap();
-    let providers = build_domain_providers(
-        &root,
-        &adapter,
-        &crate::common::lint_of(&root, &adapter),
-        None,
-        Vec::new(),
-    )
-    .unwrap();
+    let providers = build_domain_providers(&root, &adapter, None, Vec::new()).unwrap();
     let ok_resp = validate_workspace(&root, None, None, &providers).unwrap();
     assert!(ok_resp.valid, "RES-001#probe-a should pass: {ok_resp:?}");
 
@@ -421,17 +406,15 @@ fn multi_spec_start_sqlite_v3_and_claim_contract_matrix() {
     // 2. SQLite v2 -> current schema migration preserves prior rows and adds runs.attached_specs_json.
     let mig_dir = ScopedTempDir::create("acdd_sqlite_v3_mig").unwrap();
     let db_path = mig_dir.path().join("state.sqlite");
+    crate::acdd::support::seed_legacy_state_db(
+        &db_path,
+        "INSERT INTO _sqlite_meta (id, schema_version, write_seq, last_backup_seq) VALUES (1, 2, 0, 0);
+         ALTER TABLE runs ADD COLUMN spec_id TEXT;
+         PRAGMA user_version = 2;",
+    );
     {
-        let mut conn = Connection::open(&db_path).unwrap();
-        conn.execute_batch(SCHEMA_V1_SQL).unwrap();
-        conn.execute_batch(
-            "INSERT INTO _sqlite_meta (id, schema_version, write_seq, last_backup_seq) VALUES (1, 2, 0, 0);
-             ALTER TABLE runs ADD COLUMN spec_id TEXT;
-             PRAGMA user_version = 2;",
-        )
-        .unwrap();
-        ensure_schema(&mut conn).unwrap();
-        let meta = read_meta(&conn).unwrap();
+        let migrated = SqliteStateBackend::open(&db_path).unwrap();
+        let meta = migrated.read_meta().unwrap();
         assert_eq!(meta.schema_version, CURRENT_SCHEMA_VERSION);
         assert_eq!(CURRENT_SCHEMA_VERSION, 6);
     }
@@ -570,14 +553,7 @@ status: planned
 
     // Tight Claim budget trims/omits attached_specs cleanly without GuidanceBudgetExceeded.
     let tight_adapter = load_adapter(&root, None).unwrap();
-    let tight_providers = build_domain_providers(
-        &root,
-        &tight_adapter,
-        &crate::common::lint_of(&root, &tight_adapter),
-        None,
-        Vec::new(),
-    )
-    .unwrap();
+    let tight_providers = build_domain_providers(&root, &tight_adapter, None, Vec::new()).unwrap();
     let mut tight_policy = tight_adapter.response.clone();
     let tight_cap = claim.total_bytes.saturating_sub(700);
     tight_policy.max_output_bytes = tight_cap;
@@ -840,14 +816,7 @@ fn docs_specs_parameterized_required_and_freshness_matrix() {
     write_research_workspace(&root, false);
 
     let adapter = load_adapter(&root, None).unwrap();
-    let providers = build_domain_providers(
-        &root,
-        &adapter,
-        &crate::common::lint_of(&root, &adapter),
-        None,
-        Vec::new(),
-    )
-    .unwrap();
+    let providers = build_domain_providers(&root, &adapter, None, Vec::new()).unwrap();
     providers
         .validate_check_ref("docs.specs", &json!({"spec": "research", "required": true}))
         .expect("docs.specs schema accepts spec + required");

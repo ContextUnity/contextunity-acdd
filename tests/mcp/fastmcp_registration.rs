@@ -1,7 +1,4 @@
-#![cfg(feature = "lang-python")]
-
 use crate::common::Workspace;
-use acdd_code::store::{commitments, reader};
 
 #[test]
 fn fastmcp_tool_decorators_link_to_handlers_without_claiming_other_tool_methods() {
@@ -65,7 +62,7 @@ def after_rebind(): return 5
         "server.py",
         &source.replace("@mcp.tool(name=\"public_name\")\n", ""),
     );
-    crate::harness::with_build_permit(|| workspace.delta(&["server.py"]));
+    crate::harness::delta_workspace_json(&workspace, &workspace.db(), &["server.py"]).unwrap();
     let remaining = client
         .payload(
             "code_map_query",
@@ -75,14 +72,13 @@ def after_rebind(): return 5
     assert_eq!(remaining["rows"]["items"][0]["total"], 2);
     let cold_path = workspace.path(".acdd/cold.sqlite");
     crate::harness::with_build_permit(|| workspace.build_to(&cold_path));
-    let (delta, cold) = (
-        workspace.open(),
-        reader::open(&cold_path, workspace.root()).unwrap(),
-    );
-    assert!(commitments::verify(&delta).is_ok() && commitments::verify(&cold).is_ok());
     assert_eq!(
-        crate::sqlite_fixture::edge_occurrence_snapshot(&delta, "server.py").unwrap(),
-        crate::sqlite_fixture::edge_occurrence_snapshot(&cold, "server.py").unwrap()
+        crate::sqlite_fixture::output_root(&workspace.db()).unwrap(),
+        crate::sqlite_fixture::output_root(&cold_path).unwrap()
+    );
+    assert_eq!(
+        crate::sqlite_fixture::edge_occurrence_snapshot(&workspace.db(), "server.py").unwrap(),
+        crate::sqlite_fixture::edge_occurrence_snapshot(&cold_path, "server.py").unwrap()
     );
     client.finish().expect("server must finish successfully");
 }

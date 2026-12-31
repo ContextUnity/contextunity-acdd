@@ -2,10 +2,11 @@
 
 mod budget_facts;
 mod claims;
-mod command;
+pub(crate) mod command;
 mod common;
 mod context;
 mod diff_bounds;
+pub(crate) mod read_surface;
 
 mod review_signals;
 #[cfg(test)]
@@ -14,16 +15,9 @@ mod score_baseline;
 mod seam;
 mod signature_scope;
 
-#[cfg(any(test, feature = "test-support"))]
-pub use super::common::SubprocessCodeProvider;
-pub(crate) use command::{
-    budget_exhaustion_hint, lint_if_enabled, AnalyzeDispatchInput, CodeCommand, CodeEnv,
-    CodeImpact, CodeQuery, QueryMode,
-};
-#[cfg(feature = "lint")]
-pub(crate) use command::{trimmed_rule_ids, CodeLint, LintAction, LintDiffSelector};
+pub(crate) use command::budget_exhaustion_hint;
 pub use common::CodeDomainProvider;
-pub(crate) use score_baseline::run_score_with_baseline_typed;
+pub(crate) use score_baseline::{host_score_delta, run_score_with_baseline_typed};
 
 use acdd_core::contracts::schema::SchemaDef;
 use acdd_core::errors::{AcddError, ErrorCode};

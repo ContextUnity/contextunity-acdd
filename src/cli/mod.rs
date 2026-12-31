@@ -22,7 +22,6 @@ use crate::{
     format::{self, OperationKind, OutputFormat},
     state_bridge::InvocationSettings,
 };
-use acdd_code::pipeline as writer;
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::subsystems::{PresentationKey, SubsystemId};
 use anyhow::{bail, Result};
@@ -37,7 +36,7 @@ pub async fn run_from_env() -> Result<()> {
         return match res {
             Ok(0) => Ok(()),
             Ok(code) => std::process::exit(code),
-            Err(err) => exit_on_cli_error(err),
+            Err(err) => exit_on_cli_error(err, OutputFormat::Markdown),
         };
     }
     use clap::{parser::ValueSource, CommandFactory, FromArgMatches};
@@ -76,13 +75,28 @@ pub async fn run_argv_with_writer<W: io::Write>(argv: &[&str], output: &mut W) -
     Cli::try_parse_from(argv)?.run_with_writer(output).await
 }
 
+/// Parses `argv` and runs it against `stdout`/`stderr`, returning the process exit code with the
+/// exact same error rendering and silent-exit semantics as `Cli::run`.
+#[cfg(any(test, feature = "test-support"))]
+pub async fn run_argv_with_writers<W: io::Write, E: io::Write>(
+    argv: &[&str],
+    stdout: &mut W,
+    stderr: &mut E,
+) -> Result<i32> {
+    use clap::Parser;
+    Cli::try_parse_from(argv)?
+        .run_with_writers(stdout, stderr)
+        .await
+}
+
 impl Cli {
     /// Run the parsed CLI command and terminate with canonical `AcddError` exit codes (`2`/`3`/`4`).
     async fn run(self, sources: CliRunSources) -> Result<()> {
+        let output_format = OutputFormat::from(self.format);
         match self.run_inner(&mut io::stdout(), None, &sources).await {
             Ok(Some(code)) if code != 0 => std::process::exit(code),
             Ok(_) => Ok(()),
-            Err(error) => exit_on_cli_error(error),
+            Err(error) => exit_on_cli_error(error, output_format),
         }
     }
 
@@ -99,8 +113,40 @@ impl Cli {
                 .flatten(),
             ..CliRunSources::default()
         };
-        self.run_inner(output, None, &sources).await?;
+        if let Some(code) = self.run_inner(output, None, &sources).await? {
+            if code != 0 {
+                return Err(AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!("command exited with status {code}"),
+                )
+                .into());
+            }
+        }
         Ok(())
+    }
+
+    /// Runs CLI dispatch with explicit stdout/stderr writers matching `Cli::run` exit behavior.
+    #[cfg(any(test, feature = "test-support"))]
+    async fn run_with_writers<W: io::Write, E: io::Write>(
+        self,
+        stdout: &mut W,
+        stderr: &mut E,
+    ) -> Result<i32> {
+        let output_format = OutputFormat::from(self.format);
+        let sources = CliRunSources {
+            root_from_cli: self.root.is_some(),
+            run_from_cli: std::env::var_os("ACDD_RUN").is_none(),
+            env_worktree: self
+                .root
+                .is_none()
+                .then(|| non_empty_env_path("ACDD_WORKTREE"))
+                .flatten(),
+            ..CliRunSources::default()
+        };
+        match self.run_inner(stdout, None, &sources).await {
+            Ok(code) => Ok(code.unwrap_or(0)),
+            Err(error) => present::render_cli_error(error, output_format, stdout, stderr),
+        }
     }
 
     async fn run_inner(
@@ -171,14 +217,12 @@ impl Cli {
                         command: DocsCommand::Check
                     })
                 ) {
-                    docs_check::check(
+                    return docs_check::check(
                         effective_root.as_deref().unwrap_or_else(|| Path::new(".")),
                         &acdd_core::config::Adapter::default(),
-                        &acdd_code::lint_contract::ArchitectureConfig::default(),
                         OutputFormat::from(self.format),
                         output,
-                    )?;
-                    return Ok(None);
+                    );
                 }
                 return Err(error);
             }
@@ -208,8 +252,24 @@ impl Cli {
             Some(Command::Hook(_)) => None,
             _ => self.workflow.as_deref(),
         };
-        let settings =
-            paths::ResolvedPaths::resolve(&root, self.config.as_deref(), workflow_at_root)?;
+        let index_only = matches!(
+            self.command.as_ref(),
+            Some(
+                Command::Build { .. }
+                    | Command::Delta { .. }
+                    | Command::Scan { .. }
+                    | Command::Query { .. }
+                    | Command::Read { .. }
+                    | Command::Search { .. }
+                    | Command::Ast { .. }
+            )
+        );
+        let settings = paths::ResolvedPaths::resolve(
+            &root,
+            self.config.as_deref(),
+            workflow_at_root,
+            index_only,
+        )?;
         self.run_selected(
             output,
             cache_dir,
@@ -218,8 +278,7 @@ impl Cli {
             settings,
             sources,
         )
-        .await?;
-        Ok(None)
+        .await
     }
 
     fn run_pre_config_command(&self, root: &Path, output: &mut dyn io::Write) -> Result<bool> {
@@ -382,12 +441,12 @@ impl Cli {
         effective_root: Option<&Path>,
         settings: paths::ResolvedPaths,
         sources: &CliRunSources,
-    ) -> Result<()> {
+    ) -> Result<Option<i32>> {
         let db = acdd_core::config::resolve_code_db_path(&root, self.db.as_deref());
         let state_db = self.state_db.as_ref().map(|path| root.join(path));
         let workflow_argument = self.workflow.as_ref().map(|path| root.join(path));
         let output_format = OutputFormat::from(self.format);
-        let command = self.command.unwrap_or(Command::Serve);
+        let mut command = self.command.unwrap_or(Command::Serve);
         if matches!(
             &command,
             Command::Docs {
@@ -405,20 +464,13 @@ impl Cli {
                 )
                 .into());
             }
-            return docs_check::check(
-                &root,
-                &settings.adapter,
-                &settings.lint,
-                output_format,
-                output,
-            );
+            return docs_check::check(&root, &settings.adapter, output_format, output);
         }
 
         let (operation, title, explain) = commands::command_presentation(&command);
         let discovery = commands::command_discovery(&command);
         let paths::ResolvedPaths {
             adapter,
-            lint,
             config: explicit_config,
             workflow_ref: explicit_workflow_ref,
             ..
@@ -436,9 +488,34 @@ impl Cli {
                 db: &db,
                 state_db: state_db.as_deref(),
                 adapter: &adapter,
-                lint: &lint,
             };
-            return hooks::run(&env, args, output);
+            hooks::run(&env, args, output)?;
+            return Ok(None);
+        }
+        #[cfg(feature = "lint")]
+        if let Command::Lint(args) = command {
+            if args.live_edit.is_some() {
+                let (result, pre_rendered) =
+                    lint::run_live_edit_fast(&root, &db, &adapter, output_format, args)?;
+                let opts = format::PresentationOptions {
+                    output_format,
+                    operation,
+                    title,
+                    explain,
+                    discovery,
+                };
+                present::emit_cli_result(
+                    &root,
+                    &adapter,
+                    output,
+                    result,
+                    pre_rendered,
+                    true,
+                    opts,
+                )?;
+                return Ok(None);
+            }
+            command = Command::Lint(args);
         }
         let mut span = span_policy::build_cli_span_guard(
             &root,
@@ -457,7 +534,6 @@ impl Cli {
             state_db.clone(),
             explicit_db,
             std::sync::Arc::clone(&adapter_arc),
-            std::sync::Arc::new(lint),
         )?;
         let state_ctx = dispatch_state::CliStateOpts {
             services: &services,
@@ -471,14 +547,10 @@ impl Cli {
         let code_ctx = ctx::CliCodeCtx {
             services: &services,
             root: &root,
-            db: &db,
-            has_explicit_db: self.db.is_some(),
-            state_db: state_db.as_deref(),
             adapter,
             explicit_config: explicit_config.as_deref(),
             has_explicit_config: self.config.is_some(),
             output_format,
-            query_mode: Default::default(),
         };
 
         let is_live_edit_lint = matches!(&command, Command::Lint(args) if args.live_edit.is_some());
@@ -492,7 +564,6 @@ impl Cli {
                     unreachable!("handled prior to run_selected")
                 }
                 Command::Serve => {
-                    writer::validate_code_map_target(&root, &db, explicit_config.as_deref())?;
                     let invocation = InvocationSettings {
                         root: root.clone(),
                         config: explicit_config.clone(),
@@ -511,11 +582,7 @@ impl Cli {
                 }
                 Command::Reload => Ok((reload::run()?, None)),
                 Command::Guide { topic, force, mcp } => {
-                    let snapshot = (topic.trim() == "lint")
-                        .then(|| services.open_strict_readonly_codemap())
-                        .transpose()?
-                        .flatten();
-                    let reader = snapshot.as_ref().map(|session| session.reader());
+                    let provider = code_ctx.services.code_provider();
                     Ok((
                         guide::run_with_adapter_mode(
                             &root,
@@ -523,8 +590,7 @@ impl Cli {
                             force,
                             !mcp,
                             adapter,
-                            services.lint(),
-                            reader,
+                            Some(&provider),
                         )?,
                         None,
                     ))
@@ -565,10 +631,6 @@ impl Cli {
                 return Err(err);
             }
         };
-        let operation = match code_ctx.query_mode.get() {
-            Some(crate::state_bridge::QueryMode::Sql) => OperationKind::Sql,
-            _ => operation,
-        };
         let opts = format::PresentationOptions {
             output_format,
             operation,
@@ -584,7 +646,8 @@ impl Cli {
             pre_rendered,
             is_live_edit_lint,
             opts,
-        )
+        )?;
+        Ok(None)
     }
 }
 

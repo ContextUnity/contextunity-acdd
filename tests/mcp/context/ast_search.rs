@@ -14,7 +14,6 @@ fn stdio_ast_pages_do_not_repeat_or_skip_matches() {
         "def target():\n    return 1\ndef other():\n    return 1\n",
     );
     workspace.write("outside.py", "def target():\n    return 1\n");
-    #[cfg(feature = "lang-rust")]
     workspace.write("scope/same.rs", "fn target() -> i32 { 1 }\n");
     let mut client = McpTestHarness::new(&workspace).expect("MCP initialize");
     let mut offset = 0;

@@ -363,18 +363,7 @@ fn test_mapping_does_not_invent_transitive_paths_and_hydrates_exact_call_paths()
                         }
                     }
                     if case == "test_long" {
-                        let markdown = acdd::format::render_for_operation(
-                            &found,
-                            acdd::format::OutputFormat::Markdown,
-                            "code_map_tests",
-                            None,
-                            acdd::format::OperationKind::Navigation,
-                        );
-                        let breadcrumb = markdown
-                            .split("Verified call path:")
-                            .nth(1)
-                            .expect("verified breadcrumb");
-                        let names = [
+                        let expected_names = [
                             "test_long",
                             "helper_one",
                             "helper_two",
@@ -384,38 +373,23 @@ fn test_mapping_does_not_invent_transitive_paths_and_hydrates_exact_call_paths()
                             "helper_six",
                             "long_covered",
                         ];
-                        let positions = names
+                        let actual_names: Vec<&str> = verified
                             .iter()
-                            .map(|name| breadcrumb.find(name).expect("path node name"))
-                            .collect::<Vec<_>>();
+                            .map(|node| node["name"].as_str().expect("path node name"))
+                            .collect();
+                        assert_eq!(actual_names, expected_names, "{verified:?}");
+                        assert_eq!(verified[0]["test_role"], "test_case", "{verified:?}");
                         assert!(
-                            positions.windows(2).all(|pair| pair[0] < pair[1]),
-                            "{breadcrumb}"
+                            verified[1..7]
+                                .iter()
+                                .all(|node| node["test_role"] == "test_helper"),
+                            "{verified:?}"
                         );
-                        assert!(breadcrumb.contains("test_case"), "{breadcrumb}");
-                        assert!(breadcrumb.contains("test_helper"), "{breadcrumb}");
-                        assert!(breadcrumb.contains("(target)"), "{breadcrumb}");
-
-                        let query_md = acdd::format::render_for_operation(
-                            &found,
-                            acdd::format::OutputFormat::Markdown,
-                            "code_map_query",
-                            None,
-                            acdd::format::OperationKind::Navigation,
+                        assert!(
+                            verified[7].get("test_role").is_none(),
+                            "target node must not carry a test_role: {verified:?}"
                         );
-                        assert_eq!(
-                            query_md.replacen("# code_map_query", "# code_map_tests", 1),
-                            markdown,
-                            "code_map_query(tests) must match code_map_tests Markdown 1:1"
-                        );
-                        let json = acdd::format::render_for_operation(
-                            &found,
-                            acdd::format::OutputFormat::Json,
-                            "code_map_query",
-                            None,
-                            acdd::format::OperationKind::Navigation,
-                        );
-                        assert_eq!(serde_json::from_str::<Value>(&json).unwrap(), found);
+                        assert_eq!(verified[7]["path"], "surface.py", "{verified:?}");
                     }
                 }
                 other => failures.push(format!(
@@ -689,19 +663,6 @@ fn test_mapping_uses_lexical_fallback_when_no_test_edges_exist() {
     assert!(lexical["connection"]
         .get("verified_call_path_nodes")
         .is_none());
-    let markdown = acdd::format::render_for_operation(
-        &inbound,
-        acdd::format::OutputFormat::Markdown,
-        "code_map_query",
-        None,
-        acdd::format::OperationKind::Navigation,
-    );
-    assert!(
-        markdown.contains("Lexical fallback is unverified")
-            && markdown.contains("Supplied role")
-            && !markdown.contains("Verified call path"),
-        "{markdown}"
-    );
     let analysis = crate::common::analyze_summary(&conn, "service.py", None, &options(10)).unwrap();
     let id = crate::common::select_node(&conn, "ChannelSyncEntry").unwrap()["id"].clone();
     assert!(analysis["untested_public_surface"]["items"]

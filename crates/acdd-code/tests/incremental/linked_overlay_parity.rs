@@ -201,6 +201,16 @@ fn linked_worktree_overlay_parity_and_policy_drift_matrix() {
                 path: None,
                 kind: None,
                 limit: None,
+                exact: false,
+                offset: None,
+                generation: None,
+                detail: None,
+                scope_name: None,
+                include_preview: false,
+                classification: None,
+                include_pulse: false,
+                include_excerpt: false,
+                doc_type: None,
             })
             .unwrap(),
             serde_json::to_string(&acdd_core::ports::code_client::CodeRequest::Read {
@@ -213,6 +223,23 @@ fn linked_worktree_overlay_parity_and_policy_drift_matrix() {
                 regex: false,
                 context: None,
                 baseline: None,
+                paths: vec![],
+                include_hints: false,
+                leading_lines: None,
+                max_body_lines: None,
+                source_offset: None,
+                limit: None,
+                offset: None,
+                generation: None,
+                detail: None,
+                active_node_run: None,
+                active_node_scope: None,
+                active_node_baseline: None,
+                active_node_claim_tree: None,
+                active_node_in_place: false,
+                active_node_has_command: false,
+                admitted_scope: vec![],
+                protected_paths: vec![],
             })
             .unwrap(),
         ],
@@ -238,7 +265,8 @@ fn linked_worktree_overlay_parity_and_policy_drift_matrix() {
     ));
     assert!(matches!(
         &f5_resps[3],
-        acdd_core::ports::code_client::CodeResponse::Read(r) if r.content.contains("def overlay_rpc_only()")
+        acdd_core::ports::code_client::CodeResponse::Read(r)
+            if r.source.as_deref().unwrap_or(&r.content).contains("def overlay_rpc_only()")
     ));
     assert!(!wt_db.exists(), "linked overlay RPC must not create wt_db");
 
@@ -412,6 +440,31 @@ fn run_stdio_serve(
         .collect()
 }
 
+fn lint_detail_req(
+    lint_op: acdd_core::ports::code_client::CodeLintOp,
+    categories: Vec<String>,
+    path: Option<&str>,
+    rule_id: Option<&str>,
+) -> acdd_core::ports::code_client::CodeRequest {
+    acdd_core::ports::code_client::CodeRequest::LintDetail {
+        lint_op,
+        categories,
+        path: path.map(str::to_owned),
+        rule_id: rule_id.map(|r| r.parse().unwrap()),
+        allow_path: None,
+        rule_ids: vec![],
+        minimum_severity: None,
+        diff_paths: None,
+        baseline_ref: None,
+        staged: false,
+        no_baseline: false,
+        no_cache: false,
+        limit: None,
+        offset: None,
+        generation: None,
+    }
+}
+
 #[test]
 fn fresh_process_delta_and_stdio_serve_core_rpcs() {
     use acdd_core::ports::code_client::{
@@ -461,14 +514,7 @@ fn fresh_process_delta_and_stdio_serve_core_rpcs() {
         })
         .unwrap(),
         serde_json::to_string(&CodeRequest::OverlayMeta {}).unwrap(),
-        serde_json::to_string(&CodeRequest::LintDetail {
-            lint_op: CodeLintOp::Rules,
-            categories: vec![],
-            path: None,
-            rule_id: None,
-            allow_path: None,
-        })
-        .unwrap(),
+        serde_json::to_string(&lint_detail_req(CodeLintOp::Rules, vec![], None, None)).unwrap(),
         serde_json::to_string(&CodeRequest::Read {
             path: Some("src/app.py".to_owned()),
             selector: None,
@@ -479,6 +525,23 @@ fn fresh_process_delta_and_stdio_serve_core_rpcs() {
             regex: false,
             context: None,
             baseline: None,
+            paths: vec![],
+            include_hints: false,
+            leading_lines: None,
+            max_body_lines: None,
+            source_offset: None,
+            limit: None,
+            offset: None,
+            generation: None,
+            detail: None,
+            active_node_run: None,
+            active_node_scope: None,
+            active_node_baseline: None,
+            active_node_claim_tree: None,
+            active_node_in_place: false,
+            active_node_has_command: false,
+            admitted_scope: vec![],
+            protected_paths: vec![],
         })
         .unwrap(),
         serde_json::to_string(&CodeRequest::Read {
@@ -491,6 +554,23 @@ fn fresh_process_delta_and_stdio_serve_core_rpcs() {
             regex: false,
             context: None,
             baseline: None,
+            paths: vec![],
+            include_hints: false,
+            leading_lines: None,
+            max_body_lines: None,
+            source_offset: None,
+            limit: None,
+            offset: None,
+            generation: None,
+            detail: None,
+            active_node_run: None,
+            active_node_scope: None,
+            active_node_baseline: None,
+            active_node_claim_tree: None,
+            active_node_in_place: false,
+            active_node_has_command: false,
+            admitted_scope: vec![],
+            protected_paths: vec![],
         })
         .unwrap(),
         serde_json::to_string(&CodeRequest::Search {
@@ -499,6 +579,16 @@ fn fresh_process_delta_and_stdio_serve_core_rpcs() {
             path: None,
             kind: None,
             limit: None,
+            exact: false,
+            offset: None,
+            generation: None,
+            detail: None,
+            scope_name: None,
+            include_preview: false,
+            classification: None,
+            include_pulse: false,
+            include_excerpt: false,
+            doc_type: None,
         })
         .unwrap(),
         serde_json::to_string(&CodeRequest::Search {
@@ -507,12 +597,26 @@ fn fresh_process_delta_and_stdio_serve_core_rpcs() {
             path: None,
             kind: None,
             limit: None,
+            exact: false,
+            offset: None,
+            generation: None,
+            detail: None,
+            scope_name: None,
+            include_preview: false,
+            classification: None,
+            include_pulse: false,
+            include_excerpt: false,
+            doc_type: None,
         })
         .unwrap(),
         serde_json::to_string(&CodeRequest::GetDoc {
             target: "README.md".to_owned(),
             section: None,
             detail: acdd_core::ports::code_client::CodeDocDetail::Full,
+            limit: None,
+            offset: None,
+            generation: None,
+            include_candidates: false,
         })
         .unwrap(),
         serde_json::to_string(&CodeRequest::AstGrep {
@@ -520,39 +624,37 @@ fn fresh_process_delta_and_stdio_serve_core_rpcs() {
             language: Some("python".to_owned()),
             path: Some("src/app.py".to_owned()),
             limit: None,
+            offset: None,
+            generation: None,
         })
         .unwrap(),
-        serde_json::to_string(&CodeRequest::LintDetail {
-            lint_op: CodeLintOp::Report,
-            categories: vec![],
-            path: Some("src/app.py".to_owned()),
-            rule_id: None,
-            allow_path: None,
-        })
+        serde_json::to_string(&lint_detail_req(
+            CodeLintOp::Report,
+            vec![],
+            Some("src/app.py"),
+            None,
+        ))
         .unwrap(),
-        serde_json::to_string(&CodeRequest::LintDetail {
-            lint_op: CodeLintOp::Ratchets,
-            categories: vec![],
-            path: Some("src/app.py".to_owned()),
-            rule_id: None,
-            allow_path: None,
-        })
+        serde_json::to_string(&lint_detail_req(
+            CodeLintOp::Ratchets,
+            vec![],
+            Some("src/app.py"),
+            None,
+        ))
         .unwrap(),
-        serde_json::to_string(&CodeRequest::LintDetail {
-            lint_op: CodeLintOp::Ratchets,
-            categories: vec!["syntax".to_owned()],
-            path: Some("src/app.py".to_owned()),
-            rule_id: Some("syntax.suppression_growth".parse().unwrap()),
-            allow_path: None,
-        })
+        serde_json::to_string(&lint_detail_req(
+            CodeLintOp::Ratchets,
+            vec!["syntax".to_owned()],
+            Some("src/app.py"),
+            Some("syntax.suppression_growth"),
+        ))
         .unwrap(),
-        serde_json::to_string(&CodeRequest::LintDetail {
-            lint_op: CodeLintOp::Ratchets,
-            categories: vec!["arch".to_owned()],
-            path: Some("src/app.py".to_owned()),
-            rule_id: Some("syntax.suppression_growth".parse().unwrap()),
-            allow_path: None,
-        })
+        serde_json::to_string(&lint_detail_req(
+            CodeLintOp::Ratchets,
+            vec!["arch".to_owned()],
+            Some("src/app.py"),
+            Some("syntax.suppression_growth"),
+        ))
         .unwrap(),
         serde_json::to_string(&CodeRequest::Lint {
             categories: vec![],
@@ -578,6 +680,7 @@ fn fresh_process_delta_and_stdio_serve_core_rpcs() {
                 output_root,
                 changed_files: 1,
                 affected_owners: 1,
+                ..
             },
         } if !output_root.is_empty()
     ));
@@ -593,7 +696,8 @@ fn fresh_process_delta_and_stdio_serve_core_rpcs() {
     match &resps[6] {
         CodeResponse::Read(r) => {
             assert_eq!(r.path, "src/app.py");
-            assert!(r.content.contains("def hello()"), "got: {}", r.content);
+            let body = r.source.as_deref().unwrap_or(&r.content);
+            assert!(body.contains("def hello()"), "got: {body}");
         }
         other => panic!("expected Read snippet response, got {other:?}"),
     }
@@ -611,16 +715,26 @@ fn fresh_process_delta_and_stdio_serve_core_rpcs() {
     }
     match &resps[9] {
         CodeResponse::GetDoc(d) => {
-            assert!(
-                d.content.contains("Hello documentation body."),
-                "doc body: {d:?}"
-            );
+            let has_body = d.content.contains("Hello documentation body.")
+                || d.sections.as_ref().is_some_and(|s| {
+                    s.items.iter().any(|it| {
+                        it.content
+                            .as_deref()
+                            .unwrap_or("")
+                            .contains("Hello documentation body.")
+                    })
+                });
+            assert!(has_body, "doc body: {d:?}");
         }
         other => panic!("expected GetDoc response, got {other:?}"),
     }
     match &resps[10] {
         CodeResponse::AstGrep(a) => {
-            assert!(a.total >= 1 && !a.matches.is_empty(), "ast_grep: {a:?}");
+            let page = a.matches.as_ref().expect("ast_grep matches page");
+            assert!(
+                page.total.unwrap_or(0) >= 1 && !page.items.is_empty(),
+                "ast_grep: {a:?}"
+            );
         }
         other => panic!("expected AstGrep response, got {other:?}"),
     }
@@ -735,13 +849,12 @@ fn fresh_process_delta_and_stdio_serve_core_rpcs() {
                 live_edit: None,
             })
             .unwrap(),
-            serde_json::to_string(&CodeRequest::LintDetail {
-                lint_op: CodeLintOp::Report,
-                categories: vec!["docs".to_owned()],
-                path: None,
-                rule_id: None,
-                allow_path: None,
-            })
+            serde_json::to_string(&lint_detail_req(
+                CodeLintOp::Report,
+                vec!["docs".to_owned()],
+                None,
+                None,
+            ))
             .unwrap(),
         ],
     );

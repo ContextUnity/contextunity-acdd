@@ -564,7 +564,7 @@ fn mcp_document_governance_delta_shifts_and_renames() {
     crate::harness::build_workspace(&ws);
     let mut client = McpTestHarness::new(&ws).expect("MCP initialize");
     ws.write("src/main.rs", "// shifted\n// still a valid source range\npub fn target() {}\npub fn caller() { target(); }\npub fn grandcaller() { caller(); }\n");
-    crate::harness::with_build_permit(|| ws.delta(&["src/main.rs"]));
+    crate::harness::delta_workspace_json(&ws, &ws.db(), &["src/main.rs"]).unwrap();
     invalidate_mcp_connection_cache(&ws.db()).unwrap();
     let stale = client
         .payload(
@@ -593,7 +593,7 @@ fn mcp_document_governance_delta_shifts_and_renames() {
         "docs/range.md",
         "# Range\n[`target`](../src/main.rs#L3)\n[`target`](../src/main.rs#L2-L4)\n",
     );
-    crate::harness::with_build_permit(|| ws.delta(&["docs/range.md"]));
+    crate::harness::delta_workspace_json(&ws, &ws.db(), &["docs/range.md"]).unwrap();
     invalidate_mcp_connection_cache(&ws.db()).unwrap();
     let clear = client
         .payload(
@@ -605,7 +605,7 @@ fn mcp_document_governance_delta_shifts_and_renames() {
         .iter()
         .any(|item| item["kind"] == "stale_doc_sections"));
     ws.write("src/main.rs", "pub fn target_renamed() {}\npub fn caller() { target_renamed(); }\npub fn grandcaller() { caller(); }\n");
-    crate::harness::with_build_permit(|| ws.delta(&["src/main.rs"]));
+    crate::harness::delta_workspace_json(&ws, &ws.db(), &["src/main.rs"]).unwrap();
     invalidate_mcp_connection_cache(&ws.db()).unwrap();
     let dead = client
         .payload(

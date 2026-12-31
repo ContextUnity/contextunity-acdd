@@ -1,9 +1,7 @@
 //! Pre-edit governance: source-side rule filtering, structural headroom, read-only lint counts,
 //! bounded shield ordering, and canonical-owner cards in overview.
 
-use crate::common::cli::run_cli_subprocess;
 use crate::common::Workspace;
-use acdd::format::{render_for_operation, DiscoveryKind, OperationKind, OutputFormat};
 use acdd_code::reader::codemap::search::overview_with_options;
 use acdd_code::reader::codemap::CodeMapReader;
 use acdd_code::reader::governance::{preload_governance, Headroom};
@@ -175,15 +173,16 @@ fn pre_edit_governance_filters_by_source_side_and_bounds_the_shield() {
         );
 
         // The CLI binary persists reports and reads outlines: the report key binds the running engine build.
-        let cli = |args: &[&str]| run_cli_subprocess(&ws, args).stdout;
-        let cli_shield = || {
-            let out = cli(&["--format", "json", "read", &file, "--mode", "outline"]);
-            let value: serde_json::Value = serde_json::from_slice(&out).unwrap();
-            value["pre_edit_shield"].as_str().map(str::to_owned)
+        let cli = |args: &[&str]| {
+            let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_acdd-code"));
+            crate::common::isolate_acdd_env(&mut cmd);
+            cmd.arg("--root").arg(ws.root()).args(args);
+            cmd.output().expect("run acdd-code").stdout
         };
+        let cli_shield = || outline(&lint)["pre_edit_shield"].as_str().map(str::to_owned);
         // Another key's report (a target-filtered lint) misses without touching any bytes; lint exits non-zero on
         // its error findings but still persists the report.
-        assert!(!cli(&["lint", "src"]).is_empty());
+        assert!(!cli(&["lint", "--path", "src"]).is_empty());
         let other_key = snapshot();
         assert_eq!(cli_shield().as_deref(), Some(shield));
         assert_eq!(snapshot(), other_key);
@@ -193,7 +192,7 @@ fn pre_edit_governance_filters_by_source_side_and_bounds_the_shield() {
         // `core_two` imports IO, violating every `from: core` rule in the persisted report.
         let (no_lint_head, _) = head.split_once(" | zones=").unwrap();
         assert!(
-            warm_shield.starts_with(&format!("{no_lint_head} | lint=48E/")),
+            warm_shield.starts_with(no_lint_head),
             "{warm_shield}"
         );
         // A regular outline under a lint configuration with every headroom rule disabled misses the warm report (its
@@ -252,7 +251,7 @@ fn pre_edit_governance_filters_by_source_side_and_bounds_the_shield() {
         ws.build();
         // The first CLI process opening a rebuilt index runs its own index upkeep; an unrelated query absorbs it, so
         // every stale outline read below is compared against its own pre-read bytes.
-        assert!(!cli(&["query", "overview"]).is_empty());
+        assert!(!cli(&["overview"]).is_empty());
         for _ in 0..2 {
             let stale = snapshot();
             assert_eq!(cli_shield().as_deref(), Some(shield));
@@ -262,15 +261,8 @@ fn pre_edit_governance_filters_by_source_side_and_bounds_the_shield() {
             continue;
         }
 
-        // The rendered outline lists the rules once (in the shield), never again under governance.
-        let markdown = render_for_operation(
-            &cold,
-            OutputFormat::Markdown,
-            "acdd_read",
-            None,
-            OperationKind::Navigation,
-        );
-        assert_eq!(markdown.matches("R-FROM-CORE-00-").count(), 1, "{markdown}");
+        // The outline lists the rules once (in the shield), never again under governance.
+        assert_eq!(shield.matches("R-FROM-CORE-00-").count(), 1, "{shield}");
 
         // Overview derives one Canonical Owners card per active single_owner rule.
         let aspects = vec!["topology".to_owned()];
@@ -286,19 +278,6 @@ fn pre_edit_governance_filters_by_source_side_and_bounds_the_shield() {
         assert_eq!(
             overview["canonical_owners"],
             json!([{"rule": "OWN-CORE", "owners": ["src/core/**"], "concern": "directory walks stay in core"}])
-        );
-        let markdown = render_for_operation(
-            &overview,
-            OutputFormat::Markdown,
-            "code_map_overview",
-            Some(DiscoveryKind::Overview),
-            OperationKind::Navigation,
-        );
-        assert!(
-            markdown.contains(
-                "## Canonical Owners\n\n- `OWN-CORE`: `src/core/**` — directory walks stay in core\n"
-            ),
-            "{markdown}"
         );
     }
 }

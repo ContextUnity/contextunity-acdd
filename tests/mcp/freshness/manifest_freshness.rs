@@ -84,7 +84,7 @@ fn discovery_package_fixture() -> anyhow::Result<(Workspace, Workspace, McpTestH
             linked_packages.root().display()
         ),
     );
-    packages.seed_git()?;
+    packages.seed_git();
     let start = crate::cli::run_cli_json(
         &packages,
         &[
@@ -100,7 +100,7 @@ fn discovery_package_fixture() -> anyhow::Result<(Workspace, Workspace, McpTestH
         "discovery fixture start failed: {}",
         String::from_utf8_lossy(&start.stderr)
     );
-    drop(crate::harness::build_workspace(&packages));
+    crate::harness::build_workspace(&packages);
     let client = McpTestHarness::new(&packages)?;
     Ok((packages, linked_packages, client))
 }
@@ -115,36 +115,28 @@ fn same_server_refreshes_non_source_manifests_outside_source_roots() {
         ),
     ]);
     let server = in_process_server(&ws);
-    let page = acdd_core::response::QueryOptions::resolve(
-        &acdd_core::response::ResponsePolicy::default(),
-        Some(10),
-        0,
-        None,
-        None,
-    )
-    .unwrap();
-    let opts = acdd_code::spectrum::traversal::GraphQueryOptions {
-        lint: None,
-        depth: 1,
-        direction: acdd_code::spectrum::traversal::ImpactDirection::Inbound,
-        coverage: acdd_core::response::CoverageOptions::default(),
-        page: &page,
-    };
     let evidence = || {
-        server
-            .read(|reader| {
-                let ev = reader.query_with_path_options(
-                    "sql",
-                    Some("SELECT status,reason_id,(SELECT evidence FROM coverage_evidence WHERE evidence_id=resolution_coverage.evidence_id) AS ev FROM resolution_coverage WHERE (SELECT expression FROM coverage_expressions WHERE expression_id=resolution_coverage.expression_id)='novel_library'"),
-                    None,
-                    &opts,
-                )?;
-                Ok(json!({
-                    "row": ev["rows"]["items"][0].clone(),
-                    "manifest_digest": reader.manifest_digest()?,
-                }))
-            })
-            .unwrap()
+        let (is_err, text) = McpTestHarness::invoke_server_direct(
+            &server,
+            1,
+            "code_map_query",
+            json!({
+                "operation": "sql",
+                "selector": "SELECT status,reason_id,(SELECT evidence FROM coverage_evidence WHERE evidence_id=resolution_coverage.evidence_id) AS ev FROM resolution_coverage WHERE (SELECT expression FROM coverage_expressions WHERE expression_id=resolution_coverage.expression_id)='novel_library'",
+                "format": "json"
+            }),
+        );
+        assert!(!is_err, "evidence query failed: {text}");
+        let ev: Value = serde_json::from_str(&text).unwrap();
+        let manifest_digest = crate::sqlite_fixture::manifest_digest_at(&server.db).unwrap();
+        let mut out = json!({
+            "row": ev["rows"]["items"][0].clone(),
+            "manifest_digest": manifest_digest,
+        });
+        if let Some(freshness) = ev.get("freshness") {
+            out["freshness"] = freshness.clone();
+        }
+        out
     };
     let before = evidence();
     let typed = json!({"status": "external", "reason_id": UnresolvedReason::MissingIndexedImport.id(), "ev": "novel_library"});
@@ -351,35 +343,23 @@ fn manifest_changes_trigger_deterministic_rebuild_in_both_admit_and_delta() {
     let initial_digest = crate::sqlite_fixture::manifest_digest_at(&db).unwrap();
 
     let server = in_process_server(&ws);
-    let unchanged = server.read(|_| Ok(json!({}))).unwrap();
+    let unchanged = snapshot(&server).unwrap();
     assert_eq!(unchanged["freshness"]["refresh"], "none");
     ws.write("unindexed/requirements.txt", "unindexed_library>=2\n");
     invalidate_mcp_connection_cache(&server.db).unwrap();
-    let outside_roots = server.read(|_| Ok(json!({}))).unwrap();
+    let outside_roots = snapshot(&server).unwrap();
     assert_eq!(outside_roots["freshness"]["refresh"], "none");
 
     // 1. Change manifest on disk and verify Server::admit performs rebuild
     ws.write("requirements.txt", "requests>=2.1\n");
     let server = in_process_server(&ws);
-    let after_admit = server
-        .read(|reader| {
-            Ok(json!({
-                "manifest_digest": reader.manifest_digest()?
-            }))
-        })
-        .unwrap();
-    let admit_digest = after_admit["manifest_digest"].as_str().unwrap();
+    snapshot(&server).unwrap();
+    let admit_digest = crate::sqlite_fixture::manifest_digest_at(&db).unwrap();
     assert_ne!(admit_digest, initial_digest);
 
     // 2. Change manifest on disk and verify delta performs rebuild
     ws.write("requirements.txt", "requests>=2.2\n");
-    let delta_res = acdd_code::pipeline::delta_with_selection(
-        ws.root(),
-        &db,
-        &[PathBuf::from("src/app.py")],
-        None,
-    )
-    .unwrap();
+    let delta_res = crate::harness::delta_workspace_json(&ws, &db, &["src/app.py"]).unwrap();
     assert!(delta_res.is_object());
     let after_delta = crate::sqlite_fixture::manifest_digest_at(&db).unwrap();
     assert_ne!(after_delta, admit_digest);

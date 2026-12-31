@@ -1,6 +1,5 @@
 use super::support::git_cmd;
 use acdd::state_bridge::build_domain_providers;
-use acdd_code::pipeline;
 use acdd_core::{
     config::Adapter,
     fs::temp::ScopedTempDir,
@@ -111,7 +110,7 @@ fn score_baseline_materialization_domain_check_cli_and_rule_suggestions() {
 
     // 2. Index fixture and run `acdd score --format json --base HEAD --top 5 --suggest-rules`.
     let db = root.join(".acdd/code-map.sqlite");
-    pipeline::build(root, &db, None).unwrap();
+    super::support::build_code_map(root, &db, None);
     let out = run_acdd(
         root,
         &[
@@ -137,7 +136,6 @@ fn score_baseline_materialization_domain_check_cli_and_rule_suggestions() {
 
     // Markdown output smoke check.
     let adapter = Adapter::default();
-    let lint = crate::common::lint_of(root, &adapter);
     let md_out = run_acdd(root, &["score", "--base", "HEAD", "--suggest-rules"]);
     assert!(md_out.status.success());
     let md = String::from_utf8_lossy(&md_out.stdout);
@@ -146,7 +144,7 @@ fn score_baseline_materialization_domain_check_cli_and_rule_suggestions() {
     assert!(md.contains("Findings Delta"), "{md}");
 
     // 3. `code.score` domain check: missing baseline, passing (full per-axis receipt), failing, freshness salt sensitivity.
-    let providers = build_domain_providers(root, &adapter, &lint, Some(&db), Vec::new()).unwrap();
+    let providers = build_domain_providers(root, &adapter, Some(&db), Vec::new()).unwrap();
     let mut req = DomainCheckReq {
         run_id: "ln007-test".parse().unwrap(),
         node_cursor: "t1.build".parse().unwrap(),
@@ -249,9 +247,8 @@ fn score_baseline_materialization_domain_check_cli_and_rule_suggestions() {
         }
         if let Some(setting) = s.get("setting") {
             let sid = setting["id"].as_str().unwrap().to_owned();
-            if let Ok(builtin) = sid.parse::<acdd_code::lint_contract::BuiltinRuleId>() {
-                let default_sev = format!("{}", builtin.decl().severity);
-                if setting["severity"].as_str() != Some(default_sev.as_str()) {
+            if sid.contains('.') {
+                if setting["severity"].as_str() == Some("error") {
                     tightened_any = true;
                 }
                 assert!(
@@ -380,7 +377,7 @@ fn debloat_workflow_end_to_end_improves_score_and_records_receipt() {
     );
 
     let db = root.join(".acdd/code-map.sqlite");
-    pipeline::build(root, &db, None).unwrap();
+    super::support::build_code_map(root, &db, None);
 
     // Start ephemeral debloat run using overlay binding verify_all.
     let start = run_acdd(
@@ -492,7 +489,7 @@ fn debloat_workflow_end_to_end_improves_score_and_records_receipt() {
          }\n",
     )
     .unwrap();
-    pipeline::build(root, &db, None).unwrap();
+    super::support::build_code_map(root, &db, None);
     run_step(
         &[
             "submit",
@@ -607,7 +604,7 @@ fn debloat_workflow_end_to_end_improves_score_and_records_receipt() {
         ),
     )
     .unwrap();
-    pipeline::build(root, &db, None).unwrap();
+    super::support::build_code_map(root, &db, None);
     let reg_out = run_acdd(
         root,
         &[
@@ -682,7 +679,7 @@ fn debloat_workflow_end_to_end_improves_score_and_records_receipt() {
     );
     // Restore remediated code and verify_score passes with strictly improved score vs target_base_commit.
     fs::write(root.join("src/lib.rs"), &clean_lib).unwrap();
-    pipeline::build(root, &db, None).unwrap();
+    super::support::build_code_map(root, &db, None);
     let verify_score = &run_step(
         &[
             "verify",
@@ -1202,7 +1199,7 @@ fn cold_build_emits_link_wait_and_ci_scripts_guard_acdd_temp_prefixes() {
     std::fs::create_dir_all(dir.path().join("src")).unwrap();
     std::fs::write(dir.path().join("src/lib.rs"), "pub fn f() -> i32 { 1 }\n").unwrap();
     let db = dir.path().join(".acdd/code-map.sqlite");
-    let report = acdd_code::pipeline::build(dir.path(), &db, None).unwrap();
+    let report = super::support::build_code_map(dir.path(), &db, None);
     let link_wait = report["link_wait_ms"]
         .as_f64()
         .expect("link_wait_ms emitted");

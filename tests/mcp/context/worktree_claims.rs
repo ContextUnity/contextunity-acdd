@@ -184,22 +184,17 @@ fn mcp_worktree_selectors_preserve_primary_aliases_and_ignore_claims() {
     // Active claims cannot redirect an omitted worktree selector.
     let tasks_db_path = workspace.path(".acdd/tasks.sqlite");
     std::fs::create_dir_all(tasks_db_path.parent().unwrap()).unwrap();
-    let claims = rusqlite::Connection::open(&tasks_db_path).unwrap();
-    claims
-        .execute_batch("CREATE TABLE tasks(task_id TEXT PRIMARY KEY, milestone_ref TEXT, descriptor TEXT, status TEXT); CREATE TABLE task_claims(task_id TEXT, revision INTEGER, worker_id TEXT, worktree TEXT, claimed_at INTEGER, ended INTEGER, PRIMARY KEY(task_id, revision));")
-        .unwrap();
     let canonical_wt = worktree_dir.canonicalize().unwrap();
-    claims
-        .execute(
-            "INSERT INTO task_claims(task_id, revision, worker_id, worktree, claimed_at, ended) VALUES(?1, 1, ?2, ?3, ?4, 0)",
-            rusqlite::params![
-                "021-task",
-                "worker-1",
-                canonical_wt.to_str().unwrap(),
-                1000_i64
-            ],
-        )
-        .unwrap();
+    let escaped_wt = crate::sqlite_fixture::sql_escape(canonical_wt.to_str().unwrap());
+    crate::sqlite_fixture::sql_exec(
+        &tasks_db_path,
+        &format!(
+            "CREATE TABLE tasks(task_id TEXT PRIMARY KEY, milestone_ref TEXT, descriptor TEXT, status TEXT); \
+             CREATE TABLE task_claims(task_id TEXT, revision INTEGER, worker_id TEXT, worktree TEXT, claimed_at INTEGER, ended INTEGER, PRIMARY KEY(task_id, revision)); \
+             INSERT INTO task_claims(task_id, revision, worker_id, worktree, claimed_at, ended) VALUES('021-task', 1, 'worker-1', '{escaped_wt}', 1000, 0);"
+        ),
+    )
+    .unwrap();
 
     std::fs::write(
         &selected_config,
@@ -266,19 +261,11 @@ fn mcp_worktree_selectors_preserve_primary_aliases_and_ignore_claims() {
     assert_eq!(search_auto["nodes"]["total"], 0);
 
     // Multiple claims, including path aliases, cannot redirect the server.
-    claims
-        .execute(
-            "INSERT INTO task_claims(task_id, revision, worker_id, worktree, claimed_at, ended) VALUES(?1, 1, ?2, ?3, ?4, 0)",
-            rusqlite::params![
-                "same-tree",
-                "worker-2",
-                std::path::Path::new(".worktrees/021-task/../021-task")
-                    .to_str()
-                    .unwrap(),
-                2000_i64
-            ],
-        )
-        .unwrap();
+    crate::sqlite_fixture::sql_exec(
+        &tasks_db_path,
+        "INSERT INTO task_claims(task_id, revision, worker_id, worktree, claimed_at, ended) VALUES('same-tree', 1, 'worker-2', '.worktrees/021-task/../021-task', 2000, 0);",
+    )
+    .unwrap();
     assert_eq!(
         overview_workspace_root(
             &client
@@ -291,12 +278,14 @@ fn mcp_worktree_selectors_preserve_primary_aliases_and_ignore_claims() {
     let other = workspace.path(".worktrees/022-task");
     fs::create_dir_all(other.join("src")).unwrap();
     fs::write(other.join("src/lib.rs"), "pub fn other_tree() {}\n").unwrap();
-    claims
-        .execute(
-            "INSERT INTO task_claims(task_id, revision, worker_id, worktree, claimed_at, ended) VALUES(?1, 1, ?2, ?3, ?4, 0)",
-            rusqlite::params!["other-tree", "worker-3", other.to_str().unwrap(), 3000_i64],
-        )
-        .unwrap();
+    let escaped_other = crate::sqlite_fixture::sql_escape(other.to_str().unwrap());
+    crate::sqlite_fixture::sql_exec(
+        &tasks_db_path,
+        &format!(
+            "INSERT INTO task_claims(task_id, revision, worker_id, worktree, claimed_at, ended) VALUES('other-tree', 1, 'worker-3', '{escaped_other}', 3000, 0);"
+        ),
+    )
+    .unwrap();
     for arguments in [json!({"worktree":"task"}), json!({"worktree":"02"})] {
         let (_, response) = client
             .call("code_map_overview", arguments)
@@ -332,20 +321,11 @@ fn mcp_worktree_selectors_preserve_primary_aliases_and_ignore_claims() {
         ),
         workspace.root().canonicalize().unwrap().to_str().unwrap()
     );
-    claims
-        .execute(
-            "UPDATE task_claims SET ended=1 WHERE task_id != ?1",
-            ["021-task"],
-        )
-        .unwrap();
-
-    // Ending a claim also leaves the server root unchanged.
-    claims
-        .execute(
-            "UPDATE task_claims SET ended=?1 WHERE task_id=?2",
-            rusqlite::params![true, "021-task"],
-        )
-        .unwrap();
+    crate::sqlite_fixture::sql_exec(
+        &tasks_db_path,
+        "UPDATE task_claims SET ended=1 WHERE task_id != '021-task'; UPDATE task_claims SET ended=1 WHERE task_id='021-task';",
+    )
+    .unwrap();
     let overview_ended = client
         .payload(
             "code_map_overview",

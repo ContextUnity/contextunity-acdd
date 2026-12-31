@@ -16,20 +16,86 @@ pub struct CodePageView<T> {
     pub generation: String,
 }
 
+/// Typed subset of `nodes.details` projected on `inspect` / `explain` / `search` nodes.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+pub struct NodeDetailsView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entrypoint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visibility: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_test: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_async: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+}
+
 /// Canonical compact node projection matching `store/reader/projection.rs::nodes_with_path`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CodeNodeRefView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<i64>,
     pub id: String,
     pub kind: String,
     pub name: String,
     pub qualname: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path_id: Option<i64>,
     pub path: String,
     pub line: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end_line: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_test: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generated: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<NodeDetailsView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_hash: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_path_id: Option<i64>,
+}
+
+/// Alias for [`CodeNodeRefView`] used by `read_search` DTOs.
+pub type NodeRefView = CodeNodeRefView;
+
+/// Bounded source-window metadata attached to symbol `acdd_read` / `inspect` / `explain` payloads.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SourcePreviewView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_line: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_line: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_body_lines: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_offset: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_lines: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leading_lines: Option<usize>,
+    #[serde(default)]
+    pub next_source_offset: Option<usize>,
+    #[serde(default)]
+    pub has_more: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub omitted_leading_lines: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub omitted_body_lines: Option<usize>,
+    #[serde(default)]
+    pub truncated_line: bool,
+    #[serde(default)]
+    pub continuation_hint: Option<String>,
 }
 
 /// Canonical compact edge projection matching `store/reader/projection.rs::edges`.

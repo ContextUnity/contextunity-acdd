@@ -10,7 +10,7 @@ use acdd_core::ports::code_client::{
     AnalyzePayload, AnalyzeResultView, CodeResponse, RuleSuggestionView, ScoreResultView,
     ScorecardView,
 };
-use acdd_core::response::{QueryOptions, ResponsePolicy};
+use acdd_core::response::{Detail, QueryOptions, ResponsePolicy};
 use serde::Serialize;
 use std::path::Path;
 
@@ -23,6 +23,7 @@ pub(super) struct AnalyzeDetailArgs<'a> {
     pub limit: Option<usize>,
     pub offset: Option<usize>,
     pub generation: Option<&'a str>,
+    pub detail: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -116,7 +117,30 @@ pub(super) fn handle_analyze_detail(
         }));
     }
 
-    let page = paged_with_gen(args.limit, args.offset, args.generation)?;
+    let (adapter, lint_cfg) = acdd_code::scanner::load_workspace(root, None)?;
+    let lint_opt = adapter.modules.is_enabled("lint").then_some(&lint_cfg);
+    let detail = match args.detail.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(s) if s.eq_ignore_ascii_case("full") => Some(Detail::Full),
+        Some(s) if s.eq_ignore_ascii_case("compact") => Some(Detail::Compact),
+        _ => None,
+    };
+    let page = QueryOptions::resolve(
+        &adapter.response,
+        args.limit,
+        args.offset.unwrap_or(0),
+        detail,
+        args.generation.map(str::to_owned),
+    )?;
+    let code_db_rel = db
+        .strip_prefix(root)
+        .ok()
+        .and_then(|p| p.to_str())
+        .unwrap_or(".acdd/code-map.sqlite");
+    let path_policy = acdd_core::path_policy::WorkspacePathPolicy::from_workspace_config(
+        &adapter.state_db,
+        code_db_rel,
+        Vec::new(),
+    );
     let req = AnalyzeRequest {
         mode: args.mode,
         target: args.target,
@@ -125,8 +149,8 @@ pub(super) fn handle_analyze_detail(
         page: &page,
         root: Some(root),
         base: args.base,
-        policy: None,
-        lint: None,
+        policy: Some(&path_policy),
+        lint: lint_opt,
     };
     if args.mode == AnalyzeMode::Score {
         let card = reader.analyze_score(&req).map_err(storage_err)?;
@@ -194,7 +218,8 @@ pub(super) fn handle_score(
     limit: Option<usize>,
 ) -> Result<CodeResponse, AcddError> {
     let reader = open_reader(db, root)?;
-    let page = paged_with_gen(limit, None, None)?;
+    let omit_hotspots = limit == Some(0);
+    let page = paged_with_gen(limit.filter(|&n| n > 0), None, None)?;
     let req = AnalyzeRequest {
         mode: AnalyzeMode::Score,
         target,
@@ -213,7 +238,10 @@ pub(super) fn handle_score(
     } else {
         Vec::new()
     };
-    let scorecard: ScorecardView = decode_typed(&card, "scorecard")?;
+    let mut scorecard: ScorecardView = decode_typed(&card, "scorecard")?;
+    if omit_hotspots {
+        scorecard.hotspots.clear();
+    }
     Ok(CodeResponse::Score(ScoreResultView {
         scorecard,
         suggestions,

@@ -187,16 +187,19 @@ fn discovers_workspace_markdown_and_excludes_generated_directories() {
     for path in pruned {
         assert!(!errors.contains(path), "{errors}");
     }
-    let adapter = acdd_code::scanner::load_adapter_with_lint(workspace.root(), None).unwrap();
-    let scan = acdd_code::scanner::scan_with_adapter(workspace.root(), &adapter).unwrap();
-    let mut scanned: Vec<&str> = scan
-        .entries
+    workspace.build();
+    let sql = workspace.sql_json(
+        None,
+        "SELECT path FROM files WHERE path LIKE '%.md' ORDER BY path",
+    );
+    let mut scanned: Vec<String> = sql["rows"]["items"]
+        .as_array()
+        .expect("rows.items")
         .iter()
-        .map(|entry| entry.path.as_str())
-        .filter(|path| path.ends_with(".md"))
+        .filter_map(|row| row["path"].as_str().map(str::to_owned))
         .collect();
     scanned.sort_unstable();
-    let mut expected = visible.to_vec();
+    let mut expected: Vec<String> = visible.iter().map(|s| (*s).to_owned()).collect();
     expected.sort_unstable();
     assert_eq!(scanned, expected);
     for path in [".acdd/note.md", "nested/.acdd/internal.md"] {
@@ -225,21 +228,39 @@ fn json_output_reports_success_and_failure() {
     };
     let output = run_json(workspace.root());
     assert!(output.status.success());
+    assert!(
+        output.stderr.is_empty(),
+        "docs check --format json success must emit empty stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["schema_version"], 1);
     assert_eq!(value["status"], "ok");
     assert_eq!(value["files_checked"], 1);
     workspace.write("README.md", "[bad](missing.md)\n");
     let output = run_json(workspace.root());
-    assert!(!output.status.success());
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        output.stderr.is_empty(),
+        "docs check --format json failure must emit empty stderr (single JSON envelope on stdout): {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["schema_version"], 1);
     assert_eq!(value["status"], "error");
     assert!(value["errors"].as_array().unwrap()[0]
         .as_str()
         .unwrap()
         .contains("missing.md"));
     let missing_root_output = run_json(std::path::Path::new("/nonexistent_acdd_test_dir_12345"));
-    assert!(!missing_root_output.status.success());
+    assert_eq!(missing_root_output.status.code(), Some(2));
+    assert!(
+        missing_root_output.stderr.is_empty(),
+        "docs check --format json missing-root failure must emit empty stderr: {}",
+        String::from_utf8_lossy(&missing_root_output.stderr)
+    );
     let value: serde_json::Value = serde_json::from_slice(&missing_root_output.stdout).unwrap();
+    assert_eq!(value["schema_version"], 1);
     assert_eq!(value["status"], "error");
     assert!(!value["errors"].as_array().unwrap().is_empty());
 }
@@ -292,35 +313,7 @@ fn unreadable_directories_fail_unless_ignored() {
 
 #[test]
 fn is_spec_doc_classifies_path_inferred_and_explicit_spec_overrides() {
-    let spec_paths = vec!["docs/milestones".to_owned()];
-    let cases = [
-        ("docs/milestones/AC-001.md", "# Milestone\nBody\n", true),
-        (
-            "docs/notes/custom.md",
-            "---\nspec: research\n---\n# Research\nBody\n",
-            true,
-        ),
-        ("docs/guide.md", "# Guide\nBody\n", false),
-        ("docs/milestones/README.md", "# Index\nBody\n", false),
-    ];
-    for (path, content, expected) in cases {
-        let sections =
-            acdd_code::docs::extract_with_details_with_zones(path, content, 0.0, &spec_paths, None)
-                .unwrap();
-        assert!(
-            !sections.is_empty(),
-            "{path} must produce at least one section"
-        );
-        let is_spec_doc = sections[0].1["is_spec_doc"].as_bool();
-        assert_eq!(
-            is_spec_doc,
-            Some(expected),
-            "unexpected is_spec_doc for {path}: {:?}",
-            sections[0].1
-        );
-    }
-
-    // End-to-end: Workspace::build() -> nodes.details -> run_lint_with_diff(Docs, None)
+    // End-to-end: Workspace::build() -> nodes.details -> acdd-code lint --categories docs
     let ws = Workspace::new();
     ws.write(
         "docs/arch.md",
@@ -338,20 +331,37 @@ fn is_spec_doc_classifies_path_inferred_and_explicit_spec_overrides() {
         "docs/notes/custom.md",
         "---\nspec: research\n---\n# Research\n- INV-SPEC-FILTER: explicit spec override must not trigger duplicate.\n",
     );
+    ws.write("docs/guide.md", "# Guide\nBody\n");
+    ws.write("docs/milestones/README.md", "# Index\nBody\n");
     ws.build();
-    let conn = ws.open();
-    let page = acdd_core::response::QueryOptions::resolve(
-        &acdd_core::response::ResponsePolicy::default(),
-        Some(100),
-        0,
+    let details_sql = ws.sql_json(
         None,
-        None,
-    )
-    .unwrap();
-    let lint = crate::LintQuery::new(&conn, Some(ws.root()), &page)
-        .categories(&[acdd_code::lint_contract::LintCategory::Docs])
-        .run()
-        .unwrap();
+        "SELECT p.path, n.details FROM nodes n JOIN path_dictionary p ON p.path_id = n.path_id WHERE n.kind = 'document' ORDER BY p.path",
+    );
+    let rows = details_sql["rows"]["items"]
+        .as_array()
+        .expect("doc_section rows");
+    for (path, expected) in [
+        ("docs/milestones/AC-001.md", true),
+        ("docs/notes/custom.md", true),
+        ("docs/guide.md", false),
+        ("docs/milestones/README.md", false),
+    ] {
+        let row = rows
+            .iter()
+            .find(|r| r["path"].as_str() == Some(path))
+            .unwrap_or_else(|| panic!("missing doc_section row for {path}: {rows:?}"));
+        let details: serde_json::Value =
+            serde_json::from_str(row["details"].as_str().unwrap_or("{}")).unwrap();
+        assert_eq!(
+            details["is_spec_doc"].as_bool(),
+            Some(expected),
+            "unexpected is_spec_doc for {path}: {details}"
+        );
+    }
+
+    let out = ws.run_acdd_bin(&["--format", "json", "lint", "--categories", "docs"]);
+    let lint: serde_json::Value = serde_json::from_slice(&out.stdout).expect("lint json");
     let items = lint["items"].as_array().unwrap();
     let has_dup_at = |path: &str| {
         items.iter().any(|it| {

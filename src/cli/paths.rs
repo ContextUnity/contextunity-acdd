@@ -9,12 +9,16 @@ use std::path::{Path, PathBuf};
 pub(super) struct ResolvedPaths {
     pub config: Option<PathBuf>,
     pub adapter: Adapter,
-    pub lint: acdd_code::lint_contract::ArchitectureConfig,
     pub workflow_ref: Option<String>,
 }
 
 impl ResolvedPaths {
-    pub fn resolve(root: &Path, config: Option<&Path>, workflow: Option<&Path>) -> Result<Self> {
+    pub fn resolve(
+        root: &Path,
+        config: Option<&Path>,
+        workflow: Option<&Path>,
+        index_only: bool,
+    ) -> Result<Self> {
         let config_path = match config {
             Some(path) => Some(confined_file(root, path)?),
             None => root
@@ -22,7 +26,11 @@ impl ResolvedPaths {
                 .is_file()
                 .then(|| root.join(acdd_core::config::ACDD_CONFIG_FILE)),
         };
-        let (adapter, lint) = acdd_code::scanner::load_workspace(root, config_path.as_deref())?;
+        let adapter = if index_only {
+            acdd_core::config::load_adapter_index_only(root, config_path.as_deref())?
+        } else {
+            crate::state_bridge::WorkspaceServices::load_adapter(root, config_path.as_deref())?
+        };
         let workflow_ref = match workflow {
             Some(path) => {
                 let raw = path.to_string_lossy();
@@ -67,7 +75,6 @@ impl ResolvedPaths {
         Ok(Self {
             config: config_path,
             adapter,
-            lint,
             workflow_ref,
         })
     }

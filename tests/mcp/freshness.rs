@@ -1,40 +1,77 @@
-#![cfg(feature = "lang-rust")]
-
 use crate::common::mcp_client::{in_process_server, invalidate_mcp_connection_cache};
 pub(super) use crate::common::Workspace;
 use crate::harness::McpTestHarness;
 use acdd::mcp::server::Server;
-use acdd_code::scanner;
 use serde_json::{json, Value};
-use std::{fs, sync::mpsc, time::Duration};
-fn snapshot(server: &Server) -> anyhow::Result<Value> {
-    let page = acdd_core::response::QueryOptions::resolve(
-        &acdd_core::response::ResponsePolicy::default(),
-        Some(100),
-        0,
-        None,
-        None,
-    )?;
-    let opts = acdd_code::spectrum::traversal::GraphQueryOptions {
-        lint: None,
-        depth: 1,
-        direction: acdd_code::spectrum::traversal::ImpactDirection::Inbound,
-        coverage: acdd_core::response::CoverageOptions::default(),
-        page: &page,
+use std::fs;
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct DbFileIdentity {
+    len: u64,
+    modified_ns: u128,
+    #[cfg(unix)]
+    ino: u64,
+}
+
+pub(super) fn db_file_identity(path: &std::path::Path) -> anyhow::Result<DbFileIdentity> {
+    let meta = fs::metadata(path)?;
+    let modified_ns = meta
+        .modified()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    #[cfg(unix)]
+    let ino = {
+        use std::os::unix::fs::MetadataExt;
+        meta.ino()
     };
-    server.read(|reader| {
-        let nodes = reader.query_with_path_options(
-            "sql",
-            Some("SELECT n.name,(SELECT path FROM path_dictionary WHERE path_id=n.path_id) AS path,n.line,n.end_line FROM nodes n WHERE n.kind='function' ORDER BY path,n.name"),
-            None,
-            &opts,
-        )?;
-        Ok(json!({
-            "nodes": nodes["rows"]["items"],
-            "corpus_hash": reader.metadata_value("corpus_hash")?,
-            "output_root": reader.metadata_value("output_root")?,
-        }))
+    Ok(DbFileIdentity {
+        len: meta.len(),
+        modified_ns,
+        #[cfg(unix)]
+        ino,
     })
+}
+
+pub(super) fn hex_sha256(bytes: &[u8]) -> String {
+    acdd_core::format::hash::sha256_bytes(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn snapshot(server: &Server) -> anyhow::Result<Value> {
+    let (is_err, text) = McpTestHarness::invoke_server_direct(
+        server,
+        1,
+        "code_map_query",
+        json!({
+            "operation": "sql",
+            "selector": "SELECT n.name,(SELECT path FROM path_dictionary WHERE path_id=n.path_id) AS path,n.line,n.end_line FROM nodes n WHERE n.kind='function' ORDER BY path,n.name",
+            "format": "json"
+        }),
+    );
+    if is_err {
+        anyhow::bail!("{text}");
+    }
+    let nodes: Value = serde_json::from_str(&text)?;
+    let corpus_hash = crate::sqlite_fixture::sql_scalar(
+        &server.db,
+        "SELECT value FROM metadata WHERE key='corpus_hash';",
+    )?
+    .unwrap_or_default();
+    let output_root = crate::sqlite_fixture::output_root(&server.db)?;
+    let mut out = json!({
+        "nodes": nodes["rows"]["items"],
+        "corpus_hash": corpus_hash,
+        "output_root": output_root,
+    });
+    if let Some(freshness) = nodes.get("freshness") {
+        out["freshness"] = freshness.clone();
+    }
+    if let Some(diagnostics) = nodes.get("diagnostics") {
+        out["diagnostics"] = diagnostics.clone();
+    }
+    Ok(out)
 }
 
 #[path = "freshness/freshness_and_admission.rs"]

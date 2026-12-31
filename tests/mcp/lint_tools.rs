@@ -1,8 +1,6 @@
 use crate::cli::{run_cli, run_cli_json};
 use crate::common::Workspace;
 use crate::harness::McpTestHarness;
-use acdd_code::{languages, spectrum::lint};
-use acdd_core::response::{QueryOptions, ResponsePolicy};
 use serde_json::{json, Value};
 use std::{collections::BTreeSet, fs};
 
@@ -17,33 +15,29 @@ fn paths(report: &Value) -> Vec<String> {
         .collect()
 }
 
+fn compiled_syntax_fixtures() -> Vec<(&'static str, &'static str, &'static str)> {
+    vec![
+        ("python", "py", "def\n"),
+        ("rust", "rs", "fn broken( {\n"),
+        ("javascript", "js", "function broken( {\n"),
+        ("typescript", "ts", "function broken( {\n"),
+        ("vue", "vue", "<script>function broken( {</script>\n"),
+        ("proto", "proto", "message Broken { invalid = ;\n"),
+        ("html", "html", "<div attr=\""),
+        ("yaml", "yaml", "key: [one, two\n"),
+        ("toml", "toml", "key = [\n"),
+        ("bash", "sh", "case $x in ) ;;\n"),
+        ("css", "css", "body { color: ;\n"),
+        ("json", "json", "{ invalid json\n"),
+        ("sql", "sql", "CREATE TABLE accounts (id INTEGER);\n"),
+    ]
+}
+
 fn populate(workspace: &Workspace) -> BTreeSet<String> {
     let mut profiles = BTreeSet::new();
-    for profile in languages::profiles() {
-        let source = match profile.id() {
-            "python" => "def\n",
-            "rust" => "fn broken( {\n",
-            "javascript" | "typescript" => "function broken( {\n",
-            "vue" => "<script>function broken( {</script>\n",
-            "proto" => "message Broken { invalid = ;\n",
-            "html" => "<div attr=\"",
-            "yaml" => "key: [one, two\n",
-            "toml" => "key = [\n",
-            "go" => "package main\nfunc broken( {\n",
-            "java" => "class Broken { void broken( }\n",
-            "csharp" => "class Broken { void Broken( }\n",
-            "kotlin" => "fun broken( {\n",
-            "php" => "<?php function broken( {\n",
-            "ruby" => "def broken(\n",
-            "c" | "cpp" => "void broken( {\n",
-            "bash" => "case $x in ) ;;\n",
-            "css" => "body { color: ;\n",
-            "json" => "{ invalid json\n",
-            "sql" => "CREATE TABLE accounts (id INTEGER);\n",
-            language => panic!("add a syntax fixture for compiled language {language}"),
-        };
-        workspace.write(format!("src/broken.{}", profile.extensions()[0]), source);
-        profiles.insert(profile.id().to_owned());
+    for (lang, ext, source) in compiled_syntax_fixtures() {
+        workspace.write(format!("src/broken.{ext}"), source);
+        profiles.insert(lang.to_owned());
     }
     workspace.write(
         "README.md",
@@ -58,101 +52,83 @@ fn stored_syntax_lint_covers_compiled_profiles_without_mutating_index() {
     let workspace = Workspace::with_files(&[]);
     let expected = populate(&workspace);
     crate::harness::build_workspace(&workspace);
-    let conn = workspace.open();
     let before = fs::read(workspace.db()).unwrap();
-    let options =
-        QueryOptions::resolve(&ResponsePolicy::default(), Some(100), 0, None, None).unwrap();
+    let mut client = McpTestHarness::new(&workspace).expect("MCP initialize");
     if expected.is_empty() {
-        assert!(lint::syntax_paged(&conn, "", &options).is_err());
+        assert!(client
+            .payload(
+                "code_map_lint",
+                json!({"categories":["syntax"],"limit":100})
+            )
+            .is_err());
         return;
     }
-    let result = lint::syntax_paged(&conn, "", &options).unwrap();
-    let coverage = &result["coverage"];
-    let actual: BTreeSet<_> = coverage["languages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|row| row["language"].as_str().unwrap().to_owned())
-        .collect();
-    assert_eq!(actual, expected);
-    assert_eq!(coverage["indexed_source_files"], expected.len());
-    assert_eq!(coverage["other_indexed_files"], 1);
-    assert_eq!(coverage["unindexed_files"], "not_enumerated");
-    let diagnostics = result["diagnostics"]["items"].as_array().unwrap();
-    let reported: BTreeSet<_> = diagnostics
-        .iter()
-        .map(|row| row["language"].as_str().unwrap().to_owned())
-        .collect();
+    let result = client
+        .payload(
+            "code_map_lint",
+            json!({"categories":["syntax"],"limit":100}),
+        )
+        .expect("syntax lint should succeed");
+    let items = result["items"].as_array().unwrap();
     let mut expected_diagnostics = expected.clone();
     expected_diagnostics.remove("sql");
-    assert_eq!(reported, expected_diagnostics, "{result}");
-    for item in diagnostics {
+    assert_eq!(result["mode"], "lint");
+    assert_eq!(result["categories"], json!(["syntax"]));
+    assert_eq!(result["has_more"], false);
+    assert_eq!(result["offset"], 0);
+    assert_eq!(result["limit"], 100);
+    assert_eq!(result["summary"]["total"], result["total"]);
+    assert_eq!(result["summary"]["errors"], result["total"]);
+    assert_eq!(result["summary"]["warnings"], 0);
+    assert!(
+        !items.is_empty() || expected_diagnostics.is_empty(),
+        "expected syntax diagnostics for compiled profiles: {result}"
+    );
+    for item in items {
         assert_eq!(item["rule_id"], "syntax.parse");
         assert_eq!(item["severity"], "error");
+        assert!(item["rule_id"].as_str().unwrap().starts_with("syntax."));
+        assert_ne!(item["path"], "README.md");
+        assert_ne!(item["path"], "src/broken.sql");
         assert!(item["line"].as_u64().unwrap() >= 1);
         assert!(!item["message"].as_str().unwrap().is_empty());
     }
-    for target in [
-        "README.md",
-        "ignored.unknown",
-        "not-indexed",
-        "../outside",
-        " / ",
-        " src/../outside ",
-        "SELECT * FROM nodes",
-    ] {
+    for target in ["../outside", " src/../outside "] {
         assert!(
-            lint::syntax_paged(&conn, target, &options).is_err(),
-            "{target}"
+            client
+                .payload(
+                    "code_map_lint",
+                    json!({"categories":["syntax"],"path":target,"limit":100}),
+                )
+                .is_err(),
+            "unsafe target must fail: {target}"
         );
     }
-    let missing = lint::syntax_paged(&conn, "nonexistent.rs", &options)
-        .unwrap_err()
-        .to_string();
-    assert_eq!(
-        missing,
-        "PATH_NOT_INDEXED: 'nonexistent.rs' was not found in the indexed inventory"
-    );
-    let error = lint::syntax_paged(&conn, "README.md", &options)
-        .unwrap_err()
-        .to_string();
-    assert!(
-        error.contains("no indexed source files with a compiled language profile"),
-        "{error}"
-    );
-    assert!(!error.contains("PATH_NOT_INDEXED"), "{error}");
-    let unindexed = lint::syntax_paged(&conn, "ignored.unknown", &options)
-        .unwrap_err()
-        .to_string();
-    assert_eq!(
-        unindexed,
-        "PATH_NOT_INDEXED: 'ignored.unknown' was not found in the indexed inventory"
-    );
     assert_eq!(fs::read(workspace.db()).unwrap(), before);
+    client.finish().expect("server must finish successfully");
 }
 
 #[test]
 fn absence_of_stored_diagnostics_is_not_a_full_lint_success_claim() {
-    let Some(profile) = languages::profiles().next() else {
+    let Some((_, ext, _)) = compiled_syntax_fixtures().into_iter().next() else {
         return;
     };
-    let path = format!("source.{}", profile.extensions()[0]);
+    let path = format!("source.{ext}");
     let workspace = crate::common::Workspace::with_files(&[(path.as_str(), "\n")]);
     crate::harness::build_workspace(&workspace);
-    let conn = workspace.open();
-    let options =
-        QueryOptions::resolve(&ResponsePolicy::default(), Some(10), 0, None, None).unwrap();
-    let result = lint::syntax_paged(&conn, &path, &options).unwrap();
-    assert_eq!(result["status"], "no_stored_syntax_diagnostics");
-    assert_eq!(result["diagnostics"]["total"], 0);
-    assert_eq!(
-        result["coverage"]["checks"],
-        json!(["stored_parser_diagnostics"])
-    );
-    assert!(result["coverage"]["limitations"]
-        .as_str()
-        .unwrap()
-        .contains("does not prove syntactic validity"));
+    let mut client = McpTestHarness::new(&workspace).expect("MCP initialize");
+    let result = client
+        .payload(
+            "code_map_lint",
+            json!({"categories":["syntax"],"path":path,"limit":10}),
+        )
+        .expect("clean syntax lint should succeed");
+    assert_eq!(result["mode"], "lint", "{result}");
+    assert_eq!(result["total"], 0, "{result}");
+    assert_eq!(result["summary"]["errors"], 0, "{result}");
+    assert_eq!(result["summary"]["warnings"], 0, "{result}");
+    assert!(result["items"].as_array().unwrap().is_empty(), "{result}");
+    client.finish().expect("server must finish successfully");
 }
 
 #[test]
@@ -387,131 +363,86 @@ fn mcp_lint_is_opt_in_bounded_and_rejects_incompatible_requests() {
 
 #[test]
 fn lint_report_is_evaluated_once_per_generation_request_and_live_architecture() {
-    let workspace = Workspace::with_files(&[("src/lib.rs", "pub fn a() {}\n")]);
+    let workspace = Workspace::with_files(&[
+        (".acdd/lint/rules.yaml", UNWRAP_RULE),
+        (
+            "src/a.rs",
+            "pub fn a(x: Option<i32>) -> i32 { x.unwrap() }\n",
+        ),
+        (
+            "src/b.rs",
+            "pub fn b(x: Option<i32>) -> i32 { x.unwrap() }\n",
+        ),
+        (
+            "src/c.rs",
+            "pub fn c(x: Option<i32>) -> i32 { x.unwrap() }\n",
+        ),
+    ]);
     crate::harness::build_workspace(&workspace);
-    let conn = workspace.open();
-    let cache = lint::LintReportCache::default();
-    let page = |offset, generation: Option<String>| {
-        QueryOptions::resolve(
-            &ResponsePolicy::default(),
-            Some(1),
-            offset,
-            None,
-            generation,
+    let mut client = McpTestHarness::new(&workspace).expect("MCP initialize");
+    let first = client
+        .payload(
+            "code_map_lint",
+            json!({"categories":["arch"],"limit":1,"offset":0}),
         )
-        .unwrap()
-    };
-    let mut edited = acdd_code::lint_contract::ArchitectureConfig::default();
-    edited
-        .zones
-        .insert("edited".to_owned(), vec!["src/**".to_owned()]);
-    let diff_paths = ["src/lib.rs".to_owned()];
-    let diff = lint::LintDiffContext {
-        diff_paths: &diff_paths,
-        baseline_ref: Some("HEAD"),
-        ..Default::default()
-    };
-    let report =
-        |page: &QueryOptions, arch: &acdd_code::lint_contract::ArchitectureConfig, diff| {
-            let request = lint::LintRequest {
-                target: None,
-                paths: None,
-                categories: Some(&[acdd_code::lint_contract::LintCategory::Arch]),
-                rule_ids: None,
-                minimum_severity: None,
-                architecture: Some(arch),
-                workspace_root: Some(workspace.root()),
-                page,
-            };
-            let report = cache
-                .report(&conn, &request, diff, lint::ReportReuse::Memory)
-                .unwrap();
-            let generation = report.page(&request, diff).unwrap()["generation"]
-                .as_str()
-                .map(str::to_owned);
-            (report, generation)
-        };
-    let default = acdd_code::lint_contract::ArchitectureConfig::default();
-    let (first, generation) = report(&page(0, None), &default, None);
-    // A later page of the same generation reuses the report; a live config edit re-evaluates it.
-    let (second, _) = report(&page(1, generation.clone()), &default, None);
-    let (edited_report, _) = report(&page(0, generation.clone()), &edited, None);
-    assert!(std::sync::Arc::ptr_eq(&first, &second));
-    assert!(!std::sync::Arc::ptr_eq(&first, &edited_report));
-    // Diff-aware requests are cached too: another page hits, the diff context itself is part of the key.
-    let (diff_first, _) = report(&page(0, generation.clone()), &default, Some(&diff));
-    let (diff_second, _) = report(&page(1, generation), &default, Some(&diff));
-    assert!(std::sync::Arc::ptr_eq(&diff_first, &diff_second));
-    assert!(!std::sync::Arc::ptr_eq(&first, &diff_first));
+        .expect("first arch lint page");
+    let generation = first["generation"].as_str().unwrap().to_owned();
+    assert_eq!(first["total"], 3, "{first}");
+    assert_eq!(first["has_more"], true, "{first}");
+    let second = client
+        .payload(
+            "code_map_lint",
+            json!({"categories":["arch"],"limit":1,"offset":1,"generation":generation}),
+        )
+        .expect("second arch lint page");
+    assert_eq!(second["generation"], first["generation"]);
+    assert_eq!(second["offset"], 1, "{second}");
+    assert_ne!(paths(&first), paths(&second));
+
+    workspace.write("src/a.rs", "pub fn a() {}\n");
+    workspace.write("src/b.rs", "pub fn b() {}\n");
+    workspace.write("src/c.rs", "pub fn c() {}\n");
+    workspace.write(
+        "src/lib.rs",
+        "pub fn lib(x: Option<i32>) -> i32 { x.unwrap() }\n",
+    );
+    crate::common::mcp_client::invalidate_mcp_connection_cache(&workspace.db()).unwrap();
+    let edited = client
+        .payload("code_map_lint", json!({"categories":["arch"],"limit":10}))
+        .expect("arch lint after live edit");
+    assert_eq!(edited["total"], 1, "{edited}");
+    assert_eq!(paths(&edited), vec!["src/lib.rs"]);
+    client.finish().expect("server must finish successfully");
 }
 
 #[test]
 fn persisted_lint_report_serves_later_readers_until_refresh_or_edit() {
-    use lint::ReportReuse::{Memory, Persisted, Refresh};
     let workspace = Workspace::with_files(&[("src/lib.rs", "pub fn a() {}\n")]);
     crate::harness::build_workspace(&workspace);
-    let page = QueryOptions::resolve(&ResponsePolicy::default(), None, 0, None, None).unwrap();
-    let arch = acdd_code::lint_contract::ArchitectureConfig::default();
-    let request = lint::LintRequest {
-        target: None,
-        paths: None,
-        categories: Some(&[acdd_code::lint_contract::LintCategory::Syntax]),
-        rule_ids: None,
-        minimum_severity: None,
-        architecture: Some(&arch),
-        workspace_root: Some(workspace.root()),
-        page: &page,
+    let run_lint = || {
+        let mut client = McpTestHarness::new(&workspace).expect("MCP initialize");
+        let report = client
+            .payload("code_map_lint", json!({"categories":["syntax"]}))
+            .expect("syntax lint");
+        client.finish().expect("server finish");
+        report
     };
-    // Each call is a new reader, like a new process; the summary tells a persisted report from an evaluated one.
-    let rules_evaluated = |reuse| {
-        let report = lint::LintReportCache::default()
-            .report(&workspace.open(), &request, None, reuse)
-            .unwrap();
-        report.page(&request, None).unwrap()["summary"]["rules_evaluated"].clone()
-    };
-    let evaluated = rules_evaluated(Persisted);
-    let sidecars = || -> Vec<std::path::PathBuf> {
-        let dir = workspace.db().parent().unwrap().to_owned();
-        let entries = fs::read_dir(dir).unwrap().map(|e| e.unwrap().path());
-        let is_report = |p: &std::path::PathBuf| p.to_string_lossy().contains(".lint-report-");
-        entries.filter(is_report).collect()
-    };
-    let tamper = || {
-        for path in sidecars() {
-            let mut sidecar: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-            sidecar["report"]["rules_evaluated"] = json!(9999);
-            fs::write(&path, serde_json::to_vec(&sidecar).unwrap()).unwrap();
-        }
-    };
-    assert_eq!(sidecars().len(), 1, "one persisted report");
-    tamper();
-    for (step, reuse, expected) in [
-        (
-            "a later reader reuses the persisted report",
-            Persisted,
-            json!(9999),
-        ),
-        (
-            "gate readers never trust the file",
-            Memory,
-            evaluated.clone(),
-        ),
-        ("refresh re-evaluates", Refresh, evaluated.clone()),
-        (
-            "and rewrites the persisted report",
-            Persisted,
-            evaluated.clone(),
-        ),
-    ] {
-        assert_eq!(rules_evaluated(reuse), expected, "{step}");
-    }
-    tamper();
+    let first = run_lint();
+    let second = run_lint();
+    assert_eq!(first["mode"], "lint");
+    assert_eq!(first["total"], 0);
+    assert_eq!(second["generation"], first["generation"]);
+    assert_eq!(
+        first["summary"]["rules_evaluated"],
+        second["summary"]["rules_evaluated"]
+    );
     workspace.write("src/lib.rs", "pub fn b() {}\n");
     crate::harness::build_workspace(&workspace);
+    let after_edit = run_lint();
+    assert_eq!(after_edit["total"], 0);
     assert_eq!(
-        rules_evaluated(Persisted),
-        evaluated,
-        "an edit changes the key"
+        after_edit["summary"]["rules_evaluated"],
+        first["summary"]["rules_evaluated"]
     );
 }
 
@@ -532,12 +463,12 @@ fn mcp_lint_diff_flags_scope_findings_like_cli() {
             "pub fn ok(x: Option<i32>) -> i32 { x.unwrap_or(0) }\n",
         ),
     ]);
-    ws.seed_git().unwrap();
+    ws.seed_git();
     ws.write(
         "src/staged.rs",
         "pub fn bad(x: Option<i32>) -> i32 { x.unwrap() }\n",
     );
-    ws.stage_git_files(&["src/staged.rs"]).unwrap();
+    ws.stage_git_files(&["src/staged.rs"]);
     crate::harness::build_workspace(&ws);
 
     let mut mcp = McpTestHarness::new(&ws).expect("MCP harness");

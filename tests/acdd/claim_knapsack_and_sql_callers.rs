@@ -352,14 +352,7 @@ pub fn pack_target_beta(y: usize) -> usize { y + 2 }
     .unwrap();
 
     let adapter = Adapter::default();
-    let real_provider = build_domain_providers(
-        root,
-        &adapter,
-        &crate::common::lint_of(root, &adapter),
-        None,
-        Vec::new(),
-    )
-    .unwrap();
+    let real_provider = build_domain_providers(root, &adapter, None, Vec::new()).unwrap();
     let baseline_req = sample_claim_request(
         root.to_path_buf(),
         Vec::new(),
@@ -551,14 +544,7 @@ fn sql_table_external_callers_and_signature_scope_seam_matrix() {
     let head_commit = CommitOid::new(head_oid).unwrap();
 
     let adapter = Adapter::default();
-    let provider = build_domain_providers(
-        root,
-        &adapter,
-        &crate::common::lint_of(root, &adapter),
-        None,
-        Vec::new(),
-    )
-    .unwrap();
+    let provider = build_domain_providers(root, &adapter, None, Vec::new()).unwrap();
     let expected_callers = json!([
         "migrations/002_items.sql",
         "src/bootstrap.py",
@@ -639,7 +625,7 @@ fn sql_table_external_callers_and_signature_scope_seam_matrix() {
     // 2. Live indexed code-map.sqlite across all 4 SQL table edge kinds, plus unchanged signature_scope.
     std::fs::write(root.join("src/index_only.sql"), "SELECT id FROM orders;\n").unwrap();
     let db_path = root.join(".acdd/code-map.sqlite");
-    acdd_code::pipeline::build(root, &db_path, None).unwrap();
+    super::support::build_code_map(root, &db_path, None);
     let indexed = assemble_sql_callers();
     assert_eq!(indexed.len(), 2, "{indexed:?}");
     let orders = indexed
@@ -665,7 +651,7 @@ fn sql_table_external_callers_and_signature_scope_seam_matrix() {
     std::fs::remove_file(root.join("migrations/001_orders.sql")).unwrap();
     for label in ["deleted-stale-index", "deleted-refreshed-index"] {
         if label == "deleted-refreshed-index" {
-            acdd_code::pipeline::build(root, &db_path, None).unwrap();
+            super::support::build_code_map(root, &db_path, None);
         }
         let items = assemble_sql_callers();
         let orders = items
@@ -780,7 +766,6 @@ fn compact_claim_budget_detail_and_lens_compaction_matrix() {
         !symbol_qns.iter().any(|q| q.ends_with("internal_only")),
         "pub(crate) must not be treated as exported in code.symbols: {symbol_qns:?}"
     );
-    #[cfg(feature = "lang-typescript")]
     {
         let ts_req = sample_claim_request(
             root.to_path_buf(),
@@ -1166,7 +1151,6 @@ fn compact_claim_fixture() -> (
         api_src.push_str(&format!("pub fn ext_api_{i}() -> u64 {{ {i} }}\n"));
     }
     std::fs::write(root.join("src/api.rs"), &api_src).unwrap();
-    #[cfg(feature = "lang-typescript")]
     std::fs::write(
         root.join("src/web.ts"),
         "export function ts_exported(): number { return 1; }\nfunction p0() {}\nfunction p1() {}\nfunction p2() {}\nfunction p3() {}\nfunction p4() {}\nfunction p5() {}\n",
@@ -1234,16 +1218,9 @@ fn compact_claim_fixture() -> (
     run_git(&["add", "."]);
     run_git(&["commit", "-m", "init"]);
 
-    acdd_code::pipeline::build(root, &root.join(".acdd/code-map.sqlite"), None).unwrap();
+    super::support::build_code_map(root, &root.join(".acdd/code-map.sqlite"), None);
     let adapter = Adapter::default();
-    let provider = build_domain_providers(
-        root,
-        &adapter,
-        &crate::common::lint_of(root, &adapter),
-        None,
-        Vec::new(),
-    )
-    .unwrap();
+    let provider = build_domain_providers(root, &adapter, None, Vec::new()).unwrap();
     drop(run_git);
     (ws, provider)
 }

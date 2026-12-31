@@ -28,35 +28,36 @@ fn run_in_process_blocking(argv: &[&str]) -> Output {
             .expect("build tokio runtime for in-process CLI")
     });
     let mut stdout = Vec::new();
-    let (status, out, stderr) =
-        match runtime.block_on(acdd::cli::run_argv_with_writer(argv, &mut stdout)) {
-            Ok(()) => (exit_status_from_code(0), stdout, Vec::new()),
-            Err(error) => {
-                if let Some(clap_err) = error.downcast_ref::<clap::Error>() {
-                    let msg = clap_err.to_string().into_bytes();
-                    let (out, err) = if clap_err.use_stderr() {
-                        (stdout, msg)
-                    } else {
-                        (msg, Vec::new())
-                    };
-                    (exit_status_from_code(clap_err.exit_code()), out, err)
+    let mut stderr = Vec::new();
+    let (status, out, err) = match runtime.block_on(acdd::cli::run_argv_with_writers(
+        argv,
+        &mut stdout,
+        &mut stderr,
+    )) {
+        Ok(code) => (exit_status_from_code(code), stdout, stderr),
+        Err(error) => {
+            if let Some(clap_err) = error.downcast_ref::<clap::Error>() {
+                let msg = clap_err.to_string().into_bytes();
+                let (out, err) = if clap_err.use_stderr() {
+                    (stdout, msg)
                 } else {
-                    let code = error
-                        .chain()
-                        .find_map(|cause| cause.downcast_ref::<acdd_core::errors::AcddError>())
-                        .map_or(1, |err| err.exit_code());
-                    (
-                        exit_status_from_code(code),
-                        stdout,
-                        format!("{error:#}\n").into_bytes(),
-                    )
-                }
+                    (msg, Vec::new())
+                };
+                (exit_status_from_code(clap_err.exit_code()), out, err)
+            } else {
+                let code = error
+                    .chain()
+                    .find_map(|cause| cause.downcast_ref::<acdd_core::errors::AcddError>())
+                    .map_or(1, |err| err.exit_code());
+                stderr.extend_from_slice(format!("{error:#}\n").as_bytes());
+                (exit_status_from_code(code), stdout, stderr)
             }
-        };
+        }
+    };
     Output {
         status,
         stdout: out,
-        stderr,
+        stderr: err,
     }
 }
 
@@ -119,35 +120,6 @@ fn parse_cli_invocation<'a>(args: &[&'a str]) -> (Option<&'a str>, bool, Vec<&'a
     (root, custom, pos)
 }
 
-fn codemap_is_readonly_matched(root: &Path) -> bool {
-    let db = acdd_core::config::resolve_code_db_path(root, None);
-    let Ok(session) =
-        acdd_code::reader::codemap::LockedCodeMapSession::open_strict_readonly_snapshot(
-            &db, root, None,
-        )
-    else {
-        return false;
-    };
-    let reader = session.reader();
-    let Ok(algorithm) = reader.metadata_value("commitment_algorithm") else {
-        return false;
-    };
-    if algorithm != acdd_code::store::commitments::ALGORITHM {
-        return false;
-    }
-    let config = root.join(acdd_core::config::ACDD_CONFIG_FILE);
-    let selected_config = config.is_file().then_some(config.as_path());
-    let (Ok(selected), Ok(persisted)) = (
-        acdd_code::scanner::load_adapter_with_lint(root, selected_config),
-        reader.read_policy(root),
-    ) else {
-        return false;
-    };
-    selected.digest == persisted.digest
-        && selected.adapter_path == persisted.adapter_path
-        && selected.linked_workspaces == persisted.linked_workspaces
-}
-
 fn is_delta_read_mode(args: &[&str]) -> bool {
     args.windows(2).any(|w| w == ["--mode", "delta"]) || args.contains(&"--mode=delta")
 }
@@ -185,9 +157,7 @@ fn requires_subprocess_isolation(args: &[&str], workspace_root: Option<&Path>) -
         {
             false
         }
-        Some("ast" | "search" | "query" | "read" | "docs" | "analyze") => {
-            custom_db_or_config || !effective_root.is_some_and(codemap_is_readonly_matched)
-        }
+        Some("ast" | "search" | "query" | "read" | "docs" | "analyze") => true,
         Some(_) => false,
     }
 }

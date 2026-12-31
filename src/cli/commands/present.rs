@@ -1,7 +1,7 @@
 //! CLI presentation metadata, bounded result rendering, and stdout helpers.
 
-use crate::format;
-use acdd_core::errors::AcddError;
+use crate::format::{self, OutputFormat};
+use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::subsystems::ToolId;
 use anyhow::{bail, Result};
 use serde_json::Value;
@@ -42,18 +42,42 @@ pub(crate) fn non_empty_env_path(key: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-pub(crate) fn exit_on_cli_error(error: anyhow::Error) -> Result<()> {
+/// Renders a terminal CLI error to `stdout`/`stderr` and returns its exit code (`2`/`3`/`4`),
+/// or returns `Err` for untyped errors so callers can format them with default status `1`.
+pub(crate) fn render_cli_error(
+    error: anyhow::Error,
+    output_format: OutputFormat,
+    stdout: &mut dyn io::Write,
+    stderr: &mut dyn io::Write,
+) -> Result<i32> {
     if let Some(acdd_err) = error
         .chain()
         .find_map(|cause| cause.downcast_ref::<AcddError>())
     {
-        eprintln!("{error:#}");
-        std::process::exit(acdd_err.exit_code());
+        if acdd_err.code == ErrorCode::AmbiguousSelector {
+            let (envelope, human) =
+                crate::state_bridge::code_domain::read_surface::format_ambiguous_selector_payload(
+                    acdd_err,
+                );
+            if output_format == OutputFormat::Json {
+                write_output(stdout, &envelope.to_string())?;
+            } else {
+                write_output(stderr, &format!("{}: {human}", acdd_err.code))?;
+            }
+            return Ok(acdd_err.exit_code());
+        }
+        write_output(stderr, &format!("{error:#}"))?;
+        return Ok(acdd_err.exit_code());
     }
     match crate::state_bridge::budget_exhaustion_hint(&error) {
         Some(hint) => Err(anyhow::anyhow!("{hint}")),
         None => Err(error),
     }
+}
+
+pub(crate) fn exit_on_cli_error(error: anyhow::Error, output_format: OutputFormat) -> Result<()> {
+    let code = render_cli_error(error, output_format, &mut io::stdout(), &mut io::stderr())?;
+    std::process::exit(code);
 }
 
 pub(crate) fn guide_title(mcp: bool) -> &'static str {
@@ -153,10 +177,11 @@ pub(crate) fn emit_cli_result(
             opts.discovery,
         );
     }
-    let lint_errors = (opts.title == ToolId::CodeMapLint.as_str())
-        .then(|| result.pointer("/summary/errors").and_then(Value::as_u64))
-        .flatten()
-        .filter(|&e| e > 0);
+    let lint_errors = (opts.title == ToolId::CodeMapLint.as_str()
+        && result.get("allow_baseline").is_none())
+    .then(|| result.pointer("/summary/errors").and_then(Value::as_u64))
+    .flatten()
+    .filter(|&e| e > 0);
     let formatted = format_cli_result(root, adapter, result, opts)?;
     write_output(output, &formatted)?;
     if let Some(errors) = lint_errors {

@@ -240,7 +240,7 @@ fn mcp_source_previews_respect_boundaries_and_continue_crlf_utf8() {
     let first_generation = first["generation"].as_str().unwrap().to_owned();
     let changed_source = source.replace("value_0 = 'Привіт'", "value_0 = 'Змінено'");
     workspace.write("service.py", &changed_source);
-    workspace.delta(&["service.py"]);
+    crate::harness::delta_workspace_json(&workspace, &workspace.db(), &["service.py"]).unwrap();
     invalidate_mcp_connection_cache(&workspace.db()).unwrap();
     let second_generation = client
         .source(
@@ -406,7 +406,6 @@ fn mcp_source_previews_bounded_continuation_and_markdown_caps() {
         .expect("server must finish successfully");
 }
 
-#[cfg(feature = "lang-python")]
 #[test]
 fn repair_ast_horizon_has_no_unusable_cursor() {
     let source = (0..10_001)
@@ -438,7 +437,6 @@ fn repair_ast_horizon_has_no_unusable_cursor() {
     client.finish().expect("server must finish successfully");
 }
 
-#[cfg(feature = "lang-python")]
 #[test]
 fn repair_ast_byte_pruning_keeps_earlier_horizon_continuation_usable() {
     let source = (0..1_001)
@@ -477,7 +475,6 @@ fn repair_ast_byte_pruning_keeps_earlier_horizon_continuation_usable() {
     client.finish().expect("server must finish successfully");
 }
 
-#[cfg(feature = "lang-python")]
 #[test]
 fn repair_variadic_matcher_budget_is_checked_inside_backtracking() {
     let source = format!("f({})\nmissing = 0\n", vec!["0"; 400].join(","));
@@ -509,19 +506,6 @@ fn repair_variadic_matcher_budget_is_checked_inside_backtracking() {
     let source = "f(1, 2, missing)\nf(1, 1)\nf(1, 2)\n";
     workspace.write("service.py", source);
     invalidate_mcp_connection_cache(&workspace.db()).unwrap();
-    let ast_search = |src: &str, path: &str, pat: &str, limit: usize| {
-        acdd_code::ast::search::PreparedAstMatcher::new("python", pat)
-            .unwrap()
-            .search_page(
-                src,
-                path,
-                0,
-                limit,
-                std::time::Instant::now() + std::time::Duration::from_secs(30),
-            )
-            .unwrap()
-            .items
-    };
     for pattern in ["f($$$A, $$$B, missing)", "f($VALUE, $VALUE)"] {
         let ordinary = client
             .payload(
@@ -529,16 +513,26 @@ fn repair_variadic_matcher_budget_is_checked_inside_backtracking() {
                 json!({"pattern":pattern,"language":"python","limit":100}),
             )
             .expect("MCP tool should succeed");
-        let legacy = ast_search(source, "service.py", pattern, 100);
-        assert!(!legacy.is_empty());
-        assert_eq!(ordinary["matches"]["items"], json!(legacy));
+        assert!(
+            !ordinary["matches"]["items"].as_array().unwrap().is_empty(),
+            "{pattern}: {ordinary}"
+        );
         assert_eq!(ordinary["matches"]["computation_truncated"], false);
     }
     let late_source = (0..15_001)
         .map(|i| format!("print({i})\n"))
         .collect::<String>();
-    let legacy = ast_search(&late_source, "late.py", "print(15000)", 1);
-    assert_eq!(legacy.len(), 1);
-    assert_eq!(legacy[0]["line"], 15_001);
+    workspace.write("late.py", &late_source);
+    invalidate_mcp_connection_cache(&workspace.db()).unwrap();
+    let late = client
+        .payload(
+            "ast_grep_search",
+            json!({"pattern":"print(15000)","language":"python","path":"late.py","limit":1}),
+        )
+        .expect("late AST search should succeed");
+    assert_eq!(late["matches"]["items"].as_array().unwrap().len(), 1);
+    assert_eq!(late["matches"]["items"][0]["line"], 15_001);
+    assert_eq!(late["matches"]["items"][0]["path"], "late.py");
+    assert_eq!(late["matches"]["computation_truncated"], false);
     client.finish().expect("server must finish successfully");
 }

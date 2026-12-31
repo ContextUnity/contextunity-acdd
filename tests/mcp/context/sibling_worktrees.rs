@@ -13,7 +13,7 @@ fn mcp_server_keeps_its_linked_worktree_and_resolves_registered_sibling_names() 
         ),
         ("src/lib.rs", "pub fn primary_only() {}\n"),
     ]);
-    primary.seed_git().expect("seed real Git baseline");
+    primary.seed_git();
     let linked = primary.path(".worktrees/049-current");
     let sibling_container = Workspace::with_files(&[]);
     let sibling = sibling_container.path("051-external");

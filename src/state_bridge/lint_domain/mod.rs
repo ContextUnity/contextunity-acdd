@@ -1,14 +1,11 @@
 //! Host `LintDomainProvider` (`domain_id = "lint"`): the `lint.lint` gate check, the
 //! `lint.edit_pulse` context lens, and lint configuration validation.
 
-mod categories;
 mod check;
 mod common;
 mod edit_pulse;
 mod validation;
 
-pub(crate) use categories::GatedCategories;
-pub(crate) use check::{ensure_fresh_worktree_index, resolve_cli_lint_diff, write_lint_allow_file};
 pub use common::LintDomainProvider;
 
 use acdd_core::errors::{AcddError, ErrorCode};

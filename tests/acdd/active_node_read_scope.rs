@@ -1,11 +1,9 @@
 use crate::common::Workspace;
-use acdd::state_bridge::services::{active_node_context, WorkspaceServices};
-use acdd_code::reader::{acdd_read_tool, ReadRequest};
+use acdd::state_bridge::services::WorkspaceServices;
 use acdd_core::config::Adapter;
 use acdd_core::contracts::ids::WorkerId;
 use acdd_core::contracts::model::ReadMode;
 use acdd_core::ports::CompositeDomainProvider;
-use acdd_core::response::{QueryOptions, SourceOptions};
 use acdd_state::usecases::{
     ClaimReq, ClearReq, StartReq, StateCommand, StateCommandOutput, StateEngine, StateEngineConfig,
 };
@@ -120,33 +118,26 @@ fn read_with_state_module_resolves_active_node_scope_delta_and_hints() {
     fs::write(root.join("src/ leading.rs"), "pub fn spaced() {}\n").unwrap();
     fs::write(root.join("src/leading.rs"), "pub fn plain_name() {}\n").unwrap();
 
-    let page = QueryOptions::resolve(&adapter.response, None, 0, None, None).unwrap();
-    let source = SourceOptions::resolve(&adapter.response, None, None, None, 0).unwrap();
-    let read = |req: &ReadRequest| {
-        let node_ctx = active_node_context(&root, &adapter, None, None)
-            .ok()
-            .flatten();
-        acdd_read_tool(
-            &root,
-            acdd_code::reader::ReadConfig {
-                adapter: &adapter,
-                lint: &Default::default(),
-            },
-            req,
-            &page,
-            &source,
-            None,
-            node_ctx.as_ref(),
-        )
-        .unwrap()
+    let read = |path: &str, mode: ReadMode, include_hints: bool| -> serde_json::Value {
+        let mode_str = match mode {
+            ReadMode::Auto => "auto",
+            ReadMode::Snippet => "snippet",
+            ReadMode::Delta => "delta",
+            ReadMode::Lines => "lines",
+            ReadMode::Raw => "raw",
+            ReadMode::Outline => "outline",
+            ReadMode::Search => "search",
+        };
+        let mut args = vec!["--format", "json", "read", "--mode", mode_str];
+        if include_hints {
+            args.push("--include-hints");
+        }
+        args.push(path);
+        let out = crate::common::cli::run_acdd_with_root("--root", &root, &args);
+        crate::common::assertions::assert_command_succeeded(&out);
+        serde_json::from_slice(&out.stdout).expect("acdd read --format json should emit JSON")
     };
-    let req_allowed = ReadRequest {
-        path: Some("src/scoped.rs".into()),
-        mode: ReadMode::Delta,
-        include_hints: true,
-        ..Default::default()
-    };
-    let allowed = read(&req_allowed);
+    let allowed = read("src/scoped.rs", ReadMode::Delta, true);
     assert_eq!(allowed["in_write_scope"], "ALLOWED");
     assert_eq!(allowed["baseline_commit"], base_commit);
     assert_eq!(allowed["claim_tree"], claim_tree);
@@ -162,11 +153,7 @@ fn read_with_state_module_resolves_active_node_scope_delta_and_hints() {
     let hints = allowed["Hints"].as_str().unwrap_or_default();
     assert!(hints.contains("acdd_blackboard"), "{hints}");
 
-    let untracked_delta = read(&ReadRequest {
-        path: Some("src/untracked.rs".into()),
-        mode: ReadMode::Delta,
-        ..Default::default()
-    });
+    let untracked_delta = read("src/untracked.rs", ReadMode::Delta, false);
     let untracked_diff = untracked_delta["content"].as_str().unwrap_or_default();
     assert!(untracked_diff.contains("--- /dev/null"), "{untracked_diff}");
     assert!(
@@ -177,22 +164,14 @@ fn read_with_state_module_resolves_active_node_scope_delta_and_hints() {
         ("src/ leading.rs", "pub fn spaced()", "plain_name()"),
         ("src/leading.rs", "pub fn plain_name()", "spaced()"),
     ] {
-        let delta = read(&ReadRequest {
-            path: Some(rel.to_owned()),
-            mode: ReadMode::Delta,
-            ..Default::default()
-        });
+        let delta = read(rel, ReadMode::Delta, false);
         let diff = delta["content"].as_str().unwrap_or_default();
         assert!(diff.contains(expected_fn), "{rel}: {diff}");
         assert!(!diff.contains(forbidden_fn), "{rel}: {diff}");
     }
 
     // #12: Untracked file already identical in `claim_tree` must yield empty delta, NOT full `/dev/null` add.
-    let pre_claim_untracked_delta = read(&ReadRequest {
-        path: Some("src/pre_claim_untracked.rs".into()),
-        mode: ReadMode::Delta,
-        ..Default::default()
-    });
+    let pre_claim_untracked_delta = read("src/pre_claim_untracked.rs", ReadMode::Delta, false);
     assert_eq!(
         pre_claim_untracked_delta["content"].as_str(),
         Some(""),
@@ -207,11 +186,7 @@ fn read_with_state_module_resolves_active_node_scope_delta_and_hints() {
             let mut perms = fs::metadata(&pre_abs).unwrap().permissions();
             perms.set_mode(0o755);
             fs::set_permissions(&pre_abs, perms).unwrap();
-            read(&ReadRequest {
-                path: Some("src/pre_claim_untracked.rs".into()),
-                mode: ReadMode::Delta,
-                ..Default::default()
-            })
+            read("src/pre_claim_untracked.rs", ReadMode::Delta, false)
         };
         let mode_delta = chmod_exec_and_read_delta();
         let mode_diff = mode_delta["content"].as_str().unwrap_or_default();
@@ -245,23 +220,13 @@ fn read_with_state_module_resolves_active_node_scope_delta_and_hints() {
         );
     }
 
-    let protected_read = read(&ReadRequest {
-        path: Some("Cargo.toml".into()),
-        mode: ReadMode::Lines,
-        ..Default::default()
-    });
+    let protected_read = read("Cargo.toml", ReadMode::Lines, false);
     assert_eq!(
         protected_read["in_write_scope"], "OUT_OF_SCOPE",
         "{protected_read}"
     );
 
-    let req_outside = ReadRequest {
-        path: Some("src/other.rs".into()),
-        mode: ReadMode::Lines,
-        include_hints: true,
-        ..Default::default()
-    };
-    let outside = read(&req_outside);
+    let outside = read("src/other.rs", ReadMode::Lines, true);
     assert_eq!(outside["in_write_scope"], "OUT_OF_SCOPE");
     let outside_hints = outside["Hints"].as_str().unwrap_or_default();
     assert!(outside_hints.contains("acdd_state"), "{outside_hints}");
@@ -313,20 +278,12 @@ fn read_with_state_module_resolves_active_node_scope_delta_and_hints() {
             detail: acdd_core::response::Detail::Compact,
         }))
         .unwrap();
-    let root_protected = read(&ReadRequest {
-        path: Some("Cargo.toml".into()),
-        mode: ReadMode::Lines,
-        ..Default::default()
-    });
+    let root_protected = read("Cargo.toml", ReadMode::Lines, false);
     assert_eq!(
         root_protected["in_write_scope"], "OUT_OF_SCOPE",
         "{root_protected}"
     );
-    let root_allowed = read(&ReadRequest {
-        path: Some("src/other.rs".into()),
-        mode: ReadMode::Lines,
-        ..Default::default()
-    });
+    let root_allowed = read("src/other.rs", ReadMode::Lines, false);
     assert_eq!(root_allowed["in_write_scope"], "ALLOWED", "{root_allowed}");
 }
 
@@ -424,15 +381,8 @@ fn workspace_services_active_node_context_uses_target_root_for_linked_worktree()
         }))
         .unwrap();
 
-    let services = WorkspaceServices::new(
-        root.clone(),
-        root.clone(),
-        None,
-        None,
-        Arc::new(adapter),
-        Arc::default(),
-    )
-    .unwrap();
+    let services =
+        WorkspaceServices::new(root.clone(), root.clone(), None, None, Arc::new(adapter)).unwrap();
     assert!(services.active_node_context().unwrap().is_none());
     let linked_ctx = services
         .with_target_root(linked_wt)

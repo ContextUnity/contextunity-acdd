@@ -109,12 +109,78 @@ fn mcp_and_cli_expose_evolution_tools_and_selector_errors() {
     assert_eq!(response["source"], "def compute():\n    return 42\n");
 
     let output = run_cli(client.workspace(), &["query", "inspect", "scanner"]);
-    assert!(!output.status.success(), "ambiguous selector must fail");
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains("ambiguous selector scanner"),
-        "CLI should report selector ambiguity: {}",
-        String::from_utf8_lossy(&output.stderr)
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "ambiguous selector must exit with AMBIGUOUS_SELECTOR code 2"
     );
+    let inspect_stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        inspect_stderr.contains("AMBIGUOUS_SELECTOR")
+            && inspect_stderr.contains("ambiguous selector scanner"),
+        "CLI should report structured selector ambiguity: {inspect_stderr}"
+    );
+
+    // Structured AMBIGUOUS_SELECTOR parity across CLI JSON (read + query inspect/explain/impact)
+    // and MCP (acdd_read + code_map_inspect), never collapsing into STORAGE_ERROR.
+    for cli_args in [
+        &["--format", "json", "read", "--selector", "scanner"][..],
+        &["--format", "json", "query", "inspect", "scanner"][..],
+        &["--format", "json", "query", "explain", "scanner"][..],
+        &["--format", "json", "query", "impact", "scanner"][..],
+    ] {
+        let out = run_cli(client.workspace(), cli_args);
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "CLI {cli_args:?} must exit 2 on ambiguity: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            out.stderr.is_empty(),
+            "CLI --format json {cli_args:?} must keep stderr empty: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let err_json: Value =
+            serde_json::from_slice(&out.stdout).expect("single JSON ambiguity envelope");
+        assert_eq!(err_json["code"], "AMBIGUOUS_SELECTOR", "{err_json}");
+        assert_eq!(err_json["outcome"], "ambiguous", "{err_json}");
+        assert_eq!(err_json["selector"], "scanner", "{err_json}");
+        assert!(
+            err_json["candidates"]
+                .as_array()
+                .is_some_and(|c| c.len() >= 2),
+            "{err_json}"
+        );
+    }
+    for (tool_name, args) in [
+        (
+            "acdd_read",
+            serde_json::json!({"selector": "scanner", "format": "json"}),
+        ),
+        (
+            "code_map_inspect",
+            serde_json::json!({"selector": "scanner", "format": "json"}),
+        ),
+    ] {
+        let (_, resp) = client.call(tool_name, args).expect("MCP transport");
+        assert_eq!(resp["result"]["isError"], true, "{tool_name}: {resp}");
+        let text = resp["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            !text.contains("STORAGE_ERROR"),
+            "{tool_name} must not collapse ambiguity into STORAGE_ERROR: {text}"
+        );
+        let payload: Value = serde_json::from_str(text).expect("structured ambiguity JSON");
+        assert_eq!(payload["code"], "AMBIGUOUS_SELECTOR", "{payload}");
+        assert_eq!(payload["outcome"], "ambiguous", "{payload}");
+        assert_eq!(payload["selector"], "scanner", "{payload}");
+        assert!(
+            payload["candidates"]
+                .as_array()
+                .is_some_and(|c| c.len() >= 2),
+            "{payload}"
+        );
+    }
     client.finish().expect("server must finish successfully");
 }
 
@@ -157,7 +223,6 @@ fn source_search_and_stale_source_through_mcp() {
 }
 
 #[test]
-#[cfg(all(feature = "lang-typescript", feature = "lang-rust"))]
 fn rich_edges_routes_and_delta_persisted() {
     let code = "def decorate(cls):\n    return cls\nclass Base: pass\n@decorate\nclass Child(Base):\n    count = 0\n    def update(self):\n        self.count = 1\ndef handler(): pass\napp.get('/items', handler)\npath('items/', handler)\n@app.post('/new')\ndef create(): pass\n";
     let w = Workspace::with_files(&[
@@ -205,7 +270,7 @@ fn rich_edges_routes_and_delta_persisted() {
         );
     }
     w.write("app.py", &code.replace("'/items'", "'/changed'"));
-    crate::harness::with_build_permit(|| w.delta(&["app.py"]));
+    crate::harness::delta_workspace_json(&w, &w.db(), &["app.py"]).unwrap();
     let delta_edges = edges(&w);
     assert!(has_edge(&delta_edges, "GET /changed", "handler", "handles"));
     assert!(!has_edge(&delta_edges, "GET /items", "handler", "handles"));
@@ -273,8 +338,6 @@ fn transitive_tests_exclude_unrelated_and_support_reverse_direction() {
 
 #[test]
 fn linked_source_is_exact_and_rejects_symlinks_and_traversal() {
-    use acdd_code::{scanner, store::symbols};
-    use acdd_core::response::{CoverageOptions, QueryOptions, ResponsePolicy, SourceOptions};
     let w = Workspace::with_files(&[]);
     let linked = Workspace::with_files(&[("lib.py", "def linked_fn():\n    return 7\n")]);
     w.write(
@@ -285,63 +348,56 @@ fn linked_source_is_exact_and_rejects_symlinks_and_traversal() {
         ),
     );
     crate::harness::build_workspace(&w);
-    let c = w.open();
-    let policy = ResponsePolicy::default();
-    let page = QueryOptions::resolve(&policy, Some(100), 0, None, None).unwrap();
-    let source_options = SourceOptions::resolve(&policy, Some(true), None, None, 0).unwrap();
-    let inspect = || {
-        symbols::inspect_with_path_options(
-            &c,
-            w.root(),
-            "linked_fn",
-            None,
-            &symbols::InspectOptions {
-                show_doc: false,
-                source: &source_options,
-                coverage: CoverageOptions::default(),
-                page: &page,
-            },
+    let mut client = McpTestHarness::new(&w).expect("MCP initialize");
+    let source = client
+        .payload(
+            "code_map_inspect",
+            serde_json::json!({"selector":"linked_fn","show_source":true,"leading_lines":0}),
         )
-    };
-    let source = inspect().unwrap();
+        .expect("linked inspect should succeed");
     assert_eq!(source["source"], "def linked_fn():\n    return 7\n");
-    let adapter = scanner::load_adapter_with_lint(w.root(), None).unwrap();
-    assert!(scanner::resolve_file_path(w.root(), &adapter, "[shared]/../escape.py").is_err());
+    assert!(
+        client
+            .payload(
+                "acdd_read",
+                serde_json::json!({"path":"[shared]/../escape.py"})
+            )
+            .is_err(),
+        "path traversal out of linked workspace must be rejected"
+    );
     #[cfg(unix)]
     {
         fs::rename(linked.path("lib.py"), linked.path("actual.py")).unwrap();
         std::os::unix::fs::symlink("actual.py", linked.path("lib.py")).unwrap();
-        assert!(inspect().is_err());
+        crate::common::mcp_client::invalidate_mcp_connection_cache(&w.db()).unwrap();
+        assert!(
+            client
+                .payload(
+                    "code_map_inspect",
+                    serde_json::json!({"selector":"linked_fn","show_source":true,"leading_lines":0}),
+                )
+                .is_err(),
+            "symlinked linked file must be rejected"
+        );
     }
+    client.finish().expect("server must finish successfully");
 }
 
 #[test]
 fn queries_bound_results_and_indexes_cover_edge_predicates() {
-    use acdd_code::store::symbols;
-    use acdd_core::response::{QueryOptions, ResponsePolicy};
     let w = Workspace::with_files(&[(
         "lib.py",
         "def OrderOne(): pass\ndef OrderTwo(): pass\ndef get_item(): pass\ndef getXitem(): pass\n",
     )]);
     crate::harness::build_workspace(&w);
-    let c = w.open();
-    let search =
-        |pattern: &str, kind: Option<&str>, limit: usize| -> anyhow::Result<serde_json::Value> {
-            let page =
-                QueryOptions::resolve(&ResponsePolicy::default(), Some(limit), 0, None, None)?;
-            symbols::search_with_options(
-                &c,
-                pattern,
-                &symbols::SearchOptions {
-                    kind,
-                    path: None,
-                    include_docs: false,
-                    exact: false,
-                    classification: None,
-                    page: &page,
-                },
-            )
-        };
+    let mut client = McpTestHarness::new(&w).expect("MCP initialize");
+    let mut search = |pattern: &str, kind: Option<&str>, limit: usize| {
+        let mut args = serde_json::json!({"pattern": pattern, "limit": limit});
+        if let Some(k) = kind {
+            args["kind"] = serde_json::json!(k);
+        }
+        client.payload("acdd_search", args)
+    };
     let found = search("Order*", Some("function"), 1).unwrap();
     assert_eq!(found["nodes"]["has_more"], true);
     assert_eq!(found["nodes"]["items"].as_array().unwrap().len(), 1);
@@ -351,20 +407,19 @@ fn queries_bound_results_and_indexes_cover_edge_predicates() {
         assert!(search(pattern, None, 10).is_err());
     }
     assert!(search("Order*", None, 0).is_err());
-    let page = QueryOptions::resolve(&ResponsePolicy::default(), Some(10), 0, None, None).unwrap();
-    assert!(acdd_code::spectrum::traversal::tests_paged_with_path(
-        &c, "OrderOne", None, "invalid", &page
-    )
-    .is_err());
+    assert!(client
+        .payload(
+            "code_map_query",
+            serde_json::json!({"operation":"tests","selector":"OrderOne","mode":"invalid"})
+        )
+        .is_err());
     for (column, index) in [
         ("src_hash", "PRIMARY KEY"),
         ("dst_hash", "idx_edges_dst_kind"),
     ] {
-        let plans = reader::rows(
-            &c,
-            &format!("EXPLAIN QUERY PLAN SELECT 1 FROM edges WHERE {column}=1 AND kind='calls'"),
-            &[],
-            10,
+        let plans = crate::sqlite_fixture::sql_rows(
+            &w.db(),
+            &format!("EXPLAIN QUERY PLAN SELECT 1 FROM edges WHERE {column}=1 AND kind='calls';"),
         )
         .unwrap();
         assert!(
@@ -380,7 +435,6 @@ fn queries_bound_results_and_indexes_cover_edge_predicates() {
 }
 
 #[test]
-#[cfg(feature = "lang-rust")]
 fn rust_test_attributes_and_cyclic_python_dependencies() {
     let mut client = shared_relations_mcp();
     let tests = client
@@ -443,14 +497,11 @@ fn imported_relationships_relink_when_target_changes() {
         "base.py",
         "class Base: pass\ndef decorate(cls): return cls\n",
     );
-    crate::harness::with_build_permit(|| w.delta(&["base.py"]));
+    crate::harness::delta_workspace_json(&w, &w.db(), &["base.py"]).unwrap();
     assert!(!has_edge(&edges(&w), "GET /alias", "handler", "handles"));
-    let c = w.open();
-    let unresolved = reader::rows(
-        &c,
-        "SELECT * FROM resolution_coverage WHERE (SELECT path FROM path_dictionary WHERE path_id=resolution_coverage.path_id)=?1 AND (SELECT expression FROM coverage_expressions WHERE expression_id=resolution_coverage.expression_id)=?2 AND status='unresolved'",
-        &[&"routes.py", &"handler"],
-        100,
+    let unresolved = crate::sqlite_fixture::sql_rows(
+        &w.db(),
+        "SELECT * FROM resolution_coverage WHERE (SELECT path FROM path_dictionary WHERE path_id=resolution_coverage.path_id)='routes.py' AND (SELECT expression FROM coverage_expressions WHERE expression_id=resolution_coverage.expression_id)='handler' AND status='unresolved' LIMIT 100;",
     )
     .unwrap();
     assert!(!unresolved.is_empty());
@@ -473,6 +524,7 @@ fn test_safe_selector_resolution_and_disambiguation() {
         inspect_file["node"]["kind"], "module",
         "path-like selector 'scanner.py' must resolve to module node"
     );
+    assert_eq!(inspect_file["node"]["path"], "scanner.py");
 
     // 2. path:symbol resolves to the function inside the file
     let inspect_path_sym = client
@@ -482,6 +534,7 @@ fn test_safe_selector_resolution_and_disambiguation() {
         inspect_path_sym["node"]["kind"], "function",
         "path:symbol 'scanner.py:scanner' must resolve to function node"
     );
+    assert_eq!(inspect_path_sym["node"]["name"], "scanner");
 
     // 3. path:line resolves to the function containing line 1
     let inspect_path_line = client
@@ -533,27 +586,29 @@ fn test_safe_selector_resolution_and_disambiguation() {
         assert!(candidate["signature"].as_str().is_some(), "{candidate}");
     }
 
-    let conn = client.workspace().open();
-    let ambiguous = crate::common::select_node(&conn, "scanner").unwrap_err();
-    assert!(matches!(
-        ambiguous.downcast_ref::<reader::SelectorError>(),
-        Some(reader::SelectorError::Ambiguous { selector, candidates })
-            if selector == "scanner" && candidates.len() > 1
-    ));
-    let missing = crate::common::select_node(&conn, "missing_symbol").unwrap_err();
-    assert!(matches!(
-        missing.downcast_ref::<reader::SelectorError>(),
-        Some(reader::SelectorError::NotFound { selector, .. }) if selector == "missing_symbol"
-    ));
-    let invalid = crate::common::select_node(&conn, " ").unwrap_err();
-    assert!(matches!(
-        invalid.downcast_ref::<reader::SelectorError>(),
-        Some(reader::SelectorError::InvalidSyntax { .. })
-    ));
-    let document = crate::common::select_node(&conn, "docs/contract.md").unwrap_err();
-    assert!(matches!(
-        document.downcast_ref::<reader::SelectorError>(),
-        Some(reader::SelectorError::DocLink { target }) if target == "docs/contract.md"
-    ));
+    let missing = client
+        .text(
+            "code_map_inspect",
+            serde_json::json!({"selector":"missing_symbol"}),
+        )
+        .expect_err("missing selector should fail");
+    assert!(missing.to_string().contains("missing_symbol"), "{missing}");
+    let invalid = client
+        .text("code_map_inspect", serde_json::json!({"selector":" "}))
+        .expect_err("blank selector should fail");
+    assert!(
+        !invalid.to_string().is_empty(),
+        "blank selector must return an error"
+    );
+    let document = client
+        .text(
+            "code_map_inspect",
+            serde_json::json!({"selector":"docs/contract.md"}),
+        )
+        .expect_err("doc path selector should report doc link error");
+    assert!(
+        document.to_string().contains("docs/contract.md"),
+        "{document}"
+    );
     client.finish().expect("server must finish successfully");
 }

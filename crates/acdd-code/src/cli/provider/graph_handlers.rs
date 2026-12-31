@@ -1,13 +1,13 @@
 //! Direct-decode typed handlers for all 10 `CodeGraphOp` queries over `CodeMapReader`.
 
-use super::codec::{
-    decode_typed, index_err_to_response, open_reader, paged_with_gen, rpc_schema_err,
-};
+use super::codec::{decode_typed, index_err_to_response, open_reader, rpc_schema_err};
 use acdd_code::reader::diagnostics::SqlStatementClass;
 use acdd_code::spectrum::traversal::{GraphQueryOptions, ImpactDirection};
 use acdd_core::errors::AcddError;
-use acdd_core::ports::code_client::{CodeGraphOp, CodeResponse, GraphQueryPayload};
-use acdd_core::response::CoverageOptions;
+use acdd_core::ports::code_client::{
+    CodeGraphOp, CodeImpactDirection, CodeResponse, GraphQueryPayload,
+};
+use acdd_core::response::{CoverageOptions, QueryOptions};
 use std::path::Path;
 
 pub(super) struct GraphQueryArgs<'a> {
@@ -18,6 +18,8 @@ pub(super) struct GraphQueryArgs<'a> {
     pub limit: Option<usize>,
     pub offset: Option<usize>,
     pub generation: Option<&'a str>,
+    pub direction: Option<CodeImpactDirection>,
+    pub include_coverage: bool,
 }
 
 pub(super) fn handle_graph_query(
@@ -26,13 +28,20 @@ pub(super) fn handle_graph_query(
     args: GraphQueryArgs<'_>,
 ) -> Result<CodeResponse, AcddError> {
     let reader = open_reader(db, root)?;
-    let page = paged_with_gen(args.limit, args.offset, args.generation)?;
+    let (adapter, _) = acdd_code::scanner::load_workspace(root, None)?;
+    let page = QueryOptions::resolve(
+        &adapter.response,
+        args.limit,
+        args.offset.unwrap_or(0),
+        None,
+        args.generation.map(str::to_owned),
+    )?;
     if args.op == CodeGraphOp::Sql {
         let sql = args
             .selector
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| rpc_schema_err("sql graph query requires a non-empty selector"))?;
+            .ok_or_else(|| rpc_schema_err("sql operation requires a SELECT or WITH selector"))?;
         match reader.classify_sql(sql) {
             SqlStatementClass::ReadOnly(_) => {}
             SqlStatementClass::Mutating => {
@@ -45,24 +54,26 @@ pub(super) fn handle_graph_query(
                     "exactly one SELECT or WITH statement is allowed",
                 ));
             }
-            SqlStatementClass::NotSql => {
-                return Err(rpc_schema_err(
-                    "sql operation requires a SELECT or WITH statement",
-                ));
-            }
+            SqlStatementClass::NotSql => {}
         }
     }
     let raw = if args.op == CodeGraphOp::Syntax {
         reader.syntax_paged(args.path.or(args.selector).unwrap_or(""), &page)
     } else {
+        let dir = match args.direction.unwrap_or(CodeImpactDirection::Inbound) {
+            CodeImpactDirection::Inbound => ImpactDirection::Inbound,
+            CodeImpactDirection::Outbound => ImpactDirection::Outbound,
+        };
         reader.query_with_path_options(
             args.op.as_str(),
             args.selector,
             args.path,
             &GraphQueryOptions {
                 depth: args.depth.unwrap_or(2),
-                direction: ImpactDirection::Inbound,
-                coverage: CoverageOptions::default(),
+                direction: dir,
+                coverage: CoverageOptions {
+                    include_coverage: args.include_coverage,
+                },
                 page: &page,
                 lint: None,
             },

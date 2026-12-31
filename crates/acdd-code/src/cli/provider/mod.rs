@@ -7,6 +7,7 @@ mod graph_handlers;
 mod handlers;
 mod lint_handlers;
 mod nav_handlers;
+mod read_handlers;
 mod search_handlers;
 
 use acdd_code::reader::codemap::CodeMapReader;

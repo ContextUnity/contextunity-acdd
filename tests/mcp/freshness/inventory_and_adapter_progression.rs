@@ -83,40 +83,20 @@ fn all_mcp_tools_admit_large_inventory_snapshot_without_raising_query_limit() {
     let refreshed: Value = serde_json::from_str(&response).unwrap();
     assert_eq!(refreshed["freshness"]["refresh"], "delta");
 
-    let page = acdd_core::response::QueryOptions::resolve(
-        &acdd_core::response::ResponsePolicy::default(),
-        Some(10),
-        0,
-        None,
-        None,
-    )
-    .unwrap();
-    let opts = acdd_code::spectrum::traversal::GraphQueryOptions {
-        lint: None,
-        depth: 1,
-        direction: acdd_code::spectrum::traversal::ImpactDirection::Inbound,
-        coverage: acdd_core::response::CoverageOptions::default(),
-        page: &page,
-    };
-    client
-        .server()
-        .expect("direct MCP server")
-        .read(|reader| {
-            let err = reader
-                .query_with_path_options(
-                    "sql",
-                    Some("SELECT zeroblob(8 * 1024 * 1024 + 1)"),
-                    None,
-                    &opts,
-                )
-                .unwrap_err();
-            assert!(
-                matches!(err, acdd_code::store::IndexError::RowBudgetExceeded(_)),
-                "expected 8 MiB limit error, got {err}"
-            );
-            Ok(Value::Null)
-        })
-        .unwrap();
+    let (_, limit_response) = client
+        .call(
+            "code_map_query",
+            json!({
+                "operation": "sql",
+                "selector": "SELECT zeroblob(8 * 1024 * 1024 + 1)",
+                "format": "json"
+            }),
+        )
+        .expect("MCP transport");
+    assert_eq!(
+        limit_response["result"]["isError"], true,
+        "expected 8 MiB limit error, got {limit_response}"
+    );
     client.finish().expect("server must finish successfully");
 }
 
@@ -124,7 +104,7 @@ struct ResponseFixture {
     workspace: Workspace,
     client: McpTestHarness,
     initial: Value,
-    identity: acdd_code::store::cache::Identity,
+    identity: DbFileIdentity,
     digest: String,
 }
 
@@ -141,8 +121,8 @@ impl ResponseFixture {
 
         let mut client = McpTestHarness::new(&workspace)?;
         let initial = client.document("src/README.md", json!({}))?;
-        let identity = acdd_code::store::cache::identity(&workspace.db())?;
-        let digest = scanner::digest(&fs::read(workspace.db())?);
+        let identity = db_file_identity(&workspace.db())?;
+        let digest = hex_sha256(&fs::read(workspace.db())?);
         Ok(Self {
             workspace,
             client,
@@ -153,7 +133,7 @@ impl ResponseFixture {
     }
 
     fn digest(&self) -> String {
-        scanner::digest(&fs::read(self.workspace.db()).unwrap())
+        hex_sha256(&fs::read(self.workspace.db()).unwrap())
     }
 
     fn finish(self) -> crate::harness::HarnessResult<()> {
@@ -214,7 +194,7 @@ fn adapter_changes_preserve_or_rebuild_facts_in_one_workspace() {
         assert_eq!(continued["sections"]["generation"], generation);
         assert_eq!(fixture.digest(), fixture.digest);
         assert_eq!(
-            acdd_code::store::cache::identity(&fixture.workspace.db()).unwrap(),
+            db_file_identity(&fixture.workspace.db()).unwrap(),
             fixture.identity
         );
     }
@@ -234,7 +214,7 @@ fn adapter_changes_preserve_or_rebuild_facts_in_one_workspace() {
         assert_eq!(error["result"]["isError"], true, "{invalid}: {error}");
         assert_eq!(fixture.digest(), fixture.digest);
         assert_eq!(
-            acdd_code::store::cache::identity(&fixture.workspace.db()).unwrap(),
+            db_file_identity(&fixture.workspace.db()).unwrap(),
             fixture.identity
         );
     }

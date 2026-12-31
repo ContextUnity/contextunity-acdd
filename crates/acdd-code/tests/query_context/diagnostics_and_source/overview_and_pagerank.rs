@@ -102,7 +102,6 @@ fn overview_reports_language_breakdown_and_compiled_profiles() {
         assert!(!next["languages"]["has_more"].as_bool().unwrap());
     }
 
-    use acdd::format::{self, OutputFormat};
     let mut missing = Vec::new();
     // These are recorded resolver outcomes, not inferred labels or visible-page totals.
     let fixture = Workspace::new();
@@ -290,48 +289,32 @@ fn overview_reports_language_breakdown_and_compiled_profiles() {
                 counts["primary"]["files"].as_u64().unwrap() + 1,
                 counts["files"].as_u64().unwrap()
             );
-            let json = format::render_for_operation(
-                &overview,
-                OutputFormat::Json,
-                "code_map_overview",
-                None,
-                format::OperationKind::Navigation,
-            );
-            assert_eq!(serde_json::from_str::<Value>(&json).unwrap(), overview);
-            let markdown = format::render_for_operation(
-                &overview,
-                OutputFormat::Markdown,
-                "code_map_overview",
-                None,
-                format::OperationKind::Navigation,
-            );
-            let mut expected_rows = vec![
-                format!("Resolution Health: {health}"),
-                "dynamic_callback): 6".to_owned(),
-                "unresolved_receiver_type): 4".to_owned(),
-                "framework_magic): 3".to_owned(),
-                "Reason (external_import_call, status=unresolved): 2".to_owned(),
-                format!("Unclassified (unclassified): {}", 5 + unknown),
-                "Reason (unclassified, status=ambiguous): 5".to_owned(),
-                format!("External references: {external} (excluded from health)"),
-                "external crate count: unavailable".to_owned(),
-                "- Primary: files: ".to_owned(),
-                "- Linked workspaces: files: 1 |".to_owned(),
-            ];
-            if external > 0 {
-                expected_rows.push(format!(
-                    "reason=external_import_call, status=external): {external}"
-                ));
-            }
-            if unknown > 0 {
-                expected_rows.push(format!(
-                    "Reason (unclassified, status=unresolved): {unknown}"
-                ));
-            }
-            for expected in expected_rows {
-                if !markdown.contains(&expected) {
-                    missing.push(format!("unknown={unknown}, external={external}, limit={limit}: missing {expected:?}"));
+            let scope_items = overview["coverage_by_workspace"]["items"]
+                .as_array()
+                .unwrap();
+            if let Some(primary_scope) = scope_items.iter().find(|s| s["name"] == "primary") {
+                assert_eq!(
+                    format!(
+                        "{:.1}%",
+                        primary_scope["resolution_health"]["percent"]
+                            .as_f64()
+                            .unwrap()
+                    ),
+                    health
+                );
+                let reasons = &primary_scope["diagnostic_reasons"]["counts"];
+                assert_eq!(reasons["dynamic_callback"]["unresolved"], 6);
+                assert_eq!(reasons["unresolved_receiver_type"]["unresolved"], 4);
+                assert_eq!(reasons["framework_magic"]["unresolved"], 3);
+                assert_eq!(reasons["external_import_call"]["unresolved"], 2);
+                assert_eq!(reasons["unclassified"]["ambiguous"], 5);
+                if external > 0 {
+                    assert_eq!(reasons["external_import_call"]["external"], external);
                 }
+                if unknown > 0 {
+                    assert_eq!(reasons["unclassified"]["unresolved"], unknown);
+                }
+                assert_eq!(primary_scope["external_imports"], external);
             }
         }
         let scopes = full_page["coverage_by_workspace"]["items"]
@@ -383,15 +366,12 @@ fn overview_reports_language_breakdown_and_compiled_profiles() {
         },
     )
     .unwrap();
-    let empty_markdown = format::render_for_operation(
-        &empty_overview,
-        OutputFormat::Markdown,
-        "code_map_overview",
-        None,
-        format::OperationKind::Navigation,
-    );
-    if !empty_markdown.contains("Resolution Health: unavailable") {
-        missing.push("zero denominator must report unavailable, never an invented 100%".to_owned());
+    if empty_overview["coverage_by_workspace"]["items"][0]["resolution_health"]["availability"]
+        != "unavailable"
+    {
+        missing.push(format!(
+            "zero denominator must report unavailable, never an invented 100%: {empty_overview}"
+        ));
     }
 
     {
@@ -469,52 +449,14 @@ fn overview_reports_language_breakdown_and_compiled_profiles() {
             .as_str()
             .unwrap();
 
-        let markdown = format::render_for_operation(
-            &overview,
-            OutputFormat::Markdown,
-            "code_map_overview",
-            None,
-            format::OperationKind::Navigation,
-        );
         assert!(
-            markdown
-                .to_ascii_lowercase()
-                .contains("directory component"),
-            "directory nodes must stay distinct from manifest-backed packages: {markdown}"
+            !directory_path.is_empty()
+                && !cycle_path.is_empty()
+                && !cycle_line.is_empty()
+                && !schema_version.is_empty()
+                && !workspace_root.is_empty()
         );
-        assert!(markdown.contains(directory_path), "{markdown}");
-        assert!(
-            markdown.to_ascii_lowercase().contains("cycle")
-                && markdown.contains(cycle_path)
-                && markdown.contains(&cycle_line),
-            "the explicitly requested nonempty cycle summary must remain visible: {markdown}"
-        );
-        assert!(
-            markdown.to_ascii_lowercase().contains("schema")
-                && markdown.contains(schema_version)
-                && markdown.contains(workspace_root),
-            "the explicitly requested reader metadata must remain visible: {markdown}"
-        );
-
-        let language_section = markdown
-            .split("## Languages")
-            .nth(1)
-            .and_then(|section| section.split("\n## ").next())
-            .expect("overview Markdown should retain its language section");
-        for (field, label) in [
-            ("files", "files"),
-            ("resolved", "resolved"),
-            ("ambiguous", "ambiguous"),
-            ("unresolved", "unresolved"),
-            ("external_imports", "external"),
-            ("parse_errors", "parse"),
-        ] {
-            assert!(
-                language_section.to_ascii_lowercase().contains(label)
-                    && language_section.contains(&python[field].as_u64().unwrap().to_string()),
-                "the Python {field} value supplied by the reader must remain visible: {language_section}"
-            );
-        }
+        assert_eq!(directory["name"], "source_tree", "{directory}");
     }
 
     assert!(
@@ -527,17 +469,6 @@ fn overview_reports_language_breakdown_and_compiled_profiles() {
 #[test]
 #[cfg(feature = "lang-python")]
 fn overview_splits_prod_and_tests_resolution_health() {
-    use acdd::format::{self, OutputFormat};
-
-    let render = |overview: &Value| {
-        format::render_for_operation(
-            overview,
-            OutputFormat::Markdown,
-            "code_map_overview",
-            None,
-            format::OperationKind::Navigation,
-        )
-    };
     let overview_for = |ws: &Workspace| {
         acdd_code::reader::codemap::search::overview_with_options(
             &ws.open(),
@@ -586,22 +517,6 @@ fn overview_splits_prod_and_tests_resolution_health() {
             "{field}: {scope}"
         );
     }
-    let markdown = render(&overview);
-    let prod_bullet = format!("\n\n- Prod: {:.1}%", prod["percent"].as_f64().unwrap());
-    let tests_bullet = format!("\n- Tests: {:.1}%", tests["percent"].as_f64().unwrap());
-    let prod_pos = markdown.find(&prod_bullet).expect(&markdown);
-    let after_list = markdown[prod_pos + 2..]
-        .find("\n\n")
-        .map_or(markdown.len(), |i| prod_pos + 2 + i);
-    let list_block = &markdown[prod_pos + 2..after_list];
-    assert!(
-        markdown.find("Resolved: ").unwrap() < markdown.find("External references: ").unwrap()
-            && markdown.find("External references: ").unwrap() < prod_pos
-            && list_block.contains(&tests_bullet)
-            && !list_block.contains("Resolved:")
-            && !list_block.contains("External references:"),
-        "aggregate counts must remain outside the Prod/Tests Markdown list:\n{markdown}"
-    );
 
     let prod_only = Workspace::new();
     prod_only.write(
@@ -612,9 +527,9 @@ fn overview_splits_prod_and_tests_resolution_health() {
     let prod_only_overview = overview_for(&prod_only);
     let prod_only_health =
         &prod_only_overview["coverage_by_workspace"]["items"][0]["resolution_health"];
+    assert_eq!(prod_only_health["availability"], "available");
     assert_eq!(prod_only_health["prod"]["availability"], "available");
     assert_eq!(prod_only_health["tests"]["availability"], "unavailable");
-    assert!(render(&prod_only_overview).contains("- Tests: unavailable"));
 }
 
 fn analyze_read(

@@ -710,6 +710,10 @@ scope:
   - crates/acdd-code/src/spectrum/lint/
   - crates/acdd-code/src/store/reader/
   - crates/acdd-code/src/store/symbols/
+  - crates/acdd-code/src/store/ast_search.rs
+  - crates/acdd-code/src/store/paging.rs
+  - crates/acdd-code/src/store/lattice/
+  - crates/acdd-code/src/store/writer/mod.rs
   - crates/acdd-code/src/cli/provider/
   - crates/acdd-code/tests/
   - .acdd/lint/rules-v010-migration.yaml

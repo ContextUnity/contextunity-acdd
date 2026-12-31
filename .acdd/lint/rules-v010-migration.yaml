@@ -178,7 +178,7 @@ rules:
             pub fn outside() -> usize { RETIRED_MCP_TOOLS.len() }
 
   - id: ARCH-V010-HOST-NO-INDEX-COUPLING
-    severity: warn
+    severity: error
     kind: forbid_dependency
     from:
       paths:
@@ -352,14 +352,14 @@ rules:
   # =========================================================================
 
   - id: ARCH-V010-NO-VALUE-IN-CODE-PROVIDER
-    severity: warn
+    severity: error
     kind: forbid_dependency
     from:
       paths:
-        - "crates/acdd-core/src/ports/code_client.rs"
+        - "crates/acdd-core/src/ports/code_client/**"
         - "crates/acdd-code/src/cli/provider/**"
-        - "src/state_bridge/code_domain/**"
-        - "crates/acdd/src/state_bridge/code_domain/**"
+        - "src/state_bridge/common.rs"
+        - "src/state_bridge/code_domain/provider.rs"
       exclude_paths:
         - "**/tests.rs"
         - "**/tests/**"
@@ -1682,10 +1682,6 @@ rules:
     kind: ast_pattern
     from:
       paths:
-        - "crates/acdd-code/src/spectrum/lint/allow.rs"
-        - "crates/acdd-code/src/reader/edit_pulse/**"
-        - "crates/acdd-code/src/spectrum/lint/docs_catalog.rs"
-        - "crates/acdd-code/src/spectrum/lint/hygiene/production_paths.rs"
         - "crates/acdd-code/src/spectrum/lint/allow.rs"
         - "crates/acdd-code/src/reader/edit_pulse/**"
         - "crates/acdd-code/src/spectrum/lint/docs/**"

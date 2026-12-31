@@ -1,8 +1,6 @@
 use super::support::{git_cmd, init_git_repo_on_branch, pass_review_json, TestProvider};
 use crate::common::Workspace;
 use acdd::state_bridge::build_domain_providers;
-use acdd_code::spectrum::analyze::collect_untouched_cochange_siblings;
-use acdd_code::store::reader;
 use acdd_core::contracts::ids::{GateId, RunId, WorkerId};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::ports::{
@@ -23,14 +21,7 @@ fn init_lint_repo(ws: &Workspace, branch: &str) {
 
 fn open_real_engine(ws: &Workspace) -> StateEngine {
     let adapter = acdd_core::config::load_adapter(ws.root(), None).unwrap();
-    let providers = build_domain_providers(
-        ws.root(),
-        &adapter,
-        &crate::common::lint_of(ws.root(), &adapter),
-        None,
-        Vec::new(),
-    )
-    .unwrap();
+    let providers = build_domain_providers(ws.root(), &adapter, None, Vec::new()).unwrap();
     let cfg = acdd_state::usecases::StateEngineConfig {
         workspace_root: ws.root().to_path_buf(),
         worktree: ws.root().to_path_buf(),
@@ -294,14 +285,7 @@ fn lint_gate_run() -> LintGateRun {
     ws.build();
 
     let adapter = acdd_core::config::load_adapter(ws.root(), None).unwrap();
-    let providers = build_domain_providers(
-        ws.root(),
-        &adapter,
-        &crate::common::lint_of(ws.root(), &adapter),
-        None,
-        Vec::new(),
-    )
-    .unwrap();
+    let providers = build_domain_providers(ws.root(), &adapter, None, Vec::new()).unwrap();
     providers
         .validate_check_ref("lint.lint", &json!({"categories": ["arch", "docs"]}))
         .expect("real CodeDomainProvider registers lint.lint");
@@ -390,37 +374,31 @@ fn lint_gate_capability_registration_and_no_index_invariants() {
         ),
     ]);
     let no_db_adapter = acdd_core::config::load_adapter(no_db.root(), None).unwrap();
-    let no_db_items = build_domain_providers(
-        no_db.root(),
-        &no_db_adapter,
-        &crate::common::lint_of(no_db.root(), &no_db_adapter),
-        None,
-        Vec::new(),
-    )
-    .unwrap()
-    .provide_context(
-        "docs.invariants",
-        &acdd_core::ports::DomainContextReq {
-            run_id: RunId::new("no-db").unwrap(),
-            node_cursor: "t1.build".parse().unwrap(),
-            gate_id: GateId::new("build").unwrap(),
-            workspace_root: no_db.root().to_path_buf(),
-            worktree: no_db.root().to_path_buf(),
-            admitted_scope: Vec::new(),
-            target: None,
-            max_bytes: 16_384,
-            path_policy: Default::default(),
-            baseline_ref: None,
-            candidate_tree: None,
-            candidate_object_dir: None,
-            rejected_claim_trees: Vec::new(),
-            reserved_task_scopes: Vec::new(),
-            lens_globs: Vec::new(),
-            citation_text: None,
-            params: Value::Null,
-        },
-    )
-    .unwrap();
+    let no_db_items = build_domain_providers(no_db.root(), &no_db_adapter, None, Vec::new())
+        .unwrap()
+        .provide_context(
+            "docs.invariants",
+            &acdd_core::ports::DomainContextReq {
+                run_id: RunId::new("no-db").unwrap(),
+                node_cursor: "t1.build".parse().unwrap(),
+                gate_id: GateId::new("build").unwrap(),
+                workspace_root: no_db.root().to_path_buf(),
+                worktree: no_db.root().to_path_buf(),
+                admitted_scope: Vec::new(),
+                target: None,
+                max_bytes: 16_384,
+                path_policy: Default::default(),
+                baseline_ref: None,
+                candidate_tree: None,
+                candidate_object_dir: None,
+                rejected_claim_trees: Vec::new(),
+                reserved_task_scopes: Vec::new(),
+                lens_globs: Vec::new(),
+                citation_text: None,
+                params: Value::Null,
+            },
+        )
+        .unwrap();
     for (id, enforced) in [("INV-ON-LINT", true), ("INV-OFF-LINT", false)] {
         let item = no_db_items["items"]
             .as_array()
@@ -916,14 +894,7 @@ fn xray_fixture() -> XrayFixture {
     ws.build();
     let adapter = acdd_core::config::Adapter::default();
     let db_path = root.join(".acdd/code-map.sqlite");
-    let providers = build_domain_providers(
-        root,
-        &adapter,
-        &crate::common::lint_of(root, &adapter),
-        Some(&db_path),
-        Vec::new(),
-    )
-    .unwrap();
+    let providers = build_domain_providers(root, &adapter, Some(&db_path), Vec::new()).unwrap();
     let mut many_changed: Vec<String> = (0..9).map(|i| format!("src/changed_{i}.rs")).collect();
     many_changed.push("src/baseline.rs".to_owned());
     let exposure_policy = acdd_core::path_policy::WorkspacePathPolicy::from_workspace_config(
@@ -966,9 +937,6 @@ fn lint_gate_duplicates_cochange_exposure_and_same_file_callable_identity() {
         check_req,
     } = xray_fixture();
     let root = ws.root();
-    let db_path = root.join(".acdd/code-map.sqlite");
-    let many_changed = check_req.changed_paths.clone();
-    let exposure_policy = check_req.path_policy.clone();
     let disallowed_paths = xray_disallowed_paths();
 
     // 1. Comment + line-shift edit on baseline.rs: pre-existing exact clones & Original::same_name stay Warn (Passed),
@@ -1010,21 +978,6 @@ fn lint_gate_duplicates_cochange_exposure_and_same_file_callable_identity() {
         }
         other => panic!("comment/line-shift edit must pass: {other:?}"),
     }
-    let conn = reader::open_locked(&db_path, root).unwrap();
-    let siblings =
-        collect_untouched_cochange_siblings(&conn, root, &many_changed, Some(&exposure_policy), 3)
-            .unwrap();
-    assert!(
-            siblings.iter().any(|(_, sib, _)| sib == "src/eligible_ninth.rs"),
-            "higher-count changed/disallowed siblings must not suppress eligible_ninth.rs: {siblings:?}"
-        );
-    assert!(
-            siblings
-                .iter()
-                .all(|(_, sib, _)| !disallowed_paths.contains(sib)),
-            "exposure-disallowed siblings must not leak from collect_untouched_cochange_siblings: {siblings:?}"
-        );
-    drop(conn);
 
     // 2. Canonical callable structural identity: adding Introduced::same_name in the same file
     //    as Original::same_name MUST promote to duplicates.exact Error.
@@ -1398,56 +1351,87 @@ pub fn new_masked_clone(x: i32) -> i32 {
 
 #[test]
 fn lint_severity_alias_and_rule_owner_categories_matrix() {
-    use acdd_code::lint_contract::{LintCategory as C, LintSeverity as S};
-    for (raw, expected) in [("warn", S::Warn), ("warning", S::Warn), ("error", S::Error)] {
-        assert_eq!(raw.parse::<S>().unwrap(), expected, "{raw}");
+    use acdd_core::ports::code_client::{LintCategoryWire as C, LintSeverityWire as S};
+    for (raw, expected) in [("warn", S::Warn), ("error", S::Error)] {
         assert_eq!(
             serde_json::from_value::<S>(json!(raw)).unwrap(),
             expected,
             "{raw}"
         );
+        assert_eq!(expected.as_str(), raw);
     }
-    assert!("fatal".parse::<S>().is_err());
+    assert!(serde_json::from_value::<S>(json!("warning")).is_err());
+    assert!(serde_json::from_value::<S>(json!("fatal")).is_err());
 
-    let ids = |raw: &[&str]| raw.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
-    let default = C::DEFAULT_VERIFY.to_vec();
-    let with = |extra: &[C]| [default.clone(), extra.to_vec()].concat();
-    for (label, requested, rules, expected) in [
-        ("no rules keeps engine default", None, ids(&[]), None),
-        ("repo rule id adds nothing", None, ids(&["ARCH-X"]), None),
-        (
-            "unknown prefix adds nothing",
-            None,
-            ids(&["bogus.rule"]),
-            None,
-        ),
-        (
-            "owner appended to default",
-            None,
-            ids(&["cycles.scc"]),
-            Some(with(&[C::Cycles])),
-        ),
-        (
-            "explicit categories preserved",
-            Some(vec![C::Syntax]),
-            ids(&[
-                " dead_tails.unreachable ",
-                "duplicates.block",
-                "dead_tails.x",
-            ]),
-            Some(vec![C::Syntax, C::DeadTails, C::Duplicates]),
-        ),
-        (
-            "owner already requested",
-            Some(vec![C::Cycles]),
-            ids(&["cycles.scc"]),
-            Some(vec![C::Cycles]),
-        ),
+    // Core lint check schema enumerates all categories and canonical severities.
+    let schema = acdd_core::ports::lint_check_input_schema();
+    let expected_cats: Vec<serde_json::Value> = C::ALL.iter().map(|c| json!(c.as_str())).collect();
+    assert_eq!(
+        schema.properties["categories"]
+            .items
+            .as_deref()
+            .expect("categories items")
+            .enum_values,
+        Some(expected_cats)
+    );
+    assert_eq!(
+        schema.properties["severity"].enum_values,
+        Some(vec![json!("warn"), json!("error")])
+    );
+
+    // CLI wire contract accepts canonical severities and rejects aliases/unknowns;
+    // `--rule` filters cleanly through `acdd lint`.
+    let ws = Workspace::with_files(&[
+        ("acdd.yaml", "roots: [src]\n"),
+        ("src/lib.rs", "pub fn ok() -> i32 { 1 }\n"),
+    ]);
+    ws.build();
+    for sev in ["warn", "error"] {
+        let out = crate::common::cli::run_acdd_with_root(
+            "--root",
+            ws.root(),
+            &["--format", "json", "lint", "--severity", sev],
+        );
+        assert!(
+            out.status.success(),
+            "severity {sev} must succeed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    for bad in ["warning", "fatal"] {
+        let out = crate::common::cli::run_acdd_with_root(
+            "--root",
+            ws.root(),
+            &["--format", "json", "lint", "--severity", bad],
+        );
+        assert!(!out.status.success(), "severity {bad} must fail");
+    }
+    for args in [
+        &["--format", "json", "lint", "--rule", "cycles.scc"][..],
+        &[
+            "--format",
+            "json",
+            "lint",
+            "--categories",
+            "syntax",
+            "--rule",
+            "dead_tails.unreachable",
+        ][..],
+        &[
+            "--format",
+            "json",
+            "lint",
+            "--categories",
+            "cycles",
+            "--rule",
+            "cycles.scc",
+        ][..],
     ] {
-        assert_eq!(
-            C::with_rule_owners(requested.as_deref(), &rules),
-            expected,
-            "{label}"
+        let out = crate::common::cli::run_acdd_with_root("--root", ws.root(), args);
+        assert!(
+            out.status.success(),
+            "{args:?} must succeed: {}",
+            String::from_utf8_lossy(&out.stderr)
         );
     }
 }

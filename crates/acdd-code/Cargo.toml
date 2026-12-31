@@ -101,3 +101,7 @@ required-features = ["test-support"]
 [[test]]
 name = "linker"
 required-features = ["test-support"]
+
+[[test]]
+name = "query_context"
+required-features = ["test-support"]

@@ -1,4 +1,5 @@
 use crate::format::{self, BoundedPresentation, DiscoveryKind, OperationKind, OutputFormat};
+use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::format::json::estimate_json_bytes;
 use acdd_core::response::{ResponsePolicy, MAX_OUTPUT_BYTES};
 use rmcp::model::{CallToolResult, ContentBlock};
@@ -47,7 +48,7 @@ pub(crate) fn result_for_presented(
 ) -> CallToolResult {
     let budget = policy.max_output_bytes.clamp(1024, MAX_OUTPUT_BYTES) - ENVELOPE_RESERVE;
     match value {
-        Ok(value) => match format::present_value_bounded(
+        Ok(value) => present_ok_value(
             value,
             budget,
             format::PresentationOptions {
@@ -57,75 +58,72 @@ pub(crate) fn result_for_presented(
                 explain,
                 discovery,
             },
-            &|text: &str| {
-                estimate_json_bytes(&CallToolResult::success(vec![ContentBlock::text(text)]))
-            },
-        ) {
-            BoundedPresentation::Ok(rendered) => {
-                CallToolResult::success(vec![ContentBlock::text(rendered)])
-            }
-            BoundedPresentation::AstDiagnostic(rendered) => {
-                CallToolResult::error(vec![ContentBlock::text(rendered)])
-            }
-            BoundedPresentation::Oversized(message) => bounded_error(&message, budget),
-        },
-        Err(error) => {
-            if let Some(acdd_code::store::reader::SelectorError::Ambiguous {
-                selector,
-                candidates,
-            }) = error
-                .chain()
-                .find_map(|cause| cause.downcast_ref::<acdd_code::store::reader::SelectorError>())
-            {
-                let bounded =
-                    |text: &str, maximum: usize| text.chars().take(maximum).collect::<String>();
-                let candidate_values = candidates
-                    .iter()
-                    .take(8)
-                    .map(|candidate| {
-                        json!({
-                            "id": bounded(&candidate.id, 256),
-                            "path": bounded(&candidate.path, 256),
-                            "line": candidate.line,
-                            "qualname": bounded(&candidate.qualname, 256),
-                            "signature": bounded(&candidate.signature, 512),
-                        })
-                    })
-                    .collect::<Vec<_>>();
-                let envelope = json!({
-                    "outcome":"ambiguous",
-                    "selector":bounded(selector, 512),
-                    "message":format!("ambiguous selector {}; use an exact node id or workspace-relative path", bounded(selector, 512)),
-                    "total":candidates.len(),
-                    "candidates":candidate_values,
-                });
-                return CallToolResult::error(vec![ContentBlock::text(envelope.to_string())]);
-            }
-            if let Some(state_err) = error
-                .chain()
-                .find_map(|cause| cause.downcast_ref::<acdd_core::errors::AcddError>())
-            {
-                let mut err_obj = serde_json::Map::new();
-                err_obj.insert("code".into(), json!(state_err.code.as_str()));
-                err_obj.insert("message".into(), json!(state_err.message));
-                if let Some(hint) = &state_err.hint {
-                    err_obj.insert("hint".into(), json!(hint));
-                }
-                let text = json!({ "error": Value::Object(err_obj) }).to_string();
-                return if text.len() <= budget {
-                    CallToolResult::error(vec![ContentBlock::text(text)])
-                } else {
-                    bounded_error(
-                        &format!("{}: {}", state_err.code, state_err.message),
-                        budget,
-                    )
-                };
-            }
-            match crate::state_bridge::budget_exhaustion_hint(&error) {
-                Some(hint) => bounded_error(&hint, budget),
-                None => bounded_error(&format!("{error:#}"), budget),
-            }
+        ),
+        Err(error) => format_error_result(error, budget),
+    }
+}
+
+fn present_ok_value(
+    value: Value,
+    budget: usize,
+    options: format::PresentationOptions<'_>,
+) -> CallToolResult {
+    match format::present_value_bounded(value, budget, options, &|text: &str| {
+        estimate_json_bytes(&CallToolResult::success(vec![ContentBlock::text(text)]))
+    }) {
+        BoundedPresentation::Ok(rendered) => {
+            CallToolResult::success(vec![ContentBlock::text(rendered)])
         }
+        BoundedPresentation::AstDiagnostic(rendered) => {
+            CallToolResult::error(vec![ContentBlock::text(rendered)])
+        }
+        BoundedPresentation::Oversized(message) => bounded_error(&message, budget),
+    }
+}
+
+fn format_error_result(error: anyhow::Error, budget: usize) -> CallToolResult {
+    if let Some(state_err) = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<AcddError>())
+    {
+        return format_acdd_error(state_err, budget);
+    }
+    match crate::state_bridge::budget_exhaustion_hint(&error) {
+        Some(hint) => bounded_error(&hint, budget),
+        None => bounded_error(&format!("{error:#}"), budget),
+    }
+}
+
+fn format_acdd_error(state_err: &AcddError, budget: usize) -> CallToolResult {
+    if state_err.code == ErrorCode::AmbiguousSelector {
+        return format_ambiguous_selector_error(state_err, budget);
+    }
+    let mut err_obj = serde_json::Map::new();
+    err_obj.insert("code".into(), json!(state_err.code.as_str()));
+    err_obj.insert("message".into(), json!(state_err.message));
+    if let Some(hint) = &state_err.hint {
+        err_obj.insert("hint".into(), json!(hint));
+    }
+    let text = json!({ "error": Value::Object(err_obj) }).to_string();
+    let fallback = format!("{}: {}", state_err.code, state_err.message);
+    text_or_bounded_error(text, &fallback, budget)
+}
+
+fn format_ambiguous_selector_error(state_err: &AcddError, budget: usize) -> CallToolResult {
+    let (envelope, human) =
+        crate::state_bridge::code_domain::read_surface::format_ambiguous_selector_payload(
+            state_err,
+        );
+    let text = envelope.to_string();
+    let fallback = format!("{}: {human}", state_err.code);
+    text_or_bounded_error(text, &fallback, budget)
+}
+
+fn text_or_bounded_error(text: String, fallback: &str, budget: usize) -> CallToolResult {
+    if text.len() <= budget {
+        CallToolResult::error(vec![ContentBlock::text(text)])
+    } else {
+        bounded_error(fallback, budget)
     }
 }
 
@@ -463,33 +461,40 @@ mod tests {
 
     #[test]
     fn interrupted_sqlite_query_reports_a_recovery_path() {
-        use acdd_code::store::facade::codemap_handle::QueryInterrupt;
-        use acdd_core::contracts::limits::QueryBudgetClass;
-
-        for (index_error, expected_header) in [
+        for (err, expected_header) in [
             (
-                acdd_code::store::IndexError::OperationInterrupted("query interrupted".into()),
+                AcddError::new(
+                    ErrorCode::StorageError,
+                    "Graph query exceeded its SQLite budget.",
+                )
+                .with_hint(
+                    "Narrow the selector to an indexed symbol or path, reduce traversal depth, and retry.",
+                ),
                 "Graph query exceeded its SQLite budget.",
             ),
             (
-                acdd_code::store::IndexError::OperationInterrupted(QueryInterrupt::with_budget(
-                    "interrupted".into(),
-                    Some(QueryBudgetClass::Interactive.duration()),
-                    Some(QueryBudgetClass::Interactive),
-                )),
+                AcddError::new(
+                    ErrorCode::StorageError,
+                    "Graph query exceeded the 2s SQLite budget.",
+                )
+                .with_hint(
+                    "Narrow the selector to an indexed symbol or path, reduce traversal depth, and retry.",
+                ),
                 "Graph query exceeded the 2s SQLite budget.",
             ),
             (
-                acdd_code::store::IndexError::OperationInterrupted(QueryInterrupt::with_budget(
-                    "interrupted".into(),
-                    Some(QueryBudgetClass::WorkspaceScan.duration()),
-                    Some(QueryBudgetClass::WorkspaceScan),
-                )),
+                AcddError::new(
+                    ErrorCode::StorageError,
+                    "Graph query exceeded the 300s SQLite budget.",
+                )
+                .with_hint(
+                    "Narrow the selector to an indexed symbol or path, reduce traversal depth, and retry.",
+                ),
                 "Graph query exceeded the 300s SQLite budget.",
             ),
         ] {
             let result = result_for(
-                Err(index_error.into()),
+                Err(err.into()),
                 &ResponsePolicy::default(),
                 OutputFormat::default(),
                 OperationKind::Navigation,
@@ -497,39 +502,48 @@ mod tests {
                 None,
             );
             assert_eq!(result.is_error, Some(true));
-            let message = result.content[0].as_text().unwrap().text.as_str();
+            let payload: Value =
+                serde_json::from_str(result.content[0].as_text().unwrap().text.as_str()).unwrap();
+            assert_eq!(payload["error"]["code"], "STORAGE_ERROR");
+            let message = payload["error"]["message"].as_str().unwrap();
             assert!(message.contains(expected_header), "{message}");
-            assert!(message.contains("reduce traversal depth"), "{message}");
+            let hint = payload["error"]["hint"].as_str().unwrap();
+            assert!(hint.contains("reduce traversal depth"), "{hint}");
             assert!(!message.contains("2-second SQLite budget"), "{message}");
         }
     }
 
     #[test]
     fn index_error_wrapped_ambiguous_selector_preserves_structured_json_envelope() {
-        let selector_err = acdd_code::store::reader::SelectorError::Ambiguous {
-            selector: "scanner".to_owned(),
-            candidates: vec![
-                acdd_code::store::reader::AmbiguousCandidate {
-                    id: "py:scanner.py:1".to_owned(),
-                    path: "scanner.py".to_owned(),
-                    line: 1,
-                    qualname: "scanner".to_owned(),
-                    signature: "def scanner():".to_owned(),
+        let structured = json!({
+            "outcome": "ambiguous",
+            "selector": "scanner",
+            "message": "ambiguous selector scanner; use an exact node id or workspace-relative path",
+            "total": 2,
+            "candidates": [
+                {
+                    "id": "py:scanner.py:1",
+                    "path": "scanner.py",
+                    "line": 1,
+                    "qualname": "scanner",
+                    "signature": "def scanner():"
                 },
-                acdd_code::store::reader::AmbiguousCandidate {
-                    id: "py:other.py:5".to_owned(),
-                    path: "other.py".to_owned(),
-                    line: 5,
-                    qualname: "scanner".to_owned(),
-                    signature: "def scanner(x):".to_owned(),
-                },
-            ],
-        };
-        let wrapped = acdd_code::store::IndexError::from_anyhow(
-            anyhow::Error::new(selector_err).context("query context"),
-        );
+                {
+                    "id": "py:other.py:5",
+                    "path": "other.py",
+                    "line": 5,
+                    "qualname": "scanner",
+                    "signature": "def scanner(x):"
+                }
+            ]
+        });
+        let wrapped = anyhow::Error::new(AcddError::new(
+            ErrorCode::AmbiguousSelector,
+            structured.to_string(),
+        ))
+        .context("query context");
         let res = result_for(
-            Err(wrapped.into()),
+            Err(wrapped),
             &ResponsePolicy::default(),
             OutputFormat::default(),
             OperationKind::Navigation,
@@ -549,6 +563,25 @@ mod tests {
         assert_eq!(candidates[0]["line"], 1);
         assert_eq!(candidates[0]["qualname"], "scanner");
         assert_eq!(candidates[0]["signature"], "def scanner():");
+
+        let plain = AcddError::new(
+            ErrorCode::AmbiguousSelector,
+            "ambiguous selector scanner; use an exact node id or workspace-relative path",
+        )
+        .with_hint("pass an exact node id");
+        let plain_res = result_for(
+            Err(plain.into()),
+            &ResponsePolicy::default(),
+            OutputFormat::default(),
+            OperationKind::Navigation,
+            "Result",
+            None,
+        );
+        assert_eq!(plain_res.is_error, Some(true));
+        let plain_payload: Value =
+            serde_json::from_str(plain_res.content[0].as_text().unwrap().text.as_str()).unwrap();
+        assert_eq!(plain_payload["outcome"], "ambiguous");
+        assert_eq!(plain_payload["hint"], "pass an exact node id");
     }
 
     #[test]

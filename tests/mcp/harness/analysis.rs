@@ -1,7 +1,8 @@
 use crate::common::Workspace;
 use crate::harness::{HarnessResult, McpTestHarness};
-use acdd_code::store::reader;
+use crate::sqlite_fixture::{sql_i64, sql_rows, sql_scalar};
 use serde_json::Value;
+use std::path::{Path, PathBuf};
 
 /// Owns the real workspace used by MCP analysis contract tests.
 pub struct AnalysisFixture {
@@ -20,8 +21,7 @@ impl AnalysisFixture {
     }
 
     pub fn indexed_files(files: &[(&str, &str)]) -> Self {
-        let workspace = Workspace::new();
-        workspace.write_all(files);
+        let workspace = Workspace::with_files(files);
         crate::harness::build_workspace(&workspace);
         Self { workspace }
     }
@@ -51,56 +51,50 @@ impl AnalysisFixture {
         McpTestHarness::new(&self.workspace)
     }
 
-    pub fn rows(
-        &self,
-        query: &str,
-        parameters: &[&dyn rusqlite::ToSql],
-        limit: usize,
-    ) -> anyhow::Result<Vec<Value>> {
-        let connection = self.workspace.open();
-        reader::rows(&connection, query, parameters, limit)
+    pub fn rows(&self, query: &str, limit: usize) -> anyhow::Result<Vec<Value>> {
+        let mut rows = sql_rows(&self.workspace.db(), query)?;
+        rows.truncate(limit);
+        Ok(rows)
     }
 }
 
-/// Guards against mutations in tight loops using a retained read-only SQLite connection.
+/// Guards against mutations in tight loops using database file digest + schema version + output_root.
 pub struct PersistedWriteMarker {
-    connection: rusqlite::Connection,
+    database: PathBuf,
     baseline: (i64, i64, String),
 }
 
 impl PersistedWriteMarker {
     pub fn new(workspace: &Workspace) -> Self {
-        let connection = rusqlite::Connection::open_with_flags(
-            workspace.db_path(),
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .unwrap_or_else(|error| panic!("could not open test workspace index read-only: {error:#}"));
-        let baseline = Self::query_marker(&connection);
-        Self {
-            connection,
-            baseline,
-        }
+        let database = workspace.db();
+        let baseline = Self::query_marker(&database);
+        Self { database, baseline }
     }
 
-    fn query_marker(connection: &rusqlite::Connection) -> (i64, i64, String) {
-        let data_version: i64 = connection
-            .query_row("PRAGMA data_version", [], |row| row.get(0))
-            .unwrap_or_else(|error| panic!("could not read PRAGMA data_version: {error:#}"));
-        let schema_version: i64 = connection
-            .query_row("PRAGMA schema_version", [], |row| row.get(0))
+    fn query_marker(database: &Path) -> (i64, i64, String) {
+        let mut bytes = std::fs::read(database)
+            .unwrap_or_else(|error| panic!("could not read test workspace index: {error:#}"));
+        let wal = PathBuf::from(format!("{}-wal", database.display()));
+        if let Ok(wal_bytes) = std::fs::read(&wal) {
+            bytes.extend_from_slice(&wal_bytes);
+        }
+        let digest = acdd_core::format::hash::sha256_bytes(&bytes);
+        let data_fingerprint = i64::from_le_bytes(digest[..8].try_into().unwrap());
+        let schema_version = sql_i64(database, "PRAGMA schema_version;")
             .unwrap_or_else(|error| panic!("could not read PRAGMA schema_version: {error:#}"));
-        let output_root: String = connection
-            .query_row(
-                "SELECT value FROM metadata WHERE key = 'output_root'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap_or_else(|error| panic!("could not read output_root metadata: {error:#}"));
-        (data_version, schema_version, output_root)
+        let output_root = match sql_scalar(
+            database,
+            "SELECT value FROM metadata WHERE key = 'output_root';",
+        ) {
+            Ok(Some(value)) => value,
+            Ok(None) => String::new(),
+            Err(error) => panic!("could not read output_root metadata: {error:#}"),
+        };
+        (data_fingerprint, schema_version, output_root)
     }
 
     pub fn current(&self) -> (i64, i64, String) {
-        Self::query_marker(&self.connection)
+        Self::query_marker(&self.database)
     }
 
     pub fn baseline(&self) -> &(i64, i64, String) {
@@ -110,31 +104,26 @@ impl PersistedWriteMarker {
 
 /// Reads a stable full-state snapshot for non-mutation assertions.
 pub fn persisted_state(workspace: &Workspace) -> anyhow::Result<Value> {
-    let connection = workspace.open();
-    let schema = reader::rows(
-        &connection,
-        "SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name,tbl_name",
-        &[],
-        100_000,
+    let db = workspace.db();
+    let schema = sql_rows(
+        &db,
+        "SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name,tbl_name LIMIT 100000;",
     )?;
-    let table_names = {
-        let mut statement = connection.prepare(
-            "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
-        )?;
-        let names = statement
-            .query_map([], |row| row.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        names
-    };
+    let table_rows = sql_rows(
+        &db,
+        "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name;",
+    )?;
+    let table_names: Vec<String> = table_rows
+        .into_iter()
+        .filter_map(|row| row["name"].as_str().map(str::to_owned))
+        .collect();
     let tables = table_names
         .into_iter()
         .map(|name| {
             let quoted_name = name.replace('"', "\"\"");
-            let mut rows = reader::rows(
-                &connection,
-                &format!("SELECT * FROM \"{quoted_name}\""),
-                &[],
-                100_000,
+            let mut rows = sql_rows(
+                &db,
+                &format!("SELECT * FROM \"{quoted_name}\" LIMIT 100000;"),
             )?;
             rows.sort_by_key(|row| row.to_string());
             Ok((name, rows))
@@ -145,12 +134,12 @@ pub fn persisted_state(workspace: &Workspace) -> anyhow::Result<Value> {
         "schema": schema,
         "tables": tables,
         "pragmas": {
-            "application_id": connection.query_row("PRAGMA application_id", [], |row| row.get::<_, i64>(0))?,
-            "freelist_count": connection.query_row("PRAGMA freelist_count", [], |row| row.get::<_, i64>(0))?,
-            "journal_mode": connection.query_row("PRAGMA journal_mode", [], |row| row.get::<_, String>(0))?,
-            "page_count": connection.query_row("PRAGMA page_count", [], |row| row.get::<_, i64>(0))?,
-            "schema_version": connection.query_row("PRAGMA schema_version", [], |row| row.get::<_, i64>(0))?,
-            "user_version": connection.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))?,
+            "application_id": sql_i64(&db, "PRAGMA application_id;")?,
+            "freelist_count": sql_i64(&db, "PRAGMA freelist_count;")?,
+            "journal_mode": sql_scalar(&db, "PRAGMA journal_mode;")?.unwrap_or_default(),
+            "page_count": sql_i64(&db, "PRAGMA page_count;")?,
+            "schema_version": sql_i64(&db, "PRAGMA schema_version;")?,
+            "user_version": sql_i64(&db, "PRAGMA user_version;")?,
         },
     }))
 }
