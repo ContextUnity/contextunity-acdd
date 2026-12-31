@@ -1,5 +1,5 @@
 //! Seam and E2E contract tests for `acdd-gw serve` bidirectional route dispatch,
-//! direct channel-to-channel forwarding, and periodic `schedules:` heartbeats (`GW-000` AC-3).
+//! direct channel-to-channel forwarding, and periodic `timers:` heartbeats (`GW-000` AC-3).
 
 use acdd_gw::channels::{
     BackoffPolicy, ChannelSupervisor, HeartbeatScheduler, RouteDispatcher, RoutePolicy,
@@ -187,7 +187,7 @@ routes:
     match_prefix: "/bridge"
     forward_channel: ch_b
     forward_chat_id: "chat-b"
-schedules:
+timers:
   ok_keepalive:
     runner: hb_ok
     every_secs: 1
@@ -264,7 +264,7 @@ schedules:
                 && got_a.contains("m-wf")
                 && got_a.contains("m-fail")
                 && got_b.contains("/bridge hello signal")
-                && got_b.contains("[schedule:bad_keepalive]");
+                && got_b.contains("[timer:bad_keepalive]");
             if ok_ready {
                 break;
             }
@@ -296,9 +296,9 @@ schedules:
             "expected direct bridge frame on ch_b, got:\n{got_b}"
         );
         assert!(
-            got_b.contains("[schedule:bad_keepalive] failed: exited with code 9")
+            got_b.contains("[timer:bad_keepalive] failed: exited with code 9")
                 && got_b.contains(r#""chat_id":"alerts""#),
-            "expected schedule failure alert on ch_b, got:\n{got_b}"
+            "expected timer failure alert on ch_b, got:\n{got_b}"
         );
         assert!(hb_marker.exists(), "expected ok_keepalive heartbeat to run");
     });

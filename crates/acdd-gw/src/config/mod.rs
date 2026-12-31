@@ -16,7 +16,7 @@ pub struct GwConfig {
     #[serde(default)]
     pub runners: BTreeMap<String, RunnerConfig>,
     #[serde(default)]
-    pub schedules: BTreeMap<String, ScheduleConfig>,
+    pub timers: BTreeMap<String, TimerConfig>,
     #[serde(default)]
     pub mcp_upstreams: BTreeMap<String, McpUpstreamConfig>,
     #[serde(default)]
@@ -53,7 +53,7 @@ pub struct RunnerConfig {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ScheduleConfig {
+pub struct TimerConfig {
     pub runner: String,
     pub every_secs: u64,
     pub timeout_secs: u64,
@@ -185,9 +185,9 @@ impl GwConfig {
                 need_key(&self.tool_packs, p, "route tool_pack")?;
             }
         }
-        for (k, s) in &self.schedules {
+        for (k, s) in &self.timers {
             ensure(s.every_secs > 0 && s.timeout_secs > 0, || {
-                format!("schedule '{k}': zero")
+                format!("timer '{k}': zero")
             })?;
             need_key(&self.runners, &s.runner, k)?;
             if let Some(t) = &s.on_failure {

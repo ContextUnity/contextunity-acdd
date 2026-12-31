@@ -68,7 +68,7 @@ linked_to: []
 | Worker & `gw.sock` identity | Ambient same-UID trust | **Immutable `socketpair` `(workspace, run_id, worker_id, role)`** + **`SO_PEERPIDFD`/`LOCAL_PEERCRED`** read-only gate |
 | Remote execution & tool multiplexing | Unbounded ad-hoc process spawns | **Fixed `argv` `gw.yaml` slots** in `net: none` `lease-dir` + **`pool_size: 1` tool multiplexer** + **`services:` `SIGTERM->SIGKILL`** |
 | Multi-workspace `/metrics` & OTLP | Per-process scrapes / unpersisted traces | **1 host `GET /metrics`** (zero `rusqlite`; 15 metrics, 10-label allowlist, confined `O_NOFOLLOW` reads of `.acdd/{state,codemap}-metrics.json`) + **persisted byte-offset OTLP** |
-| Daemon timer loop (`acdd up`) | None (`acdd tick` manual only) | **Interruptible `sleep_until(next_timer)`** across registered workspaces (`0` busy-polling) + **`schedules:` Manual Handoff / Resume** on auth-expiry |
+| Daemon timer loop (`acdd up`) | None (`acdd tick` manual only) | **Interruptible `sleep_until(next_timer)`** across registered workspaces (`0` busy-polling) + **`timers:` Manual Handoff / Resume** on auth-expiry |
 
 ## Governing Decisions
 
@@ -275,7 +275,7 @@ subtasks:
 
 ```yaml
 task_ref: acdd-up-supervisor-and-timer-driver
-target: "Implement acdd up supervisor driver in crates/acdd-gw/src/daemon/{mod,up}.rs composing configured listeners, services:, schedules: (with Manual Handoff / Resume pause-and-alert state on auth-expiry exit codes to prevent blind retry storms), OTLP shipper, GET /metrics route mounting (http/{mod,routes/mod}.rs), CLI acdd-gw up wiring + acdd-gw describe-manifest update (declaring gw.dispatch_remote and Impulse telemetry export gw.metrics/gw.otlp in BinaryManifestBundle per ADR 0023 inside cli/, lib.rs), Charon/Styx SIGINT/SIGTERM/SIGHUP graceful drain + ConfigEpoch hot-reload + SiblingBinary spawning, and interruptible sleep_until(next_timer) multi-workspace tick dispatch"
+target: "Implement acdd up supervisor driver in crates/acdd-gw/src/daemon/{mod,up}.rs composing configured listeners, services:, timers: (with Manual Handoff / Resume pause-and-alert state on auth-expiry exit codes to prevent blind retry storms), OTLP shipper, GET /metrics route mounting (http/{mod,routes/mod}.rs), CLI acdd-gw up wiring + acdd-gw describe-manifest update (declaring gw.dispatch_remote and Impulse telemetry export gw.metrics/gw.otlp in BinaryManifestBundle per ADR 0023 inside cli/, lib.rs), Charon/Styx SIGINT/SIGTERM/SIGHUP graceful drain + ConfigEpoch hot-reload + SiblingBinary spawning, and interruptible sleep_until(next_timer) multi-workspace tick dispatch"
 contract_revision: 3
 depends_on:
   - services-supervisor-ready-check-and-teardown
@@ -295,7 +295,7 @@ scope:
 invariants:
   - 'INV-LOCAL-SWARM-SINGLE-WRITER: `acdd up` reads earliest `next_timer` from confined `.acdd/state-snapshot.json` (or `acdd status --format json`) and delegates timer/inbox pulses to workspace-owning `acdd tick` without linking `rusqlite` or opening `.acdd/state.sqlite`, sleeping interruptibly until `next_timer` (zero busy-polling).'
 acceptance_criteria:
-  - 'AC-2: `acdd up` wakes immediately on socket/inbox signals or next scheduled timer deadline, dispatches `acdd tick`, transitions `schedules:` heartbeats into `needs_human_auth` Manual Handoff (pausing retries and alerting the operator until explicit `Resume`) on auth-expiry exit codes, and tears down all services cleanly on `SIGINT`/`SIGTERM`.'
+  - 'AC-2: `acdd up` wakes immediately on socket/inbox signals or next scheduled timer deadline, dispatches `acdd tick`, transitions `timers:` heartbeats into `needs_human_auth` Manual Handoff (pausing retries and alerting the operator until explicit `Resume`) on auth-expiry exit codes, and tears down all services cleanly on `SIGINT`/`SIGTERM`.'
 status: planned
 subtasks:
   - subtask_ref: sleep-until-next-timer-scheduler

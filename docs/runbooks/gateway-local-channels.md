@@ -5,7 +5,7 @@ title: Local channels and workflow gateway runbook
 
 # Local channels and workflow gateway runbook
 
-Deploy `acdd-gw serve` with standalone NDJSON stdio (`v: 1`) channel binaries (`channel-telegram`, `channel-signal` from `contextunity-channels`), isolated `SecretRef` injection, filtered `acdd-gw mcp --packs`, direct channel-to-channel bridging, `schedules:` heartbeats, and `systemd --user`. See [`acdd-gw` CLI reference](../reference/cli-acdd-gw.md).
+Deploy `acdd-gw serve` with standalone NDJSON stdio (`v: 1`) channel binaries (`channel-telegram`, `channel-signal` from `contextunity-channels`), isolated `SecretRef` injection, filtered `acdd-gw mcp --packs`, direct channel-to-channel bridging, `timers:` heartbeats, and `systemd --user`. See [`acdd-gw` CLI reference](../reference/cli-acdd-gw.md).
 
 ## 1. Secrets (`keyring://`, `gopass://`, `systemd-cred://`, `0600` `file://`)
 
@@ -72,7 +72,7 @@ routes:
   - { channel: telegram, match_prefix: "/sig ", forward_channel: signal, forward_chat_id: "+380XXXXXXXXX" }
   - { channel: signal, match_prefix: "/tg ", forward_channel: telegram, forward_chat_id: "100000001" }
 
-schedules:
+timers:
   session_keepalive:
     runner: keepalive
     every_secs: 600

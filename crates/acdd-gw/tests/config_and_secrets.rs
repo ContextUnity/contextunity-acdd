@@ -41,7 +41,7 @@ runners:
     secrets:
       API_KEY: "file:///var/run/acdd/api.key"
     tool_packs: ["gh_read"]
-schedules:
+timers:
   keepalive:
     runner: triage
     every_secs: 300
@@ -60,7 +60,7 @@ routes:
     assert_eq!(cfg.gopass_allowed_prefix.as_deref(), Some("acdd/gw"));
     assert_eq!(cfg.channels.len(), 1);
     assert_eq!(cfg.runners.len(), 1);
-    assert_eq!(cfg.schedules.len(), 1);
+    assert_eq!(cfg.timers.len(), 1);
     assert_eq!(cfg.mcp_upstreams.len(), 1);
     assert_eq!(cfg.tool_packs.len(), 1);
     assert_eq!(cfg.routes.len(), 1);
@@ -85,7 +85,7 @@ routes:
         ),
         (
             "unknown_schedule_field",
-            "runners:\n  r:\n    command: /bin/true\nschedules:\n  s:\n    runner: r\n    every_secs: 10\n    timeout_secs: 5\n    extra: true\n",
+            "runners:\n  r:\n    command: /bin/true\ntimers:\n  s:\n    runner: r\n    every_secs: 10\n    timeout_secs: 5\n    extra: true\n",
         ),
         (
             "unknown_scheme",
@@ -141,23 +141,23 @@ routes:
         ),
         (
             "schedule_zero_every",
-            "runners:\n  r:\n    command: /bin/true\nschedules:\n  s:\n    runner: r\n    every_secs: 0\n    timeout_secs: 5\n",
+            "runners:\n  r:\n    command: /bin/true\ntimers:\n  s:\n    runner: r\n    every_secs: 0\n    timeout_secs: 5\n",
         ),
         (
             "schedule_zero_timeout",
-            "runners:\n  r:\n    command: /bin/true\nschedules:\n  s:\n    runner: r\n    every_secs: 10\n    timeout_secs: 0\n",
+            "runners:\n  r:\n    command: /bin/true\ntimers:\n  s:\n    runner: r\n    every_secs: 10\n    timeout_secs: 0\n",
         ),
         (
             "schedule_unknown_runner",
-            "schedules:\n  s:\n    runner: missing\n    every_secs: 10\n    timeout_secs: 5\n",
+            "timers:\n  s:\n    runner: missing\n    every_secs: 10\n    timeout_secs: 5\n",
         ),
         (
             "schedule_unknown_on_failure_channel",
-            "runners:\n  r:\n    command: /bin/true\nschedules:\n  s:\n    runner: r\n    every_secs: 10\n    timeout_secs: 5\n    on_failure:\n      channel: missing\n      chat_id: \"1\"\n",
+            "runners:\n  r:\n    command: /bin/true\ntimers:\n  s:\n    runner: r\n    every_secs: 10\n    timeout_secs: 5\n    on_failure:\n      channel: missing\n      chat_id: \"1\"\n",
         ),
         (
             "schedule_empty_chat_id",
-            "channels:\n  tg:\n    command: /bin/true\nrunners:\n  r:\n    command: /bin/true\nschedules:\n  s:\n    runner: r\n    every_secs: 10\n    timeout_secs: 5\n    on_failure:\n      channel: tg\n      chat_id: \"   \"\n",
+            "channels:\n  tg:\n    command: /bin/true\nrunners:\n  r:\n    command: /bin/true\ntimers:\n  s:\n    runner: r\n    every_secs: 10\n    timeout_secs: 5\n    on_failure:\n      channel: tg\n      chat_id: \"   \"\n",
         ),
         (
             "runner_unknown_tool_pack",

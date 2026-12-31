@@ -58,7 +58,7 @@ linked_to: []
 
 ```yaml
 task_ref: gw-yaml-config-and-secret-ref-broker
-target: "Define typed gw.yaml schema (channels, runners, schedules/heartbeats, mcp_upstreams, tool_packs, routes, gopass_allowed_prefix, multi-entry SecretRef maps) in crates/acdd-gw/src/config/ and implement OS Keyring + systemd-creds + prefix-confined gopass:// + 0600 file:// SecretRef resolver with `acdd-gw secret set|delete|check` and `acdd-gw run <runner> [-- args...]` CLI without writing plaintext secrets to repo files"
+target: "Define typed gw.yaml schema (channels, runners, timers/heartbeats, mcp_upstreams, tool_packs, routes, gopass_allowed_prefix, multi-entry SecretRef maps) in crates/acdd-gw/src/config/ and implement OS Keyring + systemd-creds + prefix-confined gopass:// + 0600 file:// SecretRef resolver with `acdd-gw secret set|delete|check` and `acdd-gw run <runner> [-- args...]` CLI without writing plaintext secrets to repo files"
 max_net_loc: 380
 contract_revision: 1
 depends_on: []
@@ -136,7 +136,7 @@ status: planned
 
 ```yaml
 task_ref: gw-inbound-workflow-bridge-and-tg-signal-runbook
-target: "Wire `acdd-gw serve` route dispatch (inbound message -> classify/workflow command or `acdd blackboard post` with selected `tool_packs` -> outbound reply frame to originating channel) plus universal periodic `schedules:` heartbeat runner (`every_secs`, `timeout_secs`, `on_failure` channel alert for session/cookie keepalive), ship systemd user service template, and operator runbook for Telegram/Signal"
+target: "Wire `acdd-gw serve` route dispatch (inbound message -> classify/workflow command or `acdd blackboard post` with selected `tool_packs` -> outbound reply frame to originating channel) plus universal periodic `timers:` heartbeat runner (`every_secs`, `timeout_secs`, `on_failure` channel alert for session/cookie keepalive), ship systemd user service template, and operator runbook for Telegram/Signal"
 max_net_loc: 420
 contract_revision: 1
 depends_on:

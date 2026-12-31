@@ -1,4 +1,4 @@
-//! Universal periodic `schedules:` heartbeat runner with non-overlap and failure alerts.
+//! Universal periodic `timers:` heartbeat runner with non-overlap and failure alerts.
 use super::router::{
     out_frame, run_runner_bounded, truncate_utf8, RunOutcome, MAX_OUTBOUND_TEXT_BYTES,
 };
@@ -31,7 +31,7 @@ impl HeartbeatScheduler {
     }
     pub async fn run(self: &Arc<Self>, shutdown: watch::Receiver<bool>) {
         let mut set: JoinSet<Option<String>> = JoinSet::new();
-        for name in self.config.schedules.keys() {
+        for name in self.config.timers.keys() {
             let (s, n, rx) = (Arc::clone(self), name.clone(), shutdown.clone());
             set.spawn(async move { run_tick(s, n, rx).await });
         }
@@ -48,7 +48,7 @@ async fn run_tick(
     name: String,
     mut shutdown: watch::Receiver<bool>,
 ) -> Option<String> {
-    let sc = sched.config.schedules.get(&name)?;
+    let sc = sched.config.timers.get(&name)?;
     let runner = sched.config.runners.get(&sc.runner)?;
     let stopped = *shutdown.borrow()
         || tokio::select! {
@@ -64,12 +64,12 @@ async fn run_tick(
     );
     let rx = shutdown.clone();
     match run_runner_bounded(&sched.broker, runner, &runner.tool_packs, None, lim, rx).await {
-        RunOutcome::Ok(_) => eprintln!("acdd-gw schedule={name} event=ok"),
+        RunOutcome::Ok(_) => eprintln!("acdd-gw timer={name} event=ok"),
         RunOutcome::Cancelled => return None,
         RunOutcome::Err(reason) => {
-            eprintln!("acdd-gw schedule={name} event=failed reason={reason}");
+            eprintln!("acdd-gw timer={name} event=failed reason={reason}");
             if let Some(t) = &sc.on_failure {
-                let msg = format!("[schedule:{name}] failed: {reason}");
+                let msg = format!("[timer:{name}] failed: {reason}");
                 let out = out_frame(
                     t.chat_id.clone(),
                     truncate_utf8(&msg, MAX_ALERT_BYTES),
