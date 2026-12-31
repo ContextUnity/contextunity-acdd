@@ -4,6 +4,7 @@ mod exec;
 mod guard;
 mod sandbox;
 mod secret;
+mod serve;
 
 use clap::{Parser, Subcommand};
 use std::process::ExitCode;
@@ -31,6 +32,8 @@ enum Command {
     Secret(secret::SecretArgs),
     /// Execute a configured gw.yaml runner with per-child SecretRef injection.
     Run(secret::RunArgs),
+    /// Run the local NDJSON stdio channel supervisor daemon.
+    Serve(serve::ServeArgs),
 }
 
 /// Parse process arguments, execute the selected command, and return a drop-safe exit code.
@@ -42,6 +45,7 @@ pub fn run_from_env() -> ExitCode {
         Command::Exec(args) => exec::run_exec(args),
         Command::Secret(args) => secret::run_secret(args).map(|()| ExitCode::SUCCESS),
         Command::Run(args) => secret::run_runner(args),
+        Command::Serve(args) => serve::run_serve(args).map(|()| ExitCode::SUCCESS),
     };
     match result {
         Ok(code) => code,
