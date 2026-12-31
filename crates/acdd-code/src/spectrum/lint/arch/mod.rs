@@ -20,6 +20,7 @@ use super::docs_lint::{evaluate_doc_integrity_rule, DocIntegrityFinding};
 use super::types::{ArchSourceProvider, LintIndexData, LintViolation};
 use crate::lint_contract::{ArchRuleKind, ArchitectureConfig, ZoneSelector};
 use crate::models::tags::EdgeKind;
+use crate::store::lattice::LintLattice;
 use crate::store::source::VerifiedSourceCache;
 use anyhow::Result;
 use contracts::{eval_boundary_entry, eval_must_implement};
@@ -28,12 +29,11 @@ use edges::{
     eval_dependency_rule, eval_single_owner, eval_table_single_writer, ArchGraph, InLoopIndex,
 };
 use rayon::prelude::*;
-use rusqlite::Connection;
 use std::collections::HashSet;
 use type_contract::eval_type_contract;
 
 pub(crate) fn evaluate_arch_rules(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     index: &mut LintIndexData,
     arch: &ArchitectureConfig,
     rules: &[&LoadedRule],

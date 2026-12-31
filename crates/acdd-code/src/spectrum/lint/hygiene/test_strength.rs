@@ -7,9 +7,9 @@ use crate::lint_contract::BuiltinRuleId;
 use crate::spectrum::lint::types::{
     CallOccurrences, IndexedEdge, IndexedNode, LintIndexData, LintViolation,
 };
+use crate::store::lattice::LintLattice;
 use acdd_core::contracts::facts::{EdgeKind, TestRole};
 use anyhow::Result;
-use rusqlite::Connection;
 use std::collections::{HashMap, HashSet};
 
 type ResolvedCalls<'a> = HashSet<(i64, usize, &'a str)>;
@@ -31,7 +31,7 @@ fn has_test_facts(language: &str) -> bool {
 /// Reports test cases with no assertions, presence-only assertions (after transitive helper credit),
 /// or wall-clock sleeps (directly or in a reached test helper, reported once at the sleep line).
 pub(crate) fn collect_test_strength_violations(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     index: &mut LintIndexData,
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {

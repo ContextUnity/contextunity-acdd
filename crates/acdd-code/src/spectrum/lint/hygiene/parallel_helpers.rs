@@ -4,8 +4,8 @@ use crate::lint_contract::{ArchitectureConfig, BuiltinRuleId, RuleOption};
 use crate::models::tags::EdgeKind;
 use crate::spectrum::lint::design_depth::common::{is_node_excluded, push_violation};
 use crate::spectrum::lint::types::{LintDiffContext, LintIndexData, LintViolation};
+use crate::store::lattice::LintLattice;
 use anyhow::Result;
-use rusqlite::Connection;
 use std::collections::{BTreeSet, HashMap};
 
 /// Callees called by more callables than this are shared infrastructure and say nothing about a callable's owner.
@@ -80,7 +80,7 @@ impl CalleeSets {
 /// calling at least `min_callees` workspace callables, once and in path order. With diff paths, the callable
 /// reported is a changed one and the owner any callable that is unchanged or sorts earlier.
 pub(crate) fn collect_parallel_helper_violations(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     index: &mut LintIndexData,
     diff: Option<&LintDiffContext<'_>>,
     cfg: &ArchitectureConfig,

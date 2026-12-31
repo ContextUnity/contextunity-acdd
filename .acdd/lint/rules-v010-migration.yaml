@@ -384,7 +384,7 @@ rules:
             pub fn outside(v: Value) -> bool { v.is_null() }
 
   - id: ARCH-V010-NO-RAW-PARSER-IN-SPECTRUM
-    severity: warn
+    severity: error
     kind: ast_pattern
     from:
       paths:
@@ -410,6 +410,9 @@ rules:
         - "crate::ast::search::search_matchers_in_source($$$A)"
         - "crate::pipeline::extract_source_facts($$$A)"
         - "extract_typed($$$A)"
+        - "extract_typed_with_role($$$A)"
+        - "extract_typed_with_registry($$$A)"
+        - "find_symbol_byte_ranges($$$A)"
     message: "[v0.10 ratchet -> CODE-001] Store/Spectrum evaluators must consume injected AtomFacts / SourceExtractor rather than calling raw AST extractors directly"
     fix: "Extract AtomFacts upstream or inject &dyn SourceExtractor from the crate facade instead of calling crate::ast::extract* inside store/ or spectrum/."
     examples:
@@ -417,6 +420,9 @@ rules:
         - path: "crates/acdd-code/src/spectrum/lint/sample.rs"
           code: |
             pub fn bad() { let _ = crate::ast::extract_typed("a", 0, ""); }
+        - path: "crates/acdd-code/src/store/sample.rs"
+          code: |
+            pub fn bad_imported() { let _ = extract_typed_with_role("a", "rust", "", role); }
       pass:
         - path: "crates/acdd-code/src/spectrum/lint/sample.rs"
           code: |
@@ -1709,7 +1715,7 @@ rules:
             pub fn allowed(p: &std::path::Path) { let _ = std::fs::read_dir(p); }
 
   - id: ARCH-V010-SPECTRUM-NO-SQLITE
-    severity: warn
+    severity: error
     kind: forbid_dependency
     from:
       paths:

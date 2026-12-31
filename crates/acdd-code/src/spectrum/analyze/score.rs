@@ -9,23 +9,19 @@ pub use delta::{compute_score_delta, ScoreDelta};
 pub use model::Scorecard;
 
 use super::common::resolve_indexed_scope;
-use crate::store::{
-    paging::{self, QueryBudget},
-    test_scope::{prod_max_end_by_path, FileRoles},
-};
+use crate::store::lattice::{view::BudgetCheck, AnalyzeLattice};
 use acdd_core::response::QueryOptions;
 use anyhow::Result;
 use axes::{aggregate_overall, build_axis_scores};
 use collect::{collect_signals, load_file_centrality, rank_hotspots, ScoreCollector, ScoreInputs};
 use model::{round_to, DenominatorStats, ScoreGrade};
-use rusqlite::Connection;
 use serde_json::Value;
 
 pub(super) fn analyze_score(
-    conn: &Connection,
+    conn: &dyn AnalyzeLattice,
     req: &super::AnalyzeRequest<'_>,
     lint_cache: Option<&crate::spectrum::lint::LintReportCache>,
-    budget: &QueryBudget<'_>,
+    budget: &BudgetCheck<'_>,
 ) -> Result<Value> {
     Ok(serde_json::to_value(analyze_score_card(
         conn, req, lint_cache, budget,
@@ -33,10 +29,10 @@ pub(super) fn analyze_score(
 }
 
 pub(super) fn analyze_score_card(
-    conn: &Connection,
+    conn: &dyn AnalyzeLattice,
     req: &super::AnalyzeRequest<'_>,
     lint_cache: Option<&crate::spectrum::lint::LintReportCache>,
-    budget: &QueryBudget<'_>,
+    budget: &BudgetCheck<'_>,
 ) -> Result<Scorecard> {
     let (mode_name, target, page, root, lint) =
         (req.mode.as_str(), req.target, req.page, req.root, req.lint);
@@ -49,9 +45,9 @@ pub(super) fn analyze_score_card(
     } else {
         page.clone()
     };
-    let generation = paging::generation(conn, &gen_page)?;
-    let roles = FileRoles::load(conn)?;
-    let prod_ends = prod_max_end_by_path(conn, &[scope.as_str()])?;
+    let generation = conn.generation(&gen_page)?;
+    let roles = conn.file_roles()?;
+    let prod_ends = conn.prod_max_end_by_path(&[scope.as_str()])?;
     let mut denoms = DenominatorStats::default();
     denoms.load_files(conn, &scope, &roles, budget)?;
     denoms.load_nodes(conn, &scope, &roles, &prod_ends, budget)?;

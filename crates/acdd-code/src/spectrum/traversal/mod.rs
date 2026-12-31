@@ -14,14 +14,8 @@ mod slice;
 pub mod test_discovery;
 mod types;
 
-use crate::models::{
-    details::NodeDetailKey,
-    tags::{EdgeKind, NodeKind},
-};
-use crate::store::reader::projection;
-use crate::store::{paging, reader, symbols};
+use crate::store::lattice::AnalyzeLattice;
 use anyhow::Result;
-use rusqlite::Connection;
 use serde_json::{json, Value};
 
 pub use change_impact::collect_changed_symbol_seeds;
@@ -49,7 +43,7 @@ fn sql_selector(selector: Option<&str>) -> Result<&str> {
 
 /// Executes graph traversal query with path scoping and graph query options.
 pub fn query_with_path_options(
-    conn: &Connection,
+    conn: &dyn AnalyzeLattice,
     operation: &str,
     selector: Option<&str>,
     path: Option<&str>,
@@ -61,35 +55,13 @@ pub fn query_with_path_options(
     let options = request.page;
     let op = operation.trim().parse::<GraphQueryOp>()?;
     match op {
-        GraphQueryOp::Overview | GraphQueryOp::Doctor => {
-            crate::reader::codemap::search::overview_with_options(
-                conn,
-                &reader::OverviewOptions {
-                    aspects: None,
-                    lint: request.lint,
-                    page: options,
-                },
-            )
+        GraphQueryOp::Overview | GraphQueryOp::Doctor => conn.query_overview(request.lint, options),
+        GraphQueryOp::Inspect => {
+            conn.query_inspect(selector.unwrap_or(""), path, options, coverage)
         }
-        GraphQueryOp::Inspect => symbols::inspect_paged_response(
-            conn,
-            selector.unwrap_or(""),
-            path,
-            true,
-            options,
-            coverage,
-        ),
-        GraphQueryOp::Explain => symbols::explain_paged_response(
-            conn,
-            selector.unwrap_or(""),
-            path,
-            &reader::ExplainOptions {
-                direction: reader::ExplainDirection::Both,
-                show_doc: true,
-                page: options,
-            },
-            coverage,
-        ),
+        GraphQueryOp::Explain => {
+            conn.query_explain(selector.unwrap_or(""), path, options, coverage)
+        }
         GraphQueryOp::Impact => traverse_with_path_options(
             conn,
             selector.unwrap_or(""),
@@ -124,49 +96,15 @@ pub fn query_with_path_options(
             impact::implementations_paged(conn, selector.unwrap_or(""), path, options)
         }
         GraphQueryOp::Unwired => {
-            let candidates = format!(
-                "n.kind IN('{function}','{method}') AND NOT EXISTS(SELECT 1 FROM edges e WHERE e.dst_hash=n.node_hash AND e.kind='{calls}')",
-                function = NodeKind::Function.as_str(),
-                method = NodeKind::Method.as_str(),
-                calls = EdgeKind::Calls.as_str(),
-            );
-            let entrypoint_key = NodeDetailKey::ENTRYPOINT;
-            let excluded = paging::count(
-                conn,
-                &format!(
-                    "SELECT count(*) FROM nodes n WHERE {candidates} AND json_extract(n.details,'$.{entrypoint_key}') IS NOT NULL"
-                ),
-                &[],
-            )?;
+            let (nodes, excluded) = conn.unwired_paged(options)?;
             Ok(json!({
-                "nodes": paging::query(
-                    conn,
-                    &format!(
-                        "SELECT {} FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE {candidates} AND json_extract(n.details,'$.{entrypoint_key}') IS NULL ORDER BY p.path,n.line,n.id",
-                        projection::nodes_with_path("n", options.detail, "p.path")
-                    ),
-                    &[],
-                    options,
-                )?,
+                "nodes": nodes,
                 "summary": { "excluded_entrypoints_count": excluded },
                 "meaning": "no indexed static caller; not a dead-code proof"
             }))
         }
-        GraphQueryOp::Sql => {
-            crate::reader::diagnostics::sql_paged(conn, sql_selector(selector)?, options)
-        }
-        GraphQueryOp::Search => symbols::search_with_options(
-            conn,
-            selector.unwrap_or(""),
-            &symbols::SearchOptions {
-                kind: None,
-                classification: None,
-                path,
-                include_docs: false,
-                exact: false,
-                page: options,
-            },
-        ),
+        GraphQueryOp::Sql => conn.query_sql(sql_selector(selector)?, options),
+        GraphQueryOp::Search => conn.query_search(selector.unwrap_or(""), path, options),
         GraphQueryOp::Duplicates => {
             let (target, level) = match selector {
                 Some("file") | Some("symbol") => (None, selector),

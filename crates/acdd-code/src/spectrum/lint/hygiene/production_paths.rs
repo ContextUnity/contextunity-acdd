@@ -1,7 +1,6 @@
 //! Test-to-production reach rules: `syntax.special_case` and `syntax.test_without_production_path`.
 
 use super::integrity_rules::{helper_facts, report};
-use crate::ast::extract_typed;
 use crate::ast::visitor::integrity_facts::TestFacts;
 use crate::languages::profile::language_profile::ProfileFlags;
 use crate::lint_contract::{ArchitectureConfig, BuiltinRuleId, RuleOption};
@@ -11,10 +10,10 @@ use crate::spectrum::lint::types::{
     read_staged_blobs, ArchSourceProvider, IndexedNode, LintIndexData, LintViolation,
 };
 use crate::spectrum::traversal::liveness::{Liveness, LivenessEdgeKind};
+use crate::store::lattice::LintLattice;
 use crate::store::source::VerifiedSourceCache;
 use acdd_core::contracts::facts::{FileRole, NodeDetailKey, TestRole};
 use anyhow::Result;
-use rusqlite::Connection;
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -95,7 +94,7 @@ impl ReachGraph<'_> {
 
 /// Reports the `enabled` reach rules over the indexed graph and source files.
 pub(crate) fn collect_production_path_violations(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     index: &mut LintIndexData,
     arch: &ArchitectureConfig,
     (sources, staged, enabled): (&ArchSourceProvider<'_>, bool, &[BuiltinRuleId]),
@@ -136,7 +135,7 @@ pub(crate) fn collect_production_path_violations(
 }
 
 /// Callable hashes with an unresolved, ambiguous, or dynamic-loader call site (excluding import-resolution rows).
-fn unresolved_call_sites(conn: &Connection) -> Result<HashSet<i64>> {
+fn unresolved_call_sites(conn: &dyn LintLattice) -> Result<HashSet<i64>> {
     let loaders: Vec<&str> = crate::spectrum::traversal::dead_tails::dynamic_loader_spellings();
     crate::store::lattice::LintLattice::lint_unresolved_symbol_hashes(conn, &loaders)
 }
@@ -174,7 +173,7 @@ impl<'a> SourceReader<'a> {
 
     fn read<'s>(
         &'s mut self,
-        conn: &Connection,
+        conn: &dyn LintLattice,
         index: &LintIndexData,
         path: &str,
     ) -> Option<Cow<'s, str>> {
@@ -252,7 +251,7 @@ fn load_staged_tests(
         let Some(lang) = crate::languages::for_path(Path::new(path)) else {
             continue;
         };
-        let Ok(typed) = crate::ast::extract_typed(path, lang.id(), &src) else {
+        let Ok(typed) = crate::ast::default_extractor().extract_typed(path, lang.id(), &src) else {
             continue;
         };
         for n in typed.facts.nodes {
@@ -296,7 +295,7 @@ fn record_test_literals<'g>(
 }
 
 fn collect_candidates<'g>(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     graph: &'g ReachGraph<'_>,
     sources: &ArchSourceProvider<'_>,
     staged: bool,
@@ -427,7 +426,7 @@ fn scan_production_file<'i>(
     let Some(lang) = crate::languages::for_path(Path::new(path)).map(|p| p.id()) else {
         return Ok(());
     };
-    let typed = extract_typed(path, lang, src)?;
+    let typed = crate::ast::default_extractor().extract_typed(path, lang, src)?;
     if let Some(reason) = &typed.facts.special_case.incomplete {
         anyhow::bail!("{reason}");
     }
@@ -479,12 +478,13 @@ fn special_case_facts_for(
         return None;
     }
     let lang = crate::languages::for_path(Path::new(path))?.id();
-    let typed = extract_typed(path, lang, src).ok()?; // allow-discard: unparseable source skips exemption scan
+    let ext = crate::ast::default_extractor();
+    let typed = ext.extract_typed(path, lang, src).ok()?; // allow-discard: unparseable source skips exemption scan
     Some(typed.facts.special_case)
 }
 
 fn collect_exemptions(
-    (conn, graph, reader): (&Connection, &ReachGraph<'_>, &mut SourceReader<'_>),
+    (conn, graph, reader): (&dyn LintLattice, &ReachGraph<'_>, &mut SourceReader<'_>),
     (cfg_paths, prod_paths, test_spans): (&[String], &BTreeSet<&str>, &TestSpans<'_>),
     needed: &HashSet<String>,
     owners: &mut HashMap<String, HashSet<String>>,
@@ -576,7 +576,7 @@ fn partition_nodes<'a>(graph: &'a ReachGraph<'_>) -> NodeBuckets<'a> {
 /// Production reads of test-environment flags, and in-scope production decision literals equal to a strict-assertion
 /// expected literal of a workspace test that reaches that callable (unless held in config or another production file).
 fn special_case(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     graph: &ReachGraph<'_>,
     sources: &ArchSourceProvider<'_>,
     staged: bool,
@@ -817,7 +817,7 @@ mod tests {
         )
         .unwrap();
         let (conn, lattice) = (
-            Connection::open_in_memory().unwrap(),
+            rusqlite::Connection::open_in_memory().unwrap(),
             crate::store::lattice::open_test_lattice_seeded(""),
         );
         crate::store::schema::initialize_code_map_schema(&conn).unwrap();

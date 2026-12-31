@@ -7,11 +7,13 @@ use super::{
 use crate::{
     models::details::NodeDetailFlags,
     spectrum::analyze::common::{is_symbol_kind, path_in_scope},
-    store::{paging::QueryBudget, reader::selectors::path_bounds, test_scope::FileRoles},
+    store::{
+        lattice::{view::BudgetCheck, AnalyzeLattice},
+        test_scope::FileRoles,
+    },
 };
 use acdd_core::contracts::facts::ScoreAxisId;
 use anyhow::Result;
-use rusqlite::Connection;
 use std::collections::BTreeMap;
 
 struct AxisSpec {
@@ -84,23 +86,12 @@ impl DenominatorStats {
     }
     pub(super) fn load_files(
         &mut self,
-        conn: &Connection,
+        conn: &dyn AnalyzeLattice,
         scope: &str,
         roles: &FileRoles,
-        budget: &QueryBudget<'_>,
+        budget: &BudgetCheck<'_>,
     ) -> Result<()> {
-        let (lower, upper) = path_bounds(scope);
-        let mut stmt = conn.prepare(
-            "SELECT path, generated FROM files
-             WHERE status = 'indexed'
-               AND (?1 = '' OR path = ?1 OR (path >= ?2 AND path < ?3))
-             ORDER BY path",
-        )?;
-        for row in stmt.query_map(rusqlite::params![scope, lower, upper], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? != 0))
-        })? {
-            budget.check()?;
-            let (path, generated) = row?;
+        for (path, generated) in conn.analyze_score_files(scope, budget)? {
             if !path_in_scope(&path, scope) || generated {
                 continue;
             }
@@ -118,30 +109,14 @@ impl DenominatorStats {
     }
     pub(super) fn load_nodes(
         &mut self,
-        conn: &Connection,
+        conn: &dyn AnalyzeLattice,
         scope: &str,
         roles: &FileRoles,
         prod_ends: &BTreeMap<String, usize>,
-        budget: &QueryBudget<'_>,
+        budget: &BudgetCheck<'_>,
     ) -> Result<()> {
         self.prod_loc = prod_ends.values().sum();
-        let (lower, upper) = path_bounds(scope);
-        let mut stmt = conn.prepare(
-            "SELECT p.path, n.kind, n.is_test, n.details
-             FROM nodes n JOIN path_dictionary p ON p.path_id = n.path_id
-             WHERE n.generated = 0
-               AND (?1 = '' OR p.path = ?1 OR (p.path >= ?2 AND p.path < ?3))",
-        )?;
-        for row in stmt.query_map(rusqlite::params![scope, lower, upper], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, i64>(2)? != 0,
-                r.get::<_, String>(3)?,
-            ))
-        })? {
-            budget.check()?;
-            let (path, kind, is_test, details_raw) = row?;
+        for (path, kind, is_test, details_raw) in conn.analyze_score_nodes(scope, budget)? {
             if !path_in_scope(&path, scope) || matches!(kind.as_str(), "document" | "invariant") {
                 continue;
             }

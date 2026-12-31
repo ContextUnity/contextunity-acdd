@@ -11,8 +11,8 @@ use crate::languages::dependency_registry::DependencyRegistry;
 use crate::lint_contract::{ArchitectureConfig, BuiltinRuleId, RuleOption};
 use crate::models::details::NodeDetailKey;
 use crate::models::tags::EdgeKind;
+use crate::store::lattice::LintLattice;
 use anyhow::Result;
-use rusqlite::Connection;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
@@ -103,7 +103,7 @@ fn sorted_prod_callables<'a>(
 }
 
 pub(crate) fn collect_pass_through_violations(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     index: &LintIndexData,
     nodes: &HashMap<i64, IndexedNode>,
     edges: &[IndexedEdge],
@@ -415,7 +415,7 @@ pub(crate) fn collect_extracted_state_carrier_violations(
 }
 
 pub(crate) fn collect_test_only_param_violations(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     index: &LintIndexData,
     nodes: &HashMap<i64, IndexedNode>,
     edges: &[IndexedEdge],

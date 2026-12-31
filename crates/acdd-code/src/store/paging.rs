@@ -199,7 +199,7 @@ fn budget_watchdog() -> &'static std::sync::Arc<BudgetWatchdog> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ActiveBudget {
+pub struct ActiveBudget {
     deadline: std::time::Instant,
     duration: std::time::Duration,
     class: Option<QueryBudgetClass>,

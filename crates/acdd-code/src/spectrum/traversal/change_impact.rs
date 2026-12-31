@@ -13,9 +13,7 @@ use crate::models::{
 use crate::store::lattice::LatticeView;
 use crate::store::reader::projection;
 use crate::store::{
-    commitments::MetadataKey,
-    paging::{self, QueryBudget},
-    reader::selectors::strip_selector_uri_prefix,
+    commitments::MetadataKey, paging, reader::selectors::strip_selector_uri_prefix,
     schema::not_archived_sql as not_archived,
 };
 use acdd_core::{
@@ -718,9 +716,9 @@ pub(crate) fn diff_impact_with_options(
     base: Option<&str>,
     policy: Option<&WorkspacePathPolicy>,
     options: &QueryOptions,
-    budget: &QueryBudget<'_>,
+    budget: &crate::store::lattice::view::BudgetCheck<'_>,
 ) -> Result<Value> {
-    budget.check()?;
+    budget()?;
     let trimmed = strip_selector_uri_prefix(target.trim()).trim_end_matches('/');
     let path_scope = (!trimmed.is_empty() && trimmed != ".").then_some(trimmed);
     let request = TraversalOptions {
@@ -734,11 +732,11 @@ pub(crate) fn diff_impact_with_options(
         compute_core_change_impact(lattice, root, "head", path_scope, base, policy, &request)?;
     let fp = &core.snapshot.fingerprint;
     let ex = core.excluded_csv.as_deref();
-    budget.check()?;
+    budget()?;
     let tests = verified_reaching_tests_page(lattice, &core.seed_hashes, 12, options, fp, ex)?;
-    budget.check()?;
+    budget()?;
     let uncovered_symbols = uncovered_symbols_page(lattice, &core.seeds, options, fp)?;
-    budget.check()?;
+    budget()?;
     let affected_docs = governed_affected_docs_page(lattice, &core.seed_hashes, options, fp, ex)?;
     ensure_snapshot_stable(lattice, root, "head", path_scope, base, policy, fp)?;
     Ok(json!({

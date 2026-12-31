@@ -1,9 +1,10 @@
 //! Bounded Git co-change analyzer over `code-map.sqlite` and `acdd_core::git`.
 
-use super::common::{page_slice, path_in_scope, NON_DEP_EDGES};
+use super::common::{page_slice, path_in_scope};
 use crate::store::{
-    commitments::{read_metadata, MetadataKey, MAX_QUERY_RESULT_BYTES},
-    paging::{self, QueryBudget},
+    commitments::{MetadataKey, MAX_QUERY_RESULT_BYTES},
+    lattice::{view::BudgetCheck, AnalyzeLattice},
+    paging,
     reader::selectors::strip_selector_uri_prefix,
     source::PathExposureFilter,
 };
@@ -12,8 +13,7 @@ use acdd_core::{
     path_policy::WorkspacePathPolicy,
     response::{QueryOptions, MAX_PAGE_SIZE},
 };
-use anyhow::{bail, ensure, Result};
-use rusqlite::Connection;
+use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -47,39 +47,6 @@ fn cochange_fingerprint(
         hasher.update(part.as_bytes());
     }
     hex::encode(hasher.finalize())
-}
-
-fn load_static_file_pairs(
-    conn: &Connection,
-    paths: &BTreeSet<String>,
-    budget: &QueryBudget<'_>,
-) -> Result<HashSet<(String, String)>> {
-    if paths.is_empty() {
-        return Ok(HashSet::new());
-    }
-    budget.check()?;
-    let paths_json = serde_json::to_string(&paths.iter().collect::<Vec<_>>())?;
-    let sql = format!(
-        "SELECT DISTINCT sp.path, dp.path \
-         FROM edges e \
-         JOIN nodes s ON s.node_hash=e.src_hash \
-         JOIN path_dictionary sp ON sp.path_id=s.path_id \
-         JOIN nodes d ON d.node_hash=e.dst_hash \
-         JOIN path_dictionary dp ON dp.path_id=d.path_id \
-         WHERE e.kind NOT IN ({NON_DEP_EDGES}) \
-           AND sp.path!=dp.path \
-           AND sp.path IN (SELECT value FROM json_each(?1)) \
-           AND dp.path IN (SELECT value FROM json_each(?1))"
-    );
-    let mut stmt = conn.prepare(&sql)?;
-    let mut rows = stmt.query([&paths_json])?;
-    let mut linked = HashSet::new();
-    while let Some(row) = rows.next()? {
-        let a: String = row.get(0)?;
-        let b: String = row.get(1)?;
-        linked.insert(if a < b { (a, b) } else { (b, a) });
-    }
-    Ok(linked)
 }
 
 fn round_cochange6(value: f64) -> f64 {
@@ -140,7 +107,7 @@ pub(crate) fn collect_cochange_pairs(
     snapshot: &git::GitLogSnapshot,
     exposure: &PathExposureFilter,
     scope: &str,
-    budget: &QueryBudget<'_>,
+    budget: &BudgetCheck<'_>,
 ) -> Result<CochangePairs> {
     let mut rename_to_current: HashMap<String, String> = HashMap::new();
     let mut file_commits: HashMap<String, usize> = HashMap::new();
@@ -149,7 +116,7 @@ pub(crate) fn collect_cochange_pairs(
     let mut skipped_large_commits = 0usize;
 
     for commit in &snapshot.commits {
-        budget.check()?;
+        budget()?;
         let is_large = commit.changes.len() > MAX_COCHANGE_FILES_PER_COMMIT;
         let files =
             collect_commit_exposed_files(commit, is_large, &mut rename_to_current, exposure);
@@ -174,7 +141,7 @@ pub(crate) fn collect_cochange_pairs(
 /// Return top-`max_items` untouched co-change siblings (`(changed_file, untouched_sibling, count)`)
 /// for Diff X-Ray diagnostics on passing `verify` runs.
 pub fn collect_untouched_cochange_siblings(
-    conn: &Connection,
+    conn: &dyn AnalyzeLattice,
     root: &Path,
     changed_paths: &[String],
     policy: Option<&WorkspacePathPolicy>,
@@ -191,51 +158,36 @@ pub fn collect_untouched_cochange_siblings(
         MAX_COCHANGE_COMMITS,
         MAX_COCHANGE_LOG_BYTES,
     )?;
-    let budget = QueryBudget::inherit_or(
-        conn,
-        acdd_core::contracts::limits::QueryBudgetClass::Interactive,
-    );
-    let pairs = collect_cochange_pairs(&snapshot, &exposure, "", &budget)?;
-    let changed_set: HashSet<&str> = changed_paths.iter().map(String::as_str).collect();
     let mut siblings: Vec<(String, String, usize)> = Vec::new();
-    for ((a, b), count) in pairs.pair_counts {
-        if count < 2 {
-            continue;
-        }
-        let a_changed = changed_set.contains(a.as_str());
-        let b_changed = changed_set.contains(b.as_str());
-        if a_changed && !b_changed {
-            siblings.push((a, b, count));
-        } else if b_changed && !a_changed {
-            siblings.push((b, a, count));
-        }
-    }
-    // Also surface untouched siblings that share graph callees (`kind = 'calls'`) with changed files
-    // using a single batched query, filtering changed/unexposed siblings before ranking and truncation.
-    let changed_json = serde_json::to_string(changed_paths)?;
-    let mut callee_stmt = conn.prepare(
-        "SELECT p_chg.path, p_sib.path, COUNT(DISTINCT e1.dst_hash) AS shared_callees
-         FROM json_each(?1) chg
-         JOIN path_dictionary p_chg ON p_chg.path = chg.value
-         JOIN nodes n_chg ON n_chg.path_id = p_chg.path_id
-         JOIN edges e1 ON e1.src_hash = n_chg.node_hash AND e1.kind = 'calls'
-         JOIN edges e2 ON e2.dst_hash = e1.dst_hash AND e2.kind = 'calls'
-         JOIN nodes n_sib ON n_sib.node_hash = e2.src_hash
-         JOIN path_dictionary p_sib ON p_sib.path_id = n_sib.path_id
-         WHERE p_sib.path NOT IN (SELECT value FROM json_each(?1))
-         GROUP BY p_chg.path, p_sib.path
-         ORDER BY shared_callees DESC, p_sib.path ASC",
+    conn.with_budget(
+        acdd_core::contracts::limits::QueryBudgetClass::Interactive,
+        &mut |budget| {
+            let pairs = collect_cochange_pairs(&snapshot, &exposure, "", budget)?;
+            let changed_set: HashSet<&str> = changed_paths.iter().map(String::as_str).collect();
+            for ((a, b), count) in pairs.pair_counts {
+                if count < 2 {
+                    continue;
+                }
+                let a_changed = changed_set.contains(a.as_str());
+                let b_changed = changed_set.contains(b.as_str());
+                if a_changed && !b_changed {
+                    siblings.push((a, b, count));
+                } else if b_changed && !a_changed {
+                    siblings.push((b, a, count));
+                }
+            }
+            for (changed, sib_path, shared) in conn.analyze_shared_callee_siblings(changed_paths)? {
+                budget()?;
+                if shared > 0
+                    && !changed_set.contains(sib_path.as_str())
+                    && exposure.is_allowed(&sib_path)
+                {
+                    siblings.push((changed, sib_path, shared));
+                }
+            }
+            Ok(())
+        },
     )?;
-    let mut rows = callee_stmt.query([changed_json.as_str()])?;
-    while let Some(row) = rows.next()? {
-        let changed: String = row.get(0)?;
-        let sib_path: String = row.get(1)?;
-        let shared: usize = row.get(2)?;
-        if shared > 0 && !changed_set.contains(sib_path.as_str()) && exposure.is_allowed(&sib_path)
-        {
-            siblings.push((changed, sib_path, shared));
-        }
-    }
     siblings.sort_by(|x, y| y.2.cmp(&x.2).then_with(|| x.1.cmp(&y.1)));
     let mut seen_sibling = HashSet::new();
     siblings.retain(|(_, sib, _)| seen_sibling.insert(sib.clone()));
@@ -244,15 +196,15 @@ pub fn collect_untouched_cochange_siblings(
 }
 
 pub(super) fn analyze_cochange(
-    conn: &Connection,
+    conn: &dyn AnalyzeLattice,
     root: &Path,
     target: &str,
     base: Option<&str>,
     policy: Option<&WorkspacePathPolicy>,
     options: &QueryOptions,
-    budget: &QueryBudget<'_>,
+    budget: &BudgetCheck<'_>,
 ) -> Result<Value> {
-    budget.check()?;
+    budget()?;
     ensure!(
         (1..=MAX_PAGE_SIZE).contains(&options.limit),
         "limit must be between 1 and {MAX_PAGE_SIZE}"
@@ -270,7 +222,9 @@ pub(super) fn analyze_cochange(
         MAX_COCHANGE_COMMITS,
         MAX_COCHANGE_LOG_BYTES,
     )?;
-    let graph_generation = read_metadata(conn, MetadataKey::OutputRoot)?;
+    let graph_generation = conn
+        .metadata_optional(MetadataKey::OutputRoot)?
+        .context("output_root metadata missing")?;
     let fingerprint = cochange_fingerprint(
         &graph_generation,
         snapshot.head_oid.as_ref().map(|o| o.as_str()),
@@ -300,7 +254,7 @@ pub(super) fn analyze_cochange(
         .keys()
         .flat_map(|(a, b)| [a.clone(), b.clone()])
         .collect();
-    let static_linked = load_static_file_pairs(conn, &candidate_paths, budget)?;
+    let static_linked = conn.analyze_static_file_pairs(&candidate_paths, budget)?;
 
     let mut unlinked: Vec<(String, String, usize, usize, usize, f64)> = pair_counts
         .into_iter()

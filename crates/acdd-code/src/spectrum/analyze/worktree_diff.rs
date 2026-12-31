@@ -3,11 +3,12 @@
 //! Confines scanning to active Git worktrees from [`acdd_core::git::list_owned_worktrees_info`]
 //! and their `<primary>/.acdd/overlays/<slug>-<hash>.sqlite` files (`INV-CROSS-WORKTREE-SLICE-READONLY`).
 
-use super::common::{is_symbol_kind, page_slice, path_in_scope, GraphEdge, NodeSummary};
+use super::common::{is_symbol_kind, page_slice, GraphEdge, NodeSummary};
 use crate::store::{
+    commitments::MetadataKey,
     facade::overlay::{overlay_path_for_worktree, OverlayAnchor},
-    paging::QueryBudget,
-    reader::{open_raw_confined_readonly, selectors::strip_selector_uri_prefix},
+    lattice::{view::BudgetCheck, AnalyzeLattice, OwnedSqliteLattice},
+    reader::selectors::strip_selector_uri_prefix,
 };
 use acdd_core::{
     config::{paths::resolve_code_db_path, ENGINE_SCHEMA_VERSION},
@@ -19,7 +20,6 @@ use acdd_core::{
     response::QueryOptions,
 };
 use anyhow::Result;
-use rusqlite::{Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -56,34 +56,22 @@ struct WorktreeSlice {
     modified_symbols: Vec<ModifiedSymbol>,
 }
 
-fn read_meta_opt(conn: &Connection, key: &str) -> Result<Option<String>> {
-    conn.query_row("SELECT value FROM overlay_meta WHERE key=?1", [key], |r| {
-        r.get(0)
-    })
-    .optional()
-    .map_err(Into::into)
-}
-
-fn load_file_symbols(conn: &Connection, path: &str) -> Result<BTreeMap<String, SymbolRow>> {
-    let mut stmt = conn.prepare(
-        "SELECT n.node_hash,n.id,n.kind,n.name,p.path,n.line,n.end_line \
-         FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE p.path=?1 ORDER BY n.id",
-    )?;
+fn load_file_symbols(conn: &dyn AnalyzeLattice, path: &str) -> Result<BTreeMap<String, SymbolRow>> {
     let mut out = BTreeMap::new();
-    for row in stmt.query_map([path], |r| {
-        Ok(SymbolRow {
-            hash: r.get(0)?,
-            id: r.get(1)?,
-            kind: r.get(2)?,
-            name: r.get(3)?,
-            path: r.get(4)?,
-            line: r.get(5)?,
-            end_line: r.get(6)?,
-        })
-    })? {
-        let sym = row?;
-        if is_symbol_kind(&sym.kind) {
-            out.insert(sym.id.clone(), sym);
+    for (hash, id, kind, name, path, line, end_line) in conn.analyze_file_symbols(path)? {
+        if is_symbol_kind(&kind) {
+            out.insert(
+                id.clone(),
+                SymbolRow {
+                    hash,
+                    id,
+                    kind,
+                    name,
+                    path,
+                    line,
+                    end_line,
+                },
+            );
         }
     }
     Ok(out)
@@ -129,8 +117,8 @@ fn push_sym(
 fn diff_file_symbols(
     primary_canon: &Path,
     wt_root: &Path,
-    primary_conn: &Connection,
-    overlay_conn: &Connection,
+    primary_conn: &dyn AnalyzeLattice,
+    overlay_conn: &dyn AnalyzeLattice,
     path: &str,
     status: &str,
 ) -> Result<Vec<ModifiedSymbol>> {
@@ -177,57 +165,28 @@ fn diff_file_symbols(
     Ok(changed)
 }
 
-fn read_scoped_table(
-    conn: &Connection,
-    sql: &str,
-    scope: &str,
-) -> Result<BTreeMap<String, String>> {
-    let mut stmt = conn.prepare(sql)?;
-    let mut out = BTreeMap::new();
-    for row in stmt.query_map([], |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, Option<String>>(1)?.unwrap_or_default(),
-        ))
-    })? {
-        let (path, status) = row?;
-        if path_in_scope(&path, scope) {
-            out.insert(path, status);
-        }
-    }
-    Ok(out)
-}
-
 fn diag(code: &str, worktree: &str, message: String) -> Value {
     json!({ "code": code, "worktree": worktree, "message": message })
 }
 
 fn read_overlay_slice(
-    overlay_conn: &Connection,
+    overlay_conn: &dyn AnalyzeLattice,
     primary_canon: &Path,
-    primary_conn: &Connection,
+    primary_conn: &dyn AnalyzeLattice,
     primary_output_root: Option<&str>,
     wt_path: &Path,
     scope: &str,
     slice: &mut WorktreeSlice,
 ) -> Result<Option<Value>> {
     let wt_label = slice.worktree_path.as_str();
-    let Some(base_tree_oid) = read_meta_opt(overlay_conn, "base_tree_oid")? else {
+    let Some(base_tree_oid) = overlay_conn.analyze_overlay_meta("base_tree_oid")? else {
         anyhow::bail!("overlay_meta.base_tree_oid is missing");
     };
-    let schema_version = read_meta_opt(overlay_conn, "schema_version")?.unwrap_or_default();
-    let changed_files = read_scoped_table(
-        overlay_conn,
-        "SELECT path, status FROM overlay_changed_files ORDER BY path",
-        scope,
-    )?;
-    let affected_owners = read_scoped_table(
-        overlay_conn,
-        "SELECT path, NULL FROM overlay_affected_owners ORDER BY path",
-        scope,
-    )?
-    .into_keys()
-    .collect();
+    let schema_version = overlay_conn
+        .analyze_overlay_meta("schema_version")?
+        .unwrap_or_default();
+    let changed_files = overlay_conn.analyze_overlay_changed_files(scope)?;
+    let affected_owners = overlay_conn.analyze_overlay_affected_owners(scope)?;
     let mut modified_symbols = Vec::new();
     for (path, status) in &changed_files {
         modified_symbols.extend(diff_file_symbols(
@@ -274,7 +233,7 @@ fn read_overlay_slice(
 
 fn scan_linked_worktree(
     primary_canon: &Path,
-    primary_conn: &Connection,
+    primary_conn: &dyn AnalyzeLattice,
     primary_output_root: Option<&str>,
     info: &OwnedWorktreeInfo,
     scope: &str,
@@ -295,7 +254,7 @@ fn scan_linked_worktree(
     if !overlay_path.is_file() {
         return Ok(slice);
     }
-    let res = open_raw_confined_readonly(&overlay_path).and_then(|conn| {
+    let res = OwnedSqliteLattice::open_readonly(&overlay_path).and_then(|conn| {
         read_overlay_slice(
             &conn,
             primary_canon,
@@ -322,10 +281,10 @@ fn scan_linked_worktree(
 }
 
 fn build_impacted_callers(
-    primary_conn: &Connection,
+    primary_conn: &dyn AnalyzeLattice,
     slices: &[WorktreeSlice],
     page: &QueryOptions,
-    budget: &QueryBudget<'_>,
+    budget: &BudgetCheck<'_>,
 ) -> Result<(Vec<Value>, usize)> {
     let mut hash_to_info: BTreeMap<i64, (String, BTreeSet<String>)> = BTreeMap::new();
     for s in slices {
@@ -441,13 +400,13 @@ fn slice_payload(
 
 /// Computes a strictly read-only cross-worktree overlap and conflict slice over active Git worktrees.
 pub(super) fn analyze_worktree_diff(
-    conn: &Connection,
+    conn: &dyn AnalyzeLattice,
     root: &Path,
     target: &str,
     page: &QueryOptions,
-    budget: &QueryBudget<'_>,
+    budget: &BudgetCheck<'_>,
 ) -> Result<Value> {
-    budget.check()?;
+    budget()?;
     let scope = strip_selector_uri_prefix(target.trim()).trim_end_matches('/');
     let Some(primary_raw) = primary_worktree_root(root) else {
         return Ok(slice_payload(
@@ -464,16 +423,12 @@ pub(super) fn analyze_worktree_diff(
     let primary_db_path = resolve_code_db_path(&primary_canon, None);
     let owned_primary_conn = primary_db_path
         .is_file()
-        .then(|| open_raw_confined_readonly(&primary_db_path))
+        .then(|| OwnedSqliteLattice::open_readonly(&primary_db_path))
         .transpose()?;
-    let primary_conn = owned_primary_conn.as_ref().unwrap_or(conn);
-    let primary_output_root: Option<String> = primary_conn
-        .query_row(
-            "SELECT value FROM metadata WHERE key='output_root'",
-            [],
-            |r| r.get(0),
-        )
-        .optional()?;
+    let primary_conn: &dyn AnalyzeLattice = owned_primary_conn
+        .as_ref()
+        .map_or(conn, |owned| owned as &dyn AnalyzeLattice);
+    let primary_output_root = primary_conn.metadata_optional(MetadataKey::OutputRoot)?;
     let mut owned = list_owned_worktrees_info(&primary_canon)?;
     owned.sort_by(|a, b| a.path.cmp(&b.path));
     let (mut diagnostics, mut slices) = (Vec::new(), Vec::new());
@@ -481,7 +436,7 @@ pub(super) fn analyze_worktree_diff(
         .iter()
         .filter(|i| canonicalize_macos_var(&i.path) != primary_canon)
     {
-        budget.check()?;
+        budget()?;
         slices.push(scan_linked_worktree(
             &primary_canon,
             primary_conn,
@@ -519,7 +474,7 @@ pub(super) fn analyze_worktree_diff(
         .map(|(m, wts)| json!({ "id": m.id, "kind": m.kind, "name": m.name, "path": m.path, "worktrees": wts }))
         .collect();
     let callers = build_impacted_callers(primary_conn, &slices, page, budget)?;
-    budget.check()?;
+    budget()?;
     Ok(slice_payload(
         scope,
         Some(&primary_canon),

@@ -117,7 +117,7 @@ fn check_always_true_equality(
 
 /// Reports reachable stubs (reusing the cached liveness BFS witness path) and always-true equality methods.
 pub(crate) fn collect_stub_and_equality_violations(
-    conn: &rusqlite::Connection,
+    conn: &dyn crate::store::lattice::LintLattice,
     index: &LintIndexData,
     enabled: &[BuiltinRuleId],
     violations: &mut Vec<LintViolation>,

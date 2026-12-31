@@ -10,6 +10,7 @@ use crate::models::tags::{CoverageStatus, NodeKind};
 use crate::spectrum::lint::types::{LintScope, LintViolation};
 use crate::spectrum::traversal::dead_tails::DeadTailsNode;
 use crate::spectrum::traversal::liveness::{Liveness, RootReasons};
+use crate::store::lattice::LintLattice;
 use anyhow::Result;
 use emit::{emit_export_violations, emit_item_violations, ModuleExport};
 use facts::{
@@ -18,7 +19,6 @@ use facts::{
 };
 use naming::{export_metas, pkg_scope_for_path, ExportMeta};
 use over_wide::{emit_over_wide_violations, OverWideInputs};
-use rusqlite::Connection;
 use signatures::{load_node_signatures, mark_signature_reachable_types};
 use std::collections::{HashMap, HashSet};
 
@@ -366,7 +366,7 @@ fn unresolved_ref_reaches_export(
 }
 
 fn apply_unresolved_dependencies(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     ctx: &ExportResolutionCtx<'_>,
     mixed_prod_refs: &HashMap<String, HashSet<String>>,
     consumer_imported_names: &HashMap<(String, i64), HashSet<String>>,
@@ -599,7 +599,7 @@ pub(crate) struct SurfaceRules {
 }
 
 pub(crate) fn collect_public_surface_violations(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     scope: &LintScope,
     dep_registry: Option<&DependencyRegistry>,
     liveness: &Liveness,

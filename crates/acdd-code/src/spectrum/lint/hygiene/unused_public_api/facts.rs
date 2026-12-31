@@ -2,8 +2,8 @@ use super::emit::ModuleExport;
 use crate::languages::types::last_any;
 use crate::models::tags::{EdgeKind, NodeKind};
 use crate::spectrum::traversal::dead_tails::{decode_local_facts, DeadTailsNode};
+use crate::store::lattice::LintLattice;
 use anyhow::Result;
-use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -170,7 +170,7 @@ impl LocalFactsData {
 }
 
 pub(crate) fn load_local_facts(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     (paths_needing_lines, dead): (&HashSet<String>, &HashSet<i64>),
     mixed_files: &HashSet<&str>,
     nodes_by_id: &HashMap<&str, &DeadTailsNode>,
@@ -210,7 +210,7 @@ pub(crate) fn load_local_facts(
 }
 
 pub(crate) fn load_module_exports(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     nodes: &HashMap<i64, DeadTailsNode>,
     build_script_files: &HashSet<String>,
 ) -> Result<(Vec<ModuleExport>, HashSet<String>)> {
@@ -258,7 +258,7 @@ pub(crate) fn load_module_exports(
 }
 
 pub(crate) fn collect_build_script_files(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     nodes: &HashMap<i64, DeadTailsNode>,
 ) -> Result<HashSet<String>> {
     let mut build_files: HashSet<String> =
@@ -362,7 +362,7 @@ impl EdgeEvidence {
 }
 
 pub(crate) fn collect_edge_evidence(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     nodes: &HashMap<i64, DeadTailsNode>,
     qual_to_hashes: &HashMap<&str, Vec<i64>>,
     export_lookup: &HashMap<(i64, &str), Vec<usize>>,

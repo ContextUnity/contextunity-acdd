@@ -6,10 +6,10 @@ use crate::lint_contract::{
     BuiltinRuleId, DominanceRank, LintAllowEntry, LintAllowFile, LintCategory, LintSeverity,
     ScoreAxisId, DEFAULT_LINT_ALLOW_PATH,
 };
+use crate::store::lattice::LintLattice;
 use acdd_core::fs::confined_io::{checked_child, read_confined_regular_utf8};
 use acdd_core::path_policy::normalize_rel_path;
 use anyhow::{bail, Result};
-use rusqlite::Connection;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
@@ -132,7 +132,7 @@ pub struct Partitioned {
 
 /// Fills `axis`, the repository-rule `caller` (innermost enclosing callable), and `suppressed_by_dominance`.
 pub(crate) fn enrich(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     index: &mut LintIndexData,
     rules: &[LoadedRule],
     violations: &mut [LintViolation],

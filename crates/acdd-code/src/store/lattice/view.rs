@@ -11,6 +11,20 @@ pub type LivenessEdgeRow = (i64, String, i64, String, i64);
 pub type ShadowedStdlibRow = (i64, Option<String>, Option<String>);
 pub(crate) const SQL_IN_CHUNK_SIZE: usize = 900;
 
+/// Returns `true` when `path` equals `scope`, lies under `scope/`, or `scope` is empty.
+pub(crate) fn path_in_scope(path: &str, scope: &str) -> bool {
+    scope.is_empty()
+        || path == scope
+        || (path.starts_with(scope) && path.as_bytes().get(scope.len()) == Some(&b'/'))
+}
+
+/// Returns `true` when raw node JSON `details` marks a `#[cfg(test)]` (non-production) node.
+pub(crate) fn is_non_prod_raw(details: &str) -> bool {
+    use crate::models::details::{NodeDetailFlags, NodeDetailKey};
+    (details.contains(NodeDetailKey::DECORATORS) || details.contains("test_only"))
+        && NodeDetailFlags::from_json(details).has_cfg_test
+}
+
 #[derive(Debug, Clone)]
 pub struct RawNodeSummary {
     pub hash: i64,
@@ -161,6 +175,8 @@ pub trait LatticeView {
         opts: &crate::store::symbols::SearchOptions<'_>,
     ) -> Result<serde_json::Value>;
     fn query_opaque_page(&self, sql: &str, options: &QueryOptions) -> Result<serde_json::Value>;
+    /// Returns `(nodes_page, excluded_entrypoints_count)` for unwired `Function`/`Method` nodes.
+    fn unwired_paged(&self, options: &QueryOptions) -> Result<(serde_json::Value, usize)>;
 }
 
 /// Raw indexed node row loaded by [`LintLattice::lint_nodes`].
@@ -306,6 +322,189 @@ pub trait LintLattice: LatticeView {
         lower: &str,
         upper: &str,
         profiles_json: &str,
+        options: &QueryOptions,
+    ) -> Result<serde_json::Value>;
+    fn prod_max_end_by_path(&self, prefixes: &[&str]) -> Result<BTreeMap<String, usize>>;
+    fn lint_db_path(&self) -> Option<std::path::PathBuf>;
+    fn active_budget_snapshot(&self) -> Option<crate::store::paging::ActiveBudget>;
+    fn with_budget_duration(
+        &self,
+        duration: std::time::Duration,
+        f: &mut BudgetScope<'_>,
+    ) -> Result<()>;
+    fn with_budget_class(&self, class: QueryBudgetClass, f: &mut BudgetScope<'_>) -> Result<()>;
+    fn with_budget_snapshot(
+        &self,
+        snap: Option<crate::store::paging::ActiveBudget>,
+        fallback: QueryBudgetClass,
+        f: &mut BudgetScope<'_>,
+    ) -> Result<()>;
+}
+
+/// Raw node row for `spectrum/analyze/` loaders.
+#[derive(Debug, Clone)]
+pub struct RawAnalyzeNode {
+    pub hash: i64,
+    pub id: String,
+    pub kind: String,
+    pub name: String,
+    pub qualname: String,
+    pub path: String,
+    pub line: i64,
+    pub end_line: i64,
+    pub language: String,
+    pub details_raw: String,
+    pub entrypoint: Option<String>,
+    pub cognitive_complexity: Option<i64>,
+    pub is_test: bool,
+    pub non_prod_file: bool,
+}
+
+/// Raw edge row for `spectrum/analyze/` graph traversal.
+#[derive(Debug, Clone)]
+pub struct RawGraphEdge {
+    pub src: i64,
+    pub dst: i64,
+    pub kind: String,
+    pub path: String,
+    pub line: i64,
+    pub occurrence_count: i64,
+    pub next_details: String,
+}
+
+/// Raw boundary edge row: `(src_h, src_id, src_p, src_l, src_d, dst_h, dst_id, dst_p, dst_d, kind)`.
+pub type RawBoundaryEdge = (
+    i64,
+    String,
+    String,
+    i64,
+    String,
+    i64,
+    String,
+    String,
+    String,
+    String,
+);
+
+/// Raw overlay symbol row: `(hash, id, kind, name, path, line, end_line)`.
+pub type RawOverlaySymbol = (i64, String, String, String, String, i64, i64);
+/// Loaded PageRank graph: `(edges, connected_node_hashes, total_node_count)`.
+pub type PageRankGraph = (Vec<(i64, i64)>, HashSet<i64>, usize);
+
+/// Typed read-only [`LintLattice`] extension serving `spectrum/analyze/` without raw SQL.
+pub trait AnalyzeLattice: LintLattice {
+    fn analyze_nodes_in_scope(
+        &self,
+        scope: &str,
+        max_nodes: Option<usize>,
+        prod_only: bool,
+        budget: &BudgetCheck<'_>,
+    ) -> Result<Vec<RawAnalyzeNode>>;
+    fn analyze_nodes_by_hashes(
+        &self,
+        hashes: &[i64],
+        budget: &BudgetCheck<'_>,
+    ) -> Result<BTreeMap<i64, RawAnalyzeNode>>;
+    fn analyze_boundary_edges(
+        &self,
+        scope: &str,
+        budget: &BudgetCheck<'_>,
+    ) -> Result<Vec<RawBoundaryEdge>>;
+    fn analyze_boundary_deps(
+        &self,
+        scope: &str,
+        budget: &BudgetCheck<'_>,
+    ) -> Result<Vec<(String, String, String)>>;
+    fn analyze_static_file_pairs(
+        &self,
+        paths: &std::collections::BTreeSet<String>,
+        budget: &BudgetCheck<'_>,
+    ) -> Result<HashSet<(String, String)>>;
+    fn analyze_shared_callee_siblings(
+        &self,
+        changed_paths: &[String],
+    ) -> Result<Vec<(String, String, usize)>>;
+    fn analyze_called_targets(
+        &self,
+        calls_kind: &str,
+        budget: &BudgetCheck<'_>,
+    ) -> Result<HashSet<i64>>;
+    fn analyze_entrypoint_candidates(
+        &self,
+        budget: &BudgetCheck<'_>,
+    ) -> Result<Vec<RawAnalyzeNode>>;
+    fn analyze_frontier_edges(
+        &self,
+        frontier: &[i64],
+        inbound: bool,
+        prod_only: bool,
+        budget: &BudgetCheck<'_>,
+    ) -> Result<Vec<RawGraphEdge>>;
+    fn analyze_pagerank_graph(
+        &self,
+        max_nodes: usize,
+        max_edges: usize,
+        budget: &BudgetCheck<'_>,
+    ) -> Result<PageRankGraph>;
+    fn analyze_pagerank_nodes(
+        &self,
+        connected: &[i64],
+        total_nodes: usize,
+        max_nodes: usize,
+        budget: &BudgetCheck<'_>,
+    ) -> Result<Vec<RawAnalyzeNode>>;
+    fn analyze_score_files(
+        &self,
+        scope: &str,
+        budget: &BudgetCheck<'_>,
+    ) -> Result<Vec<(String, bool)>>;
+    fn analyze_score_nodes(
+        &self,
+        scope: &str,
+        budget: &BudgetCheck<'_>,
+    ) -> Result<Vec<(String, String, bool, String)>>;
+    fn analyze_centrality_nodes(
+        &self,
+        scope: &str,
+        budget: &BudgetCheck<'_>,
+    ) -> Result<Vec<(i64, String)>>;
+    fn analyze_file_symbols(&self, path: &str) -> Result<Vec<RawOverlaySymbol>>;
+    fn analyze_overlay_meta(&self, key: &str) -> Result<Option<String>>;
+    fn analyze_overlay_changed_files(&self, scope: &str) -> Result<BTreeMap<String, String>>;
+    fn analyze_overlay_affected_owners(
+        &self,
+        scope: &str,
+    ) -> Result<std::collections::BTreeSet<String>>;
+    fn analyze_summary(
+        &self,
+        target: &str,
+        include_cycles: Option<bool>,
+        options: &QueryOptions,
+    ) -> Result<serde_json::Value>;
+    fn query_overview(
+        &self,
+        lint: Option<&crate::lint_contract::ArchitectureConfig>,
+        options: &QueryOptions,
+    ) -> Result<serde_json::Value>;
+    fn query_inspect(
+        &self,
+        selector: &str,
+        path: Option<&str>,
+        options: &QueryOptions,
+        coverage: acdd_core::response::CoverageOptions,
+    ) -> Result<serde_json::Value>;
+    fn query_explain(
+        &self,
+        selector: &str,
+        path: Option<&str>,
+        options: &QueryOptions,
+        coverage: acdd_core::response::CoverageOptions,
+    ) -> Result<serde_json::Value>;
+    fn query_sql(&self, sql: &str, options: &QueryOptions) -> Result<serde_json::Value>;
+    fn query_search(
+        &self,
+        query: &str,
+        path: Option<&str>,
         options: &QueryOptions,
     ) -> Result<serde_json::Value>;
 }

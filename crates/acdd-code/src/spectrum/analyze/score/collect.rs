@@ -6,12 +6,14 @@ use crate::{
         common::path_in_scope,
         hotspots::{pagerank_centrality, PageRankConfig},
     },
-    store::{paging::QueryBudget, reader::selectors::path_bounds, test_scope::FileRoles},
+    store::{
+        lattice::{view::BudgetCheck, AnalyzeLattice},
+        test_scope::FileRoles,
+    },
 };
 use acdd_core::contracts::facts::ScoreAxisId;
 use acdd_core::response::QueryOptions;
 use anyhow::Result;
-use rusqlite::Connection;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     path::Path,
@@ -112,14 +114,14 @@ impl ScoreCollector {
 }
 
 pub(super) struct ScoreInputs<'a> {
-    pub(super) conn: &'a Connection,
+    pub(super) conn: &'a dyn AnalyzeLattice,
     pub(super) scope: &'a str,
     pub(super) page: &'a QueryOptions,
     pub(super) root: Option<&'a Path>,
     pub(super) lint: Option<&'a crate::lint_contract::ArchitectureConfig>,
     pub(super) lint_cache: Option<&'a crate::spectrum::lint::LintReportCache>,
     pub(super) roles: &'a FileRoles,
-    pub(super) budget: &'a QueryBudget<'a>,
+    pub(super) budget: &'a BudgetCheck<'a>,
 }
 
 pub(super) fn collect_signals(
@@ -129,7 +131,7 @@ pub(super) fn collect_signals(
     partial_reasons: &mut Vec<String>,
 ) -> Result<()> {
     use crate::spectrum::lint::{evaluate_lint, LintRequest};
-    inputs.budget.check()?;
+    (inputs.budget)()?;
     let req = LintRequest {
         target: (!inputs.scope.is_empty()).then_some(inputs.scope),
         paths: None,
@@ -246,17 +248,17 @@ fn record_allow_debt(
     Ok(())
 }
 
-fn is_pagerank_degradable(err: &anyhow::Error, budget: &QueryBudget<'_>) -> bool {
+fn is_pagerank_degradable(err: &anyhow::Error, budget: &BudgetCheck<'_>) -> bool {
     let msg = err.to_string();
     msg.contains("node budget")
         || msg.contains("edge budget")
-        || (budget.check().is_ok() && crate::store::is_interrupted_err(err))
+        || (budget().is_ok() && crate::store::is_interrupted_err(err))
 }
 
 pub(super) fn load_file_centrality(
-    conn: &Connection,
+    conn: &dyn AnalyzeLattice,
     scope: &str,
-    budget: &QueryBudget<'_>,
+    budget: &BudgetCheck<'_>,
     partial_reasons: &mut Vec<String>,
 ) -> Result<HashMap<String, f64>> {
     let pr = match pagerank_centrality(
@@ -274,17 +276,7 @@ pub(super) fn load_file_centrality(
         Err(err) => return Err(err),
     };
     let mut by_path: HashMap<String, f64> = HashMap::new();
-    let (lower, upper) = path_bounds(scope);
-    let mut stmt = conn.prepare(
-        "SELECT n.node_hash, p.path FROM nodes n JOIN path_dictionary p ON p.path_id = n.path_id
-         WHERE n.is_test = 0 AND n.generated = 0 AND n.kind NOT IN ('document', 'invariant')
-           AND (?1 = '' OR p.path = ?1 OR (p.path >= ?2 AND p.path < ?3))",
-    )?;
-    for row in stmt.query_map(rusqlite::params![scope, lower, upper], |r| {
-        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
-    })? {
-        budget.check()?;
-        let (hash, path) = row?;
+    for (hash, path) in conn.analyze_centrality_nodes(scope, budget)? {
         if path_in_scope(&path, scope) {
             if let Some(pr) = &pr {
                 let score = pr.score_for(hash);
@@ -295,7 +287,7 @@ pub(super) fn load_file_centrality(
             }
         }
     }
-    budget.check()?;
+    budget()?;
     if pr.is_none() && !by_path.is_empty() {
         let uniform = 1.0 / by_path.len() as f64;
         for val in by_path.values_mut() {
@@ -354,9 +346,12 @@ mod tests {
 
     #[test]
     fn pagerank_degradable_matrix_respects_outer_budget() {
-        let conn = Connection::open_in_memory().unwrap();
-        let active = QueryBudget::inherit_or(&conn, QueryBudgetClass::WorkspaceScan);
-        let expired = QueryBudget::with_duration(&conn, Duration::ZERO);
+        use crate::store::paging::QueryBudget;
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        let active_b = QueryBudget::inherit_or(&conn, QueryBudgetClass::WorkspaceScan);
+        let expired_b = QueryBudget::with_duration(&conn, Duration::ZERO);
+        let active: &BudgetCheck<'_> = &|| active_b.check();
+        let expired: &BudgetCheck<'_> = &|| expired_b.check();
         let sqlite_intr = anyhow::Error::new(rusqlite::Error::SqliteFailure(
             rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_INTERRUPT),
             None,
@@ -369,29 +364,31 @@ mod tests {
         )));
         assert!(is_pagerank_degradable(
             &anyhow::anyhow!("node budget exceeded"),
-            &active
+            active
         ));
         assert!(is_pagerank_degradable(
             &anyhow::anyhow!("edge budget exceeded"),
-            &active
+            active
         ));
-        assert!(is_pagerank_degradable(&sqlite_intr, &active));
-        assert!(is_pagerank_degradable(&index_intr, &active));
-        assert!(!is_pagerank_degradable(&sqlite_intr, &expired));
-        assert!(!is_pagerank_degradable(&index_intr, &expired));
+        assert!(is_pagerank_degradable(&sqlite_intr, active));
+        assert!(is_pagerank_degradable(&index_intr, active));
+        assert!(!is_pagerank_degradable(&sqlite_intr, expired));
+        assert!(!is_pagerank_degradable(&index_intr, expired));
         assert!(!is_pagerank_degradable(
             &anyhow::anyhow!("unrelated io error"),
-            &active
+            active
         ));
     }
 
     #[test]
     fn load_file_centrality_fails_closed_on_expired_outer_budget_with_empty_scope() {
-        let conn = Connection::open_in_memory().unwrap();
+        use crate::store::paging::QueryBudget;
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
         crate::store::schema::initialize_code_map_schema(&conn).unwrap();
-        let expired = QueryBudget::with_duration(&conn, Duration::ZERO);
+        let expired_b = QueryBudget::with_duration(&conn, Duration::ZERO);
+        let expired: &BudgetCheck<'_> = &|| expired_b.check();
         let mut partial = Vec::new();
-        let res = load_file_centrality(&conn, "nonexistent/scope", &expired, &mut partial);
+        let res = load_file_centrality(&conn, "nonexistent/scope", expired, &mut partial);
         let err = res.expect_err("empty scope must not swallow expired outer budget");
         assert!(
             crate::store::is_interrupted_err(&err),

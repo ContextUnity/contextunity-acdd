@@ -9,4 +9,4 @@ pub use sqlite::{
     governing_invariants_on, verified_calls_covered_cte, GoverningInvariantTarget,
     OwnedSqliteLattice,
 };
-pub use view::{LatticeView, LintLattice};
+pub use view::{AnalyzeLattice, LatticeView, LintLattice};

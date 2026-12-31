@@ -17,6 +17,8 @@ use std::collections::HashSet;
 
 impl LintLattice for SqliteLattice<'_> {
     fn lint_indexed_files(&self) -> Result<Vec<RawLintFile>> {
+        #[cfg(test)]
+        super::tests::record_lint_files_read_budget(self.0);
         let mut stmt = self.0.prepare(
             "SELECT path, language, file_role, digest FROM files WHERE status='indexed' ORDER BY path",
         )?;
@@ -650,6 +652,58 @@ impl LintLattice for SqliteLattice<'_> {
             options,
         )
     }
+
+    fn prod_max_end_by_path(
+        &self,
+        prefixes: &[&str],
+    ) -> Result<std::collections::BTreeMap<String, usize>> {
+        crate::store::test_scope::prod_max_end_by_path(self.0, prefixes)
+    }
+
+    fn lint_db_path(&self) -> Option<std::path::PathBuf> {
+        self.0
+            .path()
+            .filter(|p| !p.is_empty())
+            .map(std::path::PathBuf::from)
+    }
+
+    fn active_budget_snapshot(&self) -> Option<crate::store::paging::ActiveBudget> {
+        crate::store::paging::QueryBudget::active_snapshot(self.0)
+    }
+
+    fn with_budget_duration(
+        &self,
+        duration: std::time::Duration,
+        f: &mut super::super::view::BudgetScope<'_>,
+    ) -> Result<()> {
+        let budget = crate::store::paging::QueryBudget::with_duration(self.0, duration);
+        let check = || budget.check();
+        f(&check).map_err(|e| budget.classify_err(e))
+    }
+
+    fn with_budget_class(
+        &self,
+        class: acdd_core::contracts::limits::QueryBudgetClass,
+        f: &mut super::super::view::BudgetScope<'_>,
+    ) -> Result<()> {
+        let budget = crate::store::paging::QueryBudget::for_class(self.0, class);
+        let check = || budget.check();
+        f(&check).map_err(|e| budget.classify_err(e))
+    }
+
+    fn with_budget_snapshot(
+        &self,
+        snap: Option<crate::store::paging::ActiveBudget>,
+        fallback: acdd_core::contracts::limits::QueryBudgetClass,
+        f: &mut super::super::view::BudgetScope<'_>,
+    ) -> Result<()> {
+        let budget = match snap {
+            Some(s) => crate::store::paging::QueryBudget::attach_inherited(self.0, s),
+            None => crate::store::paging::QueryBudget::inherit_or(self.0, fallback),
+        };
+        let check = || budget.check();
+        f(&check).map_err(|e| budget.classify_err(e))
+    }
 }
 
 macro_rules! fwd_lint_lattice {
@@ -659,6 +713,9 @@ macro_rules! fwd_lint_lattice {
         }
         impl LintLattice for OwnedSqliteLattice {
             $(fn $name(&self $(, $arg: $ty)*) -> $ret { SqliteLattice(&self.0).$name($($arg),*) })*
+        }
+        impl LintLattice for crate::store::reader::open::LockedConnection {
+            $(fn $name(&self $(, $arg: $ty)*) -> $ret { SqliteLattice(self).$name($($arg),*) })*
         }
     };
 }
@@ -701,4 +758,10 @@ fwd_lint_lattice! {
     fn lint_supported_source_count(&self, prefix: &str, lower: &str, upper: &str, profiles_json: &str) -> Result<usize>;
     fn lint_supported_language_counts(&self, prefix: &str, lower: &str, upper: &str, profiles_json: &str, limit: usize) -> Result<Vec<(String, usize)>>;
     fn lint_syntax_diagnostics_page(&self, prefix: &str, lower: &str, upper: &str, profiles_json: &str, options: &acdd_core::response::QueryOptions) -> Result<serde_json::Value>;
+    fn prod_max_end_by_path(&self, prefixes: &[&str]) -> Result<std::collections::BTreeMap<String, usize>>;
+    fn lint_db_path(&self) -> Option<std::path::PathBuf>;
+    fn active_budget_snapshot(&self) -> Option<crate::store::paging::ActiveBudget>;
+    fn with_budget_duration(&self, duration: std::time::Duration, f: &mut super::super::view::BudgetScope<'_>) -> Result<()>;
+    fn with_budget_class(&self, class: acdd_core::contracts::limits::QueryBudgetClass, f: &mut super::super::view::BudgetScope<'_>) -> Result<()>;
+    fn with_budget_snapshot(&self, snap: Option<crate::store::paging::ActiveBudget>, fallback: acdd_core::contracts::limits::QueryBudgetClass, f: &mut super::super::view::BudgetScope<'_>) -> Result<()>;
 }

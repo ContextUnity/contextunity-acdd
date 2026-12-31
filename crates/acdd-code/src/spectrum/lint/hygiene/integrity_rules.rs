@@ -6,9 +6,9 @@ use crate::ast::visitor::integrity_facts::TestFacts;
 use crate::lint_contract::BuiltinRuleId;
 use crate::spectrum::lint::syntax::Identity;
 use crate::spectrum::lint::types::{IndexedNode, LintIndexData, LintViolation};
+use crate::store::lattice::LintLattice;
 use acdd_core::contracts::facts::{EdgeKind, TestRole};
 use anyhow::Result;
-use rusqlite::Connection;
 use std::collections::{HashMap, HashSet};
 
 /// Most changed production symbols a finding names.
@@ -19,7 +19,7 @@ type Callees<'i> = Vec<(&'i IndexedNode, Option<TestFacts>)>;
 
 /// Reports the `enabled` diff-scoped integrity rules for `paths`, extracting both revisions of the changed files once.
 pub(crate) fn collect_integrity_violations(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     index: &mut LintIndexData,
     paths: &[&str],
     ((baseline, current), enabled): (
@@ -48,7 +48,7 @@ pub(crate) fn collect_integrity_violations(
 /// calls, however deep, count as its own; a removed test counts as fully weakened. Test-only diffs are evaluated too;
 /// the finding names the changed production callables the test reaches, if any.
 fn test_weakening(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     index: &mut LintIndexData,
     (revs, label): (&Revisions, &str),
     violations: &mut Vec<LintViolation>,
@@ -171,7 +171,7 @@ fn weakening(base: &TestFacts, now: &TestFacts) -> Vec<String> {
 
 /// The callees of every current test scope from indexed call edges, with the test facts of the helpers among them.
 fn test_callees<'i>(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     index: &'i LintIndexData,
     revs: &Revisions,
 ) -> Result<HashMap<Identity, Callees<'i>>> {

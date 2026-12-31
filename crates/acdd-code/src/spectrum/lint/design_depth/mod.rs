@@ -10,11 +10,11 @@ use crate::lint_contract::{ArchitectureConfig, BuiltinRuleId, RuleOption};
 use crate::models::details::NodeDetailKey;
 use crate::models::tags::{EdgeKind, NodeKind};
 use crate::spectrum::traversal::cycles::kosaraju_cycle_sccs;
+use crate::store::lattice::LintLattice;
 use acdd_core::contracts::facts::FileRole;
 use anyhow::Result;
 use common::{edge_nodes, is_node_excluded, is_source_language, push_violation, with_graph};
 use petgraph::graphmap::DiGraphMap;
-use rusqlite::Connection;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
@@ -65,7 +65,7 @@ fn load_generated_and_stub_exclusions(
 
 /// `arch.design_depth.wide_directory`.
 pub(crate) fn wide_directory(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     index: &LintIndexData,
     cfg: &ArchitectureConfig,
     violations: &mut Vec<LintViolation>,
@@ -77,7 +77,7 @@ pub(crate) fn wide_directory(
 
 /// `arch.design_depth.shallow_module`.
 pub(crate) fn shallow_module(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     index: &mut LintIndexData,
     cfg: &ArchitectureConfig,
     violations: &mut Vec<LintViolation>,
@@ -112,7 +112,7 @@ fn load_unresolved_references(
 
 /// `arch.design_depth.tangle`.
 pub(crate) fn tangle(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     index: &mut LintIndexData,
     cfg: &ArchitectureConfig,
     violations: &mut Vec<LintViolation>,
@@ -124,7 +124,7 @@ pub(crate) fn tangle(
 
 /// `arch.design_depth.pass_through`.
 pub(crate) fn pass_through(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     index: &mut LintIndexData,
     cfg: &ArchitectureConfig,
     violations: &mut Vec<LintViolation>,
@@ -150,7 +150,7 @@ pub(crate) fn extracted_state_carrier(
 
 /// `arch.design_depth.test_only_param`.
 pub(crate) fn test_only_param(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     index: &mut LintIndexData,
     cfg: &ArchitectureConfig,
     violations: &mut Vec<LintViolation>,
@@ -706,7 +706,7 @@ fn collect_wide_directory(
 /// `wide_directory` source-entry counts of `dirs` (`""` = the workspace root), from one scan of the indexed nodes
 /// under their deepest common directory.
 pub(crate) fn directory_entry_counts(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     dirs: &[&str],
 ) -> Result<BTreeMap<String, usize>> {
     let Some((&first, rest)) = dirs.split_first() else {

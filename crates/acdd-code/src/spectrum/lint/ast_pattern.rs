@@ -9,10 +9,10 @@ use super::types::{ArchSourceProvider, IndexedNode, LintIndexData, LintViolation
 use crate::ast::search::{search_matchers_in_source, PreparedAstMatcher, SearchPage};
 use crate::ast::SEARCH_MATCH_HORIZON;
 use crate::lint_contract::{ArchitectureConfig, AstMatch, AstPatternSpec, ZoneSelector};
+use crate::store::lattice::LintLattice;
 use crate::store::source::VerifiedSourceCache;
 use anyhow::{bail, Context, Result};
 use rayon::prelude::*;
-use rusqlite::Connection;
 use std::collections::{BTreeMap, HashMap};
 use std::ops::{Range, RangeInclusive};
 use std::path::Path;
@@ -257,7 +257,7 @@ pub(crate) fn run_ast_pattern_rules_on_files<'a>(
 }
 
 pub(crate) fn eval_ast_patterns_batched(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     index: &LintIndexData,
     arch: &ArchitectureConfig,
     ast_rules: &[&LoadedRule],

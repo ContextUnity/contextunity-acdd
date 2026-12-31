@@ -1,8 +1,7 @@
-use crate::ast::extract_typed_with_role;
 use crate::languages;
 use crate::models::Facts;
 use crate::semantic::typed_facts::TypedFacts;
-use crate::store::commitments::{read_metadata_optional, MetadataKey};
+use crate::store::commitments::MetadataKey;
 pub use acdd_core::fs::walk::check_sensitive_path_with_case;
 use acdd_core::{
     config,
@@ -136,9 +135,12 @@ impl VerifiedSourceCache {
         }
     }
 
-    fn linked_workspaces(&mut self, conn: &Connection) -> Result<&[(String, PathBuf)]> {
+    fn linked_workspaces(
+        &mut self,
+        conn: &dyn crate::store::lattice::LatticeView,
+    ) -> Result<&[(String, PathBuf)]> {
         if !self.linked_loaded {
-            let linked_json = read_metadata_optional(conn, MetadataKey::AdapterLinkedWorkspaces)?;
+            let linked_json = conn.metadata_optional(MetadataKey::AdapterLinkedWorkspaces)?;
             let linked: Value = linked_json
                 .map(|json| serde_json::from_str(&json))
                 .transpose()?
@@ -159,12 +161,15 @@ impl VerifiedSourceCache {
         Ok(&self.linked)
     }
 
-    pub(crate) fn read(&mut self, conn: &Connection, root: &Path, path: &str) -> Result<String> {
-        let digest: String = conn.query_row(
-            "SELECT digest FROM files WHERE path=?1 AND status='indexed'",
-            [path],
-            |r| r.get(0),
-        )?;
+    pub(crate) fn read(
+        &mut self,
+        conn: &dyn crate::store::lattice::LatticeView,
+        root: &Path,
+        path: &str,
+    ) -> Result<String> {
+        let digest = conn
+            .indexed_file_digest(path)?
+            .with_context(|| format!("indexed file digest missing for '{path}'"))?;
         self.read_with_digest(conn, root, path, &digest)
     }
 
@@ -172,7 +177,7 @@ impl VerifiedSourceCache {
     /// preloaded from the indexed file inventory.
     pub(crate) fn read_with_digest(
         &mut self,
-        conn: &Connection,
+        conn: &dyn crate::store::lattice::LatticeView,
         root: &Path,
         path: &str,
         expected_digest: &str,
@@ -284,7 +289,12 @@ impl LiveSourceOverlay {
     /// Extracts typed facts for `source` at `rel` under the workspace-effective file role (configured roles and
     /// framework test paths), for live sources and their Git baselines alike.
     pub fn extract_typed(&self, rel: &str, lang: &str, source: &str) -> Result<TypedFacts> {
-        extract_typed_with_role(rel, lang, source, self.roles.classify(rel))
+        crate::ast::default_extractor().extract_typed_with_role(
+            rel,
+            lang,
+            source,
+            self.roles.classify(rel),
+        )
     }
 
     /// Reads `rel` once and parses those exact bytes; returns the verified digest with the typed facts.

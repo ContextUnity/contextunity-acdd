@@ -2,11 +2,11 @@ use super::unused_public_api::SurfaceRules;
 use crate::lint_contract::{BuiltinRuleId, LintCategory, LintSeverity};
 use crate::spectrum::lint::types::{LintIndexData, LintViolation};
 use crate::spectrum::traversal::dead_tails::collect_dead_tails_lists;
+use crate::store::lattice::LintLattice;
 use anyhow::Result;
-use rusqlite::Connection;
 
 pub(crate) fn collect_dead_tails_violations(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     index: &LintIndexData,
     surface: Option<SurfaceRules>,
     deferred_public_seams: &[String],

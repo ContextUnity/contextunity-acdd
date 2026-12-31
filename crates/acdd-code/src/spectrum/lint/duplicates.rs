@@ -10,8 +10,8 @@ use crate::spectrum::traversal::duplicates::{
     DuplicateLocation, DuplicateScanRequest, DuplicateThresholds, MatchType, ReuseHint,
     SymbolDuplicateReport,
 };
+use crate::store::lattice::LintLattice;
 use anyhow::Result;
-use rusqlite::Connection;
 use std::collections::HashSet;
 use std::path::Path;
 
@@ -48,7 +48,7 @@ fn format_reuse_hint_message(hint: &ReuseHint, cross_package: bool) -> String {
 }
 
 pub(crate) fn collect_duplicate_violations(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     scope: &LintScope,
     diff: Option<&LintDiffContext<'_>>,
     workspace_root: Option<&Path>,
@@ -218,7 +218,7 @@ pub(crate) const fn match_rule_id(match_type: MatchType) -> BuiltinRuleId {
 
 /// `duplicates.signature_homonym`: free functions sharing the same name and non-empty parameter list across files.
 pub(crate) fn collect_signature_homonym_violations(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     index: &mut super::types::LintIndexData,
     cfg: &ArchitectureConfig,
     violations: &mut Vec<LintViolation>,

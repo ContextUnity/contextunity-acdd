@@ -1,19 +1,20 @@
 //! Deterministic PageRank centrality and hotspots analyzer over `code-map.sqlite`.
 
 use super::common::{
-    is_symbol_kind, page_slice, path_in_scope, resolve_indexed_scope, NodeSummary, NODE_COLS,
-    NON_DEP_EDGES,
+    is_symbol_kind, page_slice, path_in_scope, resolve_indexed_scope, NodeSummary,
 };
-use crate::store::paging::{self, QueryBudget};
+use crate::store::{
+    lattice::{view::BudgetCheck, AnalyzeLattice},
+    paging,
+};
 use acdd_core::{
     contracts::limits::{pagerank, QueryBudgetClass},
     response::QueryOptions,
 };
-use anyhow::{ensure, Result};
-use rusqlite::Connection;
+use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap},
     time::Duration,
 };
 
@@ -75,7 +76,7 @@ fn compute_pagerank(
     total_nodes: usize,
     edges: &[(i64, i64)],
     config: &PageRankConfig,
-    budget: &QueryBudget<'_>,
+    budget: &BudgetCheck<'_>,
 ) -> Result<PageRankResult> {
     ensure!(
         config.damping > 0.0 && config.damping < 1.0,
@@ -94,7 +95,7 @@ fn compute_pagerank(
         "PageRank graph exceeds {} node budget",
         config.max_nodes
     );
-    budget.check()?;
+    budget()?;
     let n = total_nodes.max(c);
     if n == 0 {
         return Ok(PageRankResult {
@@ -137,7 +138,7 @@ fn compute_pagerank(
     let (mut rank, mut next, mut iso_rank, mut iterations, mut converged) =
         (vec![init; c], vec![0.0; c], init, 0, false);
     for _ in 0..config.max_iterations {
-        budget.check()?;
+        budget()?;
         iterations += 1;
         let conn_dangling: f64 = adj
             .iter()
@@ -166,7 +167,7 @@ fn compute_pagerank(
             break;
         }
     }
-    budget.check()?;
+    budget()?;
     Ok(PageRankResult {
         scores: sorted.into_iter().zip(rank).collect(),
         isolated_score: if n > c { iso_rank } else { 0.0 },
@@ -179,82 +180,44 @@ fn compute_pagerank(
     })
 }
 
-/// Computes deterministic PageRank centrality across all production nodes in `code-map.sqlite`.
-pub fn pagerank_centrality(conn: &Connection, config: &PageRankConfig) -> Result<PageRankResult> {
-    let budget = QueryBudget::with_duration(conn, config.budget);
-    budget.check()?;
-    let mut edge_stmt = conn.prepare(&format!(
-        "SELECT DISTINCT e.src_hash,e.dst_hash FROM edges e JOIN nodes s ON s.node_hash=e.src_hash JOIN nodes d ON d.node_hash=e.dst_hash \
-         WHERE e.kind NOT IN({NON_DEP_EDGES}) AND e.src_hash!=e.dst_hash AND s.is_test=0 AND s.generated=0 AND s.kind NOT IN('document','invariant') \
-         AND d.is_test=0 AND d.generated=0 AND d.kind NOT IN('document','invariant') ORDER BY e.src_hash,e.dst_hash"
-    ))?;
-    let mut edges = Vec::new();
-    let mut connected: HashSet<i64> = HashSet::new();
-    for row in edge_stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))? {
-        budget.check()?;
-        let (src, dst) = row?;
-        edges.push((src, dst));
-        ensure!(
-            edges.len() <= config.max_edges,
-            "PageRank graph exceeds {} edge budget",
-            config.max_edges
-        );
-        connected.insert(src);
-        connected.insert(dst);
-        ensure!(
-            connected.len() <= config.max_nodes,
-            "PageRank graph exceeds {} node budget",
-            config.max_nodes
-        );
-    }
-    let total_nodes: usize = conn.query_row(
-        "SELECT count(*) FROM nodes WHERE is_test=0 AND generated=0 AND kind NOT IN('document','invariant')",
-        [],
-        |r| Ok(usize::try_from(r.get::<_, i64>(0)?).unwrap_or(0)),
-    )?;
-    budget.check()?;
-    let connected_hashes: Vec<i64> = connected.iter().copied().collect();
-    let mut pr = compute_pagerank(&connected_hashes, total_nodes, &edges, config, &budget)?;
-    for &(src, dst) in &edges {
-        *pr.fan_out.entry(src).or_default() += 1;
-        *pr.fan_in.entry(dst).or_default() += 1;
-    }
-    let nodes = if total_nodes <= config.max_nodes {
-        let node_sql = format!(
-            "SELECT {NODE_COLS} FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE n.is_test=0 AND n.generated=0 AND n.kind NOT IN('document','invariant') ORDER BY n.node_hash"
-        );
-        NodeSummary::load(conn, &node_sql, &[], Some(config.max_nodes), true, &budget)?
-    } else if !connected_hashes.is_empty() {
-        let json = serde_json::to_string(&connected_hashes)?;
-        let node_sql = format!(
-            "SELECT {NODE_COLS} FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE n.node_hash IN (SELECT value FROM json_each(?1)) ORDER BY n.node_hash"
-        );
-        NodeSummary::load(
-            conn,
-            &node_sql,
-            &[&json],
-            Some(config.max_nodes),
-            true,
-            &budget,
-        )?
-    } else {
-        Vec::new()
-    };
-    pr.nodes = nodes;
-    budget.check()?;
-    Ok(pr)
+/// Computes deterministic PageRank centrality across all production nodes.
+pub fn pagerank_centrality(
+    conn: &dyn AnalyzeLattice,
+    config: &PageRankConfig,
+) -> Result<PageRankResult> {
+    let mut out = None;
+    conn.with_budget_duration(config.budget, &mut |budget| {
+        budget()?;
+        let (edges, connected, total_nodes) =
+            conn.analyze_pagerank_graph(config.max_nodes, config.max_edges, budget)?;
+        let connected_hashes: Vec<i64> = connected.iter().copied().collect();
+        let mut pr = compute_pagerank(&connected_hashes, total_nodes, &edges, config, budget)?;
+        for &(src, dst) in &edges {
+            *pr.fan_out.entry(src).or_default() += 1;
+            *pr.fan_in.entry(dst).or_default() += 1;
+        }
+        pr.nodes = conn
+            .analyze_pagerank_nodes(&connected_hashes, total_nodes, config.max_nodes, budget)?
+            .into_iter()
+            .map(NodeSummary::from)
+            .collect();
+        budget()?;
+        out = Some(pr);
+        Ok(())
+    })?;
+    out.context("PageRank result missing")
 }
 
-pub(super) fn analyze_hotspots(
-    conn: &Connection,
+pub(crate) fn analyze_hotspots(
+    conn: &dyn AnalyzeLattice,
     target: &str,
     config: &PageRankConfig,
     pr: &PageRankResult,
     options: &QueryOptions,
-    budget: &QueryBudget<'_>,
+    budget: &BudgetCheck<'_>,
 ) -> Result<Value> {
-    budget.check()?;
-    let generation = paging::generation(conn, options)?;
+    budget()?;
+    let generation = conn.generation(options)?;
     let scope = resolve_indexed_scope(conn, target)?;
     let mut scoped: Vec<&NodeSummary> = pr
         .nodes
@@ -271,7 +234,7 @@ pub(super) fn analyze_hotspots(
     let cand_hashes: Vec<i64> = scoped.iter().map(|n| n.hash).collect();
     let covered =
         crate::spectrum::traversal::verified_calls_covered_hashes(conn, Some(&cand_hashes))?;
-    budget.check()?;
+    budget()?;
 
     let max_pr = scoped
         .iter()
@@ -348,17 +311,16 @@ mod tests {
 
     #[test]
     fn pagerank_isolated_collapse_matches_full_graph_and_handles_100k_isolated() {
-        let conn = Connection::open_in_memory().unwrap();
         let cfg = PageRankConfig::default();
-        let budget = QueryBudget::with_duration(&conn, cfg.budget);
-        let iso = compute_pagerank(&[], 100_005, &[], &cfg, &budget).unwrap();
+        let budget: &BudgetCheck<'_> = &|| Ok(());
+        let iso = compute_pagerank(&[], 100_005, &[], &cfg, budget).unwrap();
         assert!(iso.converged && iso.iterations == 1 && iso.connected_node_count == 0);
         assert!((iso.isolated_score - 1.0 / 100_005.0).abs() < 1e-15);
 
         let all_nodes = vec![1, 2, 3, 4, 5];
         let edges = vec![(1, 2), (2, 3), (3, 1), (1, 3)];
-        let collapsed = compute_pagerank(&[1, 2, 3], 5, &edges, &cfg, &budget).unwrap();
-        let naive = compute_pagerank(&all_nodes, 5, &edges, &cfg, &budget).unwrap();
+        let collapsed = compute_pagerank(&[1, 2, 3], 5, &edges, &cfg, budget).unwrap();
+        let naive = compute_pagerank(&all_nodes, 5, &edges, &cfg, budget).unwrap();
         for &h in &all_nodes {
             assert!((collapsed.score_for(h) - naive.score_for(h)).abs() < 1e-9);
         }

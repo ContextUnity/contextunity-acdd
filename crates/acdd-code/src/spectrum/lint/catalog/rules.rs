@@ -6,9 +6,9 @@ use crate::lint_contract::{
 use crate::models::details::NodeDetailKey;
 use crate::models::tags::{EdgeConfidence, EdgeKind};
 use crate::spectrum::lint::types::{IndexedNode, LintViolation, RuleSource};
+use crate::store::lattice::LintLattice;
 use crate::store::reader::selectors::SymbolSelector;
 use anyhow::Result;
-use rusqlite::Connection;
 use serde_json::Value;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -39,7 +39,7 @@ pub(crate) struct ValidatedArchitectureRules {
 /// Loads the canonical validated architecture configuration and active rules (config + valid non-archived doc rules).
 /// Absent lint configuration yields governance-free output: no indexed doc rules, no embedded rules.
 pub(crate) fn load_validated_architecture_and_rules(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     lint: Option<&ArchitectureConfig>,
 ) -> Result<ValidatedArchitectureRules> {
     let arch = resolve_architecture(lint).into_owned();
@@ -208,7 +208,7 @@ pub(crate) fn enabled_config_rules(arch: &ArchitectureConfig) -> Vec<LoadedRule>
 }
 
 fn load_validated_doc_rules(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     known_zones: &BTreeSet<String>,
     seen_ids: &mut SeenRuleIds,
     out: &mut RuleLoadResult,
@@ -324,7 +324,7 @@ fn append_unused_zone_violations(
 }
 
 pub(crate) fn load_all_rules(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     arch: &ArchitectureConfig,
 ) -> Result<RuleLoadResult> {
     let known_zones = arch.zone_names();
@@ -413,7 +413,7 @@ fn unmatched_selectors(
 /// whole resolved lint configuration (rules, zones, settings), indexed `acdd-rule` blocks, and
 /// embedded rules (disabled rules excluded), plus explicit built-in `settings:` invariants.
 pub fn enforced_invariant_ids(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     lint: &ArchitectureConfig,
 ) -> Result<BTreeSet<String>> {
     let loaded = load_all_rules(conn, lint)?;
@@ -502,6 +502,7 @@ pub(crate) fn selector_has_internal_criteria(selector: &ZoneSelector) -> bool {
 pub(crate) fn node_matches_selector(
     selector: &ZoneSelector,
     symbol_globs: Option<&acdd_core::path_policy::CompiledGlobSet>,
+    literal_symbols: &[(&str, SymbolSelector)],
     node: &IndexedNode,
     file_lang: Option<&str>,
     matches_file: impl FnOnce(&str, Option<&str>) -> bool,
@@ -513,8 +514,7 @@ pub(crate) fn node_matches_selector(
     if !matches_file(&node.path, effective_lang) {
         return false;
     }
-    if !selector.symbols.is_empty() && !node_matches_symbols(node, &selector.symbols, symbol_globs)
-    {
+    if !selector.symbols.is_empty() && !node_matches_symbols(node, symbol_globs, literal_symbols) {
         return false;
     }
     if !selector.decorators.is_empty() && !node_matches_decorators(node, &selector.decorators) {
@@ -531,19 +531,18 @@ pub(crate) fn node_matches_selector(
 
 fn node_matches_symbols(
     node: &IndexedNode,
-    symbols: &[String],
     precompiled: Option<&acdd_core::path_policy::CompiledGlobSet>,
+    literal_symbols: &[(&str, SymbolSelector)],
 ) -> bool {
     if let Some(matcher) = precompiled {
         if matcher.matches(&node.name) || matcher.matches(&node.qualname) {
             return true;
         }
     }
-    symbols.iter().any(|sym| {
-        !(sym.contains('*') || sym.contains('?'))
-            && (node.id == *sym
-                || external_symbol_matches_prefix(&node.qualname, sym)
-                || SymbolSelector::new(sym).matches(&node.name, &node.qualname))
+    literal_symbols.iter().any(|(sym, compiled)| {
+        node.id == *sym
+            || external_symbol_matches_prefix(&node.qualname, sym)
+            || compiled.matches(&node.name, &node.qualname)
     })
 }
 

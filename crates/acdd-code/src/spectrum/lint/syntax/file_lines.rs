@@ -5,10 +5,9 @@ use super::super::hygiene::baseline_source::BaselineSource;
 use super::super::types::{LintIndexData, LintViolation};
 use crate::lint_contract::{ArchitectureConfig, BuiltinRuleId, LintSeverity, RuleOption};
 use crate::spectrum::analyze::file_domains::{classify_files, cognitive_complexity_limit};
-use crate::store::paging::QueryBudget;
-use crate::store::test_scope::{is_prod_extent_node, prod_max_end_by_path};
+use crate::store::lattice::LintLattice;
+use crate::store::test_scope::is_prod_extent_node;
 use anyhow::Result;
-use rusqlite::Connection;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -23,7 +22,7 @@ pub(crate) fn typed_prod_max_end(facts: &crate::models::Facts) -> Option<usize> 
 }
 
 pub(crate) fn collect_file_prod_lines_violations(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     index: &LintIndexData,
     arch: &ArchitectureConfig,
     baseline: &BaselineSource<'_>,
@@ -37,7 +36,7 @@ pub(crate) fn collect_file_prod_lines_violations(
         return Ok(());
     }
     let prefix_target = index.scope.exact_prefix().unwrap_or("");
-    let mut max_end_by_path = prod_max_end_by_path(conn, &[prefix_target])?;
+    let mut max_end_by_path = conn.prod_max_end_by_path(&[prefix_target])?;
     max_end_by_path.retain(|path, _| index.scope.in_scope(path));
 
     // Lazy Git-baseline ratchet: only inspect Git blobs for files exceeding `max_file_prod_lines_error`.
@@ -50,7 +49,8 @@ pub(crate) fn collect_file_prod_lines_violations(
         baseline.read(&over_err, |path, src| {
             let base_end = src.and_then(|source| {
                 let lang = crate::languages::for_path(Path::new(path))?;
-                let typed = crate::ast::extract_typed(path, lang.id(), source).ok()?; // allow-discard: unparseable baseline skips ratchet
+                let ext = crate::ast::default_extractor();
+                let typed = ext.extract_typed(path, lang.id(), source).ok()?; // allow-discard: unparseable baseline skips ratchet
                 typed_prod_max_end(&typed.facts)
             });
             baseline_max_end.insert(path.to_owned(), base_end);
@@ -83,15 +83,15 @@ pub(crate) fn collect_file_prod_lines_violations(
     // One batched file-domain pass for every violating file (no per-file graph loads).
     let paths: Vec<&str> = pending.iter().map(|(path, ..)| *path).collect();
     let limit = cognitive_complexity_limit(Some(arch));
-    let reports = classify_files(
-        conn,
-        &paths,
-        limit,
-        &QueryBudget::inherit_or(
-            conn,
-            acdd_core::contracts::limits::QueryBudgetClass::Interactive,
-        ),
+    let mut reports_opt = None;
+    conn.with_budget(
+        acdd_core::contracts::limits::QueryBudgetClass::Interactive,
+        &mut |budget| {
+            reports_opt = Some(classify_files(conn, &paths, limit, budget)?);
+            Ok(())
+        },
     )?;
+    let reports = reports_opt.unwrap_or_default();
     for (path, max_end, escalated, detail) in pending {
         let report = &reports[path];
         let finding = push_violation(

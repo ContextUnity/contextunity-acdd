@@ -3,11 +3,11 @@ use super::catalog::rules::LoadedRule;
 use super::types::{LintIndexData, LintScope, LintViolation};
 use crate::lint_contract::{BuiltinRuleId, LintCategory, LintSeverity};
 use crate::models::stable_hash64;
-use crate::store::commitments::{read_metadata_optional, MetadataKey};
-use crate::store::{paging, reader::sql as reader, source};
+use crate::store::commitments::MetadataKey;
+use crate::store::lattice::LintLattice;
+use crate::store::{paging, source};
 use acdd_core::response::QueryOptions;
 use anyhow::Result;
-use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -279,7 +279,7 @@ pub(crate) struct SymbolClaimTargets {
 }
 
 fn scan_doc_metadata_claims(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     single_doc_path: Option<&str>,
 ) -> Result<ScannedDocClaims> {
     let mut symbol_claims = Vec::new();
@@ -339,7 +339,7 @@ fn collect_stored_doc_errors(
 }
 
 pub(crate) fn load_symbol_claim_targets_for_paths(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     target_paths: &BTreeSet<&str>,
 ) -> Result<SymbolClaimTargets> {
     let mut candidates_by_path: HashMap<String, Vec<TargetCandidateNode>> = HashMap::new();
@@ -440,7 +440,7 @@ fn record_missing_symbol_claim(
 }
 
 struct SymbolRangeCheckCtx<'a> {
-    conn: &'a Connection,
+    conn: &'a dyn LintLattice,
     resolved_root: Option<&'a Path>,
     is_lint_mode: bool,
     generation: Option<&'a str>,
@@ -521,7 +521,7 @@ fn check_matched_symbol_claim_range(
 }
 
 fn check_symbol_claims(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     scope: Option<&LintScope>,
     symbol_claims: &[SymbolClaimRef],
     workspace_root: Option<&Path>,
@@ -539,7 +539,7 @@ fn check_symbol_claims(
         indexed_code_paths,
     } = load_symbol_claim_targets_for_paths(conn, &target_paths)?;
     let resolved_root: Option<PathBuf> = workspace_root.map(Path::to_path_buf).or_else(|| {
-        read_metadata_optional(conn, MetadataKey::WorkspaceRoot) // allow-discard: optional metadata fallback
+        conn.metadata_optional(MetadataKey::WorkspaceRoot) // allow-discard: optional metadata fallback
             .ok()
             .flatten()
             .map(PathBuf::from)
@@ -578,7 +578,7 @@ fn check_symbol_claims(
 }
 
 fn check_duplicate_and_orphan_invariants(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     index: &LintIndexData,
     enforced_invariants: &BTreeSet<String>,
     declared_invariants: &[DeclaredInvariantRef],
@@ -656,7 +656,7 @@ fn check_duplicate_and_orphan_invariants(
 }
 
 fn check_invariant_test_reach(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     index: &LintIndexData,
     inv: &DeclaredInvariantRef,
     targets: &[i64],
@@ -685,59 +685,60 @@ fn check_invariant_test_reach(
 }
 
 fn collect_doc_findings(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     single_doc_path: Option<&str>,
     index: Option<&LintIndexData>,
     enforced_invariants: &BTreeSet<String>,
     generation: Option<&str>,
 ) -> Result<Vec<DocIntegrityFinding>> {
     let scope = index.map(|i| &i.scope);
-    let budget = reader::QueryBudget::inherit_or(
-        conn,
-        acdd_core::contracts::limits::QueryBudgetClass::Interactive,
-    );
-    budget.check()?;
     let mut findings = Vec::new();
     let is_lint_mode = single_doc_path.is_none();
+    conn.with_budget(
+        acdd_core::contracts::limits::QueryBudgetClass::Interactive,
+        &mut |budget| {
+            budget()?;
+            let ScannedDocClaims {
+                symbol_claims,
+                declared_invariants,
+                non_contract_by_id,
+            } = scan_doc_metadata_claims(conn, single_doc_path)?;
 
-    let ScannedDocClaims {
-        symbol_claims,
-        declared_invariants,
-        non_contract_by_id,
-    } = scan_doc_metadata_claims(conn, single_doc_path)?;
+            if is_lint_mode {
+                collect_stored_doc_errors(conn, scope, &mut findings)?;
+            }
 
-    if is_lint_mode {
-        collect_stored_doc_errors(conn, scope, &mut findings)?;
-    }
-
-    check_symbol_claims(
-        conn,
-        scope,
-        &symbol_claims,
-        index.and_then(LintIndexData::workspace_root),
-        is_lint_mode,
-        generation,
-        &mut findings,
-    )?;
-
-    if is_lint_mode {
-        if let Some(index) = index {
-            check_duplicate_and_orphan_invariants(
+            check_symbol_claims(
                 conn,
-                index,
-                enforced_invariants,
-                &declared_invariants,
-                &non_contract_by_id,
+                scope,
+                &symbol_claims,
+                index.and_then(LintIndexData::workspace_root),
+                is_lint_mode,
+                generation,
                 &mut findings,
             )?;
-        }
-    }
+
+            if is_lint_mode {
+                if let Some(index) = index {
+                    check_duplicate_and_orphan_invariants(
+                        conn,
+                        index,
+                        enforced_invariants,
+                        &declared_invariants,
+                        &non_contract_by_id,
+                        &mut findings,
+                    )?;
+                }
+            }
+            Ok(())
+        },
+    )?;
 
     Ok(findings)
 }
 
 pub(crate) fn collect_scoped_doc_findings(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     index: &LintIndexData,
     enforced_invariants: &BTreeSet<String>,
 ) -> Result<Vec<DocIntegrityFinding>> {
@@ -843,7 +844,7 @@ pub(crate) fn evaluate_docs_lint(
 
 /// Canonical `doc_diagnostics` projection shared with `reader::diagnostics::analyze_summary_paged`.
 pub(crate) fn document_diagnostics_paged(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     path: &str,
     options: &QueryOptions,
     generation: &str,

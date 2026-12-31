@@ -39,7 +39,7 @@ pub(crate) fn node_test_spans(nodes: &[crate::models::Node]) -> Vec<(usize, usiz
 pub fn source_test_spans(path: &str, language: &str, source: &str) -> Result<Vec<(usize, usize)>> {
     let registry =
         crate::languages::dependency_registry::DependencyRegistry::bundled_framework_rules();
-    let typed = crate::ast::extract_typed_with_registry(
+    let typed = crate::ast::default_extractor().extract_typed_with_registry(
         path,
         language,
         source,

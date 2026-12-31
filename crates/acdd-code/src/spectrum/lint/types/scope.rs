@@ -1,12 +1,12 @@
 //! Lint target scope matching, package ownership lookup, and diff provenance.
 
 use crate::languages::dependency_registry::DependencyRegistry;
-use crate::store::commitments::{read_metadata_optional, MetadataKey};
+use crate::store::commitments::MetadataKey;
+use crate::store::lattice::LintLattice;
 use crate::store::reader::selectors::{path_bounds, strip_selector_uri_prefix};
 use acdd_core::config::LinkedWorkspace;
 use acdd_core::path_policy::{normalize_rel_path, CompiledGlobSet};
 use anyhow::{ensure, Result};
-use rusqlite::Connection;
 use std::collections::HashSet;
 
 #[derive(Debug, Clone)]
@@ -20,9 +20,8 @@ pub(crate) struct LintScope {
     excluded_linked_workspaces: HashSet<String>,
 }
 
-fn load_excluded_linked_workspaces(conn: &Connection) -> Result<HashSet<String>> {
-    let Some(linked_json) = read_metadata_optional(conn, MetadataKey::AdapterLinkedWorkspaces)?
-    else {
+fn load_excluded_linked_workspaces(conn: &dyn LintLattice) -> Result<HashSet<String>> {
+    let Some(linked_json) = conn.metadata_optional(MetadataKey::AdapterLinkedWorkspaces)? else {
         return Ok(HashSet::new());
     };
     let workspaces: Vec<LinkedWorkspace> = serde_json::from_str(&linked_json)?;
@@ -45,7 +44,7 @@ pub(crate) fn manifest_package_scope<'a>(
 
 impl LintScope {
     pub(crate) fn from_request(
-        conn: &Connection,
+        conn: &dyn LintLattice,
         target: Option<&str>,
         paths: Option<&[String]>,
     ) -> Result<Self> {

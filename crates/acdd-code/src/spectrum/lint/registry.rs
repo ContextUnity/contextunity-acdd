@@ -11,10 +11,9 @@ use super::types::{ArchSourceProvider, LintIndexData, LintViolation};
 use super::{arch as arch_rules, design_depth, duplicates, hygiene, syntax};
 use crate::lint_contract::{ArchitectureConfig, BuiltinRuleId};
 use crate::store::facade::codemap_handle::IndexError;
-use crate::store::lattice::OwnedSqliteLattice;
-use crate::store::paging::{ActiveBudget, QueryBudget};
+use crate::store::lattice::{view::BudgetCheck, LintLattice, OwnedSqliteLattice};
+use crate::store::paging::ActiveBudget;
 use anyhow::Result;
-use rusqlite::Connection;
 use std::collections::HashSet;
 use std::path::Path;
 use std::thread::{Scope, ScopedJoinHandle};
@@ -28,7 +27,7 @@ pub(crate) struct DocInputs<'a> {
 
 /// Everything an evaluator may read: indexed facts, sources, and the revision ratchet rules compare against.
 pub(crate) struct Cx<'a> {
-    pub(crate) conn: &'a Connection,
+    pub(crate) conn: &'a dyn LintLattice,
     pub(crate) index: &'a mut LintIndexData,
     pub(crate) arch: &'a ArchitectureConfig,
     pub(crate) sources: ArchSourceProvider<'a>,
@@ -162,6 +161,10 @@ impl Cx<'_> {
     /// The partial-coverage notes recorded so far, leaving none behind.
     fn take_partial(&mut self) -> Vec<super::SkippedRule> {
         std::mem::take(&mut self.partial)
+    }
+
+    fn take_reuse_hints(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.reuse_hints)
     }
 
     /// Runs the duplicates evaluator (only reuse hints when no clone rule runs), keeping the diff-scope reuse hints
@@ -431,17 +434,24 @@ pub(crate) fn plan(
 fn run_pass_with_slice(
     pass: &Pass,
     cx: &mut Cx<'_>,
-    outer_budget: &QueryBudget<'_>,
+    outer_budget: &BudgetCheck<'_>,
     slice: std::time::Duration,
 ) -> Result<Vec<LintViolation>> {
-    outer_budget.check()?;
-    let pass_budget = QueryBudget::with_duration(cx.conn, slice);
-    match pass.run(cx) {
+    outer_budget()?;
+    let mut pass_expired = false;
+    let mut run_res = None;
+    let res = cx.conn.with_budget_duration(slice, &mut |pass_budget| {
+        let r = pass.run(cx);
+        if r.is_err() && pass_budget().is_err() {
+            pass_expired = true;
+        }
+        run_res = Some(r);
+        Ok(())
+    });
+    match run_res.unwrap_or(res.map(|()| Vec::new())) {
         Ok(found) => Ok(found),
         Err(err)
-            if crate::store::is_interrupted_err(&err)
-                && pass_budget.check().is_err()
-                && outer_budget.check().is_ok() =>
+            if crate::store::is_interrupted_err(&err) && pass_expired && outer_budget().is_ok() =>
         {
             let reason = format!(
                 "per-rule pass budget ({}) exceeded; remaining rules continued",
@@ -461,14 +471,17 @@ pub(crate) fn run(
     out: &mut Vec<LintViolation>,
 ) -> Result<()> {
     let slice = acdd_core::contracts::limits::lint::PER_RULE_PASS_BUDGET;
-    let outer = QueryBudget::inherit_or(
-        cx.conn,
+    let conn = cx.conn;
+    let planned = plan(cx.arch, ids);
+    conn.with_budget(
         acdd_core::contracts::limits::QueryBudgetClass::WorkspaceScan,
-    );
-    for pass in plan(cx.arch, ids) {
-        out.extend(run_pass_with_slice(&pass, cx, &outer, slice)?);
-    }
-    Ok(())
+        &mut |outer| {
+            for pass in &planned {
+                out.extend(run_pass_with_slice(pass, cx, outer, slice)?);
+            }
+            Ok(())
+        },
+    )
 }
 
 // Parallel rule lanes: independent family passes run on their own read-only connections to the index file, pinned
@@ -501,7 +514,7 @@ pub(crate) struct LaneInputs<'a> {
 impl<'a> LaneInputs<'a> {
     pub(crate) fn cx<'c>(
         self,
-        conn: &'c Connection,
+        conn: &'c dyn LintLattice,
         index: &'c mut LintIndexData,
         docs: DocInputs<'c>,
     ) -> Cx<'c>
@@ -525,16 +538,16 @@ impl<'a> LaneInputs<'a> {
 /// Spawns every worker lane that has passes, each on a fork of `index`; none for an in-memory database.
 pub(crate) fn spawn<'scope, 'env>(
     scope: &'scope Scope<'scope, 'env>,
-    conn: &Connection,
+    conn: &dyn LintLattice,
     index: &LintIndexData,
     inputs: LaneInputs<'env>,
     passes: &'env [Pass],
     generation: &'env str,
 ) -> Workers<'scope> {
-    let Some(db) = conn.path().filter(|p| !p.is_empty()).map(Path::new) else {
+    let Some(db) = conn.lint_db_path() else {
         return Vec::new();
     };
-    let parent_budget = QueryBudget::active_snapshot(conn);
+    let parent_budget = conn.active_budget_snapshot();
     let lanes = WORKER_LANES.iter().filter_map(|&lane| {
         let mine: Vec<(usize, &Pass)> = (passes.iter().enumerate())
             .filter(|(_, p)| p.lane() == lane)
@@ -571,15 +584,18 @@ pub(crate) fn finish(
         }
     }
     let slice = acdd_core::contracts::limits::lint::PER_RULE_PASS_BUDGET;
-    let outer = QueryBudget::inherit_or(
-        cx.conn,
+    let conn = cx.conn;
+    conn.with_budget(
         acdd_core::contracts::limits::QueryBudgetClass::WorkspaceScan,
-    );
-    for (slot, pass) in by_pass.iter_mut().zip(passes) {
-        if slot.is_none() {
-            *slot = Some(run_pass_with_slice(pass, cx, &outer, slice)?);
-        }
-    }
+        &mut |outer| {
+            for (slot, pass) in by_pass.iter_mut().zip(passes) {
+                if slot.is_none() {
+                    *slot = Some(run_pass_with_slice(pass, cx, outer, slice)?);
+                }
+            }
+            Ok(())
+        },
+    )?;
     partial.extend(cx.take_partial());
     Ok((
         by_pass.into_iter().flatten().flatten().collect(),
@@ -600,34 +616,34 @@ fn run_lane(
     let Some(lattice) = OwnedSqliteLattice::open_pinned(db, generation) else {
         return Ok(None);
     };
-    let conn = lattice.conn();
+    let conn: &dyn LintLattice = &lattice;
     let covered = HashSet::new();
     let docs = DocInputs {
         findings: &[],
         covered: &covered,
         rule_loading: &[],
     };
-    let result = (|| -> Result<LaneOutput> {
-        let budget = parent_budget.map(|snap| QueryBudget::attach_inherited(conn, snap));
-        if let Some(b) = &budget {
-            b.check()?;
-        }
-        let slice = acdd_core::contracts::limits::lint::PER_RULE_PASS_BUDGET;
-        let outer = budget.unwrap_or_else(|| {
-            QueryBudget::inherit_or(
-                conn,
-                acdd_core::contracts::limits::QueryBudgetClass::WorkspaceScan,
-            )
-        });
-        let mut cx = inputs.cx(conn, &mut index, docs);
-        let mut found = Vec::with_capacity(passes.len());
-        for &(at, pass) in passes {
-            found.push((at, run_pass_with_slice(pass, &mut cx, &outer, slice)?));
-            outer.check()?;
-        }
-        let partial = cx.take_partial();
-        Ok((found, cx.reuse_hints, partial))
-    })();
+    let mut lane_out = None;
+    let mut cx_opt = Some(inputs.cx(conn, &mut index, docs));
+    let result = conn
+        .with_budget_snapshot(
+            parent_budget,
+            acdd_core::contracts::limits::QueryBudgetClass::WorkspaceScan,
+            &mut |outer| {
+                outer()?;
+                let slice = acdd_core::contracts::limits::lint::PER_RULE_PASS_BUDGET;
+                let cx = cx_opt.as_mut().expect("cx");
+                let mut found = Vec::with_capacity(passes.len());
+                for &(at, pass) in passes {
+                    found.push((at, run_pass_with_slice(pass, cx, outer, slice)?));
+                    outer()?;
+                }
+                let partial = cx.take_partial();
+                lane_out = Some((found, cx.take_reuse_hints(), partial));
+                Ok(())
+            },
+        )
+        .map(|()| lane_out.unwrap_or_default());
     result
         .map(Some)
         .map_err(|err| anyhow::Error::from(IndexError::from_anyhow(err)))
@@ -673,6 +689,8 @@ pub(crate) fn axes(
 mod tests {
     use super::*;
     use crate::spectrum::lint::types::LintScope;
+    use crate::store::paging::QueryBudget;
+    use rusqlite::Connection;
     use std::collections::BTreeMap;
     use std::time::Duration;
 
@@ -701,17 +719,19 @@ mod tests {
             reuse_hints: Vec::new(),
             partial: Vec::new(),
         };
-        let active_outer = QueryBudget::inherit_or(
+        let active_outer_b = QueryBudget::inherit_or(
             &conn,
             acdd_core::contracts::limits::QueryBudgetClass::WorkspaceScan,
         );
-        let expired_outer = QueryBudget::with_duration(&conn, Duration::ZERO);
+        let expired_outer_b = QueryBudget::with_duration(&conn, Duration::ZERO);
+        let active_outer: &BudgetCheck<'_> = &|| active_outer_b.check();
+        let expired_outer: &BudgetCheck<'_> = &|| expired_outer_b.check();
         let pass = Pass {
             evaluator: Evaluator::RuleLoading,
             family: vec![BuiltinRuleId::DocsInvalidArchRule],
         };
         assert!(
-            run_pass_with_slice(&pass, &mut cx, &expired_outer, Duration::from_secs(1)).is_err(),
+            run_pass_with_slice(&pass, &mut cx, expired_outer, Duration::from_secs(1)).is_err(),
             "expired outer budget must fail closed"
         );
         // A pass whose shared loader interrupts under an expired slice degrades into `partial`
@@ -720,7 +740,7 @@ mod tests {
             evaluator: Evaluator::ProductionPaths,
             family: vec![BuiltinRuleId::SyntaxTestWithoutProductionPath],
         };
-        let out = run_pass_with_slice(&prod_pass, &mut cx, &active_outer, Duration::ZERO);
+        let out = run_pass_with_slice(&prod_pass, &mut cx, active_outer, Duration::ZERO);
         assert!(out.is_ok(), "slice expiry must degrade, not abort: {out:?}");
         assert!(
             cx.partial
@@ -730,7 +750,7 @@ mod tests {
             cx.partial.len()
         );
         // Subsequent pass with active slice still succeeds cleanly.
-        let ok = run_pass_with_slice(&pass, &mut cx, &active_outer, Duration::from_secs(1));
+        let ok = run_pass_with_slice(&pass, &mut cx, active_outer, Duration::from_secs(1));
         assert!(ok.is_ok(), "subsequent pass must not be poisoned: {ok:?}");
     }
 }

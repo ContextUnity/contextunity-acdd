@@ -6,7 +6,7 @@
 use super::common::{is_symbol_kind, page_slice, NodeSummary};
 use crate::models::tags::EdgeKind;
 use crate::store::lattice::LatticeView;
-use crate::store::paging::{self, QueryBudget};
+use crate::store::paging;
 use acdd_core::response::QueryOptions;
 use anyhow::Result;
 use petgraph::unionfind::UnionFind;
@@ -331,7 +331,7 @@ pub(crate) fn classify_files(
     lattice: &dyn LatticeView,
     paths: &[impl AsRef<str> + Serialize],
     complexity_limit: usize,
-    budget: &QueryBudget<'_>,
+    budget: &crate::store::lattice::view::BudgetCheck<'_>,
 ) -> Result<BTreeMap<String, FileDomainReport>> {
     let mut by_path: BTreeMap<String, Vec<NodeSummary>> = paths
         .iter()
@@ -363,7 +363,7 @@ pub(crate) fn classify_files(
     }
     let mut edges_by_path: HashMap<&str, Vec<(i64, i64, String)>> = HashMap::new();
     for (src, dst, kind) in lattice.file_domain_edges(&json_paths)? {
-        budget.check()?;
+        budget()?;
         if let Some(path) = file_of.get(&src) {
             edges_by_path
                 .entry(path)
@@ -389,10 +389,10 @@ pub(super) fn analyze_file_domains(
     lattice: &dyn LatticeView,
     target: &str,
     options: &QueryOptions,
-    budget: &QueryBudget<'_>,
+    budget: &crate::store::lattice::view::BudgetCheck<'_>,
     lint: Option<&crate::lint_contract::ArchitectureConfig>,
 ) -> Result<Value> {
-    budget.check()?;
+    budget()?;
     let generation = lattice.generation(options)?;
     let scope = lattice.resolve_scope(target)?;
     let paths = lattice.file_domain_paths(&scope)?;
@@ -415,7 +415,7 @@ pub(super) fn analyze_file_domains(
         .iter()
         .map(|r| serde_json::to_value(r).map_err(anyhow::Error::from))
         .collect::<Result<Vec<_>>>()?;
-    budget.check()?;
+    budget()?;
     Ok(json!({
         "mode": "file_domains", "target": scope, "summary": summary,
         "files": paging::value(items, listed.len(), options, &generation),

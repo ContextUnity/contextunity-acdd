@@ -2,13 +2,9 @@
 
 use super::common::{GraphEdge, NodeSummary};
 use crate::models::stable_hash64;
-use crate::store::{
-    paging::{self, QueryBudget},
-    reader::selectors::select_detail_with_path,
-};
+use crate::store::lattice::{view::BudgetCheck, AnalyzeLattice};
 use acdd_core::response::QueryOptions;
 use anyhow::{bail, Context, Result};
-use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::cmp::Reverse;
 use std::collections::{hash_map::Entry, BTreeMap, BTreeSet, BinaryHeap, HashMap, VecDeque};
@@ -58,13 +54,13 @@ fn record_bfs_visit(
 }
 
 fn expand_bfs_frontier(
-    conn: &Connection,
+    conn: &dyn AnalyzeLattice,
     frontier: &[i64],
     depth: usize,
     to_hash: i64,
     k: usize,
     bfs: &mut ForwardBfs,
-    budget: &QueryBudget<'_>,
+    budget: &BudgetCheck<'_>,
 ) -> Result<Option<Vec<i64>>> {
     let mut next_frontier = BTreeSet::new();
     for edge in GraphEdge::fetch_frontier(conn, frontier, false, false, budget)? {
@@ -86,14 +82,14 @@ fn expand_bfs_frontier(
 }
 
 pub(super) fn analyze_path(
-    conn: &Connection,
+    conn: &dyn AnalyzeLattice,
     target: &str,
     to: Option<&str>,
     options: &QueryOptions,
-    budget: &QueryBudget<'_>,
+    budget: &BudgetCheck<'_>,
 ) -> Result<Value> {
-    budget.check()?;
-    let generation = paging::generation(conn, options)?;
+    budget()?;
+    let generation = conn.generation(options)?;
     let from_sel = target.trim();
     if from_sel.is_empty() {
         bail!("path mode requires a non-empty source selector in target");
@@ -102,8 +98,8 @@ pub(super) fn analyze_path(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .context("path mode requires a destination selector in 'to'")?;
-    let from_node = select_detail_with_path(conn, from_sel, None, options.detail)?;
-    let to_node = select_detail_with_path(conn, to_sel, None, options.detail)?;
+    let from_node = conn.select_detail_with_path(from_sel, None, options.detail)?;
+    let to_node = conn.select_detail_with_path(to_sel, None, options.detail)?;
     let from_hash = stable_hash64(from_node["id"].as_str().context("invalid source node id")?);
     let to_hash = stable_hash64(
         to_node["id"]
@@ -179,13 +175,13 @@ fn shortest_path(
     pred: &HashMap<i64, GraphEdge>,
     from_hash: i64,
     to_hash: i64,
-    budget: &QueryBudget<'_>,
+    budget: &BudgetCheck<'_>,
 ) -> Result<Vec<PathChain>> {
     let mut nodes_path = vec![to_hash];
     let mut edges_path = Vec::new();
     let mut cur = to_hash;
     while let Some(edge) = pred.get(&cur).filter(|_| cur != from_hash) {
-        budget.check()?;
+        budget()?;
         cur = edge.src;
         nodes_path.push(cur);
         edges_path.push(edge.clone());
@@ -202,12 +198,12 @@ fn compute_reverse_distances(
     rev_adj: &HashMap<i64, Vec<i64>>,
     dist_from: &HashMap<i64, usize>,
     to_hash: i64,
-    budget: &QueryBudget<'_>,
+    budget: &BudgetCheck<'_>,
 ) -> Result<HashMap<i64, usize>> {
     let mut dist_to: HashMap<i64, usize> = HashMap::from([(to_hash, 0)]);
     let mut rev_queue = VecDeque::from([to_hash]);
     while let Some(cur) = rev_queue.pop_front() {
-        budget.check()?;
+        budget()?;
         let next_d = dist_to[&cur] + 1;
         for &prev in rev_adj.get(&cur).into_iter().flatten() {
             if !dist_to.contains_key(&prev)
@@ -230,7 +226,7 @@ fn top_k_paths(
     from_hash: i64,
     to_hash: i64,
     k: usize,
-    budget: &QueryBudget<'_>,
+    budget: &BudgetCheck<'_>,
 ) -> Result<Vec<PathChain>> {
     let dist_to = compute_reverse_distances(rev_adj, dist_from, to_hash, budget)?;
 
@@ -245,7 +241,7 @@ fn top_k_paths(
     let mut found = Vec::new();
 
     while let Some(Reverse((f_score, _rem, nodes_path, edges_path))) = heap.pop() {
-        budget.check()?;
+        budget()?;
         if f_score > MAX_PATH_DEPTH {
             break;
         }

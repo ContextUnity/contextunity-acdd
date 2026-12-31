@@ -18,6 +18,7 @@ pub(crate) mod types;
 use crate::lint_contract::{
     ArchRuleKind, ArchitectureConfig, BuiltinRuleId, LintCategory, LintSeverity,
 };
+use crate::store::lattice::{view::BudgetCheck, LintLattice};
 use crate::store::{
     paging,
     writer::lint_reports::{sidecar, sidecar_superset, store_at},
@@ -25,7 +26,6 @@ use crate::store::{
 use acdd_core::format::hash::sha256_serde_json_hex;
 use acdd_core::response::QueryOptions;
 use anyhow::Result;
-use rusqlite::Connection;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
@@ -90,7 +90,7 @@ pub(crate) struct SkippedRule {
 
 /// Evaluates the request once without the reader cache and returns one page (direct-connection callers and tests).
 pub fn run_lint_with_diff(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     request: &LintRequest<'_>,
     diff: Option<&LintDiffContext<'_>>,
 ) -> Result<Value> {
@@ -100,7 +100,7 @@ pub fn run_lint_with_diff(
 /// Evaluates `request`, routing through `cache` when provided (so score and lint share one
 /// in-memory + persisted superset owner), or evaluating directly otherwise.
 pub(crate) fn evaluate_lint(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     request: &LintRequest<'_>,
     diff: Option<&LintDiffContext<'_>>,
     cache: Option<&LintReportCache>,
@@ -114,25 +114,29 @@ pub(crate) fn evaluate_lint(
 
 /// Evaluates every requested rule once; the page window of `request` only selects the generation.
 fn evaluate_lint_uncached(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     request: &LintRequest<'_>,
     diff: Option<&LintDiffContext<'_>>,
 ) -> Result<LintReport> {
-    let budget = paging::QueryBudget::inherit_or(
-        conn,
+    let mut out = None;
+    conn.with_budget(
         acdd_core::contracts::limits::QueryBudgetClass::WorkspaceScan,
-    );
-    evaluate_lint_uncached_inner(conn, request, diff, &budget).map_err(|e| budget.classify_err(e))
+        &mut |budget| {
+            out = Some(evaluate_lint_uncached_inner(conn, request, diff, budget)?);
+            Ok(())
+        },
+    )?;
+    out.ok_or_else(|| anyhow::anyhow!("lint report missing"))
 }
 
 fn evaluate_lint_uncached_inner(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     request: &LintRequest<'_>,
     diff: Option<&LintDiffContext<'_>>,
-    budget: &paging::QueryBudget<'_>,
+    budget: &BudgetCheck<'_>,
 ) -> Result<LintReport> {
-    budget.check()?;
-    let generation = paging::generation(conn, request.page)?;
+    budget()?;
+    let generation = conn.generation(request.page)?;
     let scope = LintScope::from_request(conn, request.target, request.paths)?;
     let categories = resolve_categories(request.categories);
     let minimum_severity = request.minimum_severity.unwrap_or(LintSeverity::Warn);
@@ -226,7 +230,7 @@ fn evaluate_lint_uncached_inner(
 
     filter_and_sort_violations(&mut violations, &index.scope, request, minimum_severity);
     allow::enrich(conn, &mut index, &loaded_rules, &mut violations)?;
-    budget.check()?;
+    budget()?;
     Ok(LintReport {
         categories,
         rules_evaluated: active_rules.len(),
@@ -326,14 +330,15 @@ impl LintReportCache {
     /// when applicable without overwriting the superset slot; a persisted-store write is best effort.
     pub fn report(
         &self,
-        conn: &Connection,
+        conn: &dyn LintLattice,
         request: &LintRequest<'_>,
         diff: Option<&LintDiffContext<'_>>,
         reuse: ReportReuse,
     ) -> Result<Arc<LintReport>> {
-        let db = (reuse != ReportReuse::Memory)
-            .then(|| conn.path().filter(|p| !p.is_empty()).map(Path::new))
+        let db_buf = (reuse != ReportReuse::Memory)
+            .then(|| conn.lint_db_path())
             .flatten();
+        let db = db_buf.as_deref();
         let req_categories = resolve_categories(request.categories);
         let full_superset = is_full_superset(request, &req_categories, diff);
         let basis = key_basis(conn, request, diff)?;
@@ -360,7 +365,7 @@ impl LintReportCache {
 
     fn try_cached(
         &self,
-        conn: &Connection,
+        conn: &dyn LintLattice,
         request: &LintRequest<'_>,
         lookup: &CacheLookup<'_>,
     ) -> Result<Option<Arc<LintReport>>> {
@@ -433,7 +438,7 @@ impl LintReportCache {
 
     fn try_slice_superset(
         &self,
-        conn: &Connection,
+        conn: &dyn LintLattice,
         sk: &str,
         request: &LintRequest<'_>,
         lookup: &CacheLookup<'_>,
@@ -487,7 +492,7 @@ impl LintReportCache {
     /// missing or other-key report yields `None`.
     pub(crate) fn peek_default_counts(
         &self,
-        conn: &Connection,
+        conn: &dyn LintLattice,
         root: &Path,
         (architecture, docs_enabled): (&ArchitectureConfig, bool),
         paths: &[String],
@@ -506,7 +511,8 @@ impl LintReportCache {
             workspace_root: Some(root),
             page: &page,
         };
-        let db = conn.path().filter(|p| !p.is_empty()).map(Path::new)?;
+        let db_buf = conn.lint_db_path()?;
+        let db = db_buf.as_path();
         let diff = LintDiffContext::default();
         let basis = key_basis(conn, &request, Some(&diff)).ok()?; // allow-discard: cache peek returns None on error
         let key = report_key(&basis, &request, Some(&diff), true).ok()?; // allow-discard: cache peek returns None on error
@@ -610,7 +616,7 @@ fn keep_rule_note(
 }
 
 fn slice_report(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     superset: &LintReport,
     request: &LintRequest<'_>,
     req_categories: &[LintCategory],
@@ -684,11 +690,11 @@ struct KeyBasis {
 }
 
 fn key_basis(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     request: &LintRequest<'_>,
     diff: Option<&LintDiffContext<'_>>,
 ) -> Result<KeyBasis> {
-    let generation = paging::generation(conn, request.page)?;
+    let generation = conn.generation(request.page)?;
     let baseline = request.workspace_root.map(|root| {
         let rev = diff.and_then(|d| d.baseline_ref).unwrap_or("HEAD");
         acdd_core::git::resolve_git_commit(root, rev).map_err(|e| e.to_string())
@@ -869,6 +875,7 @@ mod tests {
     use super::*;
     use crate::store::commitments::{write_metadata, MetadataKey};
     use acdd_core::config::LinkedWorkspace;
+    use rusqlite::Connection;
     use std::collections::BTreeSet;
     use std::path::PathBuf;
 

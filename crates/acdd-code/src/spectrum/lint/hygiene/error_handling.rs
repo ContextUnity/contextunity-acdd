@@ -6,8 +6,8 @@ use crate::languages::{by_id, types::ErrorHandlingSpec};
 use crate::lint_contract::BuiltinRuleId;
 use crate::semantic::types::primitives::TypeExpr;
 use crate::spectrum::lint::types::{CallSiteFacts, LintIndexData, LintViolation, NodeTypeFacts};
+use crate::store::lattice::LintLattice;
 use anyhow::Result;
-use rusqlite::Connection;
 use std::collections::{HashMap, HashSet};
 
 struct ErrorRow {
@@ -168,7 +168,7 @@ fn check_discard(
 
 /// Reports swallowed errors (discarded fallible results and empty/log-only handlers).
 pub(crate) fn collect_error_handling_violations(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     index: &LintIndexData,
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
@@ -229,6 +229,7 @@ pub(crate) fn collect_error_handling_violations(
 mod tests {
     use super::*;
     use crate::ast::visitor::integrity_facts::ErrorDiscardSite;
+    use rusqlite::Connection;
 
     #[test]
     fn fail_closed_on_unknown_and_ambiguous_sites() {

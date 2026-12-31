@@ -31,6 +31,13 @@ impl SqliteLattice<'_> {
 pub struct OwnedSqliteLattice(pub(crate) Connection);
 
 impl OwnedSqliteLattice {
+    /// Opens a confined read-only SQLite lattice handle without pinning a generation.
+    pub fn open_readonly(db: &std::path::Path) -> Result<Self> {
+        Ok(Self(
+            crate::store::reader::open::open_raw_confined_readonly(db)?,
+        ))
+    }
+
     /// Opens a read-only SQLite connection pinned at `generation` with a deferred read transaction.
     pub fn open_pinned(db: &std::path::Path, generation: &str) -> Option<Self> {
         use crate::store::commitments::{read_metadata, MetadataKey};
@@ -39,10 +46,5 @@ impl OwnedSqliteLattice {
             .ok()?;
         let current = read_metadata(&conn, MetadataKey::OutputRoot).ok()?; // allow-discard: missing metadata falls back to primary conn
         (current == generation).then_some(Self(conn))
-    }
-
-    /// Borrows the underlying [`Connection`] while transitioning `spectrum/` off `rusqlite`.
-    pub(crate) fn conn(&self) -> &Connection {
-        &self.0
     }
 }

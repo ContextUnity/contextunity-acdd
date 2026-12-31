@@ -7,12 +7,12 @@ use crate::lint_contract::{
     ArchitectureConfig, BuiltinRuleId, LintCategory, LintSeverity, ResolvedRule, RuleOption,
 };
 use crate::models::details::NodeDetailKey;
+use crate::store::lattice::LintLattice;
 use crate::store::reader::selectors::path_bounds;
 use crate::store::source::VerifiedSourceCache;
 use acdd_core::response::QueryOptions;
 use anyhow::{ensure, Result};
 use node_scan::{for_each_node_in_scope, for_each_prod_node_with_detail_key};
-use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -32,8 +32,8 @@ fn supported_language_profiles() -> Vec<&'static str> {
 }
 
 /// Returns stored Tree-sitter syntax diagnostics for compiled language profiles.
-pub fn syntax_paged(conn: &Connection, target: &str, options: &QueryOptions) -> Result<Value> {
-    let generation = crate::store::paging::generation(conn, options)?;
+pub fn syntax_paged(conn: &dyn LintLattice, target: &str, options: &QueryOptions) -> Result<Value> {
+    let generation = conn.generation(options)?;
     let normalized = target.trim();
     let path = normalized.trim_end_matches('/');
     ensure!(
@@ -101,7 +101,7 @@ pub fn syntax_paged(conn: &Connection, target: &str, options: &QueryOptions) -> 
 }
 
 pub(crate) fn collect_parse_violations(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     scope: &LintScope,
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
@@ -172,7 +172,7 @@ fn push_syntax(
 }
 
 pub(crate) fn collect_fact_budget_violations(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     index: &LintIndexData,
     arch: &ArchitectureConfig,
     violations: &mut Vec<LintViolation>,
@@ -300,7 +300,7 @@ fn is_homonym_excluded(
 /// Function-local types cannot be reached by suffix resolution from other files, so only
 /// module-scope nominal types participate in homonym detection.
 pub(crate) fn collect_type_homonym_violations(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     index: &LintIndexData,
     arch: &ArchitectureConfig,
     violations: &mut Vec<LintViolation>,
@@ -367,7 +367,7 @@ pub(crate) fn collect_type_homonym_violations(
 /// `syntax.test_function_lines_exceeded`): callable spans from persisted nodes, file lengths from the digest-verified
 /// source (not the last indexed declaration), source languages only.
 pub(crate) fn collect_test_lines_violations(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     index: &LintIndexData,
     arch: &ArchitectureConfig,
     sources: ArchSourceProvider<'_>,
@@ -426,7 +426,7 @@ pub(crate) fn collect_test_lines_violations(
 
 /// Test callables spanning more than `max_fn` lines, from persisted node spans.
 fn collect_test_function_violations(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     index: &LintIndexData,
     fn_rule: &ResolvedRule<'_>,
     max_fn: usize,

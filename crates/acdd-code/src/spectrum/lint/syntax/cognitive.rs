@@ -10,9 +10,9 @@ use crate::models::{
     details::{NodeDetailFlags, NodeDetailKey},
     tags::NodeKind,
 };
+use crate::store::lattice::LintLattice;
 use acdd_core::contracts::facts::FileRole;
 use anyhow::Result;
-use rusqlite::Connection;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -42,7 +42,8 @@ fn for_each_baseline_callable(
         let Some(lang) = crate::languages::for_path(Path::new(path)) else {
             return;
         };
-        let Some(Ok(typed)) = src.map(|source| crate::ast::extract_typed(path, lang.id(), source))
+        let Some(Ok(typed)) = src
+            .map(|source| crate::ast::default_extractor().extract_typed(path, lang.id(), source))
         else {
             return;
         };
@@ -66,7 +67,7 @@ fn load_baseline_cognitive_scores(
 }
 
 fn over_limit_callables(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     index: &LintIndexData,
     arch: &ArchitectureConfig,
 ) -> Result<Vec<OverLimitCallable>> {
@@ -96,7 +97,7 @@ fn over_limit_callables(
 }
 
 pub(crate) fn collect_cognitive_complexity_violations(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     index: &LintIndexData,
     arch: &ArchitectureConfig,
     baseline_source: &BaselineSource<'_>,
@@ -139,7 +140,7 @@ pub(crate) fn collect_cognitive_complexity_violations(
 
 /// Baseline scores of the ratchet callables. A callable missing at its own `(path, qualname)` inherits the score of its moved origin (see [`moved_credits`]; moved destinations are never at a baseline `(path, qualname)`, so credits never override exact scores); without one it reports as new.
 fn ratchet_baseline_scores(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     index: &LintIndexData,
     baseline_source: &BaselineSource<'_>,
     ratchet: &[&OverLimitCallable],
@@ -174,7 +175,7 @@ pub(crate) struct MovedOrigin {
 ///
 /// An origin no longer exists at its baseline `(path, qualname)` anywhere in the index. Destinations are all current production callables (any score, inside or outside the lint target, tracked or not) sharing an origin's key that are not at a baseline `(path, qualname)`. A Git rename edge credits the destination in the renamed file and consumes its origin; otherwise a key credits only when exactly one origin and exactly one destination remain, so any ambiguity reports as new.
 fn moved_credits(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     index: &LintIndexData,
     baseline_source: &BaselineSource<'_>,
 ) -> Result<CognitiveScores> {

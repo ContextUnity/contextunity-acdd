@@ -6,7 +6,7 @@ use anyhow::Result;
 use std::collections::BTreeSet;
 
 pub(crate) fn collect_cycle_violations(
-    conn: &rusqlite::Connection,
+    conn: &dyn crate::store::lattice::LintLattice,
     scope: &LintScope,
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {

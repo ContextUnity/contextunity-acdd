@@ -9,15 +9,15 @@ use crate::languages::types::{workspace_path, Ecosystem, LanguageFamily};
 use crate::lint_contract::{ArchitectureConfig, BuiltinRuleId};
 use crate::spectrum::lint::design_depth::common::push_violation;
 use crate::spectrum::lint::types::{LintIndexData, LintViolation};
+use crate::store::lattice::LintLattice;
 use anyhow::Result;
-use rusqlite::Connection;
 use std::collections::{HashMap, HashSet};
 
 /// Reports each import with no indexed provider that names no module reachable from the importing file, is no
 /// standard-library module, and is declared by no manifest of the importing file's nearest manifest scope; languages
 /// without ecosystem manifests and scopes with an unparsable manifest are never reported.
 pub(crate) fn collect_unresolved_import_violations(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     index: &mut LintIndexData,
     cfg: &ArchitectureConfig,
     out: &mut Vec<LintViolation>,

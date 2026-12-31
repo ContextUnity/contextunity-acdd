@@ -1,16 +1,13 @@
 //! Reverse entrypoint tracer over stored `nodes.details.entrypoint` and uncalled public roots.
 
-use super::common::{
-    is_non_prod_raw, is_symbol_kind, page_slice, GraphEdge, NodeSummary, NODE_COLS,
-};
-use crate::models::{details::NodeDetailKey, stable_hash64, tags::EdgeKind};
+use super::common::{is_symbol_kind, page_slice, GraphEdge, NodeSummary};
+use crate::models::{stable_hash64, tags::EdgeKind};
 use crate::store::{
-    paging::{self, QueryBudget},
-    reader::selectors::select_detail_with_path,
+    lattice::{view::BudgetCheck, AnalyzeLattice},
+    paging,
 };
 use acdd_core::response::QueryOptions;
 use anyhow::{bail, Context, Result};
-use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -72,35 +69,17 @@ fn format_roots_response(
 }
 
 fn analyze_global_entrypoints(
-    conn: &Connection,
+    conn: &dyn AnalyzeLattice,
     calls_kind: &str,
     options: &QueryOptions,
     generation: &str,
-    budget: &QueryBudget<'_>,
+    budget: &BudgetCheck<'_>,
 ) -> Result<Value> {
-    let mut stmt = conn.prepare(&format!(
-        "SELECT DISTINCT e.dst_hash,s.details FROM edges e \
-         JOIN nodes s ON s.node_hash=e.src_hash \
-         WHERE e.kind='{calls_kind}' AND e.src_hash!=e.dst_hash AND s.is_test=0 AND s.generated=0"
-    ))?;
-    let mut called_targets = HashSet::new();
-    for row in stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))? {
-        budget.check()?;
-        let (dst, sd) = row?;
-        if !is_non_prod_raw(&sd) {
-            called_targets.insert(dst);
-        }
-    }
-    let sql = format!(
-        "SELECT {NODE_COLS} FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id \
-         WHERE n.is_test=0 AND n.generated=0 AND (\
-           (json_extract(n.details,'$.{ep}') IS NOT NULL AND json_extract(n.details,'$.{ep}')<>'test') \
-           OR json_extract(n.details,'$.{pk}')=1)",
-        ep = NodeDetailKey::ENTRYPOINT,
-        pk = NodeDetailKey::IS_PUBLIC,
-    );
-    let roots = NodeSummary::load(conn, &sql, &[], None, true, budget)?
+    let called_targets = conn.analyze_called_targets(calls_kind, budget)?;
+    let roots = conn
+        .analyze_entrypoint_candidates(budget)?
         .into_iter()
+        .map(NodeSummary::from)
         .filter_map(|node| {
             let (is_explicit, category) =
                 classify_root(&node, !called_targets.contains(&node.hash))?;
@@ -114,12 +93,12 @@ fn analyze_global_entrypoints(
 type EntrypointPaths = HashMap<i64, (Vec<i64>, Vec<String>)>;
 
 fn collect_next_entrypoint_paths(
-    conn: &Connection,
+    conn: &dyn AnalyzeLattice,
     frontier: &[i64],
     calls_kind: &str,
     paths: &BTreeMap<i64, (Vec<i64>, Vec<String>)>,
     has_verified_caller: &mut HashSet<i64>,
-    budget: &QueryBudget<'_>,
+    budget: &BudgetCheck<'_>,
 ) -> Result<EntrypointPaths> {
     let mut next_paths: HashMap<i64, (Vec<i64>, Vec<String>)> = HashMap::new();
     for edge in GraphEdge::fetch_frontier(conn, frontier, true, true, budget)? {
@@ -154,20 +133,20 @@ fn collect_next_entrypoint_paths(
 }
 
 pub(super) fn analyze_entrypoints(
-    conn: &Connection,
+    conn: &dyn AnalyzeLattice,
     target: &str,
     options: &QueryOptions,
-    budget: &QueryBudget<'_>,
+    budget: &BudgetCheck<'_>,
 ) -> Result<Value> {
-    budget.check()?;
-    let generation = paging::generation(conn, options)?;
+    budget()?;
+    let generation = conn.generation(options)?;
     let calls_kind = EdgeKind::Calls.as_str();
 
     if target.trim().is_empty() {
         return analyze_global_entrypoints(conn, calls_kind, options, &generation, budget);
     }
 
-    let selected = select_detail_with_path(conn, target, None, options.detail)?;
+    let selected = conn.select_detail_with_path(target, None, options.detail)?;
     let selected_hash = stable_hash64(
         selected["id"]
             .as_str()

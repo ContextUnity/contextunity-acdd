@@ -483,8 +483,8 @@ fn symbol_range(node: &Value, text: &str) -> Result<Option<std::ops::Range<usize
     let profile = crate::languages::require(language)?;
     let start = usize::try_from(node["line"].as_u64().context("invalid start line")?)?;
     let name = node["name"].as_str().context("invalid node name")?;
-    let matches =
-        crate::ast::parse::find_symbol_byte_ranges(profile, path, text, kind, start, name)?;
+    let matches = crate::ast::default_extractor()
+        .find_symbol_byte_ranges(profile, path, text, kind, start, name)?;
     let id = node["id"].as_str().context("invalid node id")?;
     let selected = match crate::models::NodeId::stored_column(id, path, start, name) {
         None => matches.into_iter().next(),

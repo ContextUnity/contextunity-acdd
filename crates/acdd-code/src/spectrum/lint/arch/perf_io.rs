@@ -7,9 +7,9 @@ use crate::lint_contract::{
     normalize_external_symbol_segments, ArchitectureConfig, BuiltinRuleId, RuleOption,
 };
 use crate::spectrum::lint::types::{IndexedNode, LintIndexData, LintViolation};
+use crate::store::lattice::LintLattice;
 use acdd_core::contracts::facts::EdgeKind;
 use anyhow::Result;
-use rusqlite::Connection;
 use std::collections::{HashMap, HashSet};
 
 /// Calls from a callable to the I/O sink it reaches, and the callable holding that sink call.
@@ -131,7 +131,7 @@ fn collect_direct_external_sinks<'a>(
 /// Reports loop-body I/O of the in-scope production code; returns concrete in-scope unknown-loop-context call sites
 /// that lead to a sink (partial coverage: such a site is never counted as clean).
 pub(crate) fn collect_perf_io_violations(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     index: &mut LintIndexData,
     arch: &ArchitectureConfig,
     out: &mut Vec<LintViolation>,
@@ -277,6 +277,7 @@ mod tests {
     use crate::semantic::typed_facts::TypedFacts;
     use crate::spectrum::lint::{evaluate_lint, LintCategory, LintRequest};
     use acdd_core::response::QueryOptions;
+    use rusqlite::Connection;
     use std::collections::BTreeMap;
 
     fn build_in_memory_db(files: &[(&str, LanguageId, &str)]) -> Connection {

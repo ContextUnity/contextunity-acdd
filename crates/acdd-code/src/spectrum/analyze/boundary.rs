@@ -1,17 +1,15 @@
-//! Pure read-only module/scope boundary analyzer over stored `code-map.sqlite` facts.
+//! Pure read-only module/scope boundary analyzer over [`AnalyzeLattice`].
 
 use super::common::{
     is_non_prod_raw, is_symbol_kind, page_slice, path_in_scope, resolve_indexed_scope, NodeSummary,
-    NODE_COLS, NON_DEP_EDGES,
 };
 use crate::models::tags::{CoverageStatus, EdgeKind};
 use crate::store::{
-    paging::{self, QueryBudget},
-    reader::{selectors::path_bounds, sql::UNRESOLVED_DEPENDENCIES_SQL},
+    lattice::{view::BudgetCheck, AnalyzeLattice},
+    paging,
 };
 use acdd_core::response::QueryOptions;
 use anyhow::Result;
-use rusqlite::{Connection, ToSql};
 use serde_json::{json, Value};
 use std::{
     cmp::Reverse,
@@ -26,52 +24,24 @@ struct OutboundGroup {
 }
 
 pub(super) fn analyze_boundary(
-    conn: &Connection,
+    conn: &dyn AnalyzeLattice,
     target: &str,
     options: &QueryOptions,
-    budget: &QueryBudget<'_>,
+    budget: &BudgetCheck<'_>,
 ) -> Result<Value> {
-    budget.check()?;
-    let generation = paging::generation(conn, options)?;
+    budget()?;
+    let generation = conn.generation(options)?;
     let scope = resolve_indexed_scope(conn, target)?;
-    let (prefix, end) = path_bounds(&scope);
-    let params: &[&dyn ToSql] = &[&scope, &prefix, &end];
-
-    let scoped_sql = format!(
-        "SELECT {NODE_COLS} FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id \
-         WHERE (?1='' OR p.path=?1 OR (p.path>=?2 AND p.path<?3)) \
-           AND n.is_test=0 AND n.generated=0 AND n.kind NOT IN('document','invariant')"
-    );
-    let scoped_nodes = NodeSummary::load(conn, &scoped_sql, params, None, true, budget)?;
+    let scoped_nodes = NodeSummary::load_in_scope(conn, &scope, None, true, budget)?;
 
     let calls_kind = EdgeKind::Calls.as_str();
-    let mut edge_stmt = conn.prepare(&format!(
-        "SELECT e.src_hash,src_n.id,src_p.path,src_n.line,src_n.details,e.dst_hash,dst_n.id,dst_p.path,dst_n.details,e.kind \
-         FROM edges e JOIN nodes src_n ON src_n.node_hash=e.src_hash JOIN path_dictionary src_p ON src_p.path_id=src_n.path_id \
-         JOIN nodes dst_n ON dst_n.node_hash=e.dst_hash JOIN path_dictionary dst_p ON dst_p.path_id=dst_n.path_id \
-         WHERE e.kind NOT IN({NON_DEP_EDGES}) AND src_n.is_test=0 AND src_n.generated=0 AND dst_n.is_test=0 AND dst_n.generated=0 \
-           AND (?1='' OR src_p.path=?1 OR (src_p.path>=?2 AND src_p.path<?3) OR dst_p.path=?1 OR (dst_p.path>=?2 AND dst_p.path<?3))"
-    ))?;
     let mut inbound_callers: Vec<(String, i64, String, String, String)> = Vec::new();
     let (mut externally_called, mut internal_callers) =
         (HashSet::new(), HashMap::<i64, usize>::new());
     let mut outbound_map: BTreeMap<(u8, String, String), OutboundGroup> = BTreeMap::new();
-    for row in edge_stmt.query_map(params, |r| {
-        Ok((
-            r.get::<_, i64>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, String>(2)?,
-            r.get::<_, i64>(3)?,
-            r.get::<_, String>(4)?,
-            r.get::<_, i64>(5)?,
-            r.get::<_, String>(6)?,
-            r.get::<_, String>(7)?,
-            r.get::<_, String>(8)?,
-            r.get::<_, String>(9)?,
-        ))
-    })? {
-        budget.check()?;
-        let (src_h, src_id, src_p, src_l, src_d, dst_h, dst_id, dst_p, dst_d, kind) = row?;
+    for (src_h, src_id, src_p, src_l, src_d, dst_h, dst_id, dst_p, dst_d, kind) in
+        conn.analyze_boundary_edges(&scope, budget)?
+    {
         if is_non_prod_raw(&src_d) || is_non_prod_raw(&dst_d) {
             continue;
         }
@@ -96,24 +66,8 @@ pub(super) fn analyze_boundary(
     }
     inbound_callers.sort();
 
-    let (ext_res, unres_res, ambig_res) = (
-        CoverageStatus::External.as_str(),
-        CoverageStatus::Unresolved.as_str(),
-        CoverageStatus::Ambiguous.as_str(),
-    );
-    let mut dep_stmt = conn.prepare(&format!(
-        "SELECT d.symbol,d.kind,d.resolution FROM {UNRESOLVED_DEPENDENCIES_SQL} d JOIN path_dictionary p ON p.path_id=d.owner_id \
-         WHERE (?1='' OR p.path=?1 OR (p.path>=?2 AND p.path<?3)) AND d.resolution IN('{ext_res}','{unres_res}','{ambig_res}')"
-    ))?;
-    for row in dep_stmt.query_map(params, |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, String>(2)?,
-        ))
-    })? {
-        budget.check()?;
-        let (symbol, kind, resolution) = row?;
+    let ext_res = CoverageStatus::External.as_str();
+    for (symbol, kind, resolution) in conn.analyze_boundary_deps(&scope, budget)? {
         let bucket = if resolution == ext_res { 1 } else { 2 };
         let g = outbound_map
             .entry((bucket, resolution, symbol))

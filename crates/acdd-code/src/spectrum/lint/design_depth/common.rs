@@ -2,8 +2,8 @@
 
 use super::super::types::{IndexedEdge, IndexedNode, LintIndexData, LintViolation};
 use crate::lint_contract::{ArchitectureConfig, BuiltinRuleId};
+use crate::store::lattice::LintLattice;
 use anyhow::Result;
-use rusqlite::Connection;
 use std::collections::HashMap;
 
 pub(crate) fn is_source_language(lang: &str) -> bool {
@@ -75,7 +75,7 @@ pub(crate) fn is_conventional_callable(node: &IndexedNode, info: Option<&Callabl
 
 /// Loads the graph facts once per run, then runs `collect` over edges passing the shared confidence gate.
 pub(crate) fn with_graph(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     index: &mut LintIndexData,
     collect: impl FnOnce(&LintIndexData, &HashMap<i64, IndexedNode>, &[IndexedEdge]),
 ) -> Result<()> {

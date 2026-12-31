@@ -9,7 +9,7 @@ pub use crate::lint_contract::RuleSource;
 use crate::lint_contract::{ArchitectureConfig, BuiltinRuleId};
 use crate::models::{details::NodeDetailKey, tags::CoverageStatus};
 use crate::spectrum::traversal::duplicates::workspace_dependency_registry;
-use crate::store::reader::sql::QueryBudget;
+use crate::store::lattice::LintLattice;
 use acdd_core::contracts::facts::{FileRole, UnresolvedReason};
 pub(crate) use acdd_core::file_roles::{classify_path, is_test_line, TestLineSpans};
 use anyhow::{Context as _, Result};
@@ -20,7 +20,6 @@ pub(crate) use records::{
     is_external_symbol_reason, CallOccurrences, ExternalOccurrence, IndexedEdge, IndexedFile,
     IndexedNode, NodeLintDetails,
 };
-use rusqlite::Connection;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -48,7 +47,7 @@ impl<'a> ArchSourceProvider<'a> {
     /// The source of `path`; a disk read is verified against the digest preloaded in `index`.
     pub(crate) fn read_source<'s>(
         &'s self,
-        conn: &Connection,
+        conn: &dyn LintLattice,
         cache: &mut crate::store::source::VerifiedSourceCache,
         index: &LintIndexData,
         path: &str,
@@ -134,30 +133,36 @@ pub(crate) struct LintIndexData {
 }
 
 impl LintIndexData {
-    pub(crate) fn load_base(conn: &Connection, scope: LintScope) -> Result<Self> {
-        let budget = QueryBudget::inherit_or(
-            conn,
+    pub(crate) fn load_base(conn: &dyn LintLattice, scope: LintScope) -> Result<Self> {
+        let mut out = None;
+        conn.with_budget(
             acdd_core::contracts::limits::QueryBudgetClass::Interactive,
-        );
-        budget.check()?;
-        let files: BTreeMap<String, IndexedFile> =
-            crate::store::lattice::LintLattice::lint_indexed_files(conn)?
-                .into_iter()
-                .map(|(path, language, role, digest)| {
-                    (
-                        path,
-                        IndexedFile {
-                            language: language
-                                .as_deref()
-                                .and_then(crate::models::tags::LanguageId::parse),
-                            role,
-                            digest,
-                        },
-                    )
-                })
-                .collect();
-        let over_budget_data_paths = load_over_budget_data_paths(conn, &files)?;
-        let test_line_spans = crate::store::test_scope::load_test_line_spans(conn)?;
+            &mut |budget| {
+                budget()?;
+                let files: BTreeMap<String, IndexedFile> =
+                    crate::store::lattice::LintLattice::lint_indexed_files(conn)?
+                        .into_iter()
+                        .map(|(path, language, role, digest)| {
+                            (
+                                path,
+                                IndexedFile {
+                                    language: language
+                                        .as_deref()
+                                        .and_then(crate::models::tags::LanguageId::parse),
+                                    role,
+                                    digest,
+                                },
+                            )
+                        })
+                        .collect();
+                let over_budget_data_paths = load_over_budget_data_paths(conn, &files)?;
+                let test_line_spans = conn.test_line_spans()?;
+                out = Some((files, over_budget_data_paths, test_line_spans));
+                Ok(())
+            },
+        )?;
+        let (files, over_budget_data_paths, test_line_spans) =
+            out.ok_or_else(|| anyhow::anyhow!("lint base missing"))?;
         Ok(Self {
             scope,
             files,
@@ -217,7 +222,7 @@ impl LintIndexData {
     /// Failed or interrupted loads are never memoized, preserving typed errors for `run_pass_with_slice`.
     pub(crate) fn liveness(
         &self,
-        conn: &Connection,
+        conn: &dyn LintLattice,
     ) -> Result<&std::sync::Arc<crate::spectrum::traversal::liveness::Liveness>> {
         if let Some(loaded) = self.liveness.get() {
             return Ok(loaded);
@@ -236,7 +241,7 @@ impl LintIndexData {
     /// Cached import-proven framework conventions derived from the shared unified [`Liveness`] graph.
     pub(crate) fn framework_conventions(
         &self,
-        conn: &Connection,
+        conn: &dyn LintLattice,
     ) -> Result<
         &std::sync::Arc<crate::spectrum::traversal::framework_conventions::FrameworkConventions>,
     > {
@@ -245,7 +250,7 @@ impl LintIndexData {
 
     /// Decode `local_facts` strictly once per lint run and cache types, call-site facts, and evicted keys.
     /// Failed or interrupted loads are never memoized, preserving typed errors for `run_pass_with_slice`.
-    pub(crate) fn local_facts(&self, conn: &Connection) -> Result<&LocalFactsBundle> {
+    pub(crate) fn local_facts(&self, conn: &dyn LintLattice) -> Result<&LocalFactsBundle> {
         if let Some(loaded) = self.local_facts.get() {
             return Ok(loaded);
         }
@@ -255,7 +260,10 @@ impl LintIndexData {
 
     /// The workspace dependency registry, collected once per lint run from the bound workspace root
     /// (or the indexed root metadata) and shared across all rule families.
-    pub(crate) fn dependency_registry(&self, conn: &Connection) -> Option<&DependencyRegistry> {
+    pub(crate) fn dependency_registry(
+        &self,
+        conn: &dyn LintLattice,
+    ) -> Option<&DependencyRegistry> {
         self.dependency_registry
             .get_or_init(|| workspace_dependency_registry(conn, self.workspace_root.as_deref()))
             .as_ref()
@@ -324,55 +332,64 @@ impl LintIndexData {
         is_test_line(spans, self.is_file_test(path), line)
     }
 
-    pub(crate) fn ensure_nodes(&mut self, conn: &Connection) -> Result<&HashMap<i64, IndexedNode>> {
+    pub(crate) fn ensure_nodes(
+        &mut self,
+        conn: &dyn LintLattice,
+    ) -> Result<&HashMap<i64, IndexedNode>> {
         if self.nodes.is_none() {
-            let budget = QueryBudget::inherit_or(
-                conn,
+            let mut loaded = None;
+            conn.with_budget(
                 acdd_core::contracts::limits::QueryBudgetClass::Interactive,
-            );
-            budget.check()?;
-            let mut map = HashMap::new();
-            let mut by_path: HashMap<String, Vec<i64>> = HashMap::new();
-            for raw in crate::store::lattice::LintLattice::lint_nodes(conn)? {
-                let details = NodeLintDetails::parse(&raw.details_raw);
-                by_path.entry(raw.path.clone()).or_default().push(raw.hash);
-                let kind = crate::models::tags::NodeKind::parse(&raw.kind).ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "invalid persisted node kind '{}' on node '{}'",
-                        raw.kind,
-                        raw.id
-                    )
-                })?;
-                map.insert(
-                    raw.hash,
-                    IndexedNode {
-                        hash: raw.hash,
-                        id: raw.id,
-                        kind,
-                        name: raw.name,
-                        qualname: raw.qualname,
-                        path: raw.path,
-                        line: crate::models::sql_usize(raw.line, 1),
-                        end_line: crate::models::sql_usize(raw.end_line.max(raw.line), 1),
-                        is_test: raw.is_test,
-                        explicit_is_public: details.explicit_is_public,
-                        language: crate::models::tags::LanguageId::parse(&raw.language),
-                        generated: raw.generated,
-                        decorators: details.decorators,
-                        pass_through_exempt: details.pass_through_exempt,
-                        receiver_type: details.receiver_type,
-                        impl_trait: details.impl_trait,
-                        test_role: details.test_role,
-                        entrypoint: details.entrypoint,
-                        details_keys: details.details_keys,
-                        field_type: details.field_type,
-                        params: details.params,
-                        param_types: details.param_types,
-                        return_type: details.return_type,
-                    },
-                );
-            }
-            self.hydrate_node_types(conn, &mut map)?;
+                &mut |budget| {
+                    budget()?;
+                    let mut map = HashMap::new();
+                    let mut by_path: HashMap<String, Vec<i64>> = HashMap::new();
+                    for raw in crate::store::lattice::LintLattice::lint_nodes(conn)? {
+                        let details = NodeLintDetails::parse(&raw.details_raw);
+                        by_path.entry(raw.path.clone()).or_default().push(raw.hash);
+                        let kind =
+                            crate::models::tags::NodeKind::parse(&raw.kind).ok_or_else(|| {
+                                anyhow::anyhow!(
+                                    "invalid persisted node kind '{}' on node '{}'",
+                                    raw.kind,
+                                    raw.id
+                                )
+                            })?;
+                        map.insert(
+                            raw.hash,
+                            IndexedNode {
+                                hash: raw.hash,
+                                id: raw.id,
+                                kind,
+                                name: raw.name,
+                                qualname: raw.qualname,
+                                path: raw.path,
+                                line: crate::models::sql_usize(raw.line, 1),
+                                end_line: crate::models::sql_usize(raw.end_line.max(raw.line), 1),
+                                is_test: raw.is_test,
+                                explicit_is_public: details.explicit_is_public,
+                                language: crate::models::tags::LanguageId::parse(&raw.language),
+                                generated: raw.generated,
+                                decorators: details.decorators,
+                                pass_through_exempt: details.pass_through_exempt,
+                                receiver_type: details.receiver_type,
+                                impl_trait: details.impl_trait,
+                                test_role: details.test_role,
+                                entrypoint: details.entrypoint,
+                                details_keys: details.details_keys,
+                                field_type: details.field_type,
+                                params: details.params,
+                                param_types: details.param_types,
+                                return_type: details.return_type,
+                            },
+                        );
+                    }
+                    self.hydrate_node_types(conn, &mut map)?;
+                    loaded = Some((map, by_path));
+                    Ok(())
+                },
+            )?;
+            let (map, by_path) = loaded.ok_or_else(|| anyhow::anyhow!("lint nodes missing"))?;
             self.nodes = Some(map);
             self.nodes_by_path = Some(by_path);
         }
@@ -381,7 +398,7 @@ impl LintIndexData {
 
     fn hydrate_node_types(
         &self,
-        conn: &Connection,
+        conn: &dyn LintLattice,
         nodes: &mut HashMap<i64, IndexedNode>,
     ) -> Result<()> {
         let bundle = self.local_facts(conn)?;
@@ -398,95 +415,115 @@ impl LintIndexData {
         Ok(())
     }
 
-    pub(crate) fn ensure_edges(&mut self, conn: &Connection) -> Result<&[IndexedEdge]> {
+    pub(crate) fn ensure_edges(&mut self, conn: &dyn LintLattice) -> Result<&[IndexedEdge]> {
         if self.edges.is_none() {
-            let budget = QueryBudget::inherit_or(
-                conn,
+            let mut loaded = None;
+            conn.with_budget(
                 acdd_core::contracts::limits::QueryBudgetClass::Interactive,
-            );
-            budget.check()?;
-            let mut list = Vec::new();
-            for (src_hash, dst_hash, kind, path, line, confidence, occurrence_count) in
-                crate::store::lattice::LintLattice::lint_edges(conn)?
-            {
-                list.push(IndexedEdge {
-                    src_hash,
-                    dst_hash,
-                    kind: kind.parse()?,
-                    path,
-                    line: crate::models::sql_usize(line, 1),
-                    confidence: confidence.parse()?,
-                    occurrence_count,
-                });
-            }
-            self.edges = Some(list);
+                &mut |budget| {
+                    budget()?;
+                    let mut list = Vec::new();
+                    for (src_hash, dst_hash, kind, path, line, confidence, occurrence_count) in
+                        crate::store::lattice::LintLattice::lint_edges(conn)?
+                    {
+                        list.push(IndexedEdge {
+                            src_hash,
+                            dst_hash,
+                            kind: kind.parse()?,
+                            path,
+                            line: crate::models::sql_usize(line, 1),
+                            confidence: confidence.parse()?,
+                            occurrence_count,
+                        });
+                    }
+                    loaded = Some(list);
+                    Ok(())
+                },
+            )?;
+            self.edges = Some(loaded.ok_or_else(|| anyhow::anyhow!("lint edges missing"))?);
         }
         Ok(self.edges.as_deref().expect("edges initialized"))
     }
 
-    pub(crate) fn ensure_call_occurrences(&mut self, conn: &Connection) -> Result<()> {
+    pub(crate) fn ensure_call_occurrences(&mut self, conn: &dyn LintLattice) -> Result<()> {
         if self.call_occurrences.is_none() {
-            let budget = QueryBudget::inherit_or(
-                conn,
+            let mut loaded = None;
+            conn.with_budget(
                 acdd_core::contracts::limits::QueryBudgetClass::Interactive,
-            );
-            budget.check()?;
-            let mut map = CallOccurrences::new();
-            for (src_hash, dst_hash, path, line, in_loop) in
-                crate::store::lattice::LintLattice::lint_call_occurrences(conn)?
-            {
-                let line = crate::models::sql_usize(line, 1);
-                let spots = map.entry((src_hash, dst_hash)).or_default();
-                let spot = (path, line, in_loop);
-                if !spots.contains(&spot) {
-                    spots.push(spot);
-                }
-            }
-            self.call_occurrences = Some(map);
+                &mut |budget| {
+                    budget()?;
+                    let mut map = CallOccurrences::new();
+                    for (src_hash, dst_hash, path, line, in_loop) in
+                        crate::store::lattice::LintLattice::lint_call_occurrences(conn)?
+                    {
+                        let line = crate::models::sql_usize(line, 1);
+                        let spots = map.entry((src_hash, dst_hash)).or_default();
+                        let spot = (path, line, in_loop);
+                        if !spots.contains(&spot) {
+                            spots.push(spot);
+                        }
+                    }
+                    loaded = Some(map);
+                    Ok(())
+                },
+            )?;
+            self.call_occurrences =
+                Some(loaded.ok_or_else(|| anyhow::anyhow!("call occurrences missing"))?);
         }
         Ok(())
     }
 
-    pub(crate) fn ensure_external(&mut self, conn: &Connection) -> Result<&[ExternalOccurrence]> {
+    pub(crate) fn ensure_external(
+        &mut self,
+        conn: &dyn LintLattice,
+    ) -> Result<&[ExternalOccurrence]> {
         if self.external_occurrences.is_none() {
-            let budget = QueryBudget::inherit_or(
-                conn,
+            let mut loaded = None;
+            conn.with_budget(
                 acdd_core::contracts::limits::QueryBudgetClass::Interactive,
-            );
-            budget.check()?;
-            let mut list = Vec::new();
-            let mut by_path: HashMap<String, Vec<usize>> = HashMap::new();
-            let mut seen_in_coverage: HashSet<(String, String)> = HashSet::new();
-            let external = CoverageStatus::External.as_str();
-            for (path, line, symbol, evidence, reason_id, in_loop) in
-                crate::store::lattice::LintLattice::lint_external_coverage(conn)?
-            {
-                let reason = UnresolvedReason::from_id(reason_id);
-                if !is_external_symbol_reason(reason) {
-                    continue;
-                }
-                let line = crate::models::sql_usize(line, 1);
-                seen_in_coverage.insert((path.clone(), symbol.clone()));
-                by_path.entry(path.clone()).or_default().push(list.len());
-                list.push(ExternalOccurrence::from_coverage(
-                    path, line, symbol, reason, &evidence, in_loop,
-                ));
-            }
-            for (path, symbol) in crate::store::lattice::LintLattice::lint_unresolved_dep_symbols(
-                conn, external, false,
-            )? {
-                if !seen_in_coverage.contains(&(path.clone(), symbol.clone())) {
-                    by_path.entry(path.clone()).or_default().push(list.len());
-                    list.push(ExternalOccurrence {
-                        path,
-                        line: None,
-                        symbol,
-                        module_symbol: None,
-                        import_module: None,
-                        in_loop: None,
-                    });
-                }
-            }
+                &mut |budget| {
+                    budget()?;
+                    let mut list = Vec::new();
+                    let mut by_path: HashMap<String, Vec<usize>> = HashMap::new();
+                    let mut seen_in_coverage: HashSet<(String, String)> = HashSet::new();
+                    let external = CoverageStatus::External.as_str();
+                    for (path, line, symbol, evidence, reason_id, in_loop) in
+                        crate::store::lattice::LintLattice::lint_external_coverage(conn)?
+                    {
+                        let reason = UnresolvedReason::from_id(reason_id);
+                        if !is_external_symbol_reason(reason) {
+                            continue;
+                        }
+                        let line = crate::models::sql_usize(line, 1);
+                        seen_in_coverage.insert((path.clone(), symbol.clone()));
+                        by_path.entry(path.clone()).or_default().push(list.len());
+                        list.push(ExternalOccurrence::from_coverage(
+                            path, line, symbol, reason, &evidence, in_loop,
+                        ));
+                    }
+                    for (path, symbol) in
+                        crate::store::lattice::LintLattice::lint_unresolved_dep_symbols(
+                            conn, external, false,
+                        )?
+                    {
+                        if !seen_in_coverage.contains(&(path.clone(), symbol.clone())) {
+                            by_path.entry(path.clone()).or_default().push(list.len());
+                            list.push(ExternalOccurrence {
+                                path,
+                                line: None,
+                                symbol,
+                                module_symbol: None,
+                                import_module: None,
+                                in_loop: None,
+                            });
+                        }
+                    }
+                    loaded = Some((list, by_path));
+                    Ok(())
+                },
+            )?;
+            let (list, by_path) =
+                loaded.ok_or_else(|| anyhow::anyhow!("external occurrences missing"))?;
             self.external_occurrences = Some(list);
             self.externals_by_path = Some(by_path);
         }
@@ -498,7 +535,7 @@ impl LintIndexData {
 }
 
 fn load_over_budget_data_paths(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     files: &BTreeMap<String, IndexedFile>,
 ) -> Result<HashSet<String>> {
     let pat = format!("%{}%", NodeDetailKey::FACT_LIMIT_EXCEEDED);

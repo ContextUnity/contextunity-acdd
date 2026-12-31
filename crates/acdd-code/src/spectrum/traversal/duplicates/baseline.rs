@@ -153,7 +153,8 @@ pub(crate) fn changed_candidates_vs_baseline(
             baseline_by_path.insert(path.as_str(), None);
             continue;
         };
-        let Ok(typed) = crate::ast::extract_typed(path, lang.id(), &source) else {
+        let Ok(typed) = crate::ast::default_extractor().extract_typed(path, lang.id(), &source)
+        else {
             baseline_by_path.insert(path.as_str(), None);
             continue;
         };

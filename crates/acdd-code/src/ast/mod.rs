@@ -43,6 +43,80 @@ pub fn extract_typed(path: &str, language: &str, source: &str) -> Result<TypedFa
     )
 }
 
+/// Abstraction over AST extraction so `store/` and `spectrum/` never call raw parsers directly.
+pub trait SourceExtractor: Sync {
+    fn extract_typed(&self, path: &str, language: &str, source: &str) -> Result<TypedFacts>;
+    fn extract_typed_with_role(
+        &self,
+        path: &str,
+        language: &str,
+        source: &str,
+        role: acdd_core::contracts::facts::FileRole,
+    ) -> Result<TypedFacts>;
+    fn extract_typed_with_registry(
+        &self,
+        path: &str,
+        language: &str,
+        source: &str,
+        role: acdd_core::contracts::facts::FileRole,
+        registry: &languages::dependency_registry::DependencyRegistry,
+    ) -> Result<TypedFacts>;
+    fn find_symbol_byte_ranges(
+        &self,
+        profile: &dyn languages::LanguageProfile,
+        path: &str,
+        text: &str,
+        kind: &str,
+        start: usize,
+        name: &str,
+    ) -> Result<Vec<std::ops::Range<usize>>>;
+}
+
+/// Default [`SourceExtractor`] backed by the Tree-sitter AST extractor in [`crate::ast`].
+#[derive(Debug, Default, Clone, Copy)]
+pub struct AstSourceExtractor;
+
+impl SourceExtractor for AstSourceExtractor {
+    fn extract_typed(&self, path: &str, language: &str, source: &str) -> Result<TypedFacts> {
+        extract_typed(path, language, source)
+    }
+    fn extract_typed_with_role(
+        &self,
+        path: &str,
+        language: &str,
+        source: &str,
+        role: acdd_core::contracts::facts::FileRole,
+    ) -> Result<TypedFacts> {
+        extract_typed_with_role(path, language, source, role)
+    }
+    fn extract_typed_with_registry(
+        &self,
+        path: &str,
+        language: &str,
+        source: &str,
+        role: acdd_core::contracts::facts::FileRole,
+        registry: &languages::dependency_registry::DependencyRegistry,
+    ) -> Result<TypedFacts> {
+        extract_typed_with_registry(path, language, source, role, registry)
+    }
+    fn find_symbol_byte_ranges(
+        &self,
+        profile: &dyn languages::LanguageProfile,
+        path: &str,
+        text: &str,
+        kind: &str,
+        start: usize,
+        name: &str,
+    ) -> Result<Vec<std::ops::Range<usize>>> {
+        parse::find_symbol_byte_ranges(profile, path, text, kind, start, name)
+    }
+}
+
+/// Returns the default process-wide [`SourceExtractor`].
+pub(crate) fn default_extractor() -> &'static dyn SourceExtractor {
+    &AstSourceExtractor
+}
+
 /// Like [`extract_typed`], but with the workspace-effective file role (configured roles and framework test paths).
 pub(crate) fn extract_typed_with_role(
     path: &str,

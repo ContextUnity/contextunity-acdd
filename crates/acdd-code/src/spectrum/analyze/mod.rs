@@ -13,12 +13,10 @@ pub mod score_suggest;
 mod worktree_diff;
 
 use crate::{
-    reader::diagnostics::analyze_summary_paged,
-    spectrum::traversal::change_impact::diff_impact_with_options, store::paging::QueryBudget,
+    spectrum::traversal::change_impact::diff_impact_with_options, store::lattice::AnalyzeLattice,
 };
 use acdd_core::{path_policy::WorkspacePathPolicy, response::QueryOptions};
 use anyhow::{Context, Result};
-use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{fmt, path::Path, str::FromStr};
@@ -111,83 +109,89 @@ pub struct AnalyzeRequest<'a> {
 
 /// Computes the typed [`score::Scorecard`] directly without serializing through `serde_json::Value`.
 pub(crate) fn analyze_score_card(
-    conn: &Connection,
+    conn: &dyn AnalyzeLattice,
     req: &AnalyzeRequest<'_>,
     lint_cache: Option<&crate::spectrum::lint::LintReportCache>,
 ) -> Result<score::Scorecard> {
-    let budget = QueryBudget::for_class(
-        conn,
+    let mut out = None;
+    conn.with_budget_class(
         acdd_core::contracts::limits::QueryBudgetClass::WorkspaceScan,
-    );
-    score::analyze_score_card(conn, req, lint_cache, &budget).map_err(|e| budget.classify_err(e))
+        &mut |budget| {
+            out = Some(score::analyze_score_card(conn, req, lint_cache, budget)?);
+            Ok(())
+        },
+    )?;
+    out.context("scorecard missing")
 }
 
-/// Dispatches any read-only code-map analysis mode over already-indexed SQLite facts.
-pub fn analyze_with_mode(conn: &Connection, req: &AnalyzeRequest<'_>) -> Result<Value> {
+/// Dispatches any read-only code-map analysis mode over already-indexed facts.
+pub fn analyze_with_mode(conn: &dyn AnalyzeLattice, req: &AnalyzeRequest<'_>) -> Result<Value> {
     analyze_with_mode_and_cache(conn, req, None)
 }
 
 /// Dispatches analysis with an explicit [`crate::spectrum::lint::LintReportCache`] for `Score` mode.
 pub(crate) fn analyze_with_mode_and_cache(
-    conn: &Connection,
+    conn: &dyn AnalyzeLattice,
     req: &AnalyzeRequest<'_>,
     lint_cache: Option<&crate::spectrum::lint::LintReportCache>,
 ) -> Result<Value> {
-    let budget = if req.mode == AnalyzeMode::Score {
-        QueryBudget::for_class(
-            conn,
-            acdd_core::contracts::limits::QueryBudgetClass::WorkspaceScan,
-        )
-    } else {
-        QueryBudget::inherit_or(
-            conn,
-            acdd_core::contracts::limits::QueryBudgetClass::Interactive,
-        )
+    let mut out = None;
+    let run = |budget: &crate::store::lattice::view::BudgetCheck<'_>| -> Result<()> {
+        budget()?;
+        let result = match req.mode {
+            AnalyzeMode::Summary => conn.analyze_summary(req.target, req.include_cycles, req.page),
+            AnalyzeMode::Hotspots => {
+                let cfg = hotspots::PageRankConfig::default();
+                let pr = hotspots::pagerank_centrality(conn, &cfg)?;
+                hotspots::analyze_hotspots(conn, req.target, &cfg, &pr, req.page, budget)
+            }
+            AnalyzeMode::Boundary => boundary::analyze_boundary(conn, req.target, req.page, budget),
+            AnalyzeMode::Path => path::analyze_path(conn, req.target, req.to, req.page, budget),
+            AnalyzeMode::Entrypoints => {
+                entrypoints::analyze_entrypoints(conn, req.target, req.page, budget)
+            }
+            AnalyzeMode::DiffImpact => {
+                let root = req
+                    .root
+                    .context("diff_impact mode requires a workspace root")?;
+                diff_impact_with_options(
+                    conn, root, req.target, req.base, req.policy, req.page, budget,
+                )
+            }
+            AnalyzeMode::Cochange => {
+                let root = req
+                    .root
+                    .context("cochange mode requires a workspace root")?;
+                cochange::analyze_cochange(
+                    conn, root, req.target, req.base, req.policy, req.page, budget,
+                )
+            }
+            AnalyzeMode::FileDomains => {
+                file_domains::analyze_file_domains(conn, req.target, req.page, budget, req.lint)
+            }
+            AnalyzeMode::Score => score::analyze_score(conn, req, lint_cache, budget),
+            AnalyzeMode::WorktreeDiff => {
+                let root = req
+                    .root
+                    .context("worktree_diff mode requires a workspace root")?;
+                worktree_diff::analyze_worktree_diff(conn, root, req.target, req.page, budget)
+            }
+        }?;
+        budget()?;
+        out = Some(result);
+        Ok(())
     };
-    budget.check()?;
-    let result = match req.mode {
-        AnalyzeMode::Summary => {
-            analyze_summary_paged(conn, req.target, req.include_cycles, req.page)
-        }
-        AnalyzeMode::Hotspots => {
-            let cfg = hotspots::PageRankConfig::default();
-            let pr =
-                hotspots::pagerank_centrality(conn, &cfg).map_err(|e| budget.classify_err(e))?;
-            hotspots::analyze_hotspots(conn, req.target, &cfg, &pr, req.page, &budget)
-        }
-        AnalyzeMode::Boundary => boundary::analyze_boundary(conn, req.target, req.page, &budget),
-        AnalyzeMode::Path => path::analyze_path(conn, req.target, req.to, req.page, &budget),
-        AnalyzeMode::Entrypoints => {
-            entrypoints::analyze_entrypoints(conn, req.target, req.page, &budget)
-        }
-        AnalyzeMode::DiffImpact => {
-            let root = req
-                .root
-                .context("diff_impact mode requires a workspace root")?;
-            diff_impact_with_options(
-                conn, root, req.target, req.base, req.policy, req.page, &budget,
-            )
-        }
-        AnalyzeMode::Cochange => {
-            let root = req
-                .root
-                .context("cochange mode requires a workspace root")?;
-            cochange::analyze_cochange(
-                conn, root, req.target, req.base, req.policy, req.page, &budget,
-            )
-        }
-        AnalyzeMode::FileDomains => {
-            file_domains::analyze_file_domains(conn, req.target, req.page, &budget, req.lint)
-        }
-        AnalyzeMode::Score => score::analyze_score(conn, req, lint_cache, &budget),
-        AnalyzeMode::WorktreeDiff => {
-            let root = req
-                .root
-                .context("worktree_diff mode requires a workspace root")?;
-            worktree_diff::analyze_worktree_diff(conn, root, req.target, req.page, &budget)
-        }
+    let mut scoped = run;
+    if req.mode == AnalyzeMode::Score {
+        conn.with_budget_class(
+            acdd_core::contracts::limits::QueryBudgetClass::WorkspaceScan,
+            &mut scoped,
+        )?;
+    } else {
+        conn.with_budget(
+            acdd_core::contracts::limits::QueryBudgetClass::Interactive,
+            &mut scoped,
+        )?;
     }
-    .map_err(|e| budget.classify_err(e))?;
-    budget.check()?;
-    Ok(result)
+    out.context("analysis result missing")
 }

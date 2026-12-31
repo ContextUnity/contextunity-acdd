@@ -942,4 +942,33 @@ impl LatticeView for super::types::SqliteLattice<'_> {
     ) -> Result<serde_json::Value> {
         crate::store::paging::query_opaque(self.0, sql, &[], options)
     }
+    fn unwired_paged(
+        &self,
+        options: &acdd_core::response::QueryOptions,
+    ) -> Result<(serde_json::Value, usize)> {
+        let candidates = format!(
+            "n.kind IN('{function}','{method}') AND NOT EXISTS(SELECT 1 FROM edges e WHERE e.dst_hash=n.node_hash AND e.kind='{calls}')",
+            function = NodeKind::Function.as_str(),
+            method = NodeKind::Method.as_str(),
+            calls = EdgeKind::Calls.as_str(),
+        );
+        let entrypoint_key = NodeDetailKey::ENTRYPOINT;
+        let excluded = crate::store::paging::count(
+            self.0,
+            &format!(
+                "SELECT count(*) FROM nodes n WHERE {candidates} AND json_extract(n.details,'$.{entrypoint_key}') IS NOT NULL"
+            ),
+            &[],
+        )?;
+        let nodes = crate::store::paging::query(
+            self.0,
+            &format!(
+                "SELECT {} FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE {candidates} AND json_extract(n.details,'$.{entrypoint_key}') IS NULL ORDER BY p.path,n.line,n.id",
+                crate::store::reader::projection::nodes_with_path("n", options.detail, "p.path")
+            ),
+            &[],
+            options,
+        )?;
+        Ok((nodes, excluded))
+    }
 }

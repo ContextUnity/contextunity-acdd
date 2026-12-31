@@ -1,5 +1,6 @@
 //! SQLite-backed [`LatticeView`] implementation split by domain (`types`, `traversal`, `lint`).
 
+pub(crate) mod analyze;
 pub(crate) mod lint;
 mod traversal;
 mod types;
@@ -28,6 +29,9 @@ macro_rules! fwd_lattice {
         }
         impl LatticeView for OwnedSqliteLattice {
             $(fn $name(&self $(, $arg: $ty)*) -> $ret { SqliteLattice(&self.0).$name($($arg),*) })*
+        }
+        impl LatticeView for crate::store::reader::open::LockedConnection {
+            $(fn $name(&self $(, $arg: $ty)*) -> $ret { SqliteLattice(self).$name($($arg),*) })*
         }
     };
 }
@@ -74,6 +78,7 @@ fwd_lattice! {
     fn disallowed_path_ids(&self, exposure: &crate::store::source::PathExposureFilter) -> Result<Vec<i64>>;
     fn search_symbols(&self, query: &str, opts: &crate::store::symbols::SearchOptions<'_>) -> Result<serde_json::Value>;
     fn query_opaque_page(&self, sql: &str, options: &QueryOptions) -> Result<serde_json::Value>;
+    fn unwired_paged(&self, options: &QueryOptions) -> Result<(serde_json::Value, usize)>;
 }
 
 #[cfg(test)]
@@ -91,6 +96,17 @@ pub(crate) fn open_test_lattice_seeded(seed_sql: &str) -> OwnedSqliteLattice {
 mod tests {
     use super::*;
     use crate::store::lattice::view::SQL_IN_CHUNK_SIZE;
+
+    std::thread_local! {
+        static LAST_LINT_FILES_BUDGET: std::cell::Cell<Option<crate::store::paging::ActiveBudget>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    pub(super) fn record_lint_files_read_budget(conn: &Connection) {
+        LAST_LINT_FILES_BUDGET.with(|slot| {
+            slot.set(crate::store::paging::QueryBudget::active_snapshot(conn));
+        });
+    }
 
     #[test]
     fn node_locations_chunks_above_sqlite_variable_limit() {
@@ -142,11 +158,10 @@ mod tests {
              VALUES (10, 'bad::node', 'bogus_kind', 'bad', 'bad', 1, 1, 1, 1, 'rust', 0, '{}', 0);",
         );
         let scope =
-            crate::spectrum::lint::types::LintScope::from_request(seeded.conn(), None, None)
-                .unwrap();
+            crate::spectrum::lint::types::LintScope::from_request(&seeded, None, None).unwrap();
         let mut index =
-            crate::spectrum::lint::types::LintIndexData::load_base(seeded.conn(), scope).unwrap();
-        let err = index.ensure_nodes(seeded.conn()).unwrap_err().to_string();
+            crate::spectrum::lint::types::LintIndexData::load_base(&seeded, scope).unwrap();
+        let err = index.ensure_nodes(&seeded).unwrap_err().to_string();
         assert!(
             err.contains("bogus_kind") && err.contains("bad::node"),
             "got: {err}"
@@ -165,5 +180,98 @@ mod tests {
             &mut vec![]
         )
         .is_err());
+    }
+
+    #[test]
+    fn analyze_production_filters_exclude_test_archive_and_cfg_test_nodes() {
+        use super::super::view::AnalyzeLattice;
+        let seeded = open_test_lattice_seeded(
+            "INSERT INTO path_dictionary(path_id, path) VALUES (1, 'src/lib.rs'), (2, 'archive/old.rs');
+             INSERT INTO files(path, status, digest, size, language, is_test, generated, path_hash, file_role) VALUES
+               ('src/lib.rs', 'indexed', 'd1', 0, 'rust', 0, 0, 1, 'production'),
+               ('archive/old.rs', 'indexed', 'd2', 0, 'rust', 0, 0, 2, 'archive');
+             INSERT INTO nodes(node_hash, id, kind, name, qualname, path_id, owner_path_id, line, end_line, language, generated, details, is_test) VALUES
+               (1, 'prod::target', 'struct', 'Target', 'prod::Target', 1, 1, 1, 2, 'rust', 0, '{}', 0),
+               (2, 'prod::caller', 'function', 'call_it', 'prod::call_it', 1, 1, 3, 4, 'rust', 0, '{}', 0),
+               (3, 'test::cfg_type', 'struct', 'TestOnly', 'test::TestOnly', 1, 1, 5, 6, 'rust', 0, '{\"attribute_roles\":{\"test_only\":true}}', 0),
+               (4, 'test::cfg_caller', 'function', 'cfg_call', 'test::cfg_call', 1, 1, 7, 8, 'rust', 0, '{\"decorators\":[\"#[cfg(test)]\"],\"attribute_roles\":{\"test_only\":true}}', 0),
+               (5, 'arch::old', 'function', 'old_fn', 'arch::old_fn', 2, 2, 1, 2, 'rust', 0, '{}', 0),
+               (6, 'test::flag_node', 'function', 'flag_fn', 'test::flag_fn', 1, 1, 9, 10, 'rust', 0, '{}', 1);
+             INSERT INTO coverage_evidence VALUES (1, 'exact');
+             INSERT INTO edges(src_hash, dst_hash, kind, path_id, line, evidence_id, confidence_id, occurrence_count) VALUES
+               (2, 1, 'calls', 1, 4, 1, 1, 1),
+               (4, 3, 'calls', 1, 8, 1, 1, 1),
+               (5, 1, 'calls', 2, 2, 1, 1, 1),
+               (4, 1, 'calls', 1, 8, 1, 1, 1);",
+        );
+        let ok: &super::super::view::BudgetCheck<'_> = &|| Ok(());
+        // F1 & F3(c): prod_only excludes is_test=1, archive files, and #[cfg(test)] nodes BEFORE max_nodes.
+        let prod_nodes = seeded
+            .analyze_nodes_in_scope("", Some(2), true, ok)
+            .unwrap();
+        let prod_ids: Vec<&str> = prod_nodes.iter().map(|n| n.id.as_str()).collect();
+        assert_eq!(prod_ids, vec!["prod::target", "prod::caller"]);
+
+        // F2 & F3(b): frontier edges exclude archived and #[cfg(test)] neighbours.
+        let inbound = seeded.analyze_frontier_edges(&[1], true, true, ok).unwrap();
+        let inbound_srcs: Vec<i64> = inbound.iter().map(|e| e.src).collect();
+        assert_eq!(inbound_srcs, vec![2]);
+
+        // F3(a): called targets excludes callers carrying #[cfg(test)].
+        let called = seeded.analyze_called_targets("calls", ok).unwrap();
+        assert!(called.contains(&1));
+        assert!(!called.contains(&3));
+    }
+
+    #[test]
+    fn fallback_budget_is_active_during_with_budget_and_load_base() {
+        use super::super::view::LintLattice;
+        let seeded = open_test_lattice_seeded(
+            "INSERT INTO metadata(key, value) VALUES ('output_root', 'gen1'), ('workspace_root', '/tmp');",
+        );
+        assert_eq!(
+            seeded.active_budget_snapshot(),
+            None,
+            "no outer budget should be active initially"
+        );
+        // R2-F3: call load_base with no outer budget and verify the fallback budget is active
+        // *during* the lint_indexed_files read itself (not merely before/after).
+        LAST_LINT_FILES_BUDGET.with(|slot| slot.set(None));
+        let scope =
+            crate::spectrum::lint::types::LintScope::from_request(&seeded, None, None).unwrap();
+        let _base = crate::spectrum::lint::types::LintIndexData::load_base(&seeded, scope).unwrap();
+        assert!(
+            LAST_LINT_FILES_BUDGET.with(|slot| slot.get()).is_some(),
+            "fallback QueryBudget must be active during lint_indexed_files read inside load_base"
+        );
+        assert_eq!(
+            seeded.active_budget_snapshot(),
+            None,
+            "fallback budget must be cleared after load_base exits"
+        );
+
+        // R2-F4: empty-scope analyze_hotspots must issue zero coverage queries.
+        // Dropping `edges` guarantees any unconditional verified_covered_hashes() call fails loudly.
+        seeded.0.execute_batch("DROP TABLE edges;").unwrap();
+        let opts = acdd_core::response::QueryOptions::resolve(
+            &acdd_core::response::ResponsePolicy::default(),
+            Some(10),
+            0,
+            None,
+            None,
+        )
+        .unwrap();
+        let pr = crate::spectrum::analyze::hotspots::PageRankResult::default();
+        let cfg = crate::spectrum::analyze::hotspots::PageRankConfig::default();
+        let res = crate::spectrum::analyze::hotspots::analyze_hotspots(
+            &seeded,
+            "",
+            &cfg,
+            &pr,
+            &opts,
+            &|| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(res["summary"]["total_symbols"], 0);
     }
 }

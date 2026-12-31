@@ -4,14 +4,14 @@ use super::super::types::{IndexedEdge, IndexedNode, LintIndexData, LintViolation
 use super::common::{edge_nodes, is_node_excluded, push_violation, with_graph};
 use crate::lint_contract::{ArchitectureConfig, BuiltinRuleId, RuleOption};
 use crate::models::tags::EdgeKind;
+use crate::store::lattice::LintLattice;
 use anyhow::Result;
-use rusqlite::Connection;
 use std::collections::{HashMap, HashSet};
 
 /// `arch.design_depth.field_leak`. Data carriers (wire, schema, and ORM model declarations) expose their fields by
 /// design, so mutating them leaks nothing.
 pub(crate) fn field_leak(
-    conn: &Connection,
+    conn: &dyn LintLattice,
     index: &mut LintIndexData,
     cfg: &ArchitectureConfig,
     violations: &mut Vec<LintViolation>,
