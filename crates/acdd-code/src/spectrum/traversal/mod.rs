@@ -103,7 +103,21 @@ pub fn query_with_path_options(
             },
         ),
         GraphQueryOp::Slice => {
-            slice::slice_paged(conn, selector.unwrap_or(""), path, depth, options)
+            match slice::slice_paged(conn, selector.unwrap_or(""), path, depth, options)? {
+                Some(value) => Ok(value),
+                None => impact::traverse_with_path_options(
+                    conn,
+                    selector.unwrap_or(""),
+                    path,
+                    &TraversalOptions {
+                        depth,
+                        direction: ImpactDirection::Outbound,
+                        mode: TraversalMode::Calls,
+                        edge_types: None,
+                        page: options,
+                    },
+                ),
+            }
         }
         GraphQueryOp::Untested => impact::untested_paged(conn, selector, path, options),
         GraphQueryOp::Implementations => {
@@ -236,6 +250,45 @@ mod traversal_seam_tests {
             QueryOptions::resolve(&ResponsePolicy::default(), Some(10), 0, None, None).unwrap();
         let result = duplicates_paged(&conn, None, None, None, None, &options).unwrap();
         assert_eq!(result["min_lines"], 5);
+
+        // F5 regression: verified_reaching_tests_page must stop strictly at `depth` (INTEGER compare).
+        let mut sql = String::from(
+            "INSERT INTO path_dictionary(path_id, path) VALUES (1, 'src/chain.rs');
+             INSERT INTO nodes(node_hash, id, kind, name, qualname, path_id, owner_path_id, line, end_line, language, generated, details, is_test) VALUES ",
+        );
+        for i in 0..=14 {
+            let (is_test, details) = if i == 14 {
+                (1, r#"{"test_role":"test_case"}"#)
+            } else {
+                (0, "{}")
+            };
+            if i > 0 {
+                sql.push(',');
+            }
+            sql.push_str(&format!(
+                "({}, 'fn:{i}', 'function', 'f{i}', 'f{i}', 1, 1, {}, {}, 'rust', 0, '{details}', {is_test})",
+                i + 1,
+                i + 1,
+                i + 1
+            ));
+        }
+        sql.push_str("; INSERT INTO coverage_evidence(evidence_id, evidence) VALUES (1, 'exact'); INSERT INTO edges(src_hash, dst_hash, kind, path_id, line, evidence_id, confidence_id, occurrence_count) VALUES ");
+        for i in 1..=14 {
+            if i > 1 {
+                sql.push(',');
+            }
+            sql.push_str(&format!("({}, {i}, 'calls', 1, {i}, 1, 1, 1)", i + 1));
+        }
+        sql.push(';');
+        conn.execute_batch(&sql).unwrap();
+        let reached =
+            change_impact::verified_reaching_tests_page(&conn, &[1], 12, &options, "gen", None)
+                .unwrap();
+        assert_eq!(
+            reached["total"].as_u64(),
+            Some(0),
+            "test at 14 hops must not be reached when depth bound is 12"
+        );
     }
 
     #[test]

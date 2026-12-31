@@ -2,16 +2,13 @@ use crate::models::{
     stable_hash64,
     tags::{EdgeKind, NodeKind},
 };
+use crate::store::lattice::LatticeView;
 use crate::store::paging;
 use crate::store::reader::projection;
-use crate::store::reader::{
-    selectors::{escape_like, select_detail_with_path},
-    sql::{capped_groups, rows},
-};
+use crate::store::reader::selectors::escape_like;
 use acdd_core::contracts::facts::TestRole;
 use acdd_core::response::{Detail, QueryOptions};
 use anyhow::{bail, Context, Result};
-use rusqlite::Connection;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -100,11 +97,11 @@ fn call_node(row: &Value) -> Result<CallNode> {
     })
 }
 
-fn selected_call_node(conn: &Connection, hash: i64) -> Result<CallNode> {
-    let rows = rows(
-        conn,
+fn selected_call_node(lattice: &dyn LatticeView, hash: i64) -> Result<CallNode> {
+    let hash_s = hash.to_string();
+    let rows = lattice.query_rows_str(
         "SELECT n.node_hash AS hash,n.id,n.name,p.path,n.line,n.is_test,json_extract(n.details,'$.test_role') AS test_role FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE n.node_hash=?1",
-        &[&hash],
+        &[&hash_s],
         1,
     )?;
     call_node(
@@ -114,7 +111,11 @@ fn selected_call_node(conn: &Connection, hash: i64) -> Result<CallNode> {
 }
 
 /// Reads one breadth-first call-edge layer from `frontier`, failing closed beyond the per-frontier edge budget.
-fn expand_frontier(conn: &Connection, frontier: &[i64], inbound: bool) -> Result<Vec<Value>> {
+fn expand_frontier(
+    lattice: &dyn LatticeView,
+    frontier: &[i64],
+    inbound: bool,
+) -> Result<Vec<Value>> {
     let frontier_json = serde_json::to_string(frontier)?;
     let (next_hash, current_hash) = if inbound {
         ("e.src_hash", "e.dst_hash")
@@ -126,8 +127,7 @@ fn expand_frontier(conn: &Connection, frontier: &[i64], inbound: bool) -> Result
         EdgeKind::Calls.as_str(),
         MAX_CALL_GRAPH_EDGES_PER_FRONTIER + 1
     );
-    let expanded = rows(
-        conn,
+    let expanded = lattice.query_rows_str(
         &sql,
         &[&frontier_json],
         MAX_CALL_GRAPH_EDGES_PER_FRONTIER + 1,
@@ -184,11 +184,11 @@ fn best_next_paths(
 }
 
 fn call_paths(
-    conn: &Connection,
+    lattice: &dyn LatticeView,
     selected_hash: i64,
     inbound: bool,
 ) -> Result<(HashMap<i64, CallNode>, HashMap<i64, CallPath>)> {
-    let selected = selected_call_node(conn, selected_hash)?;
+    let selected = selected_call_node(lattice, selected_hash)?;
     let root_path = CallPath {
         hashes: vec![selected.hash],
         nodes: vec![selected.key()],
@@ -203,7 +203,7 @@ fn call_paths(
         if frontier.is_empty() {
             return Ok((nodes, paths));
         }
-        let expanded = expand_frontier(conn, &frontier, inbound)?;
+        let expanded = expand_frontier(lattice, &frontier, inbound)?;
         let next_paths = best_next_paths(expanded, &visited, &paths, inbound)?;
         if paths.len().saturating_add(next_paths.len()) > MAX_CALL_GRAPH_NODES {
             bail!(
@@ -227,7 +227,7 @@ fn call_paths(
 }
 
 fn page_call_nodes(
-    conn: &Connection,
+    lattice: &dyn LatticeView,
     available_nodes: &HashMap<i64, CallNode>,
     candidates: &[(i64, CallPath)],
     options: &QueryOptions,
@@ -247,7 +247,7 @@ fn page_call_nodes(
     let sql = format!(
         "SELECT {columns},json_extract(n.details,'$.test_role') AS test_role FROM json_each(?1) requested JOIN nodes n ON n.node_hash=CAST(requested.value AS INTEGER) JOIN path_dictionary p ON p.path_id=n.path_id ORDER BY CAST(requested.key AS INTEGER)"
     );
-    let mut items = rows(conn, &sql, &[&serialized], options.limit)?;
+    let mut items = lattice.query_rows_str(&sql, &[&serialized], options.limit)?;
     for (item, (_hash, path)) in items.iter_mut().zip(page) {
         let call_path = path
             .nodes
@@ -303,17 +303,17 @@ fn page_call_nodes(
     Ok(paging::value(items, total, options, generation))
 }
 
-fn admit_test_mapping(conn: &Connection, id: &str, inbound: bool) -> Result<()> {
-    let seeds = paging::count(
-        conn,
+fn admit_test_mapping(lattice: &dyn LatticeView, id: &str, inbound: bool) -> Result<()> {
+    let hash_s = stable_hash64(id).to_string();
+    let seeds = lattice.query_count_str(
         &format!(
             "SELECT count(*) FROM edges WHERE src_hash=?1 AND kind='{}'",
             EdgeKind::Contains.as_str(),
         ),
-        &[&stable_hash64(id)],
+        &[&hash_s],
     )?;
     let dependencies =
-        crate::spectrum::traversal::impact::immediate_links(conn, id, inbound, false)?;
+        crate::spectrum::traversal::impact::immediate_links(lattice, id, inbound, false)?;
     let immediate = seeds.saturating_add(dependencies);
     if immediate > 1000 {
         bail!(
@@ -323,36 +323,25 @@ fn admit_test_mapping(conn: &Connection, id: &str, inbound: bool) -> Result<()> 
     Ok(())
 }
 
-/// SQL `WITH RECURSIVE` CTE defining `covered(node_hash)` via static `calls` edges from `test_case` nodes.
-pub(crate) fn verified_calls_covered_cte() -> String {
-    format!(
-        "WITH RECURSIVE covered(node_hash) AS (\
-         SELECT n.node_hash FROM nodes n WHERE n.is_test=1 AND json_extract(n.details,'$.test_role')='{}' \
-         UNION SELECT e.dst_hash FROM edges e JOIN covered c ON c.node_hash=e.src_hash WHERE e.kind='{}')",
-        TestRole::TestCase.as_str(),
-        EdgeKind::Calls.as_str(),
-    )
-}
+pub(crate) use crate::store::lattice::verified_calls_covered_cte;
 
 /// Returns `node_hash`es transitively reached from verified `test_case` nodes via static `calls` edges (no lexical fallback).
 pub fn verified_calls_covered_hashes(
-    conn: &Connection,
+    lattice: &dyn LatticeView,
     candidates: Option<&[i64]>,
 ) -> Result<HashSet<i64>> {
     if candidates.is_some_and(<[i64]>::is_empty) {
         return Ok(HashSet::new());
     }
-    let _budget = paging::QueryBudget::inherit_or(
-        conn,
+    let mut covered = HashSet::new();
+    lattice.with_budget(
         acdd_core::contracts::limits::QueryBudgetClass::Interactive,
-    );
-    let mut stmt = conn.prepare(&format!(
-        "{} SELECT node_hash FROM covered",
-        verified_calls_covered_cte()
-    ))?;
-    let mut covered = stmt
-        .query_map([], |r| r.get::<_, i64>(0))?
-        .collect::<rusqlite::Result<HashSet<_>>>()?;
+        &mut |check| {
+            check()?;
+            covered = lattice.verified_covered_hashes()?;
+            Ok(())
+        },
+    )?;
     // The covered set is computed once; membership is a hash probe, not a join per candidate.
     if let Some(candidates) = candidates {
         let wanted: HashSet<i64> = candidates.iter().copied().collect();
@@ -383,7 +372,7 @@ fn name_words(name: &str) -> Vec<String> {
 
 /// Name-based test-case search used when the call graph reaches no covering test; hits carry `lexical_fallback`.
 fn lexical_test_candidates(
-    conn: &Connection,
+    lattice: &dyn LatticeView,
     name: &str,
     id: &str,
     options: &QueryOptions,
@@ -400,8 +389,7 @@ fn lexical_test_candidates(
     } else {
         format!("\"{name}\"")
     };
-    let mut nodes = paging::query(
-        conn,
+    let mut nodes = lattice.query_page_str(
         &format!(
             "SELECT {},json_extract(n.details,'$.test_role') AS test_role FROM node_search JOIN nodes n ON n.node_hash=node_search.rowid JOIN path_dictionary p ON p.path_id=n.path_id JOIN files f ON f.path=p.path WHERE node_search MATCH ?1 AND n.is_test=1 AND json_extract(n.details,'$.test_role')='test_case' AND f.is_test=1 AND n.kind IN('{}','{}','{}','{}') AND n.id!=?2 AND (n.name=?3 COLLATE NOCASE OR n.name=('test_'||?3) COLLATE NOCASE OR n.name LIKE ('%'||?4||'%') ESCAPE '\\' OR f.path LIKE ('%'||?4||'%') ESCAPE '\\') ORDER BY bm25(node_search),p.path,n.line,n.id",
             projection::nodes_with_path("n", options.detail, "p.path"),
@@ -410,7 +398,7 @@ fn lexical_test_candidates(
             NodeKind::Class.as_str(),
             NodeKind::Struct.as_str(),
         ),
-        &[&lexical_query, &id, &name, &snake],
+        &[&lexical_query, id, name, &snake],
         options,
     )?;
     if let Some(items) = nodes["items"].as_array_mut() {
@@ -423,7 +411,7 @@ fn lexical_test_candidates(
 
 /// Discovers test cases covering or covered by symbols matching selector.
 pub fn tests_paged_with_path(
-    conn: &Connection,
+    lattice: &dyn LatticeView,
     selector: &str,
     path: Option<&str>,
     direction: &str,
@@ -434,24 +422,18 @@ pub fn tests_paged_with_path(
         "outbound" => false,
         _ => bail!("direction must be inbound or outbound"),
     };
-    let generation = paging::generation(conn, options)?;
-    let node = select_detail_with_path(conn, selector, path, options.detail)?;
+    let generation = lattice.generation(options)?;
+    let node = lattice.select_detail_with_path(selector, path, options.detail)?;
     let id = node["id"].as_str().context("invalid node id")?;
     let id_hash = stable_hash64(id);
-    admit_test_mapping(conn, id, inbound)?;
+    admit_test_mapping(lattice, id, inbound)?;
     let path = node["path"].as_str().unwrap_or("");
     let start_line = node["line"].as_i64().unwrap_or(0);
     let end_line = node["end_line"].as_i64().unwrap_or(i64::MAX);
 
-    let unresolved_count: usize = conn
-        .query_row(
-            "SELECT count(*) FROM resolution_coverage WHERE status IN('unresolved','ambiguous') AND path_id=(SELECT path_id FROM path_dictionary WHERE path=?1) AND line BETWEEN ?2 AND ?3",
-            rusqlite::params![path, start_line, end_line],
-            |r| r.get(0),
-        )
-        .unwrap_or(0);
+    let unresolved_count = lattice.unresolved_coverage_count(path, start_line, end_line)?;
 
-    let (available_nodes, paths) = call_paths(conn, id_hash, inbound)?;
+    let (available_nodes, paths) = call_paths(lattice, id_hash, inbound)?;
     let mut candidates = paths
         .into_iter()
         .filter_map(|(hash, call_path)| {
@@ -473,7 +455,7 @@ pub fn tests_paged_with_path(
         ))
     });
     let mut nodes = page_call_nodes(
-        conn,
+        lattice,
         &available_nodes,
         &candidates,
         options,
@@ -483,8 +465,12 @@ pub fn tests_paged_with_path(
     )?;
     let mut discovery_method = "graph";
     if inbound && nodes["total"].as_u64() == Some(0) {
-        let fallback =
-            lexical_test_candidates(conn, node["name"].as_str().unwrap_or_default(), id, options)?;
+        let fallback = lexical_test_candidates(
+            lattice,
+            node["name"].as_str().unwrap_or_default(),
+            id,
+            options,
+        )?;
         if fallback["total"].as_u64().is_some_and(|total| total > 0) {
             discovery_method = "lexical_fallback";
         }
@@ -504,31 +490,9 @@ pub fn tests_paged_with_path(
 
 /// Batches transitive verified `calls` covering `test_case` discovery across multiple file paths in one query.
 pub(crate) fn batch_verified_covering_tests_for_paths(
-    conn: &Connection,
+    lattice: &dyn LatticeView,
     paths: &[String],
     max_per_path: usize,
 ) -> Result<std::collections::BTreeMap<String, Vec<String>>> {
-    if paths.is_empty() || max_per_path == 0 {
-        return Ok(std::collections::BTreeMap::new());
-    }
-    let paths_json = serde_json::to_string(paths)?;
-    let (calls, test_case) = (EdgeKind::Calls.as_str(), TestRole::TestCase.as_str());
-    let mut stmt = conn.prepare(&format!(
-        "WITH RECURSIVE inbound(target_path, hash) AS ( \
-            SELECT pd.path, e.src_hash FROM json_each(?1) j \
-            JOIN path_dictionary pd ON pd.path = j.value \
-            JOIN nodes n ON n.path_id = pd.path_id \
-            JOIN edges e ON e.dst_hash = n.node_hash AND e.kind = '{calls}' \
-            UNION \
-            SELECT w.target_path, e.src_hash FROM inbound w \
-            JOIN edges e ON e.dst_hash = w.hash AND e.kind = '{calls}' \
-         ) \
-         SELECT DISTINCT w.target_path, tp.path || ':' || tc.name FROM inbound w \
-         JOIN nodes tc ON tc.node_hash = w.hash JOIN path_dictionary tp ON tp.path_id = tc.path_id \
-         WHERE tc.is_test = 1 AND json_extract(tc.details, '$.test_role') = '{test_case}' \
-         ORDER BY 1, 2"
-    ))?;
-    capped_groups(&mut stmt, [paths_json], max_per_path, |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-    })
+    lattice.covering_tests_for_paths(paths, max_per_path)
 }

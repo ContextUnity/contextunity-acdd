@@ -19,7 +19,7 @@ use std::{
 };
 
 /// Combined canonical sensitive-path and [`WorkspacePathPolicy`] exposure filter for Git diagnostics.
-pub(crate) struct PathExposureFilter {
+pub struct PathExposureFilter {
     sensitive: PathPatterns,
     policy: WorkspacePathPolicy,
     fingerprint: String,

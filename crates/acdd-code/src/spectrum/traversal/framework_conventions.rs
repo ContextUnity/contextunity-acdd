@@ -3,32 +3,36 @@
 use crate::languages::manifests::framework::override_pattern_matches;
 use crate::models::{tags::EdgeKind, Reference};
 use crate::semantic::typed_facts::{decode_facts, TypedFacts};
+use crate::store::lattice::LatticeView;
 use anyhow::Result;
 use rayon::prelude::*;
-use rusqlite::Connection;
 use std::collections::{HashMap, HashSet};
 
-/// The `(path, project(facts))` of `local_facts` rows selected as `(path, facts_blob)` whose path
-/// `keep` admits; rows whose blob fails to decode are skipped.
-pub(crate) fn decode_local_facts<T: Send>(
-    conn: &Connection,
-    sql: &str,
+/// The `(path, project(facts))` of `local_facts` rows whose path `keep` admits; rows whose blob
+/// fails to decode are skipped.
+pub(crate) fn decode_local_facts_filtered<T: Send>(
+    lattice: &dyn LatticeView,
+    paths: Option<&[&str]>,
     keep: impl Fn(&str) -> bool,
     project: impl Fn(TypedFacts) -> T + Sync,
 ) -> Result<Vec<(String, T)>> {
-    let mut stmt = conn.prepare(sql)?;
-    let mut rows = stmt.query([])?;
-    let mut blobs: Vec<(String, Vec<u8>)> = Vec::new();
-    while let Some(row) = rows.next()? {
-        let path: String = row.get(0)?;
-        if keep(&path) {
-            blobs.push((path, row.get(1)?));
-        }
-    }
+    let blobs: Vec<(String, Vec<u8>)> = lattice
+        .local_fact_blobs(paths)?
+        .into_iter()
+        .filter(|(path, _)| keep(path))
+        .collect();
     Ok(blobs
         .into_par_iter()
         .filter_map(|(path, blob)| Some((path, project(decode_facts(&blob).ok()?)))) // allow-discard: skip corrupt fact blob
         .collect())
+}
+
+pub(crate) fn decode_local_facts<T: Send>(
+    lattice: &dyn LatticeView,
+    keep: impl Fn(&str) -> bool,
+    project: impl Fn(TypedFacts) -> T + Sync,
+) -> Result<Vec<(String, T)>> {
+    decode_local_facts_filtered(lattice, None, keep, project)
 }
 
 /// Minimal class-node view consumed by [`ClassAncestry`] without coupling to `liveness`.
@@ -186,7 +190,7 @@ pub(crate) struct ClassAncestry {
 impl ClassAncestry {
     /// Builds proven external base sets using a single filtered `local_facts` scan.
     pub(crate) fn build(
-        conn: &Connection,
+        lattice: &dyn LatticeView,
         nodes: &HashMap<i64, AncestryNode<'_>>,
         inherit_edges: &[(i64, i64)],
         include_decorated: bool,
@@ -233,10 +237,11 @@ impl ClassAncestry {
         let file_bindings: HashMap<String, FileImportBindings> = if paths.is_empty() {
             HashMap::new()
         } else {
-            decode_local_facts(
-                conn,
-                "SELECT path, facts_blob FROM local_facts",
-                |p| paths.contains(p),
+            let path_refs: Vec<&str> = paths.iter().copied().collect();
+            decode_local_facts_filtered(
+                lattice,
+                Some(&path_refs),
+                |_| true,
                 |t| collect_import_bindings(&t.facts.references),
             )?
             .into_iter()
@@ -298,7 +303,7 @@ pub(crate) struct FrameworkConventions {
 
 impl FrameworkConventions {
     pub(crate) fn build(
-        conn: &Connection,
+        lattice: &dyn LatticeView,
         nodes: &HashMap<i64, AncestryNode<'_>>,
         inherit_edges: &[(i64, i64)],
         by_ws: HashMap<String, WorkspaceConventions>,
@@ -306,7 +311,7 @@ impl FrameworkConventions {
         let include_decorated = by_ws
             .values()
             .any(|c| !c.data_carrier_decorators.is_empty());
-        let ancestry = ClassAncestry::build(conn, nodes, inherit_edges, include_decorated)?;
+        let ancestry = ClassAncestry::build(lattice, nodes, inherit_edges, include_decorated)?;
         let workspaces = by_ws
             .into_iter()
             .map(|(ws, mut c)| {

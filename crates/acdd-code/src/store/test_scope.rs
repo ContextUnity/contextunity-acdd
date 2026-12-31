@@ -77,7 +77,7 @@ pub(crate) fn load_test_line_spans(conn: &Connection) -> Result<TestLineSpans> {
 
 /// Persisted `files.file_role` per indexed path; paths absent from it are live files classified by `classify_path`.
 #[derive(Default)]
-pub(crate) struct FileRoles(HashMap<String, FileRole>);
+pub struct FileRoles(HashMap<String, FileRole>);
 
 impl FileRoles {
     pub(crate) fn load(conn: &Connection) -> Result<Self> {

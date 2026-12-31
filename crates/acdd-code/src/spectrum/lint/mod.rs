@@ -141,6 +141,15 @@ fn evaluate_lint_uncached(
         conn,
         acdd_core::contracts::limits::QueryBudgetClass::WorkspaceScan,
     );
+    evaluate_lint_uncached_inner(conn, request, diff, &budget).map_err(|e| budget.classify_err(e))
+}
+
+fn evaluate_lint_uncached_inner(
+    conn: &Connection,
+    request: &LintRequest<'_>,
+    diff: Option<&LintDiffContext<'_>>,
+    budget: &paging::QueryBudget<'_>,
+) -> Result<LintReport> {
     budget.check()?;
     let generation = paging::generation(conn, request.page)?;
     let scope = LintScope::from_request(conn, request.target, request.paths)?;

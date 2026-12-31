@@ -7,9 +7,9 @@ use crate::languages::dependency_registry::registry::ManifestEntrypoint;
 use crate::languages::dependency_registry::DependencyRegistry;
 use crate::languages::types::{syntax_for_language, workspace_path};
 use crate::models::tags::NodeKind;
+use crate::store::lattice::LatticeView;
 use acdd_core::path_policy::normalize_rel_path;
 use anyhow::Result;
-use rusqlite::Connection;
 use std::collections::{HashMap, HashSet};
 
 pub(super) fn seed_subclass_entrypoints(
@@ -172,7 +172,7 @@ pub(super) fn seed_manifest_entrypoints(
 }
 
 pub(super) fn seed_planned_seams(
-    conn: &Connection,
+    lattice: &dyn LatticeView,
     nodes: &HashMap<i64, LivenessNode>,
     doc_edges: &[(i64, i64)],
     candidates: &HashSet<i64>,
@@ -180,14 +180,9 @@ pub(super) fn seed_planned_seams(
 ) -> Result<()> {
     let mut planned_syms = HashSet::new();
     let mut planned_docs = HashSet::new();
-    let mut stmt = conn.prepare(&format!(
-        "SELECT d.path, d.referenced_symbols, n.node_hash FROM doc_sections d JOIN nodes n ON n.id = d.doc_id WHERE json_extract(n.details, '$.status') = 'planned' AND {}",
-        crate::store::schema::not_archived_sql("d.path")
-    ))?;
-    let mut rows = stmt.query([])?;
-    while let Some(row) = rows.next()? {
-        planned_docs.insert(row.get::<_, i64>(2)?);
-        if let Ok(refs) = serde_json::from_str::<Vec<String>>(&row.get::<_, String>(1)?) {
+    for (hash, refs_json) in lattice.planned_doc_sections()? {
+        planned_docs.insert(hash);
+        if let Ok(refs) = serde_json::from_str::<Vec<String>>(&refs_json) {
             planned_syms.extend(refs.into_iter().filter(|s| !s.is_empty()));
         }
     }

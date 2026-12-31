@@ -1,10 +1,8 @@
 //! Test-to-production reach rules: `syntax.special_case` and `syntax.test_without_production_path`.
 
 use super::integrity_rules::{helper_facts, report};
+use crate::ast::extract_typed;
 use crate::ast::visitor::integrity_facts::TestFacts;
-use crate::ast::visitor::special_case::{
-    config_values, production_literals, scan_production, EnvMatchers,
-};
 use crate::languages::profile::language_profile::ProfileFlags;
 use crate::lint_contract::{ArchitectureConfig, BuiltinRuleId, RuleOption};
 use crate::models::tags::{CoverageStatus, NodeKind};
@@ -366,27 +364,37 @@ fn collect_candidates<'g>(
 
 type Match<'i> = (&'i IndexedNode, String, &'i str);
 
-fn scan_production_file<'i>(
-    matchers: &mut EnvMatchers,
-    (path, src, cbs, owner): (&str, &str, &[&'i IndexedNode], Option<&'i IndexedNode>),
-    (cands, spans): (&CandMap<'i>, &[(usize, usize)]),
-    (matched, needed, out): (
-        &mut Vec<Match<'i>>,
-        &mut HashSet<String>,
-        &mut Vec<LintViolation>,
-    ),
-) -> Result<()> {
-    let cand_lits: Vec<&str> = cbs
-        .iter()
-        .flat_map(|n| {
-            cands
-                .get(&n.hash)
-                .into_iter()
-                .flatten()
-                .map(|(l, _)| l.as_str())
-        })
-        .collect();
-    let (env_hits, dec_hits) = scan_production(matchers, path, src, &cand_lits)?;
+fn may_contain_special_case_hits(
+    path: &str,
+    src: &str,
+    literals: &[&str],
+    check_env: bool,
+) -> bool {
+    let Some(profile) = crate::languages::for_path(Path::new(path)) else {
+        return false;
+    };
+    if check_env
+        && profile
+            .syntax_grammar_spec()
+            .and_then(|g| g.special_case)
+            .is_some_and(|s| {
+                !s.env_read_patterns.is_empty()
+                    && crate::ast::search::source_may_decode_literal(profile, src, s.test_env_names)
+            })
+    {
+        return true;
+    }
+    !literals.is_empty() && crate::ast::search::source_may_decode_literal(profile, src, literals)
+}
+
+fn report_env_hits<'i>(
+    path: &str,
+    cbs: &[&'i IndexedNode],
+    owner: Option<&'i IndexedNode>,
+    spans: &[(usize, usize)],
+    env_hits: Vec<(usize, String)>,
+    out: &mut Vec<LintViolation>,
+) {
     let rule = BuiltinRuleId::SyntaxSpecialCase;
     let mut seen = HashSet::new();
     for (line, name) in env_hits {
@@ -415,6 +423,57 @@ fn scan_production_file<'i>(
             );
         }
     }
+}
+
+type FactsCache = HashMap<String, crate::models::facts::SpecialCaseFacts>;
+
+fn scan_production_file<'i>(
+    (path, src, cbs, owner): (&str, &str, &[&'i IndexedNode], Option<&'i IndexedNode>),
+    (cands, spans): (&CandMap<'i>, &[(usize, usize)]),
+    (matched, needed, out, cache): (
+        &mut Vec<Match<'i>>,
+        &mut HashSet<String>,
+        &mut Vec<LintViolation>,
+        &mut FactsCache,
+    ),
+) -> Result<()> {
+    let cand_lits: Vec<&str> = cbs
+        .iter()
+        .flat_map(|n| {
+            cands
+                .get(&n.hash)
+                .into_iter()
+                .flatten()
+                .map(|(l, _)| l.as_str())
+        })
+        .collect();
+    if !may_contain_special_case_hits(path, src, &cand_lits, true) {
+        return Ok(());
+    }
+    let Some(lang) = crate::languages::for_path(Path::new(path)).map(|p| p.id()) else {
+        return Ok(());
+    };
+    let typed = extract_typed(path, lang, src)?;
+    if let Some(reason) = &typed.facts.special_case.incomplete {
+        anyhow::bail!("{reason}");
+    }
+    let dec_hits: Vec<_> = typed
+        .facts
+        .special_case
+        .decision_literals
+        .iter()
+        .filter(|(_, v)| cand_lits.contains(&v.as_str()))
+        .cloned()
+        .collect();
+    report_env_hits(
+        path,
+        cbs,
+        owner,
+        spans,
+        typed.facts.special_case.env_reads.clone(),
+        out,
+    );
+    cache.insert(path.to_owned(), typed.facts.special_case);
     if cand_lits.is_empty() {
         return Ok(());
     }
@@ -437,35 +496,64 @@ fn scan_production_file<'i>(
 
 type TestSpans<'a> = HashMap<&'a str, Vec<(usize, usize)>>;
 
+fn special_case_facts_for(
+    path: &str,
+    src: &str,
+    needed: &[&str],
+) -> Option<crate::models::facts::SpecialCaseFacts> {
+    if !may_contain_special_case_hits(path, src, needed, false) {
+        return None;
+    }
+    let lang = crate::languages::for_path(Path::new(path))?.id();
+    let typed = extract_typed(path, lang, src).ok()?; // allow-discard: unparseable source skips exemption scan
+    Some(typed.facts.special_case)
+}
+
 fn collect_exemptions(
     (conn, graph, reader): (&Connection, &ReachGraph<'_>, &mut SourceReader<'_>),
     (cfg_paths, prod_paths, test_spans): (&[String], &BTreeSet<&str>, &TestSpans<'_>),
-    (needed, owners): (&HashSet<String>, &mut HashMap<String, HashSet<String>>),
+    needed: &HashSet<String>,
+    owners: &mut HashMap<String, HashSet<String>>,
+    cache: &FactsCache,
 ) -> HashSet<String> {
     let needed_vec: Vec<&str> = needed.iter().map(String::as_str).collect();
     let mut exempt = HashSet::new();
     for cfg in cfg_paths {
-        let Some(src) = reader.read(conn, graph.index, cfg) else {
+        let Some(facts) = cache.get(cfg.as_str()).cloned().or_else(|| {
+            reader
+                .read(conn, graph.index, cfg)
+                .and_then(|src| special_case_facts_for(cfg, &src, &needed_vec))
+        }) else {
             continue;
         };
-        exempt.extend(config_values(cfg, &src, &needed_vec));
+        exempt.extend(
+            facts
+                .config_values
+                .into_iter()
+                .filter(|v| needed_vec.contains(&v.as_str())),
+        );
     }
     for path in prod_paths {
-        let rem: Vec<&str> = owners
+        let rem: Vec<String> = owners
             .iter()
             .filter(|(k, v)| !exempt.contains(*k) && v.len() <= 1)
-            .map(|(k, _)| k.as_str())
+            .map(|(k, _)| k.clone())
             .collect();
         if rem.is_empty() {
             break;
         }
-        let Some(src) = reader.read(conn, graph.index, path) else {
+        let rem_refs: Vec<&str> = rem.iter().map(String::as_str).collect();
+        let Some(facts) = cache.get(*path).cloned().or_else(|| {
+            reader
+                .read(conn, graph.index, path)
+                .and_then(|src| special_case_facts_for(path, &src, &rem_refs))
+        }) else {
             continue;
         };
         let spans = test_spans.get(path).map_or(&[][..], Vec::as_slice);
-        for v in production_literals(path, &src, &rem, spans) {
-            if let Some(s) = owners.get_mut(&v) {
-                s.insert((*path).to_owned());
+        for (line, v) in facts.string_literals {
+            if !spans.iter().any(|&(s, e)| (s..=e).contains(&line)) && rem.contains(&v) {
+                owners.entry(v).or_default().insert((*path).to_owned());
             }
         }
     }
@@ -532,8 +620,7 @@ fn special_case(
     let mut all_paths: Vec<&str> = all_prod.iter().copied().collect();
     all_paths.extend(cfg_paths.iter().map(String::as_str));
     let mut reader = SourceReader::new(sources, staged, &all_paths);
-    let mut matchers = EnvMatchers::default();
-    let (mut matched, mut needed) = (Vec::new(), HashSet::new());
+    let (mut matched, mut needed, mut cache) = (Vec::new(), HashSet::new(), HashMap::new());
     for path in scoped_paths
         .into_iter()
         .filter(|p| !graph.diverged.contains(*p))
@@ -542,10 +629,9 @@ fn special_case(
             let cbs = cbs_by_path.get(path).map_or(&[][..], Vec::as_slice);
             let spans = test_spans.get(path).map_or(&[][..], Vec::as_slice);
             scan_production_file(
-                &mut matchers,
                 (path, &src, cbs, mods.get(path).copied()),
                 (&cands, spans),
-                (&mut matched, &mut needed, out),
+                (&mut matched, &mut needed, out, &mut cache),
             )?;
         }
     }
@@ -559,7 +645,9 @@ fn special_case(
     let exempt = collect_exemptions(
         (conn, graph, &mut reader),
         (&cfg_paths, &all_prod, &test_spans),
-        (&needed, &mut owners),
+        &needed,
+        &mut owners,
+        &cache,
     );
     for (n, v, tq) in matched {
         if !exempt.contains(&v) && owners.get(&v).is_none_or(|s| s.len() <= 1) {
@@ -671,5 +759,59 @@ fn test_without_production_path(
                 out,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn special_case_python_concat_is_terminal_and_prefilter_skips_misses() {
+        let src_concat = "VALUE = \"needle\" \"suffix\"\n";
+        let concat_facts = special_case_facts_for("app/concat.py", src_concat, &["needle"])
+            .expect("concat source passes prefilter");
+        let lits: Vec<&str> = concat_facts
+            .string_literals
+            .iter()
+            .map(|(_, v)| v.as_str())
+            .collect();
+        assert!(
+            !lits.contains(&"needle"),
+            "adjacent string fragment must not emit standalone literal: {lits:?}"
+        );
+        assert!(
+            lits.contains(&"needlesuffix"),
+            "concatenated literal must preserve whole value: {lits:?}"
+        );
+
+        let src_whole = "VALUE = \"needle\"\n";
+        let whole_facts = special_case_facts_for("app/whole.py", src_whole, &["needle"])
+            .expect("whole source passes prefilter");
+        assert!(whole_facts
+            .string_literals
+            .iter()
+            .any(|(_, v)| v == "needle"));
+
+        assert!(
+            special_case_facts_for(
+                "app/miss.rs",
+                "const VALUE: &str = \"other\";\n",
+                &["needle"]
+            )
+            .is_none(),
+            "prefilter miss must skip extraction"
+        );
+        let prod_path = "app/whole.py";
+        let node = IndexedNode { hash: 1, id: "p::f".into(), kind: "function".into(), name: "f".into(), qualname: "p.f".into(), path: prod_path.into(), line: 1, end_line: 1, is_test: false, explicit_is_public: Some(true), language: "python".into(), generated: false, decorators: vec![], pass_through_exempt: false, receiver_type: None, impl_trait: None, test_role: None, entrypoint: None, details_keys: vec![], field_type: None, params: vec![], param_types: vec![], return_type: None };
+        let (cands, mut cache, mut matched, mut needed, mut out, mut owners) = (HashMap::from([(1, vec![("needle".to_owned(), "t")])]), FactsCache::new(), Vec::new(), HashSet::new(), Vec::new(), HashMap::from([("needle".to_owned(), HashSet::new())]));
+        scan_production_file((prod_path, src_whole, &[&node], None), (&cands, &[]), (&mut matched, &mut needed, &mut out, &mut cache)).unwrap();
+        let (conn, lattice) = (Connection::open_in_memory().unwrap(), crate::store::lattice::open_test_lattice_seeded(""));
+        crate::store::schema::initialize_code_map_schema(&conn).unwrap();
+        let index = LintIndexData::load_base(&conn, crate::spectrum::lint::types::LintScope::from_request(&conn, None, None).unwrap()).unwrap();
+        let (nodes, sources, liveness) = (HashMap::new(), ArchSourceProvider::Disk(None), Liveness::load(&lattice, &crate::languages::dependency_registry::DependencyRegistry::default(), &[]).unwrap());
+        let graph = ReachGraph { index: &index, nodes: &nodes, liveness: &liveness, unresolved_sites: HashSet::new(), diverged: HashSet::new() };
+        collect_exemptions((&conn, &graph, &mut SourceReader::new(&sources, false, &[])), (&[], &BTreeSet::from([prod_path]), &HashMap::new()), &needed, &mut owners, &cache);
+        assert!(cache.contains_key(prod_path) && owners["needle"].contains(prod_path));
     }
 }

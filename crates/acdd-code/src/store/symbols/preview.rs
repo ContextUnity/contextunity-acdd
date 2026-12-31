@@ -5,7 +5,11 @@ use anyhow::{Context, Result};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{cell::RefCell, collections::BTreeMap, path::Path};
+use std::{
+    collections::BTreeMap,
+    path::Path,
+    sync::{Mutex, OnceLock},
+};
 
 #[derive(Deserialize, Serialize)]
 struct SymbolWithSourceDto {
@@ -23,27 +27,26 @@ pub(super) struct IndexedTextMatch {
     pub(super) preview: Option<(String, usize, usize)>,
 }
 
-thread_local! {
-    static LINE_FTS: RefCell<Option<Connection>> = const { RefCell::new(None) };
+fn line_fts_slot() -> &'static Mutex<Option<Connection>> {
+    static LINE_FTS: OnceLock<Mutex<Option<Connection>>> = OnceLock::new();
+    LINE_FTS.get_or_init(|| Mutex::new(None))
 }
 
 fn with_line_fts<T>(f: impl FnOnce(&mut Connection) -> rusqlite::Result<T>) -> rusqlite::Result<T> {
-    LINE_FTS.with(|slot| {
-        let mut guard = slot.borrow_mut();
-        if guard.is_none() {
-            let conn = Connection::open_in_memory()?;
-            conn.execute_batch(
-                "CREATE VIRTUAL TABLE _line USING fts5(body, tokenize='unicode61 separators ''._-/''');",
-            )?;
-            *guard = Some(conn);
-        }
-        let conn = guard.as_mut().expect("LINE_FTS initialized above");
-        let result = f(conn);
-        if conn.execute("DELETE FROM _line", []).is_err() {
-            *guard = None;
-        }
-        result
-    })
+    let mut guard = line_fts_slot().lock().unwrap_or_else(|e| e.into_inner());
+    if guard.is_none() {
+        let conn = Connection::open_in_memory()?;
+        conn.execute_batch(
+            "CREATE VIRTUAL TABLE _line USING fts5(body, tokenize='unicode61 separators ''._-/''');",
+        )?;
+        *guard = Some(conn);
+    }
+    let conn = guard.as_mut().expect("LINE_FTS initialized above");
+    let result = f(conn);
+    if conn.execute("DELETE FROM _line", []).is_err() {
+        *guard = None;
+    }
+    result
 }
 
 pub(super) fn resolve_indexed_text_match(
@@ -643,6 +646,20 @@ mod tests {
             .expect("unicode61 diacritic/case folding should match line 2");
         assert_eq!(unicode_hit.line, 2);
 
+        for (sep, line) in [
+            ('.', "a.needle.b\n"),
+            ('_', "a_needle_b\n"),
+            ('-', "a-needle-b\n"),
+            ('/', "a/needle/b\n"),
+        ] {
+            let hit = resolve_indexed_text_match(line, 1, 1, "needle", 4096)
+                .unwrap()
+                .unwrap_or_else(|| {
+                    panic!("separator '{sep}' must split token 'needle' in {line:?}")
+                });
+            assert_eq!(hit.line, 1);
+        }
+
         let oversized = format!("// needle {}\n", "a".repeat(200));
         let capped = resolve_indexed_text_match(&oversized, 1, 1, "needle", 64)
             .unwrap()
@@ -667,15 +684,15 @@ mod tests {
             .expect("natural query should fall back to OR without repopulating");
         assert_eq!(or_fallback.line, 2);
 
-        // Corrupting the thread-local FTS5 table must propagate the SQLite error rather than
+        // Corrupting the shared FTS5 table must propagate the SQLite error rather than
         // returning Ok(None), and subsequent calls must recover cleanly after slot reset.
-        LINE_FTS.with(|slot| {
-            slot.borrow_mut()
-                .as_mut()
-                .expect("LINE_FTS initialized above")
-                .execute_batch("DROP TABLE _line;")
-                .unwrap();
-        });
+        line_fts_slot()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_mut()
+            .expect("LINE_FTS initialized above")
+            .execute_batch("DROP TABLE _line;")
+            .unwrap();
         let err = resolve_indexed_text_match(source, 1, 3, "red blue", 4096)
             .err()
             .expect("missing _line FTS table must propagate SQLite error");

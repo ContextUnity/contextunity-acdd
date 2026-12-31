@@ -65,9 +65,12 @@ fn push_duplicate_advisories(
         registry: None,
     };
     let suppressed_refs: HashSet<&str> = suppressed_paths.iter().map(String::as_str).collect();
-    let Ok(dups) =
-        collect_symbol_duplicates_with_live(conn, &scan, &live_overlays, &suppressed_refs)
-    else {
+    let Ok(dups) = collect_symbol_duplicates_with_live(
+        conn.map(|c| c as &dyn crate::store::lattice::LatticeView),
+        &scan,
+        &live_overlays,
+        &suppressed_refs,
+    ) else {
         return;
     };
     let clone_groups = dups.groups.iter().filter_map(|group| {

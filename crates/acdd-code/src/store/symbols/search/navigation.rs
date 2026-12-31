@@ -360,7 +360,7 @@ fn search_graph_pulse(
             ),
             [stable_hash64(id)],
             |row| row.get::<_, usize>(0),
-        )?;
+        ).map_err(|e| budget.classify_err(e.into()))?;
         budget.check()?;
         Ok(count)
     })()

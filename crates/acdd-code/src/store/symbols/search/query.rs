@@ -372,7 +372,7 @@ fn try_default_exact_search(
                 exact_ctx.classification_code
             ],
             |row| row.get::<_, bool>(0),
-        )?;
+        ).map_err(|e| budget.classify_err(e.into()))?;
         budget.check()?;
         matched
     } else {

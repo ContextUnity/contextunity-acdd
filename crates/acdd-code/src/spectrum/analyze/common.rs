@@ -1,11 +1,7 @@
 //! Shared read-only SQLite node/edge loaders and scope helpers for `spectrum::analyze`.
 
 use crate::models::details::{NodeDetailFlags, NodeDetailKey};
-use crate::store::{
-    paging::QueryBudget,
-    reader::selectors::{path_bounds, strip_selector_uri_prefix},
-    schema::not_archived_sql,
-};
+use crate::store::{paging::QueryBudget, schema::not_archived_sql};
 use acdd_core::response::QueryOptions;
 use anyhow::{bail, Result};
 use rusqlite::{Connection, ToSql};
@@ -92,20 +88,8 @@ pub(super) fn path_in_scope(path: &str, scope: &str) -> bool {
 }
 
 pub(super) fn resolve_indexed_scope(conn: &Connection, target: &str) -> Result<String> {
-    let cleaned = strip_selector_uri_prefix(target.trim()).trim_end_matches('/');
-    if cleaned.is_empty() {
-        return Ok(String::new());
-    }
-    let (prefix, end) = path_bounds(cleaned);
-    let exists: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM files WHERE status='indexed' AND (path=?1 OR (path>=?2 AND path<?3)))",
-        rusqlite::params![cleaned, prefix, end],
-        |r| r.get(0),
-    )?;
-    if !exists {
-        bail!("PATH_NOT_INDEXED: '{cleaned}' was not found in the indexed inventory");
-    }
-    Ok(cleaned.to_owned())
+    use crate::store::lattice::LatticeView;
+    conn.resolve_scope(target)
 }
 
 pub(super) fn page_slice<'a, T>(items: &'a [T], options: &QueryOptions) -> &'a [T] {

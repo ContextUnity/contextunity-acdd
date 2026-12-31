@@ -127,6 +127,7 @@ pub(crate) fn analyze_score_card(
         req.lint,
         &budget,
     )
+    .map_err(|e| budget.classify_err(e))
 }
 
 /// Dispatches any read-only code-map analysis mode over already-indexed SQLite facts.
@@ -149,7 +150,8 @@ pub fn analyze_with_mode(conn: &Connection, req: &AnalyzeRequest<'_>) -> Result<
         }
         AnalyzeMode::Hotspots => {
             let cfg = hotspots::PageRankConfig::default();
-            let pr = hotspots::pagerank_centrality(conn, &cfg)?;
+            let pr = hotspots::pagerank_centrality(conn, &cfg)
+                .map_err(|e| budget.classify_err(e))?;
             hotspots::analyze_hotspots(conn, req.target, &cfg, &pr, req.page, &budget)
         }
         AnalyzeMode::Boundary => boundary::analyze_boundary(conn, req.target, req.page, &budget),
@@ -191,7 +193,8 @@ pub fn analyze_with_mode(conn: &Connection, req: &AnalyzeRequest<'_>) -> Result<
                 .context("worktree_diff mode requires a workspace root")?;
             worktree_diff::analyze_worktree_diff(conn, root, req.target, req.page, &budget)
         }
-    }?;
+    }
+    .map_err(|e| budget.classify_err(e))?;
     budget.check()?;
     Ok(result)
 }

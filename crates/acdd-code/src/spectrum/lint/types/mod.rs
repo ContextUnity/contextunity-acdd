@@ -16,6 +16,8 @@ use crate::store::reader::sql::{QueryBudget, UNRESOLVED_DEPENDENCIES_SQL};
 use acdd_core::contracts::facts::{FileRole, UnresolvedReason};
 pub(crate) use acdd_core::file_roles::{classify_path, is_test_line, TestLineSpans};
 use anyhow::{Context as _, Result};
+#[cfg(test)]
+pub(crate) use local_facts::load_local_facts_bundle;
 pub(crate) use local_facts::{CallSiteFacts, LocalFactsBundle, NodeTypeFacts};
 pub(crate) use records::{
     decode_json_col, is_external_symbol_reason, CallOccurrences, ExternalOccurrence, IndexedEdge,

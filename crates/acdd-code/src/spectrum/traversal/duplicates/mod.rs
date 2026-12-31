@@ -7,14 +7,12 @@ mod types;
 
 use super::types::{normalize_scope, page_bounds};
 use crate::languages::dependency_registry::DependencyRegistry;
-use crate::store::commitments::{read_metadata_optional, MetadataKey};
+use crate::store::commitments::MetadataKey;
+use crate::store::lattice::LatticeView;
 use crate::store::paging;
-use crate::store::reader::selectors as reader;
-use crate::store::test_scope::FileRoles;
 use acdd_core::contracts::facts::FileRole;
 use acdd_core::response::QueryOptions;
 use anyhow::Result;
-use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -59,45 +57,18 @@ pub(crate) fn format_duplicate_suggestion(
     format!("Consolidate duplicate '{name}' into a single shared helper.")
 }
 pub(crate) fn collect_file_duplicates(
-    conn: &Connection,
+    lattice: &dyn LatticeView,
     scope: &str,
 ) -> Result<(Vec<FileDuplicateGroup>, u64)> {
-    let include_tests = FileRoles::load(conn)?.scope_is_test(scope);
-    let (lower, upper) = reader::path_bounds(scope);
-    let mut stmt = conn.prepare(
-        "SELECT f.digest, f.size, f.path, f.file_role
-         FROM files f
-         WHERE f.status = 'indexed'
-           AND (?1 = '' OR f.path = ?1 OR (f.path >= ?2 AND f.path < ?3))
-           AND (?4 = 1 OR f.is_test = 0)
-           AND f.digest IN (
-               SELECT digest FROM files
-               WHERE status = 'indexed'
-                 AND (?1 = '' OR path = ?1 OR (path >= ?2 AND path < ?3))
-                 AND (?4 = 1 OR is_test = 0)
-               GROUP BY digest HAVING count(*) > 1
-           )
-         ORDER BY f.size DESC, f.digest, f.path",
-    )?;
+    let include_tests = lattice.scope_is_test(scope)?;
     let mut groups: BTreeMap<String, (u64, Vec<String>)> = BTreeMap::new();
-    let mut rows = stmt.query(rusqlite::params![
-        scope,
-        lower,
-        upper,
-        i64::from(include_tests)
-    ])?;
-    while let Some(row) = rows.next()? {
-        let digest: String = row.get(0)?;
-        let size: u64 = row.get(1)?;
-        let p: String = row.get(2)?;
-        let role = FileRole::parse(&row.get::<_, String>(3)?).unwrap_or_default();
+    for (digest, size, p, role_str) in lattice.indexed_duplicate_files(scope, include_tests)? {
+        let role = FileRole::parse(&role_str).unwrap_or_default();
         if role.is_archive() || (!include_tests && role.is_test()) {
             continue;
         }
         groups.entry(digest).or_insert((size, Vec::new())).1.push(p);
     }
-    drop(rows);
-    drop(stmt);
 
     let mut file_groups = Vec::new();
     let mut total_duplicated_bytes: u64 = 0;
@@ -123,12 +94,12 @@ pub(crate) fn collect_file_duplicates(
 }
 
 fn file_duplicates_paged(
-    conn: &Connection,
+    lattice: &dyn LatticeView,
     scope: &str,
     options: &QueryOptions,
     generation: &str,
 ) -> Result<Value> {
-    let (file_groups, total_duplicated_bytes) = collect_file_duplicates(conn, scope)?;
+    let (file_groups, total_duplicated_bytes) = collect_file_duplicates(lattice, scope)?;
     let (total, slice) = page_bounds(&file_groups, options);
     let paged_items: Vec<Value> = slice
         .iter()
@@ -166,16 +137,14 @@ fn file_duplicates_paged(
 /// Manifest facts of the workspace (the explicit root, else the indexed root metadata) that gate reuse hints to
 /// owners the probe package can depend on; shared by lint and the duplicates query so both emit the same hints.
 pub(crate) fn workspace_dependency_registry(
-    conn: &Connection,
+    lattice: &dyn LatticeView,
     explicit_root: Option<&Path>,
 ) -> Option<DependencyRegistry> {
     explicit_root
         .map(Path::to_path_buf)
         .or_else(|| {
-            read_metadata_optional(conn, MetadataKey::WorkspaceRoot) // allow-discard: optional metadata fallback
-                .ok()
-                .flatten()
-                .map(PathBuf::from)
+            let meta = lattice.metadata_optional(MetadataKey::WorkspaceRoot); // allow-discard: optional metadata fallback
+            meta.ok().flatten().map(PathBuf::from)
         })
         .filter(|root| root.is_dir())
         .map(|root| DependencyRegistry::collect(Some(&root)))
@@ -183,14 +152,14 @@ pub(crate) fn workspace_dependency_registry(
 
 /// Identifies duplicate files, functions, methods, and intra-function blocks with bounded paging.
 pub fn duplicates_paged(
-    conn: &Connection,
+    lattice: &dyn LatticeView,
     target: Option<&str>,
     path: Option<&str>,
     level: Option<&str>,
     min_lines: Option<usize>,
     options: &QueryOptions,
 ) -> Result<Value> {
-    let generation = paging::generation(conn, options)?;
+    let generation = lattice.generation(options)?;
     let scope_owned = normalize_scope(target, path, "target")?;
     let scope = scope_owned.as_str();
 
@@ -202,12 +171,12 @@ pub fn duplicates_paged(
 
     let min_lines = min_lines.unwrap_or(DUPLICATE_MIN_LINES).max(1);
     if level_str == "file" {
-        return file_duplicates_paged(conn, scope, options, &generation);
+        return file_duplicates_paged(lattice, scope, options, &generation);
     }
 
-    let registry = workspace_dependency_registry(conn, None);
+    let registry = workspace_dependency_registry(lattice, None);
     let report = collect_symbol_duplicates(
-        conn,
+        lattice,
         &DuplicateScanRequest {
             scope,
             probe_paths: None,

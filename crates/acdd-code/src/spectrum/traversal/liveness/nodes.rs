@@ -3,8 +3,8 @@
 use super::types::LivenessNode;
 use crate::languages::dependency_registry::DependencyRegistry;
 use crate::models::{details::NodeDetailFlags, tags::NodeKind, NodeDetailKey};
+use crate::store::lattice::LatticeView;
 use anyhow::Result;
-use rusqlite::Connection;
 use std::collections::{HashMap, HashSet};
 
 fn is_under_cfg_test_module(qualname: &str, cfg_test_mods: &HashSet<String>) -> bool {
@@ -120,34 +120,42 @@ fn mark_cfg_test_module_nodes(
     }
 }
 
-pub(super) fn load_liveness_nodes(conn: &Connection) -> Result<LoadedNodes> {
+pub(super) fn load_liveness_nodes(lattice: &dyn LatticeView) -> Result<LoadedNodes> {
     let mut nodes: HashMap<i64, LivenessNode> = HashMap::new();
     let mut non_test_mod_decls: HashSet<String> = HashSet::new();
     let mut raw_cfg_test_decls: Vec<(String, String)> = Vec::new();
     let mut node_names: HashSet<String> = HashSet::new();
     let mut module_names: HashSet<String> = HashSet::new();
 
-    let mut stmt = conn.prepare(
-        "SELECT n.node_hash, n.id, n.kind, n.name, n.qualname, p.path, n.line, n.end_line,
-                (n.is_test != 0 OR COALESCE(f.is_test, 0) != 0), n.generated != 0, n.language, n.details
-         FROM nodes n
-         JOIN path_dictionary p ON p.path_id = n.path_id
-         LEFT JOIN files f ON f.path = p.path",
-    )?;
-    let mut rows = stmt.query([])?;
-    while let Some(row) = rows.next()? {
-        let hash: i64 = row.get(0)?;
-        let id: String = row.get(1)?;
-        let kind: String = row.get(2)?;
-        let name: String = row.get(3)?;
-        let qualname: String = row.get(4)?;
-        let path: String = row.get(5)?;
-        let line: i64 = row.get(6)?;
-        let end_line: i64 = row.get(7)?;
-        let base_test: bool = row.get(8)?;
-        let generated: bool = row.get(9)?;
-        let language: String = row.get(10)?;
-        let details_raw: String = row.get(11)?;
+    let mut stmt_rows = lattice.load_liveness_nodes()?;
+    for row in stmt_rows.drain(..) {
+        let (
+            hash,
+            id,
+            kind,
+            name,
+            qualname,
+            path,
+            line,
+            end_line,
+            base_test,
+            generated,
+            language,
+            details_raw,
+        ) = (
+            row.hash,
+            row.id,
+            row.kind,
+            row.name,
+            row.qualname,
+            row.path,
+            row.line,
+            row.end_line,
+            row.base_test,
+            row.generated,
+            row.language,
+            row.details_raw,
+        );
 
         let flags = NodeDetailFlags::from_json(&details_raw);
         let is_test_ctx = base_test || flags.has_cfg_test;

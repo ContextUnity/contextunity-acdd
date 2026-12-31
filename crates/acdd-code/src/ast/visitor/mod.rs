@@ -13,7 +13,6 @@ use tree_sitter::Node as Syntax;
 mod declaration;
 pub(crate) mod error_handling;
 pub(crate) mod integrity_facts;
-pub(crate) mod special_case;
 pub(crate) mod value_position;
 use declaration::{classify_declaration_kind, emit_node_references};
 pub(super) mod model;
@@ -105,8 +104,31 @@ impl<'src> SinglePassExtractor<'src> {
             hook: hook.as_deref_mut(),
             deferred_publications: Vec::new(),
         };
+        let sc_spec = self
+            .profile
+            .syntax_grammar_spec()
+            .and_then(|gs| gs.special_case.map(|spec| (gs, spec)));
+        let sc_is_config = self.profile.flags().has(ProfileFlags::CONFIG_DATA);
+        let mut terminal_literal_root: Option<usize> = None;
         walk_in_order_with_ancestors(node, false, &mut |node, ancestors, entering| {
             let node_kind = node.kind();
+            if let Some((gs, spec)) = sc_spec {
+                if let Some(syn) = context.syntax.as_deref() {
+                    observe_special_case_literal(
+                        &mut terminal_literal_root,
+                        node,
+                        entering,
+                        (
+                            syn,
+                            spec,
+                            gs.expression_wrappers,
+                            context.source,
+                            sc_is_config,
+                        ),
+                        facts,
+                    );
+                }
+            }
             if let Some(hook) = scope_traversal.hook.as_deref_mut() {
                 hook.on_visit(node, node_kind, ancestors, context.source, entering);
             }
@@ -182,6 +204,7 @@ impl<'src> SinglePassExtractor<'src> {
         state.resolve_inline_callables(context.path, facts);
         self.profile
             .finalize_visit_projections(facts, state.flows.as_deref_mut(), context.file);
+        populate_special_case_env_reads(self.profile, self.path, self.source, facts);
         state.root_summary.unwrap_or(ScopeBindings {
             all: Vec::new(),
             rebindings: Vec::new(),
@@ -530,4 +553,262 @@ mod tree_cursor_walk_tests {
             );
         }
     }
+}
+
+/// Observes terminal string literals during `SinglePassExtractor::visit` without recursing into `Concat` children.
+fn observe_special_case_literal(
+    terminal_root: &mut Option<usize>,
+    node: Syntax<'_>,
+    entering: bool,
+    (syn, spec, wrappers, src, is_config): (
+        &crate::languages::types::CompiledSyntaxGrammar,
+        &'static crate::languages::types::SpecialCaseSpec,
+        &[&str],
+        &str,
+        bool,
+    ),
+    facts: &mut Facts,
+) {
+    if !entering {
+        if *terminal_root == Some(node.id()) {
+            *terminal_root = None;
+        }
+        return;
+    }
+    if terminal_root.is_some() {
+        return;
+    }
+    if matches!(
+        syn.string_role(node.kind_id()),
+        Some(
+            crate::languages::types::StringRole::Literal
+                | crate::languages::types::StringRole::Concat
+        )
+    ) {
+        if let Some(val) = super::string_literal::decode_string_literal(syn, node, src) {
+            let line = node.start_position().row + 1;
+            let is_decision = sc_is_decision(node, syn, spec, wrappers, src);
+            let is_config_val = is_config && !sc_in_config_key(node, spec);
+            facts
+                .special_case
+                .push_literal(line, val, is_decision, is_config_val);
+        }
+        *terminal_root = Some(node.id());
+    }
+}
+
+/// Populates `syntax.special_case` env-read facts after `SinglePassExtractor::visit`.
+fn populate_special_case_env_reads(
+    profile: &dyn crate::languages::profile::language_profile::LanguageProfile,
+    path: &str,
+    src: &str,
+    facts: &mut Facts,
+) {
+    let Some(gs) = profile.syntax_grammar_spec() else {
+        return;
+    };
+    let Some(spec) = gs.special_case else { return };
+    let Ok(syn) = gs.compile_cached(&profile.grammar(path)) else {
+        return;
+    };
+    populate_env_reads(profile, spec, &syn, path, src, facts);
+}
+
+fn populate_env_reads(
+    profile: &dyn crate::languages::profile::language_profile::LanguageProfile,
+    spec: &'static crate::languages::types::SpecialCaseSpec,
+    syn: &crate::languages::types::CompiledSyntaxGrammar,
+    path: &str,
+    src: &str,
+    facts: &mut Facts,
+) {
+    if spec.env_read_patterns.is_empty()
+        || !crate::ast::search::source_may_decode_literal(profile, src, spec.test_env_names)
+    {
+        return;
+    }
+    let mut matchers: Vec<crate::ast::search::PreparedAstMatcher> = spec
+        .env_read_patterns
+        .iter()
+        .filter_map(|p| crate::ast::search::PreparedAstMatcher::new(profile.id(), p).ok()) // allow-discard: skip invalid env-read pattern
+        .collect();
+    let mut active: Vec<&mut crate::ast::search::PreparedAstMatcher> = matchers
+        .iter_mut()
+        .filter_map(|m| {
+            let ok = m
+                .required_anchors(path)
+                .is_ok_and(|a| crate::ast::search::matchers_satisfy_anchors(profile, &a, src));
+            ok.then_some(m)
+        })
+        .collect();
+    if active.is_empty() {
+        return;
+    }
+    let Ok(tree) = super::parse::parse_tree(profile, path, src) else {
+        return; // allow-discard: unparseable source skips env-read scan
+    };
+    let pages = match crate::ast::search::search_matchers_in_tree(
+        &mut active,
+        &tree,
+        src,
+        path,
+        crate::ast::search::SEARCH_MATCH_HORIZON,
+        std::time::Instant::now() + acdd_core::contracts::limits::ast::SPECIAL_CASE_EVAL_TIMEOUT,
+    ) {
+        Ok(pages) => pages,
+        Err(err) => {
+            facts.special_case.mark_incomplete(format!(
+                "incomplete special_case env-read evaluation for '{path}': {err}"
+            ));
+            return;
+        }
+    };
+    for entry in pages {
+        if !entry.page.complete || entry.page.work_limited {
+            facts.special_case.mark_incomplete(format!(
+                "incomplete special_case env-read evaluation for '{path}'"
+            ));
+            return;
+        }
+        for (sp, m) in entry.page.iter_matches() {
+            let Some(node) = tree.root_node().descendant_for_byte_range(sp.start, sp.end) else {
+                continue;
+            };
+            let key = m
+                .get("captures")
+                .and_then(|c| c.get("KEY"))
+                .and_then(|v| v.as_str());
+            if let Some(name) = sc_env_name(node, syn, spec, src, key) {
+                facts
+                    .special_case
+                    .push_env_read(node.start_position().row + 1, name);
+            }
+        }
+    }
+}
+
+fn sc_in_config_key(node: Syntax<'_>, spec: &crate::languages::types::SpecialCaseSpec) -> bool {
+    let mut cur = node.parent();
+    while let Some(p) = cur {
+        if spec
+            .config_key_fields
+            .iter()
+            .any(|(k, f)| *k == p.kind() && sc_in_field(p, node.id(), *f, false))
+        {
+            return true;
+        }
+        cur = p.parent();
+    }
+    false
+}
+
+fn sc_in_field(parent: Syntax<'_>, target: usize, field: Option<&str>, direct: bool) -> bool {
+    let Some(name) = field else { return true };
+    let mut c = parent.walk();
+    let hit = parent.children_by_field_name(name, &mut c).any(|ch| {
+        if direct {
+            ch.id() == target
+        } else {
+            ch.id() == target || sc_has_desc(ch, target)
+        }
+    });
+    hit
+}
+
+fn sc_has_desc(node: Syntax<'_>, target: usize) -> bool {
+    if node.id() == target {
+        return true;
+    }
+    let mut c = node.walk();
+    let hit = node.children(&mut c).any(|ch| sc_has_desc(ch, target));
+    hit
+}
+
+fn sc_is_decision(
+    node: Syntax<'_>,
+    syn: &crate::languages::types::CompiledSyntaxGrammar,
+    spec: &crate::languages::types::SpecialCaseSpec,
+    wrappers: &[&str],
+    src: &str,
+) -> bool {
+    let mut cur = node;
+    while let Some(p) = cur.parent() {
+        let kind = p.kind();
+        if let Some((_, field, op)) = spec.decision_contexts.iter().find(|(k, _, _)| *k == kind) {
+            if !sc_in_field(p, cur.id(), *field, true) {
+                return false;
+            }
+            return op.is_none_or(|o| {
+                p.child_by_field_name(o)
+                    .is_some_and(|n| spec.comparison_ops.contains(&super::syntax::text(n, src)))
+            });
+        }
+        let bare = {
+            let mut c = p.walk();
+            p.children(&mut c)
+                .filter(|ch| !ch.is_extra())
+                .last()
+                .is_some_and(|ch| ch.id() == cur.id())
+        };
+        if spec.value_wrappers.contains(&kind)
+            || (!spec.tail_containers.is_empty() && wrappers.contains(&kind) && bare)
+        {
+            cur = p;
+            continue;
+        }
+        let last_named =
+            std::iter::successors(cur.next_named_sibling(), |n| n.next_named_sibling())
+                .all(|n| n.is_extra());
+        if spec.tail_containers.contains(&kind) && last_named {
+            if p.parent().is_some_and(|gp| {
+                syn.classify(gp.kind_id())
+                    .is_some_and(|c| c.is_callable_scope())
+            }) {
+                return true;
+            }
+            cur = p;
+            continue;
+        }
+        return false;
+    }
+    false
+}
+
+fn sc_find_exact<'t>(node: Syntax<'t>, src: &str, want: &str) -> Option<Syntax<'t>> {
+    if super::syntax::text(node, src) == want {
+        return Some(node);
+    }
+    let mut c = node.walk();
+    let found = node
+        .children(&mut c)
+        .find_map(|ch| sc_find_exact(ch, src, want));
+    found
+}
+
+fn sc_env_name(
+    node: Syntax<'_>,
+    syn: &crate::languages::types::CompiledSyntaxGrammar,
+    spec: &crate::languages::types::SpecialCaseSpec,
+    src: &str,
+    key: Option<&str>,
+) -> Option<String> {
+    let Some(raw) = key else {
+        let tail = crate::languages::types::last_any(super::syntax::text(node, src));
+        return spec.test_env_names.contains(&tail).then(|| tail.to_owned());
+    };
+    let kn = sc_find_exact(node, src, raw)?;
+    if matches!(
+        syn.string_role(kn.kind_id()),
+        Some(
+            crate::languages::types::StringRole::Literal
+                | crate::languages::types::StringRole::Concat
+        )
+    ) {
+        return super::string_literal::decode_string_literal(syn, kn, src)
+            .filter(|v| spec.test_env_names.contains(&v.as_str()));
+    }
+    (kn.child_count() == 0)
+        .then(|| super::syntax::text(kn, src))
+        .filter(|t| spec.test_env_names.contains(t))
+        .map(str::to_owned)
 }

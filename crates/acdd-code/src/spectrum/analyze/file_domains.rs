@@ -3,16 +3,13 @@
 //! Ownership edges (`contains`, `implements`, same-qualname impl blocks) contract into nominal
 //! units, facade hubs are discounted, and each file is classified from its remaining clusters.
 
-use super::common::{is_symbol_kind, page_slice, resolve_indexed_scope, NodeSummary, NODE_COLS};
+use super::common::{is_symbol_kind, page_slice, NodeSummary};
 use crate::models::tags::EdgeKind;
-use crate::store::{
-    paging::{self, QueryBudget},
-    reader::selectors::path_bounds,
-};
+use crate::store::lattice::LatticeView;
+use crate::store::paging::{self, QueryBudget};
 use acdd_core::response::QueryOptions;
 use anyhow::Result;
 use petgraph::unionfind::UnionFind;
-use rusqlite::Connection;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::{
@@ -331,7 +328,7 @@ pub(crate) fn cognitive_complexity_limit(
 
 /// Single batched entry point: loads nodes and intra-file edges for `paths` once and classifies each.
 pub(crate) fn classify_files(
-    conn: &Connection,
+    lattice: &dyn LatticeView,
     paths: &[impl AsRef<str> + Serialize],
     complexity_limit: usize,
     budget: &QueryBudget<'_>,
@@ -341,25 +338,32 @@ pub(crate) fn classify_files(
         .map(|p| (p.as_ref().to_owned(), Vec::new()))
         .collect();
     let json_paths = serde_json::to_string(paths)?;
-    let node_sql = format!(
-        "SELECT {NODE_COLS} FROM json_each(?1) req JOIN path_dictionary p ON p.path=req.value \
-         JOIN nodes n ON n.path_id=p.path_id WHERE n.is_test=0 AND n.generated=0 \
-         AND n.kind NOT IN('document','invariant') ORDER BY p.path,n.line,n.id"
-    );
     let mut file_of: HashMap<i64, String> = HashMap::new();
-    for n in NodeSummary::load(conn, &node_sql, &[&json_paths], None, true, budget)? {
+    for raw in lattice.file_domain_nodes(&json_paths)? {
+        let flags = crate::models::details::NodeDetailFlags::from_json(&raw.details_raw);
+        let n = NodeSummary {
+            hash: raw.hash,
+            id: raw.id,
+            kind: raw.kind,
+            name: raw.name,
+            qualname: raw.qualname,
+            path: raw.path,
+            line: raw.line,
+            end_line: raw.end_line,
+            language: raw.language,
+            is_public: flags.is_public,
+            is_prod: true,
+            entrypoint: raw.entrypoint,
+            cognitive_complexity: raw
+                .cognitive_complexity
+                .and_then(|v| usize::try_from(v).ok()),
+        };
         file_of.insert(n.hash, n.path.clone());
         by_path.entry(n.path.clone()).or_default().push(n);
     }
-    let edge_sql = "SELECT e.src_hash,e.dst_hash,e.kind FROM json_each(?1) req \
-         JOIN path_dictionary p ON p.path=req.value JOIN nodes s ON s.path_id=p.path_id \
-         JOIN edges e ON e.src_hash=s.node_hash JOIN nodes d ON d.node_hash=e.dst_hash AND d.path_id=s.path_id \
-         ORDER BY e.src_hash,e.dst_hash,e.kind";
     let mut edges_by_path: HashMap<&str, Vec<(i64, i64, String)>> = HashMap::new();
-    let mut stmt = conn.prepare(edge_sql)?;
-    for row in stmt.query_map([&json_paths], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))? {
+    for (src, dst, kind) in lattice.file_domain_edges(&json_paths)? {
         budget.check()?;
-        let (src, dst, kind): (i64, i64, String) = row?;
         if let Some(path) = file_of.get(&src) {
             edges_by_path
                 .entry(path)
@@ -382,28 +386,18 @@ pub(crate) fn classify_files(
 }
 
 pub(super) fn analyze_file_domains(
-    conn: &Connection,
+    lattice: &dyn LatticeView,
     target: &str,
     options: &QueryOptions,
     budget: &QueryBudget<'_>,
     lint: Option<&crate::lint_contract::ArchitectureConfig>,
 ) -> Result<Value> {
     budget.check()?;
-    let generation = paging::generation(conn, options)?;
-    let scope = resolve_indexed_scope(conn, target)?;
-    let (prefix, end) = path_bounds(&scope);
-    let mut stmt = conn.prepare(
-        "SELECT DISTINCT p.path FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id \
-         WHERE (?1='' OR p.path=?1 OR (p.path>=?2 AND p.path<?3)) AND n.is_test=0 AND n.generated=0 \
-         AND n.kind NOT IN('document','invariant') ORDER BY p.path",
-    )?;
-    let paths = stmt
-        .query_map(rusqlite::params![scope, prefix, end], |r| {
-            r.get::<_, String>(0)
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let generation = lattice.generation(options)?;
+    let scope = lattice.resolve_scope(target)?;
+    let paths = lattice.file_domain_paths(&scope)?;
     let limit = cognitive_complexity_limit(lint);
-    let reports = classify_files(conn, &paths, limit, budget)?;
+    let reports = classify_files(lattice, &paths, limit, budget)?;
     let exact_file = paths.len() == 1 && paths[0] == scope;
     let count = |c| reports.values().filter(|r| r.classification == c).count();
     let summary = json!({

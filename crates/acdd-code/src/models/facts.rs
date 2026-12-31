@@ -22,6 +22,42 @@ impl<'node, 'flow> PublicNodesView<'node, 'flow> {
     }
 }
 
+/// Single-pass literals and env-read sites for `syntax.special_case`.
+#[derive(Debug, Clone, Default)]
+pub struct SpecialCaseFacts {
+    pub env_reads: Vec<(usize, String)>,
+    pub decision_literals: Vec<(usize, String)>,
+    pub string_literals: Vec<(usize, String)>,
+    pub config_values: Vec<String>,
+    pub incomplete: Option<String>,
+}
+
+impl SpecialCaseFacts {
+    pub fn push_literal(
+        &mut self,
+        line: usize,
+        val: String,
+        is_decision: bool,
+        is_config_val: bool,
+    ) {
+        if is_decision {
+            self.decision_literals.push((line, val.clone()));
+        }
+        if is_config_val {
+            self.config_values.push(val.clone());
+        }
+        self.string_literals.push((line, val));
+    }
+
+    pub fn push_env_read(&mut self, line: usize, name: String) {
+        self.env_reads.push((line, name));
+    }
+
+    pub fn mark_incomplete(&mut self, reason: String) {
+        self.incomplete = Some(reason);
+    }
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 /// Extracted per-file facts before cross-file linking and persistence.
 pub struct Facts {
@@ -31,6 +67,9 @@ pub struct Facts {
     #[serde(skip)]
     #[doc(hidden)]
     pub pending_flow_nodes: Vec<usize>,
+    #[serde(skip)]
+    #[doc(hidden)]
+    pub special_case: SpecialCaseFacts,
     /// Declarations found in the file.
     pub nodes: Vec<Node>,
     /// Relationships resolved within the file.

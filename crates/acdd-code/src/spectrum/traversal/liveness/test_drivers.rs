@@ -1,14 +1,13 @@
 //! Test-driver and ORM-receiver reachability wiring for the unified liveness graph.
 
 use super::super::framework_conventions::{
-    collect_import_bindings, decode_local_facts, resolve_one_base, FileImportBindings,
-    FrameworkConventions,
+    collect_import_bindings, resolve_one_base, FileImportBindings, FrameworkConventions,
 };
 use super::types::{LivenessNode, RootReason, RootReasons};
 use crate::languages::types::workspace_path;
-use crate::models::tags::{CoverageStatus, EdgeKind, NodeKind};
+use crate::models::tags::{EdgeKind, NodeKind};
+use crate::store::lattice::LatticeView;
 use anyhow::Result;
-use rusqlite::Connection;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 fn split_last_sep(expr: &str) -> Option<(&str, &str)> {
@@ -156,29 +155,13 @@ fn collect_test_driver_index<'a>(
 }
 
 fn load_test_coverage_calls(
-    conn: &Connection,
+    lattice: &dyn LatticeView,
     test_spans_by_path: &HashMap<&str, Vec<(i64, i64, i64)>>,
     conventions: &FrameworkConventions,
 ) -> Result<TestCoverageCalls> {
-    let mut stmt = conn.prepare(&format!(
-        "SELECT p.path, c.line, x.expression
-         FROM resolution_coverage c
-         JOIN path_dictionary p ON p.path_id = c.path_id
-         JOIN coverage_expressions x ON x.expression_id = c.expression_id
-         WHERE c.status IN ('{external}', '{unresolved}')",
-        external = CoverageStatus::External.as_str(),
-        unresolved = CoverageStatus::Unresolved.as_str(),
-    ))?;
     let mut test_calls = Vec::new();
     let mut fact_paths = HashSet::new();
-    let mut rows = stmt.query_map([], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            row.get::<_, i64>(1)?,
-            row.get::<_, String>(2)?,
-        ))
-    })?;
-    while let Some((path, line, expr)) = rows.next().transpose()? {
+    for (path, line, expr) in lattice.coverage_rows(true, false)? {
         if !test_spans_by_path.contains_key(path.as_str()) {
             continue;
         }
@@ -222,16 +205,17 @@ fn collect_node_bindings(flows: &crate::semantic::typed_facts::FlowStore) -> Tes
 }
 
 fn load_test_receiver_facts(
-    conn: &Connection,
+    lattice: &dyn LatticeView,
     fact_paths: &HashSet<String>,
 ) -> Result<TestReceiverFacts> {
     if fact_paths.is_empty() {
         return Ok(HashMap::new());
     }
-    let decoded = decode_local_facts(
-        conn,
-        "SELECT path, facts_blob FROM local_facts",
-        |p| fact_paths.contains(p),
+    let path_refs: Vec<&str> = fact_paths.iter().map(String::as_str).collect();
+    let decoded = super::super::framework_conventions::decode_local_facts_filtered(
+        lattice,
+        Some(&path_refs),
+        |_| true,
         |t| {
             let fb = collect_import_bindings(&t.facts.references);
             let mut hints: HashMap<(i64, String), Vec<String>> = HashMap::new();
@@ -341,7 +325,7 @@ fn wire_orm_class_call(
 }
 
 pub(super) fn wire_test_driver_reach(
-    conn: &Connection,
+    lattice: &dyn LatticeView,
     nodes: &HashMap<i64, LivenessNode>,
     conventions: &FrameworkConventions,
     roots: &HashMap<i64, RootReasons>,
@@ -354,8 +338,8 @@ pub(super) fn wire_test_driver_reach(
         return Ok(Vec::new());
     }
     let (test_calls, fact_paths) =
-        load_test_coverage_calls(conn, &idx.test_spans_by_path, conventions)?;
-    let test_facts = load_test_receiver_facts(conn, &fact_paths)?;
+        load_test_coverage_calls(lattice, &idx.test_spans_by_path, conventions)?;
+    let test_facts = load_test_receiver_facts(lattice, &fact_paths)?;
     let mut matched_tests = HashSet::new();
     let mut out_edges = Vec::new();
     for (path, line, expr) in test_calls {

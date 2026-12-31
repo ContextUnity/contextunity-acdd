@@ -647,12 +647,12 @@ fn for_each_workspace_row(
         conn,
         acdd_core::contracts::limits::QueryBudgetClass::Interactive,
     );
-    let mut statement = conn.prepare(&sql)?;
+    let mut statement = conn.prepare(&sql).map_err(|e| budget.classify_err(e.into()))?;
     if !statement.readonly() {
         anyhow::bail!("query must be read-only");
     }
-    let mut query = statement.query([parameter])?;
-    while let Some(row) = query.next()? {
+    let mut query = statement.query([parameter]).map_err(|e| budget.classify_err(e.into()))?;
+    while let Some(row) = query.next().map_err(|e| budget.classify_err(e.into()))? {
         budget.check()?;
         on_row(row)?;
     }

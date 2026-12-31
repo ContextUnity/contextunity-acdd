@@ -122,15 +122,15 @@ pub(crate) fn load_local_facts_bundle(conn: &Connection) -> Result<LocalFactsBun
          FROM local_facts lf
          JOIN files f ON f.path = lf.path
          WHERE f.status = ?1 AND f.file_role NOT IN (?2, ?3, ?4)",
-    )?;
+    ).map_err(|e| budget.classify_err(e.into()))?;
     let mut rows = stmt.query([
         acdd_core::contracts::facts::FileStatus::Indexed.as_str(),
         acdd_core::contracts::facts::FileRole::Documentation.as_str(),
         acdd_core::contracts::facts::FileRole::Archive.as_str(),
         acdd_core::contracts::facts::FileRole::Generated.as_str(),
-    ])?;
+    ]).map_err(|e| budget.classify_err(e.into()))?;
     let mut out = LocalFactsBundle::default();
-    while let Some(row) = rows.next()? {
+    while let Some(row) = rows.next().map_err(|e| budget.classify_err(e.into()))? {
         let (path, blob): (String, Vec<u8>) = (row.get(0)?, row.get(1)?);
         let typed = crate::semantic::typed_facts::decode_facts(&blob)
             .with_context(|| format!("decode local_facts blob for {path}"))?;

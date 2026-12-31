@@ -85,20 +85,10 @@ impl IndexError {
             {
                 match sqlite_err.code {
                     rusqlite::ErrorCode::OperationInterrupted => {
-                        let (duration, class, msg) =
-                            match crate::store::paging::take_last_expired_budget() {
-                                Some((dur, cls)) => {
-                                    let formatted = format_budget_duration(dur);
-                                    (
-                                        Some(dur),
-                                        cls,
-                                        format!("graph query exceeded {formatted} SQLite budget"),
-                                    )
-                                }
-                                None => (None, None, err.to_string()),
-                            };
                         return Self::OperationInterrupted(QueryInterrupt::with_budget(
-                            msg, duration, class,
+                            err.to_string(),
+                            None,
+                            None,
                         ));
                     }
                     rusqlite::ErrorCode::TooBig => {

@@ -1,13 +1,12 @@
 //! Git change view capture: diff parsing, postimage verification, and the snapshot fingerprint.
 
-use crate::models::tags::NodeKind;
+use crate::store::lattice::LatticeView;
 use crate::store::{
-    commitments::{read_metadata, MetadataKey, MAX_QUERY_RESULT_BYTES},
+    commitments::{MetadataKey, MAX_QUERY_RESULT_BYTES},
     source,
 };
 use acdd_core::{config, git, path_policy::WorkspacePathPolicy};
 use anyhow::{bail, Context, Result};
-use rusqlite::{Connection, OptionalExtension};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::path::{Component, Path};
@@ -220,31 +219,17 @@ fn unmapped_change(path: &str, reason: &str, old_path: Option<&str>) -> Value {
     item
 }
 
-fn indexed_file_digest(conn: &Connection, path: &str) -> Result<Option<String>> {
-    Ok(conn
-        .query_row(
-            "SELECT digest FROM files WHERE path=?1 AND status='indexed'",
-            [path],
-            |row| row.get(0),
-        )
-        .optional()?)
+fn indexed_file_digest(lattice: &dyn LatticeView, path: &str) -> Result<Option<String>> {
+    lattice.indexed_file_digest(path)
 }
 
 fn range_has_indexed_symbol(
-    conn: &Connection,
+    lattice: &dyn LatticeView,
     path: &str,
     start: usize,
     end: usize,
 ) -> Result<bool> {
-    let found: i64 = conn.query_row(
-        &format!(
-            "SELECT EXISTS(SELECT 1 FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE p.path=?1 AND n.kind NOT IN('{module}','file') AND n.line<=?3 AND n.end_line>=?2)",
-            module = NodeKind::Module.as_str(),
-        ),
-        rusqlite::params![path, i64::try_from(start)?, i64::try_from(end)?],
-        |row| row.get(0),
-    )?;
-    Ok(found != 0)
+    lattice.range_has_indexed_symbol(path, start, end)
 }
 
 fn worktree_postimage(root: &Path, adapter: &config::Adapter, path: &str) -> Result<Vec<u8>> {
@@ -277,7 +262,7 @@ fn load_change_postimage(
 }
 
 fn map_changed_file_ranges(
-    conn: &Connection,
+    lattice: &dyn LatticeView,
     file: &ChangedFile,
     patch: &[u8],
     hunks: &[ParsedHunk],
@@ -285,7 +270,7 @@ fn map_changed_file_ranges(
     ranges: &mut Vec<ChangedRange>,
     unmapped: &mut Vec<Value>,
 ) -> Result<()> {
-    let indexed_digest = indexed_file_digest(conn, &file.path)?;
+    let indexed_digest = indexed_file_digest(lattice, &file.path)?;
     if let Some(reason) = unmapped_reason(&file.status, patch, hunks, postimage, indexed_digest) {
         unmapped.push(unmapped_change(
             &file.path,
@@ -300,7 +285,7 @@ fn map_changed_file_ranges(
             .map(|_| unmapped_change(&file.path, "deleted_range", file.old_path.as_deref())),
     );
     for range in &file.ranges {
-        if range_has_indexed_symbol(conn, &range.path, range.start, range.end)? {
+        if range_has_indexed_symbol(lattice, &range.path, range.start, range.end)? {
             ranges.push(range.clone());
             continue;
         }
@@ -313,7 +298,7 @@ fn map_changed_file_ranges(
 }
 
 pub(super) fn collect_change_snapshot(
-    conn: &Connection,
+    lattice: &dyn LatticeView,
     root: &Path,
     mode: &str,
     path_scope: Option<&str>,
@@ -343,7 +328,9 @@ pub(super) fn collect_change_snapshot(
         .transpose()?;
     let adapter = config::load_adapter_index_only(root, None)?;
     let exposure = source::PathExposureFilter::new(root, &adapter, policy)?;
-    let graph_generation = read_metadata(conn, MetadataKey::OutputRoot)?;
+    let graph_generation = lattice
+        .metadata_optional(MetadataKey::OutputRoot)?
+        .ok_or_else(|| anyhow::anyhow!("missing output_root metadata"))?;
     let mut fingerprint = Sha256::new();
     fingerprint.update(b"acdd-impact-git-change-view-v2");
     append_fingerprint(&mut fingerprint, graph_generation.as_bytes());
@@ -441,7 +428,7 @@ pub(super) fn collect_change_snapshot(
             old_path,
         };
         map_changed_file_ranges(
-            conn,
+            lattice,
             &file,
             &patch,
             &hunks,

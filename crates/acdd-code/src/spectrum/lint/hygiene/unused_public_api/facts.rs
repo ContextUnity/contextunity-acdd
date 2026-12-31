@@ -186,12 +186,7 @@ pub(crate) fn load_local_facts(
             .map(|&p| (p.to_owned(), HashSet::new()))
             .collect(),
     };
-    let decoded = decode_local_facts(
-        conn,
-        "SELECT path, facts_blob FROM local_facts",
-        |_| true,
-        |typed| typed.facts.references,
-    )?;
+    let decoded = decode_local_facts(conn, |_| true, |typed| typed.facts.references)?;
     for (path, references) in decoded {
         let need_lines = paths_needing_lines.contains(&path);
         let is_mixed = mixed_files.contains(path.as_str());

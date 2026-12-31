@@ -4,7 +4,7 @@ use acdd_core::contracts::facts::{
     EntrypointCategory, NodeDetailKey, NodeKind, TestRole, Visibility,
 };
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::path_policy::{glob_matches, is_valid_scope_glob, normalize_rel_path};
+use acdd_core::path_policy::{is_valid_scope_glob, normalize_rel_path, CompiledGlobSet};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -52,7 +52,7 @@ impl TypePatterns {
             return true;
         }
         if pat.contains('*') || pat.contains('?') {
-            return glob_matches(pat, ty);
+            return CompiledGlobSet::new([pat]).matches(ty);
         }
         if pat.contains("::") || pat.contains('.') {
             return ty.match_indices(pat).any(|(start, _)| {
@@ -170,9 +170,7 @@ impl ZoneSelector {
         let Some(norm) = normalize_rel_path(rel_path) else {
             return true;
         };
-        self.exclude_paths
-            .iter()
-            .any(|pat| glob_matches(pat, &norm))
+        CompiledGlobSet::new(&self.exclude_paths).matches(&norm)
     }
 
     /// Return `true` when `rel_path` matches a `paths` or referenced `zones` glob and is not excluded.
@@ -180,20 +178,16 @@ impl ZoneSelector {
         let Some(norm) = normalize_rel_path(rel_path) else {
             return false;
         };
-        if self
-            .exclude_paths
-            .iter()
-            .any(|pat| glob_matches(pat, &norm))
-        {
+        if CompiledGlobSet::new(&self.exclude_paths).matches(&norm) {
             return false;
         }
-        if self.paths.iter().any(|pat| glob_matches(pat, &norm)) {
+        if CompiledGlobSet::new(&self.paths).matches(&norm) {
             return true;
         }
         self.zones.iter().any(|zone_name| {
             zones
                 .get(zone_name)
-                .is_some_and(|globs| globs.iter().any(|pat| glob_matches(pat, &norm)))
+                .is_some_and(|globs| CompiledGlobSet::new(globs).matches(&norm))
         })
     }
 

@@ -2,10 +2,8 @@ use super::graph::follows_contains;
 use super::types::{
     EdgeStrength, Liveness, LivenessEdgeKind, RootReason, RootReasons, SeedClosure,
 };
-use crate::models::tags::CoverageStatus;
-use crate::store::reader::sql::UNRESOLVED_DEPENDENCIES_SQL;
+use crate::store::lattice::LatticeView;
 use anyhow::Result;
-use rusqlite::Connection;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 pub(crate) struct DanglingCall {
@@ -291,38 +289,16 @@ fn is_dangling_internal_symbol(
 }
 
 pub(crate) fn collect_dangling_calls(
-    conn: &Connection,
+    lattice: &dyn LatticeView,
     scope: &str,
-    lower: &str,
-    upper: &str,
+    _lower: &str,
+    _upper: &str,
     liveness: &Liveness,
 ) -> Result<Vec<DanglingCall>> {
-    let rooted = crate::languages::types::token_relative_globs()
-        .iter()
-        .map(|glob| format!("d.symbol GLOB '{glob}'"))
-        .collect::<Vec<_>>()
-        .join(" OR ");
-    if rooted.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut stmt = conn.prepare(&format!(
-        "SELECT p.path, d.symbol, d.kind, d.resolution
-         FROM {UNRESOLVED_DEPENDENCIES_SQL} d
-         JOIN path_dictionary p ON p.path_id = d.owner_id
-         WHERE d.resolution = '{unresolved}'
-           AND (?1 = '' OR p.path = ?1 OR (p.path >= ?2 AND p.path < ?3))
-           AND ({rooted})
-           AND d.symbol NOT GLOB '*(*'
-           AND d.symbol NOT GLOB '*.*'",
-        unresolved = CoverageStatus::Unresolved.as_str(),
-    ))?;
+    let rooted_globs = crate::languages::types::token_relative_globs();
+    let rooted_refs: Vec<&str> = rooted_globs.iter().map(String::as_str).collect();
     let mut seen = BTreeSet::new();
-    let mut rows = stmt.query(rusqlite::params![scope, lower, upper])?;
-    while let Some(row) = rows.next()? {
-        let path: String = row.get(0)?;
-        let symbol: String = row.get(1)?;
-        let kind: String = row.get(2)?;
-        let resolution: String = row.get(3)?;
+    for (path, symbol, kind, resolution) in lattice.unresolved_relative_deps(scope, &rooted_refs)? {
         if is_dangling_internal_symbol(&symbol, &liveness.node_names, &liveness.module_names) {
             seen.insert((path, symbol, kind, resolution));
         }
@@ -342,7 +318,7 @@ pub(crate) fn collect_dangling_calls(
 mod tests {
     use super::super::types::{LivenessEdge, LivenessNode, RootReason, RootReasons};
     use super::*;
-    use crate::store::schema::SCHEMA_DDL;
+    use crate::store::lattice::open_test_lattice_seeded;
 
     fn mk(hash: i64, path: &str, kind: &str, q: &str, is_test_ctx: bool) -> LivenessNode {
         LivenessNode {
@@ -458,7 +434,7 @@ mod tests {
             callable_roles: Default::default(),
             conventions: std::sync::Arc::new(
                 crate::spectrum::traversal::framework_conventions::FrameworkConventions::build(
-                    &Connection::open_in_memory().unwrap(),
+                    &open_test_lattice_seeded(""),
                     &HashMap::new(),
                     &[],
                     HashMap::new(),
@@ -523,9 +499,7 @@ mod tests {
 
     #[test]
     fn sqlite_confidence_and_zero_occurrence_edges_excluded() {
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(SCHEMA_DDL).unwrap();
-        conn.execute_batch(
+        let conn = open_test_lattice_seeded(
             "INSERT INTO path_dictionary(path_id, path) VALUES (1, 'src/main.rs');
              INSERT INTO files(path, status, digest, size, language, is_test, generated, path_hash)
              VALUES ('src/main.rs', 'indexed', 'aa', 0, 'rust', 0, 0, 11);
@@ -545,8 +519,7 @@ mod tests {
                     (5, 4, 'possible_calls', 1, 4, 1, 3, 1),
                     (1, 6, 'calls', 1, 5, 1, 1, 1),
                     (1, 6, 'references', 1, 6, 1, 1, 1);",
-        )
-        .unwrap();
+        );
         let liveness = Liveness::load(
             &conn,
             crate::languages::dependency_registry::DependencyRegistry::bundled_framework_rules(),

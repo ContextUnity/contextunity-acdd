@@ -277,13 +277,13 @@ fn collect_typed_search_rows(
         acdd_core::contracts::limits::QueryBudgetClass::Interactive,
     );
     budget.check()?;
-    let mut stmt = conn.prepare(sql)?;
+    let mut stmt = conn.prepare(sql).map_err(|e| budget.classify_err(e.into()))?;
     ensure!(stmt.readonly(), "query must be read-only");
     let col_offset = usize::from(leading_window_total);
-    let mut rows = stmt.query(rusqlite::params_from_iter(bindings))?;
+    let mut rows = stmt.query(rusqlite::params_from_iter(bindings)).map_err(|e| budget.classify_err(e.into()))?;
     let mut items = Vec::with_capacity(fetch_limit);
     let mut total: Option<Option<u64>> = None;
-    while let Some(row) = rows.next()? {
+    while let Some(row) = rows.next().map_err(|e| budget.classify_err(e.into()))? {
         let (hit, after_trailer) = decode_typed_search_hit(row, col_offset, detail, trailer)?;
         if total.is_none() {
             let total_col = if leading_window_total {
@@ -425,7 +425,8 @@ pub(super) fn indexed_node_metadata(
         "SELECT n.id,json_extract(n.details,'$.{}'),CASE WHEN n.is_test THEN 1 ELSE 0 END,json_extract(n.details,'$.{}') FROM nodes n JOIN json_each(?1) requested ON requested.value=n.id",
         NodeDetailKey::SIGNATURE,
         NodeDetailKey::DOC,
-    ))?;
+    ))
+    .map_err(|e| budget.classify_err(e.into()))?;
     ensure!(stmt.readonly(), "query must be read-only");
     let mapped = stmt.query_map([serialized_ids.as_str()], |row| {
         let id: String = row.get(0)?;
@@ -443,7 +444,7 @@ pub(super) fn indexed_node_metadata(
     })?;
     let mut result = HashMap::with_capacity(ids.len());
     for entry in mapped {
-        let (id, meta) = entry?;
+        let (id, meta) = entry.map_err(|e| budget.classify_err(e.into()))?;
         result.insert(id, meta);
     }
     budget.check()?;

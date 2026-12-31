@@ -1,6 +1,6 @@
 use super::super::callable_roles::{CallableRole, CallableRoles, RoleGraph, RoleNode};
 use super::super::framework_conventions::{
-    decode_local_facts, AncestryNode, FrameworkConventions, WorkspaceConventions,
+    AncestryNode, FrameworkConventions, WorkspaceConventions,
 };
 use super::nodes::{load_liveness_nodes, LoadedNodes};
 use super::roots::{
@@ -15,12 +15,12 @@ use crate::languages::dependency_registry::DependencyRegistry;
 use crate::languages::types::{syntax_for_file, workspace_path};
 use crate::models::{
     sql_usize,
-    tags::{CoverageStatus, EdgeConfidence, EdgeKind, NodeKind, ReferenceKind},
+    tags::{EdgeConfidence, EdgeKind, NodeKind, ReferenceKind},
 };
 use crate::semantic::typed_facts::TypedFacts;
+use crate::store::lattice::LatticeView;
 use acdd_core::file_roles::is_test_line;
 use anyhow::Result;
-use rusqlite::Connection;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 pub(super) fn is_dead_tail_callable_kind(kind: &str) -> bool {
@@ -179,41 +179,13 @@ fn record_liveness_edge(
 }
 
 fn load_liveness_edges(
-    conn: &Connection,
+    lattice: &dyn LatticeView,
     nodes: &HashMap<i64, LivenessNode>,
 ) -> Result<LoadedLivenessEdges> {
     let mut edges = LoadedLivenessEdges::default();
-    let mut stmt = conn.prepare(&format!(
-        "SELECT e.src_hash, e.kind, e.dst_hash, c.evidence, e.occurrence_count
-         FROM edges e
-         JOIN coverage_evidence c ON c.evidence_id = e.confidence_id
-         WHERE e.kind IN ('{calls}', '{refs}', '{possible}', '{impls}', '{inherits}', '{bases}', '{extends}', '{overrides}', '{contains}', '{handles}', '{ref_doc}', '{docs}', '{gov}', '{decorates}')",
-        calls = EdgeKind::Calls.as_str(),
-        refs = EdgeKind::References.as_str(),
-        possible = EdgeKind::PossibleCalls.as_str(),
-        impls = EdgeKind::Implements.as_str(),
-        inherits = EdgeKind::Inherits.as_str(),
-        bases = EdgeKind::Bases.as_str(),
-        extends = EdgeKind::Extends.as_str(),
-        overrides = EdgeKind::Overrides.as_str(),
-        contains = EdgeKind::Contains.as_str(),
-        handles = EdgeKind::Handles.as_str(),
-        ref_doc = EdgeKind::ReferencesDoc.as_str(),
-        docs = EdgeKind::Documents.as_str(),
-        gov = EdgeKind::Governs.as_str(),
-        decorates = EdgeKind::Decorates.as_str(),
-    ))?;
-    let rows = stmt.query_map([], |row| {
-        Ok((
-            row.get::<_, i64>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, i64>(2)?,
-            row.get::<_, String>(3)?,
-            row.get::<_, i64>(4)?,
-        ))
-    })?;
+    let rows = lattice.load_liveness_edges()?;
     for row in rows {
-        let (src, kind_str, dst, conf_str, occ) = row?;
+        let (src, kind_str, dst, conf_str, occ) = row;
         record_liveness_edge(nodes, (src, &kind_str, dst, &conf_str, occ), &mut edges);
     }
     Ok(edges)
@@ -351,7 +323,7 @@ impl Liveness {
 
     /// Loads the unified liveness graph from SQLite using the caller's resolved dependency registry.
     pub(crate) fn load(
-        conn: &Connection,
+        lattice: &dyn LatticeView,
         dep_registry: &DependencyRegistry,
         public_surface_roots: &[String],
     ) -> Result<Self> {
@@ -359,7 +331,7 @@ impl Liveness {
             nodes,
             node_names,
             module_names,
-        } = load_liveness_nodes(conn)?;
+        } = load_liveness_nodes(lattice)?;
         let mut rules_by_ws: HashMap<&str, HashSet<String>> = HashMap::new();
         let mut ws_conventions: HashMap<String, WorkspaceConventions> = HashMap::new();
         for node in nodes.values() {
@@ -392,7 +364,7 @@ impl Liveness {
                 );
             }
         }
-        let mut edges = load_liveness_edges(conn, &nodes)?;
+        let mut edges = load_liveness_edges(lattice, &nodes)?;
         let role_nodes: HashMap<i64, RoleNode<'_>> = nodes
             .iter()
             .map(|(&h, n)| {
@@ -426,7 +398,7 @@ impl Liveness {
             &enclosed_in_callable,
         );
 
-        seed_planned_seams(conn, &nodes, &edges.doc_edges, &candidates, &mut roots)?;
+        seed_planned_seams(lattice, &nodes, &edges.doc_edges, &candidates, &mut roots)?;
         seed_subclass_entrypoints(
             &nodes,
             &edges.contains_children,
@@ -456,7 +428,7 @@ impl Liveness {
             })
             .collect();
         let conventions = std::sync::Arc::new(FrameworkConventions::build(
-            conn,
+            lattice,
             &ancestry_nodes,
             &edges.inherit_edges,
             ws_conventions,
@@ -494,14 +466,14 @@ impl Liveness {
 
         let enclosing = propagate_nested_contains(&nodes, &candidates, &mut edges);
         wire_indexed_callbacks_and_unresolved_receivers(
-            conn,
+            lattice,
             &nodes,
             &candidates,
             &mut edges,
             &mut roots,
         )?;
         for (src, dst) in
-            wire_test_driver_reach(conn, &nodes, &conventions, &roots, &edges.inherit_edges)?
+            wire_test_driver_reach(lattice, &nodes, &conventions, &roots, &edges.inherit_edges)?
         {
             edges.push_edge(src, dst, LivenessEdgeKind::Calls, EdgeStrength::Proven);
         }
@@ -597,7 +569,7 @@ fn propagate_nested_contains(
 }
 
 fn wire_indexed_callbacks_and_unresolved_receivers(
-    conn: &Connection,
+    lattice: &dyn LatticeView,
     nodes: &HashMap<i64, LivenessNode>,
     candidates: &HashSet<i64>,
     edges: &mut LoadedLivenessEdges,
@@ -631,18 +603,19 @@ fn wire_indexed_callbacks_and_unresolved_receivers(
     }
 
     if !paths_needing_facts.is_empty() {
-        let decoded = decode_local_facts(
-            conn,
-            "SELECT path, facts_blob FROM local_facts WHERE is_test = 0 AND generated = 0",
-            |path| paths_needing_facts.contains(path),
+        let path_refs: Vec<&str> = paths_needing_facts.iter().copied().collect();
+        let decoded = super::super::framework_conventions::decode_local_facts_filtered(
+            lattice,
+            Some(&path_refs),
+            |_| true,
             |typed| typed,
         )?;
         for (_path, typed) in decoded {
             seed_entrypoint_base_nodes(&typed, &nodes_by_id, candidates, roots);
         }
     }
-    seed_unresolved_receiver_methods(conn, &method_cands_by_name, &path_test_spans, roots)?;
-    wire_dynamically_loaded_members(conn, &nodes_by_id, candidates, edges, roots)
+    seed_unresolved_receiver_methods(lattice, &method_cands_by_name, &path_test_spans, roots)?;
+    wire_dynamically_loaded_members(lattice, &nodes_by_id, candidates, edges, roots)
 }
 
 /// Known dynamic source-loader callee spellings and their dotted suffixes.
@@ -659,29 +632,21 @@ pub(crate) fn dynamic_loader_spellings() -> Vec<&'static str> {
 /// Credits `module.name()` calls in a file that loads sources by path to the members of the files
 /// it names, which no import binds. A test harness only makes them test-reachable.
 fn wire_dynamically_loaded_members(
-    conn: &Connection,
+    lattice: &dyn LatticeView,
     nodes_by_id: &HashMap<&str, &LivenessNode>,
     candidates: &HashSet<i64>,
     edges: &mut LoadedLivenessEdges,
     roots: &mut HashMap<i64, RootReasons>,
 ) -> Result<()> {
-    let loaders = dynamic_loader_spellings()
+    let loaders = dynamic_loader_spellings();
+    let files: Vec<(String, Vec<crate::models::Reference>)> = lattice
+        .local_fact_blobs_for_expressions(&loaders)?
         .into_iter()
-        .map(|callee| format!("'{callee}'"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let files = decode_local_facts(
-        conn,
-        &format!(
-            "SELECT path, facts_blob FROM local_facts WHERE path IN (
-               SELECT p.path FROM resolution_coverage c
-               JOIN path_dictionary p ON p.path_id = c.path_id
-               JOIN coverage_expressions x ON x.expression_id = c.expression_id
-               WHERE x.expression IN ({loaders}))"
-        ),
-        |_| true,
-        |typed| typed.facts.references,
-    )?;
+        .filter_map(|(path, blob)| {
+            let typed = crate::semantic::typed_facts::decode_facts(&blob).ok()?; // allow-discard: skip corrupt fact blob
+            Some((path, typed.facts.references))
+        })
+        .collect();
     for (_, references) in files {
         let loaded: Vec<&str> = references
             .iter()
@@ -754,7 +719,7 @@ fn seed_entrypoint_base_nodes(
 // Conservatively treats production method candidates as reachable when non-test code
 // has an unresolved receiver method call with the same method name.
 fn seed_unresolved_receiver_methods(
-    conn: &Connection,
+    lattice: &dyn LatticeView,
     method_cands_by_name: &HashMap<&str, Vec<&LivenessNode>>,
     path_test_spans: &HashMap<&str, Vec<(usize, usize)>>,
     roots: &mut HashMap<i64, RootReasons>,
@@ -762,24 +727,7 @@ fn seed_unresolved_receiver_methods(
     if method_cands_by_name.is_empty() {
         return Ok(());
     }
-    let mut stmt = conn.prepare(&format!(
-        "SELECT p.path, c.line, x.expression
-         FROM resolution_coverage c
-         JOIN path_dictionary p ON p.path_id = c.path_id
-         JOIN coverage_expressions x ON x.expression_id = c.expression_id
-         LEFT JOIN files f ON f.path = p.path
-         WHERE c.status = '{unresolved}'
-           AND COALESCE(f.is_test, 0) = 0",
-        unresolved = CoverageStatus::Unresolved.as_str(),
-    ))?;
-    let mut rows = stmt.query_map([], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            row.get::<_, i64>(1)?,
-            row.get::<_, String>(2)?,
-        ))
-    })?;
-    while let Some((path, line, expr)) = rows.next().transpose()? {
+    for (path, line, expr) in lattice.coverage_rows(false, true)? {
         let spans = path_test_spans
             .get(path.as_str())
             .map_or(&[][..], Vec::as_slice);

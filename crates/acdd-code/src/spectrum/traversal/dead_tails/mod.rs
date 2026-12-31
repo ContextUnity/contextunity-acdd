@@ -4,10 +4,10 @@ pub(crate) use super::liveness::decode_local_facts;
 pub(crate) use super::liveness::dynamic_loader_spellings;
 use super::liveness::{collect_dangling_calls, DanglingCall, Liveness, LivenessNode, RootReasons};
 use super::types::{normalize_scope, page_bounds};
+use crate::store::lattice::LatticeView;
 use crate::store::{paging, reader::selectors as reader};
 use acdd_core::response::QueryOptions;
 use anyhow::Result;
-use rusqlite::Connection;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -104,14 +104,14 @@ struct DeadTailsResponseDto<'a> {
 
 /// Identifies dead tails, phantom-tested production callables, and unresolved internal calls.
 pub(crate) fn dead_tails_paged(
-    conn: &Connection,
+    lattice: &dyn LatticeView,
     target: Option<&str>,
     path: Option<&str>,
     options: &QueryOptions,
 ) -> Result<Value> {
-    let generation = paging::generation(conn, options)?;
+    let generation = lattice.generation(options)?;
     let scope = normalize_scope(target, path, "target")?;
-    let report = collect_dead_tails_with_root(conn, &scope, None)?;
+    let report = collect_dead_tails_with_root(lattice, &scope, None)?;
 
     let (phantom_count, phantom_slice) = page_bounds(&report.phantom_nodes, options);
     let phantom_items = phantom_slice
@@ -205,7 +205,7 @@ pub(crate) struct DeadTailsLists {
 
 /// Projects `phantom_tested`, `dead_tails`, and `dangling_calls` over a shared [`Liveness`] graph.
 pub(crate) fn collect_dead_tails_lists(
-    conn: &Connection,
+    lattice: &dyn LatticeView,
     scope: &str,
     liveness: &Liveness,
 ) -> Result<DeadTailsLists> {
@@ -256,7 +256,7 @@ pub(crate) fn collect_dead_tails_lists(
     phantom_nodes.sort_by(sort_nodes);
     dead_tail_nodes.sort_by(sort_nodes);
 
-    let dangling = collect_dangling_calls(conn, scope, &lower, &upper, liveness)?;
+    let dangling = collect_dangling_calls(lattice, scope, &lower, &upper, liveness)?;
     Ok(DeadTailsLists {
         dead,
         test_callers,
@@ -267,17 +267,19 @@ pub(crate) fn collect_dead_tails_lists(
 }
 
 pub(crate) fn collect_dead_tails_with_root(
-    conn: &Connection,
+    lattice: &dyn LatticeView,
     scope: &str,
     workspace_root: Option<&Path>,
 ) -> Result<DeadTailsReport> {
-    let resolved =
-        crate::spectrum::traversal::duplicates::workspace_dependency_registry(conn, workspace_root);
+    let resolved = crate::spectrum::traversal::duplicates::workspace_dependency_registry(
+        lattice,
+        workspace_root,
+    );
     let registry = resolved.as_ref().unwrap_or_else(|| {
         crate::languages::dependency_registry::DependencyRegistry::bundled_framework_rules()
     });
-    let liveness = Liveness::load(conn, registry, &[])?;
-    let lists = collect_dead_tails_lists(conn, scope, &liveness)?;
+    let liveness = Liveness::load(lattice, registry, &[])?;
+    let lists = collect_dead_tails_lists(lattice, scope, &liveness)?;
     let (nodes, fwd) = liveness.into_nodes_and_fwd();
 
     Ok(DeadTailsReport {

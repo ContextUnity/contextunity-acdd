@@ -58,7 +58,9 @@ pub(crate) fn count(conn: &Connection, sql: &str, params: &[&dyn ToSql]) -> Resu
     budget.check()?;
     let mut statement = conn.prepare(sql)?;
     ensure!(statement.readonly(), "query must be read-only");
-    let total: i64 = statement.query_row(params, |r| r.get(0))?;
+    let total: i64 = statement
+        .query_row(params, |r| r.get(0))
+        .map_err(|err| budget.classify_err(err.into()))?;
     budget.check()?;
     Ok(usize::try_from(total)?)
 }
@@ -203,16 +205,16 @@ pub(crate) struct ActiveBudget {
     class: Option<QueryBudgetClass>,
 }
 
-thread_local! {
-    static ACTIVE_BUDGETS: std::cell::RefCell<std::collections::HashMap<usize, ActiveBudget>> =
-        std::cell::RefCell::new(std::collections::HashMap::new());
-    static LAST_EXPIRED_BUDGET: std::cell::Cell<Option<(std::time::Duration, Option<QueryBudgetClass>)>> =
-        const { std::cell::Cell::new(None) };
+use std::sync::{Mutex, OnceLock};
+
+#[derive(Default)]
+struct BudgetRegistry {
+    active: std::collections::HashMap<usize, ActiveBudget>,
 }
 
-pub(crate) fn take_last_expired_budget() -> Option<(std::time::Duration, Option<QueryBudgetClass>)>
-{
-    LAST_EXPIRED_BUDGET.with(std::cell::Cell::take)
+fn budget_registry() -> &'static Mutex<BudgetRegistry> {
+    static REGISTRY: OnceLock<Mutex<BudgetRegistry>> = OnceLock::new();
+    REGISTRY.get_or_init(|| Mutex::new(BudgetRegistry::default()))
 }
 
 pub(crate) struct QueryBudget<'a> {
@@ -229,7 +231,12 @@ impl<'a> QueryBudget<'a> {
     /// Returns the active budget snapshot for `conn` on this thread, for worker-lane handoff.
     pub(crate) fn active_snapshot(conn: &Connection) -> Option<ActiveBudget> {
         let conn_key = std::ptr::from_ref(conn) as usize;
-        ACTIVE_BUDGETS.with(|m| m.borrow().get(&conn_key).copied())
+        budget_registry()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .active
+            .get(&conn_key)
+            .copied()
     }
 
     /// Attaches an inherited parent-thread budget onto a worker thread's own `conn`.
@@ -245,7 +252,13 @@ impl<'a> QueryBudget<'a> {
     /// Inherits an active outer budget on `conn` without shrinking it, or starts `fallback`.
     pub(crate) fn inherit_or(conn: &'a Connection, fallback: QueryBudgetClass) -> Self {
         let conn_key = std::ptr::from_ref(conn) as usize;
-        if let Some(outer) = ACTIVE_BUDGETS.with(|m| m.borrow().get(&conn_key).copied()) {
+        if let Some(outer) = budget_registry()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .active
+            .get(&conn_key)
+            .copied()
+        {
             #[cfg(any(test, feature = "test-support"))]
             record_budget_observation(conn, outer.class, outer.duration);
             return Self {
@@ -283,10 +296,12 @@ impl<'a> QueryBudget<'a> {
         class: Option<QueryBudgetClass>,
     ) -> Self {
         let conn_key = std::ptr::from_ref(conn) as usize;
-        let prev_budget = ACTIVE_BUDGETS.with(|m| m.borrow().get(&conn_key).copied());
-        if prev_budget.is_none() {
-            LAST_EXPIRED_BUDGET.with(|c| c.set(None));
-        }
+        let prev_budget = budget_registry()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .active
+            .get(&conn_key)
+            .copied();
         let (deadline, active_duration, active_class, installs_watch) = match prev_budget {
             Some(outer) if outer.deadline <= req => {
                 (outer.deadline, outer.duration, outer.class, false)
@@ -295,8 +310,11 @@ impl<'a> QueryBudget<'a> {
         };
         #[cfg(any(test, feature = "test-support"))]
         record_budget_observation(conn, active_class, active_duration);
-        ACTIVE_BUDGETS.with(|m| {
-            m.borrow_mut().insert(
+        budget_registry()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .active
+            .insert(
                 conn_key,
                 ActiveBudget {
                     deadline,
@@ -304,7 +322,6 @@ impl<'a> QueryBudget<'a> {
                     class: active_class,
                 },
             );
-        });
         let watch_key = if installs_watch {
             let wd = budget_watchdog();
             let mut guard = wd.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -343,24 +360,46 @@ impl<'a> QueryBudget<'a> {
             self.active_class,
         )
     }
+
+    pub(crate) fn classify_err(&self, err: anyhow::Error) -> anyhow::Error {
+        let interrupted = err.chain().any(|cause| {
+            matches!(
+                cause.downcast_ref::<rusqlite::Error>(),
+                Some(rusqlite::Error::SqliteFailure(e, _))
+                    if e.code == rusqlite::ErrorCode::OperationInterrupted
+            )
+        });
+        if interrupted && std::time::Instant::now() >= self.deadline {
+            let msg = format!(
+                "graph query exceeded {} SQLite budget",
+                acdd_core::contracts::limits::format_budget_duration(self.active_duration)
+            );
+            return IndexError::OperationInterrupted(
+                crate::store::facade::codemap_handle::QueryInterrupt::with_budget(
+                    msg,
+                    Some(self.active_duration),
+                    self.active_class,
+                ),
+            )
+            .into();
+        }
+        err
+    }
 }
 
 impl Drop for QueryBudget<'_> {
     fn drop(&mut self) {
-        if std::time::Instant::now() >= self.deadline {
-            LAST_EXPIRED_BUDGET.with(|c| c.set(Some((self.active_duration, self.active_class))));
-        }
-        ACTIVE_BUDGETS.with(|m| {
-            let mut map = m.borrow_mut();
+        {
+            let mut reg = budget_registry().lock().unwrap_or_else(|e| e.into_inner());
             match self.prev_budget {
                 Some(prev) => {
-                    map.insert(self.conn_key, prev);
+                    reg.active.insert(self.conn_key, prev);
                 }
                 None => {
-                    map.remove(&self.conn_key);
+                    reg.active.remove(&self.conn_key);
                 }
             }
-        });
+        }
         if let Some(key) = self.watch_key {
             let wd = budget_watchdog();
             wd.state
@@ -383,13 +422,16 @@ pub struct QueryBudgetSnapshot {
 #[cfg(any(test, feature = "test-support"))]
 pub fn active_budget_snapshot(conn: &Connection) -> Option<QueryBudgetSnapshot> {
     let conn_key = std::ptr::from_ref(conn) as usize;
-    ACTIVE_BUDGETS.with(|m| {
-        m.borrow().get(&conn_key).map(|b| QueryBudgetSnapshot {
+    budget_registry()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .active
+        .get(&conn_key)
+        .map(|b| QueryBudgetSnapshot {
             deadline: b.deadline,
             duration: b.duration,
             class: b.class,
         })
-    })
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -610,10 +652,15 @@ fn collect_rows(
         .map(|n| exact_json_str_bytes(n).saturating_add(1))
         .collect();
     let start_col = usize::from(strip_leading_total && !names.is_empty());
-    let mut query = statement.query(params)?;
+    let mut query = statement
+        .query(params)
+        .map_err(|err| budget.classify_err(err.into()))?;
     let (mut result, mut total_bytes, mut window_total) = (Vec::new(), 2usize, None);
 
-    while let Some(row) = query.next()? {
+    while let Some(row) = query
+        .next()
+        .map_err(|err| budget.classify_err(err.into()))?
+    {
         if strip_leading_total && window_total.is_none() {
             window_total = Some(usize::try_from(row.get_ref(0)?.as_i64()?)?);
         }
@@ -661,5 +708,80 @@ fn sqlite_cell_json(raw: ValueRef<'_>, json_col: bool) -> (Value, usize) {
             json!(hex::encode(v)),
             v.len().saturating_mul(2).saturating_add(2),
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expired_budget_does_not_bleed_across_connections_on_same_thread() {
+        let conn_a = Connection::open_in_memory().unwrap();
+        let conn_b = Connection::open_in_memory().unwrap();
+        {
+            let budget_a = QueryBudget::with_duration(&conn_a, std::time::Duration::ZERO);
+            let err = budget_a.classify_err(
+                rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_INTERRUPT),
+                    None,
+                )
+                .into(),
+            );
+            let classified = IndexError::from_anyhow(err);
+            assert!(matches!(
+                classified,
+                IndexError::OperationInterrupted(ref intr)
+                    if intr.duration == Some(std::time::Duration::ZERO)
+            ));
+        }
+        let unbudgeted = IndexError::from_anyhow(
+            rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_INTERRUPT),
+                None,
+            )
+            .into(),
+        );
+        match unbudgeted {
+            IndexError::OperationInterrupted(intr) => assert_eq!(intr.duration, None),
+            other => panic!("expected OperationInterrupted, got {other:?}"),
+        }
+        conn_b.execute_batch("SELECT 1;").unwrap();
+        assert!(active_budget_snapshot(&conn_a).is_none() && active_budget_snapshot(&conn_b).is_none());
+    }
+
+    #[test]
+    fn short_lived_workers_reclaim_budget_registry_on_drop() {
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                std::thread::spawn(|| {
+                    let conn = Connection::open_in_memory().unwrap();
+                    let budget = QueryBudget::with_duration(&conn, std::time::Duration::ZERO);
+                    let err = budget.check().unwrap_err();
+                    assert!(matches!(
+                        IndexError::from_anyhow(err),
+                        IndexError::OperationInterrupted(ref intr)
+                            if intr.duration == Some(std::time::Duration::ZERO)
+                    ));
+                    drop(budget);
+                    assert!(active_budget_snapshot(&conn).is_none());
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn raw_sql_interrupt_under_budget_preserves_duration_and_class() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE local_facts(path,facts_blob);CREATE TABLE files(path,status,file_role);").unwrap();
+        let (dur, budget) = (std::time::Duration::from_millis(5), QueryBudget::with_duration(&conn, std::time::Duration::from_millis(5)));
+        let deadline = budget.deadline;
+        conn.progress_handler(1, Some(move || { while std::time::Instant::now() < deadline { std::hint::spin_loop(); } true }));
+        let Err(err) = crate::spectrum::lint::types::load_local_facts_bundle(&conn) else { panic!("expected interrupt"); };
+        let IndexError::OperationInterrupted(intr) = IndexError::from_anyhow(err) else { panic!("wrong error"); };
+        assert_eq!((intr.duration, intr.class), (Some(dur), budget.active_class));
     }
 }

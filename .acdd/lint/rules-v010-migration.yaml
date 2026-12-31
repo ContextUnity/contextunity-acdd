@@ -486,7 +486,7 @@ rules:
             thread_local! { static X: core::cell::Cell<u8> = const { core::cell::Cell::new(0) }; }
 
   - id: ARCH-V010-CODE-NO-CRATE-ALLOW-DEAD-CODE
-    severity: warn
+    severity: error
     kind: ast_pattern
     from:
       paths:

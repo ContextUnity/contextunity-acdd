@@ -1,46 +1,31 @@
-use super::{
-    impact::traverse_with_path_options,
-    types::{ImpactDirection, TraversalMode, TraversalOptions},
-};
+use super::types::ImpactDirection;
 use crate::models::{details::NodeDetailKey, tags::NodeKind};
+use crate::store::lattice::LatticeView;
+use crate::store::reader;
 use crate::store::reader::projection;
-use crate::store::{paging, reader};
 use acdd_core::response::{Detail, QueryOptions};
 use anyhow::{bail, Context, Result};
-use rusqlite::Connection;
 use serde_json::{json, Value};
 
+/// Returns `Ok(None)` when `selector` resolves to a non-component node (caller should traverse).
 pub(super) fn slice_paged(
-    conn: &Connection,
+    lattice: &dyn LatticeView,
     selector: &str,
     path: Option<&str>,
     depth: u32,
     options: &QueryOptions,
-) -> Result<Value> {
+) -> Result<Option<Value>> {
     if depth > 16 {
         bail!("depth must be <=16");
     }
-    paging::generation(conn, options)?;
+    lattice.generation(options)?;
     let directory_selector =
         reader::strip_selector_uri_prefix(selector.trim()).trim_end_matches('/');
-    match reader::select_detail_with_path(conn, selector, path, options.detail) {
+    match lattice.select_detail_with_path(selector, path, options.detail) {
         Ok(node)
             if node["kind"] == NodeKind::Component.as_str()
                 && node["path"].as_str() == Some(directory_selector) => {}
-        Ok(_) => {
-            return traverse_with_path_options(
-                conn,
-                selector,
-                path,
-                &TraversalOptions {
-                    depth,
-                    direction: ImpactDirection::Outbound,
-                    mode: TraversalMode::Calls,
-                    edge_types: None,
-                    page: options,
-                },
-            );
-        }
+        Ok(_) => return Ok(None),
         Err(error)
             if !matches!(
                 error.downcast_ref::<reader::SelectorError>(),
@@ -51,8 +36,8 @@ pub(super) fn slice_paged(
         }
         Err(_) => {} // allow-discard: fall through to directory_path lookup
     }
-    let Some(path) = reader::directory_path(conn, selector)? else {
-        let suggestions = reader::indexed_path_suggestions(conn, selector)?;
+    let Some(path) = lattice.directory_path(selector)? else {
+        let suggestions = lattice.indexed_path_suggestions(selector)?;
         return Err(reader::SelectorError::NotFound {
             selector: selector.to_owned(),
             suggestions,
@@ -60,8 +45,7 @@ pub(super) fn slice_paged(
         .into());
     };
     let (lower, upper) = reader::path_bounds(&path);
-    let nodes = paging::query(
-        conn,
+    let nodes = lattice.query_page_str(
         &format!(
             "SELECT {} FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE p.path>=?1 AND p.path<?2 \
              ORDER BY CASE WHEN n.kind IN ('{module}','file') THEN 0 ELSE 1 END,p.path,n.line,n.id",
@@ -71,8 +55,8 @@ pub(super) fn slice_paged(
         &[&lower, &upper],
         options,
     )?;
-    let (boundary, edges) = directory_boundary(conn, &lower, &upper, options)?;
-    Ok(json!({
+    let (boundary, edges) = directory_boundary(lattice, &lower, &upper, options)?;
+    Ok(Some(json!({
         "selector": {"kind":"directory","path":path},
         "scope":"directory_members",
         "direction":"outbound",
@@ -82,7 +66,7 @@ pub(super) fn slice_paged(
         "edges":edges,
         "boundary_contract":boundary,
         "hint":"Directory mode lists indexed nodes with graph depth 0. Select a returned exact node id or file path to traverse graph relationships at the requested depth."
-    }))
+    })))
 }
 
 // Paths are stored once in the dictionary. Starting at the indexed path range
@@ -110,7 +94,7 @@ fn boundary_incidence(direction: ImpactDirection) -> String {
 }
 
 fn boundary_modules(
-    conn: &Connection,
+    lattice: &dyn LatticeView,
     incidence: &str,
     direction: ImpactDirection,
     lower: &str,
@@ -155,7 +139,7 @@ fn boundary_modules(
                     FILTER (WHERE example_rank<=5) AS {field}
          FROM ranked GROUP BY module ORDER BY module"
     );
-    let mut page = paging::query(conn, &sql, &[&lower, &upper], options)?;
+    let mut page = lattice.query_page_str(&sql, &[lower, upper], options)?;
     if let Some(items) = page.get_mut("items").and_then(Value::as_array_mut) {
         for item in items {
             let text = item[field].as_str().context("invalid boundary examples")?;
@@ -166,25 +150,24 @@ fn boundary_modules(
 }
 
 fn directory_boundary(
-    conn: &Connection,
+    lattice: &dyn LatticeView,
     lower: &str,
     upper: &str,
     options: &QueryOptions,
 ) -> Result<(Value, Value)> {
     let incoming = boundary_incidence(ImpactDirection::Inbound);
     let outgoing = boundary_incidence(ImpactDirection::Outbound);
-    let exports = paging::query(
-        conn,
+    let exports = lattice.query_page_str(
         &format!(
             "SELECT inside_id AS id,inside_name AS name,inside_signature AS signature,
                     count(DISTINCT outside_id) AS external_caller_count
              FROM ({incoming}) GROUP BY inside_id ORDER BY inside_id"
         ),
-        &[&lower, &upper],
+        &[lower, upper],
         options,
     )?;
     let inbound = boundary_modules(
-        conn,
+        lattice,
         &incoming,
         ImpactDirection::Inbound,
         lower,
@@ -192,7 +175,7 @@ fn directory_boundary(
         options,
     )?;
     let outbound = boundary_modules(
-        conn,
+        lattice,
         &outgoing,
         ImpactDirection::Outbound,
         lower,
@@ -204,8 +187,7 @@ fn directory_boundary(
     } else {
         ""
     };
-    let internal = paging::query(
-        conn,
+    let internal = lattice.query_page_str(
         &format!(
             "SELECT * FROM (SELECT {} FROM path_dictionary p
              CROSS JOIN nodes inside ON inside.path_id=p.path_id
@@ -216,7 +198,7 @@ fn directory_boundary(
              ORDER BY src_public_id,dst_public_id,kind,line,occurrence_count,path,confidence{evidence_order}",
             projection::edges("e", options.detail)
         ),
-        &[&lower, &upper],
+        &[lower, upper],
         options,
     )?;
     Ok((

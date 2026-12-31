@@ -10,11 +10,12 @@ use crate::models::{
     stable_hash64,
     tags::{EdgeKind, NodeKind},
 };
+use crate::store::lattice::LatticeView;
 use crate::store::reader::projection;
 use crate::store::{
-    commitments::{read_metadata, MetadataKey},
+    commitments::MetadataKey,
     paging::{self, QueryBudget},
-    reader::{selectors::strip_selector_uri_prefix, sql::rows},
+    reader::selectors::strip_selector_uri_prefix,
     schema::not_archived_sql as not_archived,
 };
 use acdd_core::{
@@ -22,7 +23,6 @@ use acdd_core::{
     response::{Detail, QueryOptions},
 };
 use anyhow::{bail, Context, Result};
-use rusqlite::Connection;
 use serde_json::{json, Value};
 use snapshot::{collect_change_snapshot, ChangeSnapshot, ChangedRange};
 use std::{
@@ -61,26 +61,24 @@ struct ChangedSeed {
 }
 
 fn changed_symbols_page(
-    conn: &Connection,
+    lattice: &dyn LatticeView,
     ranges: &[ChangedRange],
     options: &QueryOptions,
     generation: &str,
 ) -> Result<(Value, Vec<ChangedSeed>)> {
     let ranges_json = change_ranges_json(ranges)?;
     let from = changed_range_from_sql();
-    let total = paging::count(
-        conn,
+    let total = lattice.query_count_str(
         &format!("SELECT count(DISTINCT n.node_hash) FROM {from}"),
         &[&ranges_json],
     )?;
-    let limit = i64::try_from(options.limit)?;
-    let offset = i64::try_from(options.offset)?;
+    let limit = options.limit.to_string();
+    let offset = options.offset.to_string();
     let columns = projection::nodes_with_path("n", options.detail, "p.path");
     let sig_expr = "MAX(CASE WHEN n.line>=CAST(json_extract(r.value,'$.start') AS INTEGER) AND n.line<=CAST(json_extract(r.value,'$.end') AS INTEGER) THEN 1 ELSE 0 END) AS signature_touched";
-    let mut page = rows(
-        conn,
+    let mut page = lattice.query_rows_str(
         &format!(
-            "SELECT {columns},{sig_expr} FROM {from} GROUP BY n.node_hash ORDER BY p.path,n.line,n.id LIMIT ?2 OFFSET ?3"
+            "SELECT {columns},{sig_expr} FROM {from} GROUP BY n.node_hash ORDER BY p.path,n.line,n.id LIMIT CAST(?2 AS INTEGER) OFFSET CAST(?3 AS INTEGER)"
         ),
         &[&ranges_json, &limit, &offset],
         options.limit,
@@ -89,12 +87,11 @@ fn changed_symbols_page(
         let touched = row["signature_touched"].as_i64() == Some(1);
         row["signature_touched"] = json!(touched);
     }
-    let seed_limit = i64::try_from(MAX_CHANGE_SEEDS.saturating_add(1))?;
-    let seed_rows = rows(
-        conn,
+    let seed_limit = MAX_CHANGE_SEEDS.saturating_add(1).to_string();
+    let seed_rows = lattice.query_rows_str(
         &format!(
             "SELECT n.id,n.kind,n.name,n.qualname,p.path,n.line,n.end_line,n.is_test,{sig_expr} \
-             FROM {from} GROUP BY n.node_hash ORDER BY p.path,n.line,n.id LIMIT ?2"
+             FROM {from} GROUP BY n.node_hash ORDER BY p.path,n.line,n.id LIMIT CAST(?2 AS INTEGER)"
         ),
         &[&ranges_json, &seed_limit],
         MAX_CHANGE_SEEDS.saturating_add(1),
@@ -122,7 +119,7 @@ fn changed_symbols_page(
 }
 
 fn changed_first_frontier(
-    conn: &Connection,
+    lattice: &dyn LatticeView,
     seed_hashes: &[i64],
     direction: ImpactDirection,
     forward: &str,
@@ -137,8 +134,7 @@ fn changed_first_frontier(
             " UNION ALL SELECT 1 FROM edges e JOIN json_each(?1) s ON e.{to}=CAST(s.value AS INTEGER) WHERE e.kind IN({reverse})"
         )
     };
-    paging::count(
-        conn,
+    lattice.query_count_str(
         &format!(
             "SELECT count(*) FROM (SELECT 1 FROM edges e JOIN json_each(?1) s ON e.{from}=CAST(s.value AS INTEGER) WHERE e.kind IN({forward}){reverse_edges})"
         ),
@@ -172,19 +168,19 @@ fn changed_dependency_steps(
         None => (String::new(), String::new()),
     };
     let forward_step = format!(
-        "SELECT e.{to},w.depth+1,w.visited||printf('%lld,',e.{to}) FROM walk w JOIN edges e ON e.{from}=w.id WHERE w.depth<?2 AND e.kind IN({forward}) AND instr(w.visited,printf(',%lld,',e.{to}))=0{fwd_ex}"
+        "SELECT e.{to},w.depth+1,w.visited||printf('%lld,',e.{to}) FROM walk w JOIN edges e ON e.{from}=w.id WHERE w.depth<CAST(?2 AS INTEGER) AND e.kind IN({forward}) AND instr(w.visited,printf(',%lld,',e.{to}))=0{fwd_ex}"
     );
     if reverse.is_empty() {
         forward_step
     } else {
         format!(
-            "{forward_step} UNION SELECT e.{from},w.depth+1,w.visited||printf('%lld,',e.{from}) FROM walk w JOIN edges e ON e.{to}=w.id WHERE w.depth<?2 AND e.kind IN({reverse}) AND instr(w.visited,printf(',%lld,',e.{from}))=0{rev_ex}"
+            "{forward_step} UNION SELECT e.{from},w.depth+1,w.visited||printf('%lld,',e.{from}) FROM walk w JOIN edges e ON e.{to}=w.id WHERE w.depth<CAST(?2 AS INTEGER) AND e.kind IN({reverse}) AND instr(w.visited,printf(',%lld,',e.{from}))=0{rev_ex}"
         )
     }
 }
 
 fn changed_nodes_page(
-    conn: &Connection,
+    lattice: &dyn LatticeView,
     seed_ids: &[String],
     seed_hashes: &[i64],
     request: &TraversalOptions<'_>,
@@ -199,7 +195,8 @@ fn changed_nodes_page(
     let mode = request.mode;
     let (forward, reverse) = resolve_traversal_kinds(mode, request.edge_types, true);
     if depth > 0 {
-        let immediate = changed_first_frontier(conn, seed_hashes, direction, &forward, &reverse)?;
+        let immediate =
+            changed_first_frontier(lattice, seed_hashes, direction, &forward, &reverse)?;
         if immediate > MAX_DEEP_TRAVERSAL_FRONTIER {
             bail!("Git change view has {immediate} immediate graph links; narrow the changed files or use depth=1 before paging");
         }
@@ -207,10 +204,10 @@ fn changed_nodes_page(
     let seed_json = serde_json::to_string(seed_hashes)?;
     let steps = changed_dependency_steps(direction, &forward, &reverse, excluded_csv);
     let cte = changed_reachability_cte(&steps);
-    let walked = paging::count(
-        conn,
+    let depth_s = depth.to_string();
+    let walked = lattice.query_count_str(
         &format!("{cte} SELECT count(*) FROM walk"),
-        &[&seed_json, &depth],
+        &[&seed_json, &depth_s],
     )?;
     if walked > MAX_CHANGE_RESULT_NODES {
         bail!("Git change impact exceeds the {MAX_CHANGE_RESULT_NODES}-state work budget; narrow the changed files or reduce depth");
@@ -221,10 +218,9 @@ fn changed_nodes_page(
     let edge_ex = excluded_csv
         .map(|ex| format!(" AND e.path_id NOT IN({ex})"))
         .unwrap_or_default();
-    let total = paging::count(
-        conn,
+    let total = lattice.query_count_str(
         &format!("{cte} SELECT count(*) FROM reached r JOIN nodes n ON n.node_hash=r.id{node_ex}"),
-        &[&seed_json, &depth],
+        &[&seed_json, &depth_s],
     )?;
     if total > MAX_CHANGE_RESULT_NODES {
         bail!("Git change impact exceeds the {MAX_CHANGE_RESULT_NODES}-node work budget; narrow the changed files or reduce depth");
@@ -260,12 +256,13 @@ fn changed_nodes_page(
         "CASE WHEN r.distance>1 THEN (SELECT json_array(predecessor,predecessor_name,edge_kind) FROM (SELECT prior_node.id AS predecessor,prior_node.name AS predecessor_name,e.kind AS edge_kind FROM edges e JOIN reached prior ON prior.id=e.{forward_predecessor} AND prior.distance=r.distance-1 JOIN nodes prior_node ON prior_node.node_hash=prior.id WHERE e.{forward_current}=n.node_hash AND e.kind IN({forward}){edge_ex}{reverse_via}) ORDER BY predecessor,edge_kind LIMIT 1) END AS __via"
     );
     let sql = format!(
-        "{cte} SELECT {columns},r.distance,{edge},{via} FROM reached r JOIN nodes n ON n.node_hash=r.id{node_ex} ORDER BY r.distance,n.id LIMIT ?3 OFFSET ?4"
+        "{cte} SELECT {columns},r.distance,{edge},{via} FROM reached r JOIN nodes n ON n.node_hash=r.id{node_ex} ORDER BY r.distance,n.id LIMIT CAST(?3 AS INTEGER) OFFSET CAST(?4 AS INTEGER)"
     );
-    let raw_items = rows(
-        conn,
+    let limit_s = limit.to_string();
+    let offset_s = offset.to_string();
+    let raw_items = lattice.query_rows_str(
         &sql,
-        &[&seed_json, &depth, &limit, &offset],
+        &[&seed_json, &depth_s, &limit_s, &offset_s],
         options.limit,
     )?;
     let mut items = Vec::with_capacity(raw_items.len());
@@ -295,7 +292,7 @@ fn changed_nodes_page(
 }
 
 fn resolve_call_path_nodes(
-    conn: &Connection,
+    lattice: &dyn LatticeView,
     chains: &[Vec<i64>],
 ) -> Result<HashMap<i64, (String, String, i64)>> {
     let unique: Vec<i64> = chains
@@ -308,22 +305,11 @@ fn resolve_call_path_nodes(
     if unique.is_empty() {
         return Ok(HashMap::new());
     }
-    let hashes_json = serde_json::to_string(&unique)?;
-    let mut stmt = conn.prepare(
-        "SELECT n.node_hash, n.id, p.path, n.line \
-         FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id \
-         WHERE n.node_hash IN (SELECT CAST(value AS INTEGER) FROM json_each(?1))",
-    )?;
-    let mut rows_iter = stmt.query([&hashes_json])?;
-    let mut map = HashMap::with_capacity(unique.len());
-    while let Some(row) = rows_iter.next()? {
-        map.insert(row.get(0)?, (row.get(1)?, row.get(2)?, row.get(3)?));
-    }
-    Ok(map)
+    lattice.node_locations(&unique)
 }
 
-fn verified_reaching_tests_page(
-    conn: &Connection,
+pub(super) fn verified_reaching_tests_page(
+    lattice: &dyn LatticeView,
     seed_hashes: &[i64],
     depth: u32,
     options: &QueryOptions,
@@ -352,14 +338,14 @@ fn verified_reaching_tests_page(
            UNION \
            SELECT e.src_hash,w.depth+1,w.visited||printf('%lld,',e.src_hash),printf('%lld,',e.src_hash)||w.chain \
            FROM walk w JOIN edges e ON e.dst_hash=w.id \
-           WHERE w.depth<?2 AND e.kind='{calls}' AND instr(w.visited,printf(',%lld,',e.src_hash))=0{step_ex} \
+           WHERE w.depth<CAST(?2 AS INTEGER) AND e.kind='{calls}' AND instr(w.visited,printf(',%lld,',e.src_hash))=0{step_ex} \
            LIMIT {max_walk}\
          ), reached(id,hops) AS MATERIALIZED (SELECT id,min(depth) FROM walk GROUP BY id)"
     );
-    let walked = paging::count(
-        conn,
+    let depth_s = depth.to_string();
+    let walked = lattice.query_count_str(
         &format!("{cte} SELECT count(*) FROM walk"),
-        &[&seed_json, &depth],
+        &[&seed_json, &depth_s],
     )?;
     if walked > MAX_CHANGE_RESULT_NODES {
         bail!(
@@ -369,10 +355,9 @@ fn verified_reaching_tests_page(
     let filter = format!(
         "FROM reached r JOIN nodes n ON n.node_hash=r.id JOIN path_dictionary p ON p.path_id=n.path_id WHERE n.is_test=1 AND json_extract(n.details,'$.test_role')='test_case'{node_ex}"
     );
-    let total = paging::count(
-        conn,
+    let total = lattice.query_count_str(
         &format!("{cte} SELECT count(*) {filter}"),
-        &[&seed_json, &depth],
+        &[&seed_json, &depth_s],
     )?;
     if total > MAX_CHANGE_RESULT_NODES {
         bail!("Git change test mapping exceeds the {MAX_CHANGE_RESULT_NODES}-test work budget");
@@ -380,14 +365,15 @@ fn verified_reaching_tests_page(
     let cols = projection::nodes_with_path("n", options.detail, "p.path");
     let limit = i64::try_from(options.limit)?;
     let offset = i64::try_from(options.offset)?;
-    let mut items = rows(
-        conn,
+    let limit_s = limit.to_string();
+    let offset_s = offset.to_string();
+    let mut items = lattice.query_rows_str(
         &format!(
             "{cte} SELECT {cols},json_extract(n.details,'$.test_role') AS test_role,r.hops,\
              (SELECT w.chain FROM walk w WHERE w.id=r.id AND w.depth=r.hops ORDER BY w.chain LIMIT 1) AS __chain \
-             {filter} ORDER BY r.hops,p.path,n.line,n.id LIMIT ?3 OFFSET ?4"
+             {filter} ORDER BY r.hops,p.path,n.line,n.id LIMIT CAST(?3 AS INTEGER) OFFSET CAST(?4 AS INTEGER)"
         ),
-        &[&seed_json, &depth, &limit, &offset],
+        &[&seed_json, &depth_s, &limit_s, &offset_s],
         options.limit,
     )?;
     let chains: Vec<Vec<i64>> = items
@@ -401,7 +387,7 @@ fn verified_reaching_tests_page(
                 .collect()
         })
         .collect();
-    let node_info = resolve_call_path_nodes(conn, &chains)?;
+    let node_info = resolve_call_path_nodes(lattice, &chains)?;
     for (item, chain) in items.iter_mut().zip(chains) {
         if let Some(obj) = item.as_object_mut() {
             obj.remove("__chain");
@@ -431,7 +417,7 @@ fn verified_reaching_tests_page(
 }
 
 fn governed_affected_docs_page(
-    conn: &Connection,
+    lattice: &dyn LatticeView,
     seed_hashes: &[i64],
     options: &QueryOptions,
     generation: &str,
@@ -477,26 +463,22 @@ fn governed_affected_docs_page(
              WHERE ge.dst_hash=e.src_hash AND ge.kind='{governs}' AND ip.path=d.path\
            )"
     );
-    let total = paging::count(
-        conn,
-        &format!("SELECT count(*) FROM ({body})"),
-        &[&seed_json],
-    )?;
-    let limit = i64::try_from(options.limit)?;
-    let offset = i64::try_from(options.offset)?;
-    let items = rows(
-        conn,
+    let total =
+        lattice.query_count_str(&format!("SELECT count(*) FROM ({body})"), &[&seed_json])?;
+    let limit_s = options.limit.to_string();
+    let offset_s = options.offset.to_string();
+    let items = lattice.query_rows_str(
         &format!(
-            "SELECT * FROM ({body}) ORDER BY path,line,doc_id,invariant_id LIMIT ?2 OFFSET ?3"
+            "SELECT * FROM ({body}) ORDER BY path,line,doc_id,invariant_id LIMIT CAST(?2 AS INTEGER) OFFSET CAST(?3 AS INTEGER)"
         ),
-        &[&seed_json, &limit, &offset],
+        &[&seed_json, &limit_s, &offset_s],
         options.limit,
     )?;
     Ok(paging::value(items, total, options, generation))
 }
 
 fn uncovered_symbols_page(
-    conn: &Connection,
+    lattice: &dyn LatticeView,
     seeds: &[ChangedSeed],
     options: &QueryOptions,
     generation: &str,
@@ -507,7 +489,7 @@ fn uncovered_symbols_page(
     }
     let prod_hashes: Vec<i64> = prod_seeds.iter().map(|s| s.hash).collect();
     let covered: HashSet<i64> =
-        crate::spectrum::traversal::verified_calls_covered_hashes(conn, Some(&prod_hashes))?;
+        crate::spectrum::traversal::verified_calls_covered_hashes(lattice, Some(&prod_hashes))?;
     let uncovered: Vec<Value> = prod_seeds
         .into_iter()
         .filter(|s| !covered.contains(&s.hash))
@@ -542,13 +524,17 @@ fn snapshot_file_values(snapshot: &ChangeSnapshot) -> Vec<Value> {
 }
 
 fn validate_snapshot_continuation(
-    conn: &Connection,
+    lattice: &dyn LatticeView,
     page_opts: &QueryOptions,
     fingerprint: &str,
 ) -> Result<String> {
     let mut page = page_opts.clone();
-    page.generation = Some(read_metadata(conn, MetadataKey::OutputRoot)?);
-    let graph_generation = paging::generation(conn, &page)?;
+    page.generation = Some(
+        lattice
+            .metadata_optional(MetadataKey::OutputRoot)?
+            .context("missing output_root metadata")?,
+    );
+    let graph_generation = lattice.generation(&page)?;
     if let Some(previous) = page_opts.generation.as_deref() {
         anyhow::ensure!(
             previous.len() >= 8 && fingerprint.starts_with(previous),
@@ -574,7 +560,7 @@ struct CoreChangeImpact {
 }
 
 fn compute_core_change_impact(
-    conn: &Connection,
+    lattice: &dyn LatticeView,
     root: &Path,
     mode: &str,
     path_scope: Option<&str>,
@@ -582,12 +568,16 @@ fn compute_core_change_impact(
     policy: Option<&WorkspacePathPolicy>,
     request: &TraversalOptions<'_>,
 ) -> Result<CoreChangeImpact> {
-    let snapshot = collect_change_snapshot(conn, root, mode, path_scope, base, policy, false)?;
+    let snapshot = collect_change_snapshot(lattice, root, mode, path_scope, base, policy, false)?;
     let graph_generation =
-        validate_snapshot_continuation(conn, request.page, &snapshot.fingerprint)?;
-    let excluded_csv = excluded_ids_csv(&snapshot.exposure.disallowed_path_ids(conn)?);
-    let (changed_symbols, mut seeds) =
-        changed_symbols_page(conn, &snapshot.ranges, request.page, &snapshot.fingerprint)?;
+        validate_snapshot_continuation(lattice, request.page, &snapshot.fingerprint)?;
+    let excluded_csv = excluded_ids_csv(&lattice.disallowed_path_ids(&snapshot.exposure)?);
+    let (changed_symbols, mut seeds) = changed_symbols_page(
+        lattice,
+        &snapshot.ranges,
+        request.page,
+        &snapshot.fingerprint,
+    )?;
     let seed_overflow = seeds.len() > MAX_CHANGE_SEEDS;
     seeds.truncate(MAX_CHANGE_SEEDS);
     let seed_ids: Vec<String> = seeds.iter().map(|s| s.id.clone()).collect();
@@ -597,7 +587,7 @@ fn compute_core_change_impact(
         unmapped.push(json!({"path":"*","reason":"seed_budget_exceeded","limit":MAX_CHANGE_SEEDS}));
     }
     let nodes = changed_nodes_page(
-        conn,
+        lattice,
         &seed_ids,
         &seed_hashes,
         request,
@@ -631,7 +621,7 @@ fn compute_core_change_impact(
 }
 
 fn ensure_snapshot_stable(
-    conn: &Connection,
+    lattice: &dyn LatticeView,
     root: &Path,
     mode: &str,
     path_scope: Option<&str>,
@@ -640,7 +630,7 @@ fn ensure_snapshot_stable(
     expected_fingerprint: &str,
 ) -> Result<()> {
     let final_snapshot =
-        collect_change_snapshot(conn, root, mode, path_scope, base, policy, false)?;
+        collect_change_snapshot(lattice, root, mode, path_scope, base, policy, false)?;
     anyhow::ensure!(
         final_snapshot.fingerprint == expected_fingerprint,
         "Git change view changed while computing impact; restart at offset 0"
@@ -649,27 +639,25 @@ fn ensure_snapshot_stable(
 }
 
 fn collect_symbol_seed_rows(
-    conn: &Connection,
+    lattice: &dyn LatticeView,
     sql: &str,
     param: &str,
     names: &mut BTreeSet<String>,
     hashes: &mut BTreeSet<i64>,
 ) -> Result<()> {
-    let mut stmt = conn.prepare(sql)?;
-    let rows = stmt.query_map([param], |row| {
-        Ok((
-            row.get::<_, i64>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, String>(2)?,
-        ))
-    })?;
-    for (hash, name, qualname) in rows.flatten() {
-        hashes.insert(hash);
-        if !name.is_empty() {
-            names.insert(name);
+    for row in lattice.query_rows_str(sql, &[param], 100_000)? {
+        if let Some(h) = row
+            .as_object()
+            .and_then(|o| o.values().next())
+            .and_then(Value::as_i64)
+        {
+            hashes.insert(h);
         }
-        if !qualname.is_empty() {
-            names.insert(qualname);
+        if let Some(name) = row["name"].as_str().filter(|s| !s.is_empty()) {
+            names.insert(name.to_owned());
+        }
+        if let Some(qn) = row["qualname"].as_str().filter(|s| !s.is_empty()) {
+            names.insert(qn.to_owned());
         }
     }
     Ok(())
@@ -679,14 +667,15 @@ fn collect_symbol_seed_rows(
 /// active Git diff hunks against `base` (defaulting to `HEAD`), plus declarations in newly
 /// added/untracked indexed files (`diff_paths`).
 pub fn collect_changed_symbol_seeds(
-    conn: &Connection,
+    lattice: &dyn LatticeView,
     root: &Path,
     base: Option<&str>,
     diff_paths: &BTreeSet<String>,
 ) -> Result<(BTreeSet<String>, BTreeSet<i64>)> {
     let mut names = BTreeSet::new();
     let mut hashes = BTreeSet::new();
-    let Ok(snapshot) = collect_change_snapshot(conn, root, "head", None, base, None, true) else {
+    let Ok(snapshot) = collect_change_snapshot(lattice, root, "head", None, base, None, true)
+    else {
         // Large or unavailable diff snapshots return empty symbol seeds cleanly;
         // file-level diff overlap in docs_domain ranking still handles them.
         return Ok((names, hashes));
@@ -704,7 +693,7 @@ pub fn collect_changed_symbol_seeds(
             "SELECT DISTINCT n.node_hash, n.name, n.qualname FROM {from} \
              WHERE n.kind NOT IN ('doc', 'doc_section', 'invariant', 'component')"
         );
-        collect_symbol_seed_rows(conn, &sql, &ranges_json, &mut names, &mut hashes)?;
+        collect_symbol_seed_rows(lattice, &sql, &ranges_json, &mut names, &mut hashes)?;
     }
     let untracked_paths: BTreeSet<&String> = diff_paths
         .iter()
@@ -717,13 +706,13 @@ pub fn collect_changed_symbol_seeds(
              JOIN path_dictionary p ON p.path_id = n.path_id
              WHERE p.path IN (SELECT value FROM json_each(?1))
                AND n.kind NOT IN ('file', 'module', 'doc', 'doc_section', 'invariant', 'component')";
-        collect_symbol_seed_rows(conn, sql, &paths_json, &mut names, &mut hashes)?;
+        collect_symbol_seed_rows(lattice, sql, &paths_json, &mut names, &mut hashes)?;
     }
     Ok((names, hashes))
 }
 
 pub(crate) fn diff_impact_with_options(
-    conn: &Connection,
+    lattice: &dyn LatticeView,
     root: &Path,
     target: &str,
     base: Option<&str>,
@@ -741,16 +730,17 @@ pub(crate) fn diff_impact_with_options(
         edge_types: None,
         page: options,
     };
-    let core = compute_core_change_impact(conn, root, "head", path_scope, base, policy, &request)?;
+    let core =
+        compute_core_change_impact(lattice, root, "head", path_scope, base, policy, &request)?;
     let fp = &core.snapshot.fingerprint;
     let ex = core.excluded_csv.as_deref();
     budget.check()?;
-    let tests = verified_reaching_tests_page(conn, &core.seed_hashes, 12, options, fp, ex)?;
+    let tests = verified_reaching_tests_page(lattice, &core.seed_hashes, 12, options, fp, ex)?;
     budget.check()?;
-    let uncovered_symbols = uncovered_symbols_page(conn, &core.seeds, options, fp)?;
+    let uncovered_symbols = uncovered_symbols_page(lattice, &core.seeds, options, fp)?;
     budget.check()?;
-    let affected_docs = governed_affected_docs_page(conn, &core.seed_hashes, options, fp, ex)?;
-    ensure_snapshot_stable(conn, root, "head", path_scope, base, policy, fp)?;
+    let affected_docs = governed_affected_docs_page(lattice, &core.seed_hashes, options, fp, ex)?;
+    ensure_snapshot_stable(lattice, root, "head", path_scope, base, policy, fp)?;
     Ok(json!({
         "mode": "diff_impact",
         "target": path_scope.unwrap_or(""),
@@ -769,7 +759,7 @@ pub(crate) fn diff_impact_with_options(
 }
 
 pub(super) fn changed_impact_with_path_options(
-    conn: &Connection,
+    lattice: &dyn LatticeView,
     root: &Path,
     mode: &str,
     path_scope: Option<&str>,
@@ -778,18 +768,18 @@ pub(super) fn changed_impact_with_path_options(
     if request.depth > 16 {
         bail!("depth must be <=16");
     }
-    let core = compute_core_change_impact(conn, root, mode, path_scope, None, None, request)?;
+    let core = compute_core_change_impact(lattice, root, mode, path_scope, None, None, request)?;
     let fp = &core.snapshot.fingerprint;
     let ex = core.excluded_csv.as_deref();
     let tests = verified_reaching_tests_page(
-        conn,
+        lattice,
         &core.seed_hashes,
         request.depth.max(12),
         request.page,
         fp,
         ex,
     )?;
-    ensure_snapshot_stable(conn, root, mode, path_scope, None, None, fp)?;
+    ensure_snapshot_stable(lattice, root, mode, path_scope, None, None, fp)?;
     Ok(json!({
         "selector":{"kind":"git_changes","mode":core.snapshot.mode},
         "direction":request.direction.as_str(),

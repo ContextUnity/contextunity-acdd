@@ -677,7 +677,14 @@ impl CodeMapReader {
             selector,
             path,
             opts,
-            Some(&crate::reader::governance::governing_invariants),
+            Some(&|conn, node_id| {
+                crate::store::lattice::governing_invariants_on(
+                    conn,
+                    crate::store::lattice::GoverningInvariantTarget::NodeId(node_id),
+                    Some(5),
+                    false,
+                )
+            }),
         )
         .map_err(IndexError::from_anyhow)
     }
@@ -883,28 +890,45 @@ impl CodeMapReader {
     #[cfg(any(test, feature = "test-support"))]
     pub fn count_executed_statements<T>(&self, f: impl FnOnce() -> T) -> (usize, T) {
         use std::sync::atomic::{AtomicUsize, Ordering};
+        struct TraceGuard(*mut rusqlite::ffi::sqlite3);
+        impl Drop for TraceGuard {
+            fn drop(&mut self) {
+                // SAFETY: `self.0` is the live handle borrowed from `self.conn()` for the duration
+                // of this scope; clearing the trace callback prevents dangling stack pointers on unwind.
+                unsafe {
+                    rusqlite::ffi::sqlite3_trace_v2(self.0, 0, None, std::ptr::null_mut());
+                }
+            }
+        }
         unsafe extern "C" fn trace_cb(
             _m: std::os::raw::c_uint,
             ctx: *mut std::os::raw::c_void,
             _p: *mut std::os::raw::c_void,
             _x: *mut std::os::raw::c_void,
         ) -> std::os::raw::c_int {
-            (*(ctx as *const AtomicUsize)).fetch_add(1, Ordering::SeqCst);
+            // SAFETY: `ctx` points to the pinned `count` stack local for the lifetime of `_guard`.
+            unsafe {
+                (*(ctx as *const AtomicUsize)).fetch_add(1, Ordering::SeqCst);
+            }
             0
         }
         let count = AtomicUsize::new(0);
-        unsafe {
+        // SAFETY: `self.conn()` stays live and unmoved for the duration of `_guard`, and
+        // `_guard` deregisters `trace_cb` before `count` is dropped, even if `f` panics.
+        let (handle, _guard) = unsafe {
+            let handle = self.conn().handle();
+            let guard = TraceGuard(handle);
             rusqlite::ffi::sqlite3_trace_v2(
-                self.conn().handle(),
+                handle,
                 rusqlite::ffi::SQLITE_TRACE_STMT as u32,
                 Some(trace_cb),
                 (&count as *const AtomicUsize) as *mut std::os::raw::c_void,
             );
-        }
+            (handle, guard)
+        };
+        let _ = handle;
         let res = f();
-        unsafe {
-            rusqlite::ffi::sqlite3_trace_v2(self.conn().handle(), 0, None, std::ptr::null_mut());
-        }
+        drop(_guard);
         (count.load(Ordering::SeqCst), res)
     }
     #[cfg(any(test, feature = "test-support"))]

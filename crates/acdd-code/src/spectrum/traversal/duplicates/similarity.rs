@@ -7,15 +7,11 @@ use super::types::{
     DuplicateLocation, DuplicateScanRequest, LiveDuplicateFile, MatchType, PreparedDupCandidate,
     ReuseHint, SymbolDuplicateReport,
 };
-use crate::models::{
-    details::NodeDetailKey,
-    tags::{EdgeKind, NodeKind},
-    StatementFingerprint,
-};
-use crate::store::test_scope::{load_test_line_spans, node_test_spans, FileRoles};
+use crate::models::{details::NodeDetailKey, tags::NodeKind, StatementFingerprint};
+use crate::store::lattice::LatticeView;
+use crate::store::test_scope::node_test_spans;
 use acdd_core::file_roles::{is_test_line, TestLineSpans};
 use anyhow::Result;
-use rusqlite::Connection;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 mod blocks;
@@ -136,30 +132,21 @@ fn push_symbol_group(
 type V1SkeletonMap = HashMap<String, Vec<(String, Vec<u64>)>>;
 
 fn load_cached_statement_skeletons(
-    conn: &Connection,
+    lattice: &dyn LatticeView,
     needed_paths: &HashSet<String>,
     fp_by_node: &mut HashMap<(String, String), Vec<StatementFingerprint>>,
 ) -> (HashSet<String>, V1SkeletonMap) {
     let mut resolved_v2: HashSet<String> = HashSet::new();
     let mut v1_skeletons: V1SkeletonMap = HashMap::new();
-    let Ok(mut skel_stmt) = conn.prepare("SELECT path, skeleton_blob FROM statement_skeletons")
-    else {
-        return (resolved_v2, v1_skeletons);
-    };
-    let Ok(mut skel_rows) = skel_stmt.query([]) else {
-        return (resolved_v2, v1_skeletons);
-    };
-    while let Ok(Some(row)) = skel_rows.next() {
-        let Some(path) = row
-            .get::<_, String>(0)
-            .ok()
-            .filter(|p| needed_paths.contains(p))
-        else {
+    let path_refs: Vec<&str> = needed_paths.iter().map(String::as_str).collect();
+    // allow-discard: absent skeleton table falls back to local_facts
+    let blobs = lattice
+        .statement_skeleton_blobs(&path_refs)
+        .unwrap_or_default();
+    for (path, blob) in blobs {
+        if !needed_paths.contains(&path) {
             continue;
-        };
-        let Ok(blob) = row.get::<_, Vec<u8>>(1) else {
-            continue;
-        };
+        }
         if let Some(decoded) = crate::semantic::typed_facts::decode_statement_skeleton_tuples(&blob)
         {
             for (node_id, stmts) in decoded {
@@ -176,21 +163,22 @@ fn load_cached_statement_skeletons(
 }
 
 fn load_fallback_local_facts_fingerprints(
-    conn: &Connection,
+    lattice: &dyn LatticeView,
     needed_paths: &HashSet<String>,
     resolved_v2: &HashSet<String>,
     v1_skeletons: &mut V1SkeletonMap,
     fp_by_node: &mut HashMap<(String, String), Vec<StatementFingerprint>>,
 ) -> Result<()> {
-    let mut stmt = conn.prepare("SELECT path, facts_blob FROM local_facts")?;
-    let mut rows = stmt.query([])?;
-    while let Some(row) = rows.next()? {
-        let path: String = row.get(0)?;
+    let missing: Vec<&str> = needed_paths
+        .iter()
+        .filter(|p| !resolved_v2.contains(*p))
+        .map(String::as_str)
+        .collect();
+    for (path, blob) in lattice.local_fact_blobs(Some(&missing))? {
         if !needed_paths.contains(&path) || resolved_v2.contains(&path) {
             continue;
         }
-        let Ok(typed) = crate::semantic::typed_facts::decode_facts(&row.get::<_, Vec<u8>>(1)?)
-        else {
+        let Ok(typed) = crate::semantic::typed_facts::decode_facts(&blob) else {
             continue;
         };
         for entry in typed.facts.statement_fingerprints {
@@ -209,7 +197,7 @@ fn load_fallback_local_facts_fingerprints(
 }
 
 fn load_statement_fingerprints_for_paths(
-    conn: &Connection,
+    lattice: &dyn LatticeView,
     needed_paths: &HashSet<String>,
 ) -> Result<HashMap<(String, String), Vec<StatementFingerprint>>> {
     let mut fp_by_node: HashMap<(String, String), Vec<StatementFingerprint>> = HashMap::new();
@@ -217,12 +205,12 @@ fn load_statement_fingerprints_for_paths(
         return Ok(fp_by_node);
     }
     let (resolved_v2, mut v1_skeletons) =
-        load_cached_statement_skeletons(conn, needed_paths, &mut fp_by_node);
+        load_cached_statement_skeletons(lattice, needed_paths, &mut fp_by_node);
     // Fall back to Zstd `local_facts` decompression only for paths missing v2 skeletons
     // (cold/synthetic DBs or pre-UX-005 v1 rows).
     if resolved_v2.len() < needed_paths.len() {
         load_fallback_local_facts_fingerprints(
-            conn,
+            lattice,
             needed_paths,
             &resolved_v2,
             &mut v1_skeletons,
@@ -409,10 +397,10 @@ fn drop_mirrored_hints(hints: &mut Vec<ReuseHint>) {
 }
 
 pub(crate) fn collect_symbol_duplicates(
-    conn: &Connection,
+    lattice: &dyn LatticeView,
     req: &DuplicateScanRequest<'_>,
 ) -> Result<SymbolDuplicateReport> {
-    collect_symbol_duplicates_with_live(Some(conn), req, &[], &HashSet::new())
+    collect_symbol_duplicates_with_live(Some(lattice), req, &[], &HashSet::new())
 }
 
 #[derive(Default)]
@@ -424,7 +412,7 @@ struct DuplicateCandidatePool {
 }
 
 fn load_db_duplicate_candidates(
-    conn: &Connection,
+    lattice: &dyn LatticeView,
     req: &DuplicateScanRequest<'_>,
     include_tests: bool,
     live_paths: &HashSet<&str>,
@@ -432,70 +420,31 @@ fn load_db_duplicate_candidates(
     skip_candidate: &impl Fn(&str, usize) -> bool,
     pool: &mut DuplicateCandidatePool,
 ) -> Result<()> {
-    let shadowed_paths = load_shadowed_paths(conn)?;
-    let standard_mapper_methods = load_standard_mapper_method_ids(conn, &shadowed_paths)?;
+    let shadowed_paths = load_shadowed_paths(lattice)?;
+    let standard_mapper_methods = load_standard_mapper_method_ids(lattice, &shadowed_paths)?;
     let mut needed_paths: HashSet<String> = HashSet::new();
 
-    let mut stmt = conn.prepare(&format!(
-        "SELECT n.id, n.name, n.qualname, n.kind, n.line, n.end_line, p.path,
-                COALESCE(json_extract(n.details, '$.signature'), ''),
-                (SELECT COUNT(DISTINCT e.src_hash) FROM edges e WHERE e.dst_hash = n.node_hash AND e.kind = '{calls}') AS inbound_callers,
-                COALESCE(
-                    json_extract(n.details, '$.{impl_trait}.text'),
-                    (SELECT json_extract(owner.details, '$.{impl_trait}.text')
-                     FROM edges e_own
-                     JOIN nodes owner ON owner.node_hash = e_own.src_hash
-                     WHERE e_own.dst_hash = n.node_hash
-                       AND e_own.kind = '{contains}'
-                       AND owner.kind = '{impl_kind}'
-                     LIMIT 1)
-                ) AS resolved_impl_trait,
-                json_extract(n.details, '$.{is_public}'),
-                json_extract(n.details, '$.{restricted}'),
-                json_extract(n.details, '$.{is_async}')
-         FROM nodes n
-         JOIN path_dictionary p ON p.path_id = n.path_id
-         LEFT JOIN files f ON f.path = p.path
-         WHERE n.kind IN ('{function}', '{method}')
-           AND (?1 = 1 OR (n.is_test = 0 AND n.generated = 0 AND COALESCE(f.is_test, 0) = 0))
-         ORDER BY p.path, n.line",
-        impl_trait = NodeDetailKey::IMPL_TRAIT,
-        is_public = NodeDetailKey::IS_PUBLIC,
-        restricted = NodeDetailKey::RESTRICTED_VISIBILITY,
-        is_async = NodeDetailKey::ASYNC,
-        calls = EdgeKind::Calls.as_str(),
-        contains = EdgeKind::Contains.as_str(),
-        impl_kind = NodeKind::Impl.as_str(),
-        function = NodeKind::Function.as_str(),
-        method = NodeKind::Method.as_str(),
-    ))?;
-
-    let mapped = stmt.query_map(rusqlite::params![i64::from(include_tests)], |row| {
-        let id: String = row.get(0)?;
-        let is_standard_mapper_impl = standard_mapper_methods.contains(&id);
-        Ok((
-            id,
-            DuplicateCandidate {
-                name: row.get(1)?,
-                qualname: row.get(2)?,
-                kind: row.get(3)?,
-                line: row.get(4)?,
-                end_line: row.get(5)?,
-                path: row.get(6)?,
-                signature: row.get(7)?,
-                inbound_callers: row.get(8)?,
-                impl_trait: row.get(9)?,
-                restriction: effective_restriction(
-                    row.get::<_, Option<bool>>(10)?.unwrap_or(false),
-                    row.get::<_, Option<String>>(11)?.as_deref(),
-                ),
-                is_standard_mapper_impl,
-                is_async: row.get::<_, Option<bool>>(12)?.unwrap_or(false),
-            },
-        ))
-    })?;
-    for entry in mapped {
-        let (id, cand) = entry?;
+    let raw_rows = lattice.duplicate_candidates(include_tests)?;
+    for r in raw_rows {
+        let is_standard_mapper_impl = standard_mapper_methods.contains(&r.id);
+        let id = r.id;
+        let cand = DuplicateCandidate {
+            name: r.name,
+            qualname: r.qualname,
+            kind: r.kind,
+            line: r.line,
+            end_line: r.end_line,
+            path: r.path,
+            signature: r.signature,
+            inbound_callers: r.inbound_callers,
+            impl_trait: r.impl_trait,
+            restriction: effective_restriction(
+                r.is_public.unwrap_or(false),
+                r.restricted_visibility.as_deref(),
+            ),
+            is_standard_mapper_impl,
+            is_async: r.is_async.unwrap_or(false),
+        };
         if live_paths.contains(cand.path.as_str())
             || suppressed_paths.contains(cand.path.as_str())
             || skip_candidate(&cand.path, cand.line)
@@ -508,9 +457,8 @@ fn load_db_duplicate_candidates(
         pool.is_probe.push(probe_hit);
         pool.raw_candidates.push(cand);
     }
-    drop(stmt);
 
-    pool.fp_by_node = load_statement_fingerprints_for_paths(conn, &needed_paths)?;
+    pool.fp_by_node = load_statement_fingerprints_for_paths(lattice, &needed_paths)?;
     Ok(())
 }
 
@@ -587,12 +535,12 @@ fn collect_live_duplicate_candidates(
 
 /// Test line spans (DB plus live overlay) used to include or exclude test code; empty when tests are fully in scope.
 fn scan_test_spans(
-    conn: Option<&Connection>,
+    lattice: Option<&dyn LatticeView>,
     needed: bool,
     live_files: &[LiveDuplicateFile<'_>],
 ) -> Result<TestLineSpans> {
-    let mut spans = match conn {
-        Some(c) if needed => load_test_line_spans(c)?,
+    let mut spans = match lattice {
+        Some(l) if needed => l.test_line_spans()?,
         _ => TestLineSpans::new(),
     };
     if needed {
@@ -607,20 +555,23 @@ fn scan_test_spans(
 }
 
 pub(crate) fn collect_symbol_duplicates_with_live(
-    conn: Option<&Connection>,
+    lattice: Option<&dyn LatticeView>,
     req: &DuplicateScanRequest<'_>,
     live_files: &[LiveDuplicateFile<'_>],
     suppressed_paths: &HashSet<&str>,
 ) -> Result<SymbolDuplicateReport> {
     let min_stmts = req.thresholds.min_lines.max(1);
     let live_paths: HashSet<&str> = live_files.iter().map(|f| f.path).collect();
-    let roles = conn.map(FileRoles::load).transpose()?.unwrap_or_default();
+    let roles = lattice
+        .map(LatticeView::file_roles)
+        .transpose()?
+        .unwrap_or_default();
     let include_tests = req.tests_only
         || roles.scope_is_test(req.scope)
         || req.probe_paths.is_some_and(|paths| {
             !paths.is_empty() && paths.iter().all(|p| roles.role(p).is_test())
         });
-    let test_spans = scan_test_spans(conn, req.tests_only || !include_tests, live_files)?;
+    let test_spans = scan_test_spans(lattice, req.tests_only || !include_tests, live_files)?;
     let skip_candidate = |path: &str, line: usize| {
         let role = roles.role(path);
         let spans = test_spans.get(path).map_or(&[][..], Vec::as_slice);
@@ -634,9 +585,9 @@ pub(crate) fn collect_symbol_duplicates_with_live(
     };
 
     let mut pool = DuplicateCandidatePool::default();
-    if let Some(conn) = conn {
+    if let Some(lattice) = lattice {
         load_db_duplicate_candidates(
-            conn,
+            lattice,
             req,
             include_tests,
             &live_paths,

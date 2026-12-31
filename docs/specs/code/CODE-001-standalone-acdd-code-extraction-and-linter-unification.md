@@ -207,7 +207,7 @@ subtasks:
 
 ```yaml
 task_ref: introduce-lattice-view-and-decouple-spectrum
-target: "Introduce typed LatticeView trait in store/ (SqliteLattice + InMemoryLattice) so spectrum/ carries zero rusqlite imports (ARCH-V010-SPECTRUM-NO-SQLITE 421 -> 0), zero raw Tree-sitter parser calls (ARCH-V010-NO-RAW-PARSER-IN-SPECTRUM 11 -> 0), zero raw DB opens (ARCH-V010-LINT-NO-RAW-DB-OPEN 1 -> 0 via pinned LatticeView in spectrum/lint/registry.rs), zero direct std::fs reads (ARCH-V010-LINT-NO-DIRECT-FS 2 -> 0 via read-only WorkspaceSourcePort in allow.rs/reader/edit_pulse/docs/production_paths), and zero raw string node/language fields (ARCH-V010-LINT-NO-RAW-NODE-STRINGS 3 -> 0 via typed NodeKind/LanguageId on IndexedNode and IndexedFile); eliminate all 3 thread-local sidechannels (ARCH-V010-CODE-NO-THREAD-LOCAL-SIDECHANNELS 3 -> 0: ACTIVE_LINT_CACHE -> SpectrumContext, LAST_EXPIRED_BUDGET in store/paging.rs -> typed StoreError, and LINE_FTS in store/symbols/preview.rs -> reader/store-scoped or pure-Rust tokenizer); migrate reader/eval.rs and reader/edit_pulse/ directly onto InMemoryLattice (deleting :memory: SQLite, 216-LOC populate_eval_db writer duplication, and with_text_only_neighbor_annotations hack); fold ast/visitor/special_case.rs into single-pass Atom facts on models/facts.rs (deleting hidden on-demand tree_sitter::Parser::new()); wrap sqlite3_trace_v2 in reader/codemap/ inside a panic-safe RAII Drop guard with explicit // SAFETY: comment; chunk dynamic IN (?, ...) clauses (<= 900 vars/chunk) inside SqliteLattice for spectrum/lint/hygiene/error_handling.rs; precompile globs via CompiledGlobSet across LintScope::in_scope, node_matches_symbols, reader/governance.rs, and lint_contract/selector.rs (ARCH-V010-CODE-NO-AD-HOC-GLOB-MATCHES 6 -> 0); and promote all 6 owned zero-violation ARCH-V010 rules (SPECTRUM-NO-SQLITE, NO-RAW-PARSER-IN-SPECTRUM, CODE-NO-THREAD-LOCAL-SIDECHANNELS, CODE-NO-CRATE-ALLOW-DEAD-CODE, LINT-NO-RAW-DB-OPEN, LINT-NO-DIRECT-FS) from warn to error in .acdd/lint/rules-v010-migration.yaml"
+target: "Slice 1 of LatticeView decoupling: add crates/acdd-code/src/store/lattice/{mod.rs,view.rs,sqlite.rs} (LatticeView trait + SqliteLattice with <= 900 IN-clause chunking + impl LatticeView for rusqlite::Connection, deferring InMemoryLattice to decouple-lint-analyze-and-in-memory-assay); migrate 100% of crates/acdd-code/src/spectrum/traversal/ (17 files) + spectrum/analyze/file_domains.rs onto &dyn LatticeView (0 rusqlite imports in spectrum/traversal/** and analyze/file_domains.rs); fold crates/acdd-code/src/ast/visitor/special_case.rs (-373 LOC) into single-pass models/facts.rs Atom extraction (deleting hidden on-demand tree_sitter::Parser::new()); retire store/paging.rs (ACTIVE_BUDGETS/LAST_EXPIRED_BUDGET) and store/symbols/preview.rs (LINE_FTS -> OnceLock<Mutex<Option<Connection>>>) thread_local! blocks; wrap sqlite3_trace_v2 in reader/codemap/facade.rs in a panic-safe RAII TraceGuard Drop with explicit // SAFETY: comment; precompile globs via CompiledGlobSet in lint_contract/selector.rs and reader/governance.rs; and promote ARCH-V010-CODE-NO-CRATE-ALLOW-DEAD-CODE from warn to error in .acdd/lint/rules-v010-migration.yaml"
 max_net_loc: 460
 contract_revision: 1
 depends_on:
@@ -223,15 +223,45 @@ scope:
   - crates/acdd-code/src/lint_contract/selector.rs
   - .acdd/lint/rules-v010-migration.yaml
 invariants:
-  - 'INV-CODE-FOUR-STAGE-PIPELINE: 100% of `rusqlite` inside `crates/acdd-code` is confined to `store/` behind `LatticeView` (`SqliteLattice` + `InMemoryLattice`); `spectrum/` holds zero `rusqlite`, zero raw Tree-sitter, zero `std::fs`, and zero `thread_local!` sidechannels; `reader/eval.rs` and `reader/edit_pulse/` run over `InMemoryLattice` with zero `:memory:` SQLite or `populate_eval_db`; `ARCH-V010-SPECTRUM-NO-SQLITE`, `ARCH-V010-NO-RAW-PARSER-IN-SPECTRUM`, `ARCH-V010-CODE-NO-THREAD-LOCAL-SIDECHANNELS`, `ARCH-V010-CODE-NO-CRATE-ALLOW-DEAD-CODE`, `ARCH-V010-LINT-NO-RAW-DB-OPEN`, and `ARCH-V010-LINT-NO-DIRECT-FS` are promoted to `error` at `0` violations.'
+  - 'INV-CODE-FOUR-STAGE-PIPELINE: `store/lattice/` exposes `LatticeView` + `SqliteLattice` (`<= 900` IN-clause chunking) + `impl LatticeView for rusqlite::Connection`; `spectrum/traversal/**` and `spectrum/analyze/file_domains.rs` carry zero `rusqlite` imports; `store/paging.rs` and `store/symbols/preview.rs` carry zero `thread_local!` blocks; `ast/visitor/special_case.rs` is folded into single-pass `models/facts.rs` Atom extraction; `sqlite3_trace_v2` unwinds via RAII `Drop`; and `ARCH-V010-CODE-NO-CRATE-ALLOW-DEAD-CODE` is promoted to `error` at `0` violations.'
 acceptance_criteria:
-  - 'AC-3: `spectrum/` compiles and passes tests with `0` violations on all 6 promoted error-severity `ARCH-V010-*` rules plus `0` on `ARCH-V010-LINT-NO-RAW-NODE-STRINGS` and `ARCH-V010-CODE-NO-AD-HOC-GLOB-MATCHES`; `reader/eval.rs` and `reader/edit_pulse/` pass over `InMemoryLattice` with parity against `SqliteLattice`; `sqlite3_trace_v2` unwinds safely via RAII `Drop`; `> 900`-node IN-clause queries batch without SQLite variable-limit failures; and `ast/visitor/special_case.rs` runs inside single-pass `Atom` extraction.'
+  - 'AC-3: `spectrum/traversal/**` and `spectrum/analyze/file_domains.rs` compile and pass over `&dyn LatticeView` with `0` `rusqlite` imports; `store/paging.rs` and `store/symbols/preview.rs` pass with `0` `thread_local!` blocks (preserving `LINE_FTS` diacritic parity); `sqlite3_trace_v2` unwinds safely via RAII `Drop`; `> 900`-node IN-clause queries batch without SQLite variable-limit failures; `ast/visitor/special_case.rs` is deleted and folded into `models/facts.rs`; `lint_contract/selector.rs` and `reader/governance.rs` use `CompiledGlobSet`; and `ARCH-V010-CODE-NO-CRATE-ALLOW-DEAD-CODE` enforces `error` at `0` violations.'
 status: planned
 subtasks:
-  - subtask_ref: introduce-lattice-view-and-in-memory-assay
-    title: "Introduce store::LatticeView (SqliteLattice with <=900-var IN chunking + InMemoryLattice), retire all 3 thread-locals (ACTIVE_LINT_CACHE/LAST_EXPIRED_BUDGET/LINE_FTS), wrap sqlite3_trace_v2 in RAII Drop, and migrate reader/{eval.rs,edit_pulse/} onto InMemoryLattice"
-  - subtask_ref: decouple-spectrum-and-promote-v010-error-rules
-    title: "Fold special_case.rs into models/facts.rs Atom extraction, migrate spectrum/ onto LatticeView + WorkspaceSourcePort + typed NodeKind/LanguageId + CompiledGlobSet, and promote all 6 owned ARCH-V010 rules to error"
+  - subtask_ref: introduce-lattice-view-and-retire-store-thread-locals
+    title: "Add store::lattice::{mod.rs,view.rs,sqlite.rs} (LatticeView + SqliteLattice with <=900-var IN chunking + impl for rusqlite::Connection), retire store/paging.rs and store/symbols/preview.rs thread_local! blocks, and wrap sqlite3_trace_v2 in RAII TraceGuard"
+  - subtask_ref: decouple-traversal-fold-special-case-and-promote-dead-code-rule
+    title: "Migrate spectrum/traversal/ and spectrum/analyze/file_domains.rs onto &dyn LatticeView, fold ast/visitor/special_case.rs into models/facts.rs, precompile globs in selector.rs and governance.rs, and promote ARCH-V010-CODE-NO-CRATE-ALLOW-DEAD-CODE to error"
+```
+
+### task: decouple-lint-analyze-and-in-memory-assay
+
+```yaml
+task_ref: decouple-lint-analyze-and-in-memory-assay
+target: "Slice 2 of LatticeView decoupling: add crates/acdd-code/src/store/lattice/memory.rs (InMemoryLattice), split store/lattice/sqlite.rs (877 prod LOC) along domain seams into store/lattice/sqlite/{mod.rs,traversal.rs,lint.rs,analyze.rs} below 1000 LOC, and extend LatticeView/SqliteLattice for remaining lint/analyze queries and pinned worker-lane snapshot handles (never tunneling new spectrum/lint/ or spectrum/analyze/ SQL strings through LatticeView::{query_page_str,query_count_str,query_rows_str,query_opaque_page}); migrate query_with_path_options (spectrum/traversal/mod.rs:24,51, deferred from W1 in #4005 Ruling 2) onto &dyn LatticeView so external &Connection callers coerce cleanly until W2 hoists reader/ dispatch out of spectrum/; migrate 100% of spectrum/lint/ (35 files) and remaining spectrum/analyze/ (11 files, incl. worktree_diff.rs) off rusqlite and open_raw_confined_readonly; migrate reader/eval.rs (deleting populate_eval_db -216 LOC) and reader/edit_pulse/ (deleting :memory: SQLite and with_text_only_neighbor_annotations) onto InMemoryLattice; retire ACTIVE_LINT_CACHE thread-local (spectrum/lint/mod.rs -> SpectrumContext), inject WorkspaceSourcePort (allow.rs, reader/edit_pulse/rules.rs) and SourceExtractor (remaining NO-RAW-PARSER-IN-SPECTRUM hits in spectrum/ + store/{symbols/preview.rs,test_scope.rs} + spectrum/traversal/duplicates/baseline.rs), type IndexedNode.{kind: NodeKind, language: LanguageId} and IndexedFile.language (LINT-NO-RAW-NODE-STRINGS), and precompile globs in lint/types/scope.rs + lint/catalog/rules.rs (CODE-NO-AD-HOC-GLOB-MATCHES); update delta_linked_worktree_overlay in crates/acdd-code/src/pipeline/delta.rs so manifests_changed || adapter_changed removes the overlay bundle, releases primary_db locks, and builds a local standalone index via cold::build_with_selection_and_guard instead of returning OVERLAY_POLICY_DRIFT (updating crates/acdd-code/tests/incremental/linked_overlay_parity.rs while keeping linked_worktree_overlay_parity_and_policy_drift_matrix stable); and promote the remaining 5 owned ARCH-V010 rules (SPECTRUM-NO-SQLITE, NO-RAW-PARSER-IN-SPECTRUM, CODE-NO-THREAD-LOCAL-SIDECHANNELS, LINT-NO-RAW-DB-OPEN, LINT-NO-DIRECT-FS) from warn to error in .acdd/lint/rules-v010-migration.yaml"
+max_net_loc: 460
+contract_revision: 1
+depends_on:
+  - introduce-lattice-view-and-decouple-spectrum
+tags:
+  - default
+scope:
+  - crates/acdd-code/src/store/
+  - crates/acdd-code/src/spectrum/
+  - crates/acdd-code/src/reader/
+  - crates/acdd-code/src/pipeline/delta.rs
+  - crates/acdd-code/tests/incremental/linked_overlay_parity.rs
+  - .acdd/lint/rules-v010-migration.yaml
+invariants:
+  - 'INV-CODE-FOUR-STAGE-PIPELINE: 100% of `rusqlite` inside `crates/acdd-code` is confined to `store/` behind `LatticeView` (`SqliteLattice` + `InMemoryLattice`); `spectrum/` holds zero `rusqlite`, zero raw Tree-sitter, zero `std::fs`, and zero `thread_local!` sidechannels; `reader/eval.rs` and `reader/edit_pulse/` run over `InMemoryLattice` with zero `:memory:` SQLite or `populate_eval_db`; `delta_linked_worktree_overlay` auto-falls back to a local standalone cold build on `manifests_changed || adapter_changed`; and `ARCH-V010-SPECTRUM-NO-SQLITE`, `ARCH-V010-NO-RAW-PARSER-IN-SPECTRUM`, `ARCH-V010-CODE-NO-THREAD-LOCAL-SIDECHANNELS`, `ARCH-V010-LINT-NO-RAW-DB-OPEN`, and `ARCH-V010-LINT-NO-DIRECT-FS` are promoted to `error` at `0` violations.'
+acceptance_criteria:
+  - 'AC-3: `spectrum/` compiles and passes tests with `0` violations on all 5 promoted error-severity `ARCH-V010-*` rules plus `0` on `ARCH-V010-LINT-NO-RAW-NODE-STRINGS` and `ARCH-V010-CODE-NO-AD-HOC-GLOB-MATCHES`; `reader/eval.rs` and `reader/edit_pulse/` pass over `InMemoryLattice` with parity against `SqliteLattice`; `delta_linked_worktree_overlay` clears the overlay bundle and rebuilds locally via `cold::build_with_selection_and_guard` on `manifests_changed || adapter_changed` instead of failing with `OVERLAY_POLICY_DRIFT` (covered by test).'
+status: planned
+subtasks:
+  - subtask_ref: add-in-memory-lattice-and-migrate-assay
+    title: "Add store/lattice/memory.rs (InMemoryLattice), extend LatticeView/SqliteLattice for lint/analyze + pinned snapshots, and migrate reader/eval.rs and reader/edit_pulse/ off :memory: SQLite and populate_eval_db"
+  - subtask_ref: decouple-lint-analyze-delta-fallback-and-promote-rules
+    title: "Migrate spectrum/lint/ and remaining spectrum/analyze/ off rusqlite/raw parser/thread-local/raw fs/raw strings, add delta_linked_worktree_overlay auto-fallback on manifests_changed || adapter_changed in pipeline/delta.rs, and promote the remaining 5 ARCH-V010 rules to error"
 ```
 
 ### task: split-lint-and-types-monoliths-and-stage-rules
@@ -242,7 +272,7 @@ target: "Split spectrum/lint/mod.rs (873 prod / 1,185 total LOC) into spectrum/l
 max_net_loc: 460
 contract_revision: 7
 depends_on:
-  - introduce-lattice-view-and-decouple-spectrum
+  - decouple-lint-analyze-and-in-memory-assay
 tags:
   - default
 scope:
