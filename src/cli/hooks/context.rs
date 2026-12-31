@@ -8,7 +8,8 @@
 use acdd_core::config::Adapter;
 use acdd_core::fs::confined_io::{checked_child, open_confined_regular_readonly};
 use acdd_core::path_policy::{normalize_rel_path_or_root, resolve_relative_path};
-use acdd_index::db::facade::hook_facts::{HookFacts, HookPathFact};
+use super::decision::HookFacts;
+use acdd_core::ports::code_client::HookPathSummary;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
@@ -146,14 +147,14 @@ fn classify_without_index(
     checkout_root: &Path,
     adapter: &Adapter,
     rel: &str,
-) -> Option<HookPathFact> {
+) -> Option<HookPathSummary> {
     let in_docs = matches_configured_prefix(rel, &adapter.docs);
     let in_roots = matches_configured_prefix(rel, &adapter.roots);
     if !in_docs && !in_roots {
         return None;
     }
     if rel.is_empty() {
-        return Some(HookPathFact {
+        return Some(HookPathSummary {
             is_file: false,
             is_doc: false,
             lines: 0,
@@ -163,7 +164,7 @@ fn classify_without_index(
     // allow-discard: symlink or escape outside checkout skips index-free fallback fact
     let full = checked_child(checkout_root, Path::new(rel)).ok()?;
     if full.is_dir() {
-        return Some(HookPathFact {
+        return Some(HookPathSummary {
             is_file: false,
             is_doc: in_docs,
             lines: 0,
@@ -174,7 +175,7 @@ fn classify_without_index(
         return None;
     }
     let lines = count_lines_capped(checkout_root, Path::new(rel), FALLBACK_LINE_CAP);
-    Some(HookPathFact {
+    Some(HookPathSummary {
         is_file: true,
         is_doc: in_docs || rel.ends_with(".md"),
         lines,

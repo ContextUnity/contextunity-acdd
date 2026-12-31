@@ -15,8 +15,6 @@ mod shell;
 
 use acdd_core::config::hooks::{HookMode, ToolMatcherKind as Kind};
 use acdd_core::config::{Adapter, ACDD_CONFIG_FILE};
-use acdd_core::fs::confined_io::checked_child;
-use acdd_core::path_policy::resolve_relative_path;
 use acdd_core::ports::code_client::{CodeProviderClient, CodeRequest, CodeResponse};
 use clap::{Args, Subcommand};
 use decision::Surface;

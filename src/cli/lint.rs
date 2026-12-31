@@ -356,7 +356,7 @@ pub(super) fn run_live_edit_fast(
     {
         live_paths.insert(0, t.to_owned());
     }
-    let mut checkout_root = ctx.root.to_path_buf();
+    let mut checkout_root = root.to_path_buf();
     let mut tool_result = None;
     let mut session_id = None;
     let mut scope_key = "primary".to_owned();
