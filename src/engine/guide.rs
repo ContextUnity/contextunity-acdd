@@ -287,7 +287,7 @@ fn topic_value(root: &Path, topic: &str, adapter: &scanner::Adapter) -> Result<V
             "types": ["architecture", "adr", "guide", "api", "plan"],
             "purpose": "Find and read documentation, then author valid metadata, links and invariants.",
             "steps": [
-                "Use `acdd_search(query, scope=\"docs\", include_excerpt=true)` to find relevant sections; CLI: `acdd docs search TERM`.",
+                "Use `acdd_search(pattern, scope=\"docs\", include_excerpt=true)` to find relevant sections; CLI: `acdd docs search TERM`.",
                 "Use `get_doc(path_or_id, detail=compact)` for an outline, then `get_doc(path_or_id, section=...)` or default full `get_doc(path_or_id)` for exact content; CLI: `acdd docs get docs/guide.md`.",
                 "Run `code_map_lint(categories=[\"docs\"])` / `acdd docs check` to verify frontmatter, relative links, and uniquely linked symbol/invariant claims."
             ],
@@ -302,7 +302,7 @@ fn topic_value(root: &Path, topic: &str, adapter: &scanner::Adapter) -> Result<V
                 "Start a run via `acdd start <spec_path>` or `acdd start --goal \"...\" [--workflow <ref>]`, then claim/verify/submit with flat CLI commands (`claim`, `verify`, `submit`, `next`, `status`, `show`, `clear`, `run`, `tool`) or the 5 MCP state tools (`acdd_state`, `acdd_claim`, `acdd_verify`, `acdd_submit`, `acdd_blackboard`)."
             ],
             "presets": {
-                "full": "code + lint + docs + spec + state + blackboard (all 18 static tools)",
+                "full": "code + lint + docs + spec + state + blackboard (all 17 static tools)",
                 "index": "code + lint + docs",
                 "spec": "spec (CLI validate/roadmap/draft without state.sqlite) + docs (4 MCP tools)",
                 "state": "state + blackboard + spec",

@@ -107,13 +107,7 @@ pub(super) fn summarize_spec_item_fields(
 
 pub(super) fn parse_frontmatter_metadata(markdown: &str) -> FrontmatterMeta {
     let mut meta = FrontmatterMeta::default();
-    let Some(rest) = markdown
-        .strip_prefix("---\n")
-        .or_else(|| markdown.strip_prefix("---\r\n"))
-    else {
-        return meta;
-    };
-    let Some((header, _)) = rest.split_once("\n---") else {
+    let Some(header) = acdd_core::spec::frontmatter::split_frontmatter(markdown).yaml else {
         return meta;
     };
     let Ok(yaml) = serde_yaml::from_str::<Value>(header) else {

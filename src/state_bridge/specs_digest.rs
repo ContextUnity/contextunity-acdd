@@ -7,7 +7,8 @@ use acdd_core::fs::walk::{nested_files_ignoring, CompiledWalkIgnore, WalkOptions
 use acdd_core::fs::ConfinedDir;
 use acdd_core::path_policy::normalize_rel_path;
 use acdd_core::ports::DomainCheckReq;
-use serde_json::{json, Value};
+use serde::Serialize;
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -120,12 +121,19 @@ pub(super) fn compute_specs_digest(
             }
         }
     }
-    let meta = json!({
-        "params": params,
-        "changed_paths": req.changed_paths,
-        "admitted_scope": req.admitted_scope,
-    });
-    digests.insert(meta_key.to_owned(), sha256_hex(meta.to_string().as_bytes()));
+    #[derive(Serialize)]
+    struct SpecsDigestMeta<'a> {
+        params: &'a Value,
+        changed_paths: &'a [String],
+        admitted_scope: &'a [String],
+    }
+    let meta = serde_json::to_string(&SpecsDigestMeta {
+        params,
+        changed_paths: &req.changed_paths,
+        admitted_scope: &req.admitted_scope,
+    })
+    .unwrap_or_default();
+    digests.insert(meta_key.to_owned(), sha256_hex(meta.as_bytes()));
     combine_file_hashes(&digests)
 }
 

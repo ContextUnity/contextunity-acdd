@@ -308,6 +308,15 @@ impl WorkspaceServices {
         lint_if_enabled(&self.adapter, &self.lint)
     }
 
+    /// Returns a subprocess [`SubprocessCodeProvider`] bound to this service's target worktree and code DB.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn code_provider(&self) -> super::code_domain::SubprocessCodeProvider {
+        let db =
+            acdd_core::config::resolve_code_db_path(&self.target_root, self.code_db.as_deref());
+        super::code_domain::SubprocessCodeProvider::new(self.target_root.clone(), db)
+    }
+
     /// Borrow the assembled [`CompositeDomainProvider`].
     pub fn providers(&self) -> &CompositeDomainProvider {
         &self.providers

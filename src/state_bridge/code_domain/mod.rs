@@ -6,6 +6,7 @@ mod command;
 mod common;
 mod context;
 mod diff_bounds;
+mod provider;
 
 mod review_signals;
 #[cfg(test)]
@@ -21,6 +22,9 @@ pub(crate) use command::{
 #[cfg(feature = "lint")]
 pub(crate) use command::{trimmed_rule_ids, CodeLint, LintAction, LintDiffSelector};
 pub use common::CodeDomainProvider;
+pub(crate) use provider::execution_digest_salt;
+#[cfg(any(test, feature = "test-support"))]
+pub use provider::SubprocessCodeProvider;
 pub(crate) use score_baseline::run_score_with_baseline_typed;
 
 use acdd_core::contracts::schema::SchemaDef;
@@ -141,7 +145,7 @@ impl DomainProvider for CodeDomainProvider {
                 self.observe_signature_scope_state(req)
                     .map(|(_, index_gen, _, live_digest)| {
                         let salt =
-                            format!("index_generation={index_gen};live_files_digest={live_digest}");
+                            provider::execution_digest_salt(&index_gen, &live_digest, None, None);
                         FreshnessObservation::Passed {
                             index_generation: Some(index_gen),
                             execution_digest_salt: Some(salt),

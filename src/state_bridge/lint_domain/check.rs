@@ -316,8 +316,11 @@ impl LintDomainProvider {
         );
         Ok(FreshnessObservation::Passed {
             index_generation: Some(index_gen.clone()),
-            execution_digest_salt: Some(format!(
-                "index_generation={index_gen};live_files_digest={live_digest}"
+            execution_digest_salt: Some(super::super::code_domain::execution_digest_salt(
+                &index_gen,
+                &live_digest,
+                None,
+                None,
             )),
         })
     }
@@ -356,8 +359,11 @@ impl LintDomainProvider {
                 return Ok(DomainCheckOutcome::Passed {
                     summary: "lint.lint: no indexable files in worktree".to_owned(),
                     diagnostics: Vec::new(),
-                    execution_digest_salt: Some(format!(
-                        "index_generation=no-index;live_files_digest={live_digest}"
+                    execution_digest_salt: Some(super::super::code_domain::execution_digest_salt(
+                        "no-index",
+                        &live_digest,
+                        None,
+                        None,
                     )),
                 });
             }
@@ -467,8 +473,11 @@ impl LintDomainProvider {
                     "lint.lint passed ({warnings} warning(s), {rules_evaluated} rule(s) evaluated)"
                 ),
                 diagnostics: xray_diagnostics,
-                execution_digest_salt: Some(format!(
-                    "index_generation={index_gen};live_files_digest={live_digest}"
+                execution_digest_salt: Some(super::super::code_domain::execution_digest_salt(
+                    &index_gen,
+                    &live_digest,
+                    None,
+                    None,
                 )),
             });
         }

@@ -38,10 +38,7 @@ pub(super) struct PreparedSeamState {
 
 impl PreparedSeamState {
     pub(super) fn salt(&self) -> String {
-        format!(
-            "index_generation={};live_files_digest={}",
-            self.index_gen, self.live_digest
-        )
+        super::execution_digest_salt(&self.index_gen, &self.live_digest, None, None)
     }
 }
 

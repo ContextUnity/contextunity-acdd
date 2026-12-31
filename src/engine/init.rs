@@ -1,12 +1,27 @@
 //! Workspace initialization (`acdd init`, `acdd guide init`): the only guide-adjacent file writer.
 
 use acdd_core::config::load_adapter;
+use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::git::git_command;
 use acdd_core::subsystems::SubsystemId;
-use anyhow::{bail, Result};
-use serde_json::{json, Value};
+use anyhow::Result;
+use serde::Serialize;
+use serde_json::Value;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// Typed response returned by [`initialize`].
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct InitResp {
+    pub(crate) root: PathBuf,
+    pub(crate) config_path: PathBuf,
+    pub(crate) workflow_path: PathBuf,
+    pub(crate) inherit: &'static str,
+    pub(crate) created_config: bool,
+    pub(crate) created_workflow: bool,
+    pub(crate) gitignore_path: PathBuf,
+    pub(crate) git_check_ignore_verified: bool,
+}
 
 /// Canonical `acdd.yaml` template.
 pub(crate) const TEMPLATE: &str = "\
@@ -19,21 +34,17 @@ ignore:
   - .venv
   - .git
 specs:
-  milestones:
-    path: docs/milestones
+  specs:
+    path: docs/specs
     prefixes: [AC]
-    digits: 3
-  plans:
-    path: docs/plans
-    prefixes: [PLAN]
     digits: 3
 workflows_dirs:
   - .acdd/workflows
-state_db: .acdd/state.sqlite
+state_store: sqlite://.acdd/state.sqlite
 retain_traces: 20
 ";
 
-/// Canonical `.gitignore` block ensuring `.acdd/workflows/**`, `.acdd/specs/**`, `.acdd/lint/**`, and `frameworks/**` remain tracked while runtime state/locks/traces stay ignored.
+/// Canonical `.gitignore` block ensuring `.acdd/workflows/**`, `.acdd/specs/**`, `.acdd/lint/**`, `.acdd/hooks.yaml`, and `.acdd/frameworks/**` remain tracked while runtime state/CAS/locks/traces stay ignored.
 const CANONICAL_GITIGNORE_BLOCK: &str = "\
 /.worktrees/
 !/.acdd/
@@ -45,11 +56,13 @@ const CANONICAL_GITIGNORE_BLOCK: &str = "\
 !/.acdd/lint/**
 !/.acdd/frameworks/
 !/.acdd/frameworks/**
+!/.acdd/hooks.yaml
 .acdd/*.sqlite*
 .acdd/*.lock
 .acdd/*.log
 .acdd/*.json
 .acdd/*.jsonl
+.acdd/cas/
 .acdd/reports/
 .acdd/run/
 .acdd/tmp/";
@@ -60,7 +73,11 @@ pub(crate) fn initialize(root: &Path, force: bool) -> Result<Value> {
     let workflow_yaml = root.join(".acdd/workflows/default.yaml");
 
     if acdd_yaml.exists() && workflow_yaml.exists() && !force {
-        bail!("acdd.yaml and .acdd/workflows/default.yaml already exist; pass --force to replace");
+        return Err(AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            "acdd.yaml and .acdd/workflows/default.yaml already exist; pass --force to replace",
+        )
+        .into());
     }
 
     let mut wrote_config = false;
@@ -108,26 +125,32 @@ pub(crate) fn initialize(root: &Path, force: bool) -> Result<Value> {
         .status
         .success();
         if !ignored_state {
-            bail!(
-                "GITIGNORE_VERIFICATION_FAILED: .gitignore did not ignore .acdd/state.sqlite; check repository ignore rules"
-            );
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                "GITIGNORE_VERIFICATION_FAILED: .gitignore did not ignore .acdd/state.sqlite; check repository ignore rules",
+            )
+            .into());
         }
         if ignored_workflow {
-            bail!("GITIGNORE_VERIFICATION_FAILED: .gitignore must not ignore .acdd/workflows/default.yaml");
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                "GITIGNORE_VERIFICATION_FAILED: .gitignore must not ignore .acdd/workflows/default.yaml",
+            )
+            .into());
         }
         git_check_ignore_verified = true;
     }
 
-    Ok(json!({
-        "root": root,
-        "config_path": acdd_yaml,
-        "workflow_path": workflow_yaml,
-        "inherit": inherit,
-        "created_config": wrote_config,
-        "created_workflow": wrote_workflow,
-        "gitignore_path": gitignore_path,
-        "git_check_ignore_verified": git_check_ignore_verified,
-    }))
+    Ok(serde_json::to_value(InitResp {
+        root: root.to_path_buf(),
+        config_path: acdd_yaml,
+        workflow_path: workflow_yaml,
+        inherit,
+        created_config: wrote_config,
+        created_workflow: wrote_workflow,
+        gitignore_path,
+        git_check_ignore_verified,
+    })?)
 }
 
 /// Insert or replace the canonical `.acdd/` `.gitignore` block idempotently.

@@ -153,8 +153,11 @@ impl CodeDomainProvider {
                     scoped_files.len()
                 ),
                 diagnostics: Vec::new(),
-                execution_digest_salt: Some(format!(
-                    "index_generation={index_gen};live_files_digest={live_digest}"
+                execution_digest_salt: Some(super::execution_digest_salt(
+                    &index_gen,
+                    &live_digest,
+                    None,
+                    None,
                 )),
             })
         } else {
