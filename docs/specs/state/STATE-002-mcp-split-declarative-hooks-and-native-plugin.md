@@ -287,7 +287,7 @@ acceptance_criteria:
 status: planned
 subtasks:
   - subtask_ref: hooks-yaml-schema-cache-and-validate
-    title: "Extend crates/acdd-core/src/config/hooks.rs for hooks.yaml validation, mode: block|advisory|allow, precedence, declarative debounce policies, digest-keyed caching, and active-claim.json micro-cache reads"
+    title: "Extend crates/acdd-core/src/config/hooks.rs for hooks.yaml validation, mode: block|advisory|allow, precedence, declarative debounce policies, extensible `security_fences:` (with `inherit:` over `builtin:security-fence` for blocked_programs/blocked_paths such as gopass, signal-cli, .gnupg), digest-keyed caching, and active-claim.json micro-cache reads"
   - subtask_ref: hook-pipeline-context-detectors-and-debounce-guard
     title: "Wire the 3-stage HookPipeline (ContextResolver for universal session_id + worktree resolution, pluggable typed domain HookDetectors, and shared DebounceGuard over .acdd/run/hook-guard/<session>.json) with graceful index-drift fallback across PreToolUse, PostToolUse, PreInvocation, and live-edit"
   - subtask_ref: fail-closed-git-shell-tokenizer-and-self-approve-deny
