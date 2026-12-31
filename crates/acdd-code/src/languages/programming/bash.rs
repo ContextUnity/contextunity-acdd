@@ -96,7 +96,11 @@ impl LanguageProfile for Bash {
     }
 
     fn grammar(&self, _path: &str) -> tree_sitter::Language {
-        tree_sitter_bash::language()
+        tree_sitter_bash::LANGUAGE.into()
+    }
+
+    fn grammar_fidelity(&self) -> crate::languages::profile::language_profile::GrammarFidelity {
+        crate::languages::profile::language_profile::GrammarFidelity::BestEffort
     }
 
     fn symbol_kind(&self, kind: &str) -> Option<&'static str> {

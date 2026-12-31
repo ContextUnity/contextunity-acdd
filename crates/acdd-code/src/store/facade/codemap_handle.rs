@@ -130,6 +130,7 @@ impl IndexError {
     }
 
     /// Returns the typed interrupt metadata when a query was interrupted by the execution budget.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn operation_interrupt(&self) -> Option<&QueryInterrupt> {
         match self {
             Self::OperationInterrupted(intr) => Some(intr),

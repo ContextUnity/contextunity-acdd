@@ -67,7 +67,6 @@ static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     ],
     imports: &[
         "namespace_use_clause",
-        "namespace_use_group_clause",
         "include_expression",
         "include_once_expression",
         "require_expression",
@@ -130,7 +129,7 @@ static PHP_VALUE_POSITION: ValuePositionSyntax = ValuePositionSyntax {
         ValueSlotSyntax::new("assignment_expression", "right"),
         ValueSlotSyntax::new("augmented_assignment_expression", "right"),
         ValueSlotSyntax::new("return_statement", ""),
-        ValueSlotSyntax::new("property_initializer", ""),
+        ValueSlotSyntax::new("property_element", "default_value"),
         ValueSlotSyntax::last("const_element", 2),
         ValueSlotSyntax::new("arrow_function", "body"),
     ],
@@ -272,7 +271,7 @@ impl LanguageProfile for Php {
         &["php"]
     }
     fn grammar(&self, _path: &str) -> tree_sitter::Language {
-        tree_sitter_php::language_php()
+        tree_sitter_php::LANGUAGE_PHP.into()
     }
     fn symbol_kind(&self, kind: &str) -> Option<&'static str> {
         match kind {
@@ -352,17 +351,17 @@ impl LanguageProfile for Php {
         )
     }
     fn extract_imports(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
-        if matches!(
-            ctx.node.kind(),
-            "namespace_use_clause" | "namespace_use_group_clause"
-        ) {
+        if ctx.node.kind() == "namespace_use_clause" {
             let target = syntax::named(
                 ctx.node,
                 ctx.source,
                 &["qualified_name", "namespace_name", "name"],
             );
             if let Some(target) = target {
-                let full_target = if ctx.kind() == "namespace_use_group_clause" {
+                let full_target = if ctx
+                    .ancestor(1)
+                    .is_some_and(|p| p.kind() == "namespace_use_group")
+                {
                     ctx.ancestor(2)
                         .and_then(|declaration| {
                             syntax::named(declaration, ctx.source, &["namespace_name"])
@@ -372,8 +371,10 @@ impl LanguageProfile for Php {
                     None
                 };
                 let target = full_target.as_deref().unwrap_or(target);
-                let alias = syntax::child(ctx.node, &["namespace_aliasing_clause"])
-                    .and_then(|n| syntax::named(n, ctx.source, &["name"]))
+                let alias = ctx
+                    .node
+                    .child_by_field_name("alias")
+                    .map(|n| text(n, ctx.source))
                     .or_else(|| target.rsplit('\\').next());
                 ctx.import_module(facts, target, alias.map(str::to_owned));
             }

@@ -161,10 +161,10 @@ fn built_nodes_keep_owner_paths_and_repeatable_merkle_leaves() {
     let schema_sql = |mutation| {
         match mutation {
         SchemaMutation::UnsupportedSchemaVersion => {
-            "UPDATE metadata SET value='23' WHERE key='schema_version'"
+            "UPDATE metadata SET value='24' WHERE key='schema_version'"
         }
         SchemaMutation::PreviousSchemaVersion => {
-            "UPDATE metadata SET value='21' WHERE key='schema_version'"
+            "UPDATE metadata SET value='22' WHERE key='schema_version'"
         }
         SchemaMutation::LegacyIndexSemantics => {
             "UPDATE metadata SET value='15' WHERE key='schema_version'; UPDATE metadata SET value='old-v15-semantics' WHERE key='index_semantics_version'"
@@ -281,8 +281,8 @@ fn built_nodes_keep_owner_paths_and_repeatable_merkle_leaves() {
             )
             .unwrap();
         assert_eq!(
-            schema_after_rebuild,
-            acdd_core::config::ENGINE_SCHEMA_VERSION,
+            schema_after_rebuild.parse::<u32>().ok(),
+            Some(acdd_core::config::ENGINE_SCHEMA_VERSION),
             "{}",
             schema_label(mutation)
         );

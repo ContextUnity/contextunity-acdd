@@ -507,14 +507,32 @@ const RETURN_TYPES: &[(&str, &str, &str, i64)] = &[
 #[test]
 fn callable_facts_matrix() {
     let facts = |conn: &rusqlite::Connection, callable: &str| -> serde_json::Value {
-        let details: String = conn
+        let (path, details): (String, String) = conn
             .query_row(
-                "SELECT details FROM nodes WHERE name = ?1 AND kind IN ('function', 'method', 'class')",
+                "SELECT p.path, n.details FROM nodes n JOIN path_dictionary p ON p.path_id = n.path_id WHERE n.name = ?1 AND n.kind IN ('function', 'method', 'class')",
                 [callable],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        let mut merged: serde_json::Value = serde_json::from_str(&details).unwrap();
+        let blob: Vec<u8> = conn
+            .query_row(
+                "SELECT facts_blob FROM local_facts WHERE path = ?1",
+                [&path],
                 |row| row.get(0),
             )
             .unwrap();
-        serde_json::from_str(&details).unwrap()
+        let typed = acdd_code::semantic::typed_facts::decode_facts(&blob).unwrap();
+        if let Some(node) = typed.nodes.iter().find(|n| {
+            n.name == callable && matches!(n.kind.as_str(), "function" | "method" | "class")
+        }) {
+            if let (Some(dst), Some(src)) = (merged.as_object_mut(), node.details.as_object()) {
+                for (k, v) in src {
+                    dst.entry(k.clone()).or_insert_with(|| v.clone());
+                }
+            }
+        }
+        merged
     };
     for &(path, source, callable, key, expected) in CALLABLE_FACTS {
         let details = facts(&index_in_memory(&[(path, source)]), callable);

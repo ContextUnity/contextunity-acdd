@@ -150,7 +150,7 @@ pub trait LatticeView {
         &self,
         scope: &str,
         rooted_globs: &[&str],
-    ) -> Result<Vec<(String, String, String, String)>>;
+    ) -> Result<Vec<RawUnresolvedDep>>;
     fn file_domain_paths(&self, scope: &str) -> Result<Vec<String>>;
     fn file_domain_nodes(&self, paths_json: &str) -> Result<Vec<RawNodeSummary>>;
     fn file_domain_edges(&self, paths_json: &str) -> Result<Vec<(i64, i64, String)>>;
@@ -195,6 +195,9 @@ pub trait LatticeView {
     /// Returns `(nodes_page, excluded_entrypoints_count)` for unwired `Function`/`Method` nodes.
     fn unwired_paged(&self, options: &QueryOptions) -> Result<(serde_json::Value, usize)>;
 }
+
+/// Raw unresolved relative dependency row: `(path, symbol, kind, resolution, line)`.
+pub type RawUnresolvedDep = (String, String, String, String, i64);
 
 /// Raw indexed node row loaded by [`LintLattice::lint_nodes`].
 #[derive(Debug, Clone)]
@@ -243,6 +246,12 @@ pub type RawErrorHandling = (i64, String, String, String, String);
 pub type RawStubParam = (i64, String, String, i64, Option<String>, Option<String>);
 /// Raw doc symbol-claim candidate row: `(path, id, name, qualname, line, end_line)`.
 pub type RawDocClaimTarget = (String, String, String, String, i64, i64);
+/// Stored syntax error/gap row: `(path, line, end_line, language, message)`.
+pub(crate) type RawSyntaxError = (String, i64, i64, String, String);
+
+/// Stored local/1-hop analysis-gap span: `(path, line, end_line, is_parse_gap)`.
+pub(crate) type RawAnalysisGapSpan = (String, usize, usize, bool);
+
 /// Raw syntax homonym row.
 pub type RawHomonym = (
     String,
@@ -302,7 +311,8 @@ pub trait LintLattice: LatticeView {
         lower: &str,
         upper: &str,
         profiles_json: &str,
-    ) -> Result<Vec<(String, i64, String)>>;
+    ) -> Result<Vec<RawSyntaxError>>;
+    fn lint_analysis_gap_spans(&self, best_effort_json: &str) -> Result<Vec<RawAnalysisGapSpan>>;
     fn lint_type_homonym_rows(&self) -> Result<Vec<RawHomonym>>;
     fn lint_scoped_nodes(
         &self,
@@ -313,7 +323,7 @@ pub trait LintLattice: LatticeView {
     ) -> Result<Vec<RawScopedLintNode>>;
     fn lint_broken_doc_links(&self, doc_path: &str) -> Result<Vec<(String, i64, Option<String>)>>;
     fn lint_doc_metadata_nodes(&self, doc_path: &str) -> Result<Vec<(String, i64, String)>>;
-    fn lint_stored_doc_errors(&self) -> Result<Vec<(String, i64, String)>>;
+    fn lint_stored_doc_errors(&self) -> Result<Vec<(String, i64, String, String)>>;
     fn lint_indexed_code_paths(&self, paths_json: &str) -> Result<HashSet<String>>;
     fn lint_doc_claim_targets(&self, paths_json: &str) -> Result<Vec<RawDocClaimTarget>>;
     fn lint_governed_invariant_edges(&self) -> Result<Vec<(i64, i64)>>;

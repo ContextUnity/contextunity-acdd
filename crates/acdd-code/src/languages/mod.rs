@@ -233,7 +233,9 @@ fn collect_rust_import_candidates(
     }
 }
 
-impl dependency_registry::DependencyRegistry {
+use dependency_registry::DependencyRegistry;
+
+impl DependencyRegistry {
     /// Resolves bounded worktree-relative file candidates referenced by an import expression.
     pub fn import_file_candidates(
         &self,
@@ -494,7 +496,7 @@ mod tests {
     fn syntax_grammar_spec_compiles_valid_and_rejects_unknown_selectors() {
         use super::{CallForm, DeclarationRole, ImportKind, SyntaxGrammarSpec, Visibility};
 
-        let grammar = tree_sitter_typescript::language_typescript();
+        let grammar: tree_sitter::Language = tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into();
         let valid = SyntaxGrammarSpec {
             declaration_roles: &[("function_declaration", DeclarationRole::Function)],
             call_forms: &[

@@ -235,7 +235,7 @@ fn removal_assessment_names_each_indexed_blocker_without_changing_verdict() -> R
     assert_eq!(isolated["nodes"]["items"][0]["is_seed"], true);
     conn.execute("INSERT INTO resolution_coverage(path_id,line,expression_id,status,evidence_id,reason_id) VALUES(4,1,1,'unresolved',1,0)",[])?;
     conn.execute(
-        "INSERT INTO errors(path,line,message) VALUES('other.py',1,'syntax error')",
+        "INSERT INTO errors(path,line,end_line,message) VALUES('other.py',1,1,'syntax error')",
         [],
     )?;
     let unrelated = traversal::removal_paged_with_path(

@@ -104,62 +104,78 @@ pub(super) fn operation_scope(value: &Value, kind: DiscoveryKind) -> Option<Stri
     }
 }
 fn render_overview_counts_and_languages(out: &mut String, value: &Value) {
-    if let Some(counts) = value.get("counts").filter(|c| c.is_object()) {
-        let line = |counts: &Value| {
-            [
-                ("files", "files"),
-                ("nodes", "nodes"),
-                ("edges", "edges"),
-                ("doc_sections", "doc sections"),
-                ("parse_errors", "parse errors"),
-                ("unresolved", "unresolved"),
-                ("external_imports", "external"),
-            ]
-            .into_iter()
-            .filter_map(|(k, lbl)| counts.get(k).map(|c| format!("{lbl}: {}", scalar_text(c))))
-            .collect::<Vec<_>>()
-            .join(" | ")
-        };
-        if let (Some(primary), Some(linked)) = (counts.get("primary"), counts.get("linked")) {
-            out.push_str(&format!(
-                "\n## Indexed counts\n\n- Primary: {}\n- Linked workspaces: {}\n",
-                line(primary),
-                line(linked)
-            ));
-        } else {
-            let totals = line(counts);
-            if !totals.is_empty() {
-                out.push_str(&format!("\n## Indexed counts\n\n- {totals}\n"));
-            }
-        }
-    }
-    if let Some(languages) = value
+    render_overview_counts(out, value);
+    let Some(languages) = value
         .get("languages")
         .and_then(page_items)
         .filter(|l| !l.is_empty())
-    {
-        out.push_str("\n## Languages\n\n");
-        for lang in languages {
-            let name = text_field(lang, "language").unwrap_or("unknown");
-            out.push_str(&format!(
-                "- `{}`: {} files",
-                escape_text(name),
-                lang.get("files")
-                    .map(scalar_text)
-                    .unwrap_or_else(|| "unavailable".into())
-            ));
-            for (f, d) in [
-                ("resolved", "resolved"),
-                ("unresolved", "unresolved"),
-                ("ambiguous", "ambiguous"),
-                ("external_imports", "external references"),
-                ("parse_errors", "parse errors"),
-            ] {
-                if let Some(c) = lang.get(f) {
-                    out.push_str(&format!("; {d}: {}", scalar_text(c)));
-                }
+    else {
+        return;
+    };
+    out.push_str("\n## Languages\n\n");
+    for lang in languages {
+        let files = lang
+            .get("files")
+            .map(scalar_text)
+            .unwrap_or_else(|| "unavailable".into());
+        out.push_str(&format!(
+            "- `{}`: {files} files",
+            escape_text(text_field(lang, "language").unwrap_or("unknown"))
+        ));
+        for (f, d) in [
+            ("resolved", "resolved"),
+            ("unresolved", "unresolved"),
+            ("ambiguous", "ambiguous"),
+            ("external_imports", "external references"),
+            ("parse_errors", "parse errors"),
+            ("parse_gaps", "parse gaps"),
+        ] {
+            if let Some(c) = lang
+                .get(f)
+                .filter(|c| !(f == "parse_gaps" && c.as_u64() == Some(0)))
+            {
+                out.push_str(&format!("; {d}: {}", scalar_text(c)));
             }
-            out.push('\n');
+        }
+        out.push('\n');
+    }
+}
+
+fn render_overview_counts(out: &mut String, value: &Value) {
+    let Some(counts) = value.get("counts").filter(|c| c.is_object()) else {
+        return;
+    };
+    let line = |counts: &Value| {
+        [
+            ("files", "files"),
+            ("nodes", "nodes"),
+            ("edges", "edges"),
+            ("doc_sections", "doc sections"),
+            ("parse_errors", "parse errors"),
+            ("parse_gaps", "parse gaps"),
+            ("unresolved", "unresolved"),
+            ("external_imports", "external"),
+        ]
+        .into_iter()
+        .filter_map(|(k, lbl)| {
+            counts
+                .get(k)
+                .filter(|c| !(k == "parse_gaps" && c.as_u64() == Some(0)))
+                .map(|c| format!("{lbl}: {}", scalar_text(c)))
+        })
+        .collect::<Vec<_>>()
+        .join(" | ")
+    };
+    if let (Some(primary), Some(linked)) = (counts.get("primary"), counts.get("linked")) {
+        out.push_str(&format!(
+            "\n## Indexed counts\n\n- Primary: {}\n- Linked workspaces: {}\n",
+            line(primary),
+            line(linked)
+        ));
+    } else {
+        let totals = line(counts);
+        if !totals.is_empty() {
+            out.push_str(&format!("\n## Indexed counts\n\n- {totals}\n"));
         }
     }
 }

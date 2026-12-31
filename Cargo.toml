@@ -24,7 +24,7 @@ indexmap = { version = "2", features = ["serde"] }
 rmcp = { version = "3.4", features = ["transport-io", "schemars"] }
 clap = { version = "4.5", features = ["derive", "env"] }
 rusqlite = { version = "0.31", features = ["bundled", "modern_sqlite", "hooks", "limits", "backup"] }
-tree-sitter = "0.22"
+tree-sitter = "0.25"
 pulldown-cmark = { version = "0.10", default-features = false }
 rayon = "1.10"
 tokio = { version = "1.38", features = ["rt-multi-thread", "macros", "io-std", "sync", "fs", "signal", "process", "io-util", "time"] }

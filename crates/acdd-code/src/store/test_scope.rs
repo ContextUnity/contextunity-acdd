@@ -4,7 +4,7 @@ use crate::models::{details::NodeDetailFlags, tags::NodeKind, Facts, Node};
 use crate::semantic::typed_facts::TypedFacts;
 use crate::store::reader::selectors::path_bounds;
 use acdd_core::contracts::facts::FileRole;
-use acdd_core::file_roles::{classify_path, is_test_line, TestLineSpans};
+use acdd_core::file_roles::{classify_path, is_test_line};
 use anyhow::Result;
 use rusqlite::Connection;
 use std::collections::HashMap;
@@ -47,32 +47,6 @@ pub fn source_test_spans(path: &str, language: &str, source: &str) -> Result<Vec
         registry,
     )?;
     Ok(node_test_spans(&typed.facts.nodes))
-}
-
-/// Inclusive test line spans per path, loaded from the persisted nodes: the one span provider.
-pub(crate) fn load_test_line_spans(conn: &Connection) -> Result<TestLineSpans> {
-    let mut spans = TestLineSpans::new();
-    let mut stmt = conn.prepare(
-        "SELECT p.path, n.line, n.end_line, n.is_test, n.details
-         FROM nodes n
-         JOIN path_dictionary p ON p.path_id = n.path_id
-         WHERE n.is_test != 0 OR n.details LIKE '%cfg(%test%'",
-    )?;
-    let mut rows = stmt.query([])?;
-    while let Some(row) = rows.next()? {
-        let path: String = row.get(0)?;
-        let flags = NodeDetailFlags::from_json(&row.get::<_, String>(4)?);
-        let (line, end_line) = (row.get::<_, i64>(1)?, row.get::<_, i64>(2)?);
-        if let Some(span) = test_span(
-            row.get::<_, i64>(3)? != 0,
-            &flags,
-            crate::models::sql_usize(line, 0),
-            crate::models::sql_usize(end_line, 0),
-        ) {
-            spans.entry(path).or_default().push(span);
-        }
-    }
-    Ok(spans)
 }
 
 /// Persisted `files.file_role` per indexed path; paths absent from it are live files classified by `classify_path`.
@@ -147,7 +121,7 @@ pub(crate) fn compute_test_scope(typed: &TypedFacts) -> (bool, Vec<(usize, usize
     )
 }
 /// Canonical public non-test callables of a file: the surface the public-signature diff compares.
-pub fn public_callable_nodes<'a, 'b>(
+pub(crate) fn public_callable_nodes<'a, 'b>(
     facts: &'a Facts,
     file_is_test: bool,
     test_spans: &'b [(usize, usize)],

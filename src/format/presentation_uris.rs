@@ -287,6 +287,7 @@ fn attach_traversal_presentation_uris(root: &Path, adapter: &Adapter, value: &mu
         "analysis_gaps",
         "untested_public_surface",
         "errors",
+        "parse_gaps",
         "resolution",
         "external_imports",
         "doc_diagnostics",
@@ -295,6 +296,7 @@ fn attach_traversal_presentation_uris(root: &Path, adapter: &Adapter, value: &mu
         "resolution_statuses",
         "resolution_causes",
         "parse_error_languages",
+        "parse_gap_languages",
         "dead_tails",
     ] {
         if let Some(page) = value.get_mut(field) {

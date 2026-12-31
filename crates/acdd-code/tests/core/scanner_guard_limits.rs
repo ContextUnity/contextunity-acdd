@@ -343,7 +343,10 @@ fn scanner_delta_policy_matrix() {
                     |row| row.get(0),
                 )
                 .unwrap();
-            assert_eq!(version, acdd_core::config::ENGINE_SCHEMA_VERSION);
+            assert_eq!(
+                version.parse::<u32>().ok(),
+                Some(acdd_core::config::ENGINE_SCHEMA_VERSION)
+            );
             let raw: String = conn
                 .query_row(
                     "SELECT value FROM metadata WHERE key='adapter'",

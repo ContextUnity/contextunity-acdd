@@ -335,7 +335,7 @@ pub(super) fn spec_for(javascript: bool) -> &'static SyntaxGrammarSpec {
 pub(in crate::languages) fn spec_for_language(
     language: &tree_sitter::Language,
 ) -> &'static SyntaxGrammarSpec {
-    if *language == tree_sitter_javascript::language() {
+    if *language == tree_sitter_javascript::LANGUAGE.into() {
         &JS_SPEC
     } else {
         &TS_SPEC
@@ -352,7 +352,7 @@ pub(super) fn compiled_for_language(
     static TSX: OnceLock<Option<crate::languages::types::CompiledSyntaxGrammar>> = OnceLock::new();
     let slot = if javascript {
         &JS
-    } else if *language == tree_sitter_typescript::language_tsx() {
+    } else if *language == tree_sitter_typescript::LANGUAGE_TSX.into() {
         &TSX
     } else {
         &TS
@@ -630,9 +630,9 @@ mod tests {
     #[test]
     fn compiled_for_language_reuses_static_grammar_across_declarations() {
         for (js, lang) in [
-            (true, tree_sitter_javascript::language()),
-            (false, tree_sitter_typescript::language_typescript()),
-            (false, tree_sitter_typescript::language_tsx()),
+            (true, tree_sitter_javascript::LANGUAGE.into()),
+            (false, tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into()),
+            (false, tree_sitter_typescript::LANGUAGE_TSX.into()),
         ] {
             let first = compiled_for_language(js, &lang).expect("compiled grammar");
             for _ in 0..256 {

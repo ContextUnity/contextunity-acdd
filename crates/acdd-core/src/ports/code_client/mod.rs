@@ -412,19 +412,39 @@ mod tests {
         .is_err());
         // Build framework_rule_diagnostics identity: valid Route/DI decode, malformed Route/extra fail closed
         for (id_json, expected) in [
-            (r#"{"callee":"app.get","method":"GET"}"#, Some(FrameworkRuleIdentityView::Route { callee: "app.get".into(), method: "GET".into() })),
-            (r#"{"callee":"fixture"}"#, Some(FrameworkRuleIdentityView::DependencyInjection { callee: "fixture".into() })),
+            (
+                r#"{"callee":"app.get","method":"GET"}"#,
+                Some(FrameworkRuleIdentityView::Route {
+                    callee: "app.get".into(),
+                    method: "GET".into(),
+                }),
+            ),
+            (
+                r#"{"callee":"fixture"}"#,
+                Some(FrameworkRuleIdentityView::DependencyInjection {
+                    callee: "fixture".into(),
+                }),
+            ),
             (r#"{"callee":"fixture","method":7}"#, None),
             (r#"{"callee":"fixture","extra":1}"#, None),
         ] {
             let line = format!(
                 "{{\"kind\":\"build\",\"output_root\":\"r\",\"files\":1,\"output\":\"db\",\"framework_rule_diagnostics\":[{{\"framework\":\"f\",\"workspace\":\"w\",\"language\":\"py\",\"rule_domain\":\"route\",\"code\":\"W1\",\"removed_eligible_rule_identities\":[{id_json}]}}]}}\n"
             );
-            let res = read_ndjson_frame::<_, CodeResponse>(&mut Cursor::new(line), MAX_CODE_RPC_FRAME_BYTES);
+            let res = read_ndjson_frame::<_, CodeResponse>(
+                &mut Cursor::new(line),
+                MAX_CODE_RPC_FRAME_BYTES,
+            );
             match expected {
                 Some(want) => match res.unwrap().unwrap() {
-                    CodeResponse::Build { framework_rule_diagnostics, .. } => {
-                        assert_eq!(framework_rule_diagnostics[0].removed_eligible_rule_identities, vec![want]);
+                    CodeResponse::Build {
+                        framework_rule_diagnostics,
+                        ..
+                    } => {
+                        assert_eq!(
+                            framework_rule_diagnostics[0].removed_eligible_rule_identities,
+                            vec![want]
+                        );
                     }
                     other => panic!("unexpected {other:?}"),
                 },

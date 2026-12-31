@@ -147,6 +147,9 @@ pub(super) fn collect_signals(
     for v in &report.partition(&req, None)?.visible {
         let is_test_dup =
             v.category == LintCategory::Duplicates && inputs.roles.role(&v.path).is_test();
+        if v.rule_id.as_str() == BuiltinRuleId::SyntaxParseGap.as_str() {
+            continue;
+        }
         let axis = match v.axis {
             _ if is_test_dup => ScoreAxisId::TestSignalIsolation,
             axis => axis.unwrap_or(ScoreAxisId::AgentIntegrityErrorHygiene),

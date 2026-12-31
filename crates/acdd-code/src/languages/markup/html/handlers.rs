@@ -260,9 +260,12 @@ pub(super) fn extract_handlers(context: &mut ScriptExtraction<'_>, tag: Syntax<'
             .match_indices('&')
             .any(|(offset, _)| is_html_entity(&context.source[start + offset..end]))
         {
+            let line = value.start_position().row + 1;
+            let end_line = (value.end_position().row + 1).max(line);
             context.facts.push_error(Diagnostic {
                 path: context.path.into(),
-                line: value.start_position().row + 1,
+                line,
+                end_line,
                 message: "HTML-encoded JavaScript handler requires decoding".into(),
             });
             return Ok(std::ops::ControlFlow::Continue(()));

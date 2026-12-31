@@ -13,7 +13,7 @@ use crate::models::Facts;
 use tree_sitter::Node as Syntax;
 
 fn language() -> tree_sitter::Language {
-    tree_sitter_go::language()
+    tree_sitter_go::LANGUAGE.into()
 }
 
 fn go_kind(kind: &str) -> Option<&'static str> {
@@ -86,7 +86,7 @@ static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
         sleep_callees: &["Sleep"],
         ..crate::languages::types::TestFactSpec::NONE
     }),
-    pattern_wrappers: &["source_file"],
+    pattern_wrappers: &["source_file", "statement_list"],
     expression_wrappers: &["expression_statement"],
     module_scopes: &["source_file"],
     signature_bodies: &["block"],

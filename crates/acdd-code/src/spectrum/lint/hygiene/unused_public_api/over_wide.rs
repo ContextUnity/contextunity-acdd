@@ -5,12 +5,13 @@ use crate::languages::by_id;
 use crate::languages::dependency_registry::DependencyRegistry;
 use crate::languages::profile::visibility::VisibilityModel;
 use crate::lint_contract::{BuiltinRuleId, LintCategory, LintSeverity};
-use crate::spectrum::lint::types::{LintScope, LintViolation};
+use crate::spectrum::lint::types::{AnalysisGapIndex, LintScope, LintViolation};
 use crate::spectrum::traversal::dead_tails::DeadTailsNode;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 pub(crate) struct OverWideInputs<'a> {
     pub(crate) scope: &'a LintScope,
+    pub(crate) gaps: &'a AnalysisGapIndex,
     pub(crate) nodes: &'a HashMap<i64, DeadTailsNode>,
     pub(crate) exported: HashSet<i64>,
     pub(crate) name_refs: &'a HashMap<String, HashSet<String>>,
@@ -155,11 +156,14 @@ pub(crate) fn emit_over_wide_violations(
         let file_scoped = visibility_model(&node.language) == VisibilityModel::FileAndBarrel;
         let consumed = ev.consumers.contains_key(&node.hash)
             || file_scoped && used_in_own_file.contains(&node.hash);
+        let start = crate::models::sql_usize(node.line, 1);
+        let end = crate::models::sql_usize(node.end_line, 1).max(start);
         if !(ev.live_nodes.contains(&node.hash) || file_scoped)
             || !consumed
             || cross.contains(&node.hash)
             || !inputs.scope.in_scope(&node.path)
             || !should_track_public_item(node, inputs.enum_qualnames, inputs.build_script_files)
+            || inputs.gaps.is_poisoned(&node.path, start, end)
         {
             continue;
         }

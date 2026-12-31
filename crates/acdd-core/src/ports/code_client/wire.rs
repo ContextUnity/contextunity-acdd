@@ -34,12 +34,9 @@ pub struct CodeHandshake {
 impl CodeHandshake {
     /// Returns the handshake descriptor for the current build.
     pub fn current() -> Result<Self, AcddError> {
-        let engine_schema_version =
-            SchemaVersionRegistry::parse_engine_schema_version(ENGINE_SCHEMA_VERSION)
-                .map_err(|skew| skew.into_acdd_error())?;
         Ok(Self {
             protocol_version: SchemaVersionRegistry::CODE_PROVIDER_PROTOCOL_VERSION,
-            engine_schema_version,
+            engine_schema_version: ENGINE_SCHEMA_VERSION,
         })
     }
 

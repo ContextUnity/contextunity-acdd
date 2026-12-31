@@ -221,13 +221,21 @@ fn project_file_domains<'a>(
         file_errors.sort_unstable_by(|left, right| {
             left.line
                 .cmp(&right.line)
+                .then_with(|| {
+                    left.end_line
+                        .max(left.line)
+                        .cmp(&right.end_line.max(right.line))
+                })
                 .then_with(|| left.message.as_bytes().cmp(right.message.as_bytes()))
         });
         for error in file_errors {
             let line = i64::try_from(error.line).context("diagnostic line exceeds SQLite range")?;
+            let end_line = i64::try_from(error.end_line.max(error.line))
+                .context("diagnostic end_line exceeds SQLite range")?;
             let hasher = row_hasher(&mut errors, "errors", &error.path);
             hasher.encode_text(&error.path);
             hasher.encode_int(line);
+            hasher.encode_int(end_line);
             hasher.encode_text(&error.message);
         }
 

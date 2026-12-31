@@ -7,7 +7,7 @@ use tree_sitter::{Node, Parser};
 pub(crate) fn visit_toml_pairs(source: &str, visitor: &mut impl FnMut(&str, Node<'_>)) {
     let mut parser = Parser::new();
     if parser
-        .set_language(&tree_sitter_toml_ng::language())
+        .set_language(&tree_sitter_toml_ng::LANGUAGE.into())
         .is_err()
     {
         return;

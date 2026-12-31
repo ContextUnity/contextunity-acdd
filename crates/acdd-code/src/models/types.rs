@@ -688,6 +688,8 @@ pub struct Diagnostic {
     pub path: String,
     /// One-based source line.
     pub line: usize,
+    /// One-based inclusive end line (`>= line`).
+    pub end_line: usize,
     /// Human-readable diagnostic message.
     pub message: String,
 }

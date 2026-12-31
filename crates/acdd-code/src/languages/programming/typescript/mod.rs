@@ -86,11 +86,11 @@ fn language(path: &str, language: &str) -> tree_sitter::Language {
         || path.ends_with(".mjs")
         || path.ends_with(".cjs")
     {
-        tree_sitter_javascript::language()
+        tree_sitter_javascript::LANGUAGE.into()
     } else if path.ends_with(".tsx") {
-        tree_sitter_typescript::language_tsx()
+        tree_sitter_typescript::LANGUAGE_TSX.into()
     } else {
-        tree_sitter_typescript::language_typescript()
+        tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into()
     }
 }
 

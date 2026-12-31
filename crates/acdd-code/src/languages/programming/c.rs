@@ -147,7 +147,7 @@ impl LanguageProfile for CProfile {
         &["c", "h"]
     }
     fn grammar(&self, _path: &str) -> tree_sitter::Language {
-        tree_sitter_c::language()
+        tree_sitter_c::LANGUAGE.into()
     }
     fn symbol_kind(&self, kind: &str) -> Option<&'static str> {
         c_family::symbol_kind(kind)

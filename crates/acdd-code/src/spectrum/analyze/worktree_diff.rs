@@ -219,7 +219,8 @@ fn read_overlay_slice(
                 ),
             )),
         )
-    } else if schema_version != ENGINE_SCHEMA_VERSION {
+    } else if !crate::store::schema::schema_version_matches(&schema_version, ENGINE_SCHEMA_VERSION)
+    {
         (
             "stale_schema",
             Some(diag(

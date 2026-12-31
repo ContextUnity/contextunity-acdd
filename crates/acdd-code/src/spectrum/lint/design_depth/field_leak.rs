@@ -18,6 +18,7 @@ pub(crate) fn field_leak(
 ) -> Result<()> {
     let carriers = crate::store::lattice::LintLattice::lint_wire_schema_hashes(conn)?;
     let conventions = std::sync::Arc::clone(index.framework_conventions(conn)?);
+    let _ = index.analysis_gaps(conn)?;
     with_graph(conn, index, |index, nodes, edges| {
         collect_field_leaks(
             index,
@@ -105,6 +106,10 @@ fn collect_field_leaks(
         if is_node_excluded(index, caller)
             || is_node_excluded(index, field)
             || is_node_excluded(index, owner)
+            || index.cached_analysis_gaps().is_some_and(|gaps| {
+                gaps.is_poisoned(&caller.path, caller.line, caller.end_line)
+                    || gaps.is_poisoned(&field.path, field.line, field.end_line)
+            })
         {
             continue;
         }

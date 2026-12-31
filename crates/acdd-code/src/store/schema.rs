@@ -118,6 +118,7 @@ CREATE TABLE IF NOT EXISTS shared_owners (
 CREATE TABLE IF NOT EXISTS errors (
     path TEXT NOT NULL,
     line INTEGER NOT NULL,
+    end_line INTEGER NOT NULL,
     message TEXT NOT NULL
 );
 
@@ -224,6 +225,14 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_coverage_evidence_text ON coverage_evidenc
 pub(crate) fn initialize_code_map_schema(conn: &rusqlite::Connection) -> anyhow::Result<()> {
     conn.execute_batch(SCHEMA_DDL)?;
     Ok(())
+}
+
+/// Returns `true` when persisted metadata text `raw` parses strictly to `expected`.
+pub(crate) fn schema_version_matches(raw: &str, expected: u32) -> bool {
+    matches!(
+        acdd_core::config::versions::SchemaVersionRegistry::parse_engine_schema_version(raw),
+        Ok(version) if version == expected
+    )
 }
 
 /// SQL predicate excluding paths whose persisted `files.file_role` is `archive`; `path_col` names the path column to test.

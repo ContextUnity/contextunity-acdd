@@ -501,7 +501,7 @@ mod tests {
         let source = format!("const TABLE: &[fn()] = [{items}];");
         let mut parser = tree_sitter::Parser::new();
         parser
-            .set_language(&tree_sitter_rust::language())
+            .set_language(&tree_sitter_rust::LANGUAGE.into())
             .expect("rust grammar");
         let tree = parser.parse(&source, None).expect("parsed");
         let const_node = tree.root_node().named_child(0).expect("const_item");

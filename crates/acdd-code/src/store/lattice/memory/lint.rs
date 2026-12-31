@@ -5,9 +5,10 @@ use crate::models::details::{NodeDetailFlags, NodeDetailKey};
 use crate::models::sql_usize;
 use crate::models::tags::{CoverageStatus, EdgeKind, LanguageId, NodeKind};
 use crate::store::lattice::view::{
-    path_in_scope, BudgetScope, LintLattice, RawCallOccurrence, RawDocClaimTarget,
-    RawErrorHandling, RawExternalCoverage, RawHomonym, RawLintEdge, RawLintFile, RawLintNode,
-    RawScopedLintNode, RawStubExclusion, RawStubParam, ScopedLintNodeFilter,
+    path_in_scope, BudgetScope, LintLattice, RawAnalysisGapSpan, RawCallOccurrence,
+    RawDocClaimTarget, RawErrorHandling, RawExternalCoverage, RawHomonym, RawLintEdge, RawLintFile,
+    RawLintNode, RawScopedLintNode, RawStubExclusion, RawStubParam, RawSyntaxError,
+    ScopedLintNodeFilter,
 };
 use crate::store::paging::ActiveBudget;
 use crate::store::test_scope::{is_prod_extent_node, test_span};
@@ -448,21 +449,46 @@ impl LintLattice for InMemoryLattice {
         lower: &str,
         upper: &str,
         profiles_json: &str,
-    ) -> Result<Vec<(String, i64, String)>> {
+    ) -> Result<Vec<RawSyntaxError>> {
         let profiles = json_set(profiles_json);
-        let mut rows: Vec<_> = self
+        let mut rows: Vec<RawSyntaxError> = self
             .errors
             .iter()
-            .filter(|(p, _, _)| range_matches(p, prefix, lower, upper))
-            .filter(|(p, _, _)| {
-                self.file_by_path
+            .filter(|(p, _, _, _)| range_matches(p, prefix, lower, upper))
+            .filter_map(|(p, line, end_line, msg)| {
+                let lang = self
+                    .file_by_path
                     .get(p)
-                    .is_some_and(|&i| profiles.contains(&self.files[i].language))
+                    .map(|&i| self.files[i].language.as_str())?;
+                profiles
+                    .contains(lang)
+                    .then(|| (p.clone(), *line, *end_line, lang.to_owned(), msg.clone()))
             })
-            .cloned()
             .collect();
         rows.sort();
         Ok(rows)
+    }
+    fn lint_analysis_gap_spans(&self, best_effort_json: &str) -> Result<Vec<RawAnalysisGapSpan>> {
+        let best_effort = json_set(best_effort_json);
+        let mut out = Vec::new();
+        for (p, line, end_line, _) in &self.errors {
+            if self
+                .file_by_path
+                .get(p)
+                .is_some_and(|&i| best_effort.contains(&self.files[i].language))
+            {
+                let start = sql_usize(*line, 1);
+                let end = sql_usize(*end_line, 1).max(start);
+                out.push((p.clone(), start, end, true));
+            }
+        }
+        for c in &self.coverage {
+            if c.expression == acdd_core::contracts::facts::MACRO_EXPANSION_NOT_ANALYZED_MARKER {
+                let line = sql_usize(c.line, 1);
+                out.push((c.path.clone(), line, line, false));
+            }
+        }
+        Ok(out)
     }
     fn lint_type_homonym_rows(&self) -> Result<Vec<RawHomonym>> {
         let mut parents: HashMap<i64, Vec<i64>> = HashMap::new();
@@ -589,16 +615,15 @@ impl LintLattice for InMemoryLattice {
             .map(|n| (n.path.clone(), n.line, n.details_raw.clone()))
             .collect())
     }
-    fn lint_stored_doc_errors(&self) -> Result<Vec<(String, i64, String)>> {
+    fn lint_stored_doc_errors(&self) -> Result<Vec<(String, i64, String, String)>> {
         let mut rows: Vec<_> = self
             .errors
             .iter()
-            .filter(|(p, _, _)| {
-                self.file_by_path
-                    .get(p)
-                    .is_some_and(|&i| self.files[i].file_role == FileRole::Documentation)
+            .filter_map(|(p, line, _, msg)| {
+                let f = &self.files[*self.file_by_path.get(p)?];
+                (f.file_role == FileRole::Documentation)
+                    .then(|| (p.clone(), *line, f.language.clone(), msg.clone()))
             })
-            .cloned()
             .collect();
         rows.sort();
         Ok(rows)
@@ -708,19 +733,20 @@ impl LintLattice for InMemoryLattice {
             .into_iter()
             .skip(options.offset)
             .take(options.limit)
-            .map(|(path, line, message)| {
-                let lang = self
-                    .file_by_path
-                    .get(&path)
-                    .map_or("", |&i| self.files[i].language.as_str());
-                let (msg, truncated) = if !full && message.len() > 512 {
-                    (message.chars().take(512).collect::<String>(), true)
+            .map(|(path, line, end_line, lang, message)| {
+                let (rule_id, severity) = if crate::languages::profile::language_profile::GrammarFidelity::for_language(&lang).is_best_effort() {
+                    ("syntax.parse_gap", "warn")
                 } else {
-                    (message, false)
+                    ("syntax.parse", "error")
+                };
+                let (msg, truncated) = if !full && message.len() > 512 {
+                    (message.chars().take(512).collect::<String>(), 1i64)
+                } else {
+                    (message, 0i64)
                 };
                 serde_json::json!({
-                    "rule_id": "syntax.parse", "severity": "error", "language": lang,
-                    "path": path, "line": line, "message": msg, "message_truncated": truncated,
+                    "rule_id": rule_id, "severity": severity, "language": lang,
+                    "path": path, "line": line, "end_line": end_line, "message": msg, "message_truncated": truncated,
                 })
             })
             .collect();

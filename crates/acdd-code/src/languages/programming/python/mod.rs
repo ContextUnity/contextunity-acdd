@@ -803,7 +803,7 @@ pub(crate) static PROFILES: &[&dyn LanguageProfile] = &[&PYTHON];
 
 /// Returns the compiled Tree-sitter grammar for Python source files.
 pub(crate) fn language() -> tree_sitter::Language {
-    tree_sitter_python::language()
+    tree_sitter_python::LANGUAGE.into()
 }
 
 /// Maps a Tree-sitter Python syntax node kind to its indexed symbol category.

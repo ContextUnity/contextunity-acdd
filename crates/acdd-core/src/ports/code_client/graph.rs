@@ -418,6 +418,7 @@ pub struct ProveRemovalQueryView {
     pub safe_to_remove: bool,
     pub unresolved_references: u64,
     pub parse_errors: u64,
+    pub parse_gaps: u64,
     pub proof_scope: String,
     pub generation: String,
 }
@@ -432,6 +433,7 @@ pub struct SyntaxDiagnosticView {
     pub language: String,
     pub path: String,
     pub line: i64,
+    pub end_line: i64,
     pub message: String,
     pub message_truncated: i64,
 }

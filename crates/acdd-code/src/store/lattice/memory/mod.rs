@@ -651,7 +651,7 @@ impl LatticeView for InMemoryLattice {
         &self,
         scope: &str,
         rooted_globs: &[&str],
-    ) -> Result<Vec<(String, String, String, String)>> {
+    ) -> Result<Vec<super::view::RawUnresolvedDep>> {
         if rooted_globs.is_empty() {
             return Ok(Vec::new());
         }
@@ -666,13 +666,14 @@ impl LatticeView for InMemoryLattice {
                     .any(|g| sqlite_glob_match(g, &c.expression))
                 && !c.expression.contains('(')
                 && !c.expression.contains('.')
-                && seen.insert((c.path.as_str(), c.expression.as_str()))
+                && seen.insert((c.path.as_str(), c.expression.as_str(), c.line))
             {
                 out.push((
                     c.path.clone(),
                     c.expression.clone(),
                     "unresolved".to_owned(),
                     unres.to_owned(),
+                    c.line,
                 ));
             }
         }

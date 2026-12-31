@@ -61,7 +61,7 @@ fwd_lattice! {
     fn statement_skeleton_blobs(&self, paths: &[&str]) -> Result<Vec<(String, Vec<u8>)>>;
     fn local_fact_blobs(&self, paths: Option<&[&str]>) -> Result<Vec<(String, Vec<u8>)>>;
     fn local_fact_blobs_for_expressions(&self, exprs: &[&str]) -> Result<Vec<(String, Vec<u8>)>>;
-    fn unresolved_relative_deps(&self, scope: &str, rooted_globs: &[&str]) -> Result<Vec<(String, String, String, String)>>;
+    fn unresolved_relative_deps(&self, scope: &str, rooted_globs: &[&str]) -> Result<Vec<super::view::RawUnresolvedDep>>;
     fn file_domain_paths(&self, scope: &str) -> Result<Vec<String>>;
     fn file_domain_nodes(&self, paths_json: &str) -> Result<Vec<RawNodeSummary>>;
     fn file_domain_edges(&self, paths_json: &str) -> Result<Vec<(i64, i64, String)>>;

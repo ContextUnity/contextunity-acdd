@@ -47,7 +47,7 @@ impl LanguageProfile for Yaml {
         &["yaml", "yml"]
     }
     fn grammar(&self, _path: &str) -> tree_sitter::Language {
-        tree_sitter_yaml::language()
+        tree_sitter_yaml::LANGUAGE.into()
     }
     fn symbol_kind(&self, kind: &str) -> Option<&'static str> {
         matches!(kind, "block_mapping_pair" | "flow_pair").then_some("variable")

@@ -45,7 +45,7 @@ pub const DEFAULT_LINT_DIR: &str = ".acdd/lint";
 pub const DEFAULT_FRAMEWORKS_DIR: &str = ".acdd/frameworks";
 
 /// Current engine schema version stored in database metadata.
-pub const ENGINE_SCHEMA_VERSION: &str = "22";
+pub const ENGINE_SCHEMA_VERSION: u32 = 23;
 
 /// Standard directory and file names ignored during scanning.
 pub const DEFAULT_IGNORED_NAMES: &[&str] = &[

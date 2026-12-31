@@ -470,9 +470,12 @@ impl<'a> ScopeTraversal<'_, 'a> {
 
 fn record_syntax_diagnostic<'a>(context: &VisitContext<'a>, node: Syntax<'a>, facts: &mut Facts) {
     if !context.profile.ignore_syntax_error(context.source, node) {
+        let line = node.start_position().row + context.offset + 1;
+        let end_line = (node.end_position().row + context.offset + 1).max(line);
         facts.push_error(Diagnostic {
             path: context.path.into(),
-            line: node.start_position().row + context.offset + 1,
+            line,
+            end_line,
             message: format!(
                 "syntax {} at column {}",
                 node.kind(),

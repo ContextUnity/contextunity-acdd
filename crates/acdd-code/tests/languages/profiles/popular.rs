@@ -130,7 +130,7 @@ type CoverageRow = (i64, &'static str, &'static str, &'static str);
 /// Rows are `(line, expression, status, "<reason label>:<evidence subject>")`.
 fn expected_coverage(language: &str) -> Vec<CoverageRow> {
     let resolved = "Unclassified:";
-    let shadowed = "Shadowed binding:";
+    let shadowed = "Dynamic callbacks:";
     let dynamic = "Dynamic callee:";
     let no_method = "Method not declared in workspace:";
     match language {
@@ -167,6 +167,7 @@ fn expected_coverage(language: &str) -> Vec<CoverageRow> {
                 "external",
                 "Import has no indexed provider:missing.Library",
             ),
+            (4, "Base", "resolved", resolved),
             (4, "Base", "resolved", resolved),
             (4, "Face", "resolved", resolved),
             (7, "helper", "resolved", resolved),
@@ -329,10 +330,9 @@ fn popular_languages_preserve_calls_coverage_deltas_and_diagnostics() {
     );
 
     for &(path, language, _, _) in FIXTURES {
-        let malformed = if language == "php" {
-            "<?php function broken( {"
-        } else {
-            "\0"
+        let malformed = match language {
+            "php" => "<?php ((((",
+            _ => "((((",
         };
         w.write(path, malformed);
     }

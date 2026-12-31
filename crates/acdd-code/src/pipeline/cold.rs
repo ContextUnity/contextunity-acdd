@@ -268,8 +268,9 @@ fn atomic_build(
         let extract_cpu_ms = extract_cpu_start
             .zip(acdd_core::platform::sys::process_cpu_time_ms())
             .map(|(start, end)| (end - start).max(0.0));
-        let framework_rule_diagnostics = dependencies
-            .framework_rule_diagnostics(
+        let framework_rule_diagnostics =
+            crate::languages::dependency_registry::DependencyRegistry::framework_rule_diagnostics(
+                &dependencies,
                 streamed
                     .entries
                     .iter()

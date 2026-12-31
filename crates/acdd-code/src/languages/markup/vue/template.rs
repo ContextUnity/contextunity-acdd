@@ -63,7 +63,7 @@ pub(super) fn extract(
     flows: Option<&mut crate::semantic::typed_facts::FlowStore>,
 ) -> Result<()> {
     let masked = TemplateMasker::mask(source, |_| {}, None);
-    let tree = crate::languages::with_warm_parser("html", tree_sitter_html::language(), |html| {
+    let tree = crate::languages::with_warm_parser("html", tree_sitter_html::LANGUAGE.into(), |html| {
         html.parse(masked.as_ref(), None)
     })?
     .context("Vue template parse cancelled")?;
@@ -108,7 +108,7 @@ pub(super) fn extract(
     let scopes = std::collections::HashMap::from([(owner.clone(), module.to_owned())]);
     crate::languages::with_warm_parser(
         "javascript",
-        tree_sitter_javascript::language(),
+        tree_sitter_javascript::LANGUAGE.into(),
         |javascript| {
             let mut document = TemplateDocument {
                 path,
@@ -514,9 +514,12 @@ impl TemplateDocument<'_, '_> {
         let row = point.row;
         let root = tree.root_node();
         if root.has_error() {
+            let line = row + 1;
+            let end_line = (root.end_position().row + 1).max(line);
             self.facts.push_error(Diagnostic {
                 path: path.into(),
-                line: row + 1,
+                line,
+                end_line,
                 message: "unsupported Vue JavaScript template expression".into(),
             });
             return;

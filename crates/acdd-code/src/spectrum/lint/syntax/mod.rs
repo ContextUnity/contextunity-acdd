@@ -109,20 +109,30 @@ pub(crate) fn collect_parse_violations(
     let profiles_json = serde_json::to_string(&profiles)?;
     let prefix_target = scope.exact_prefix().unwrap_or("");
     let (lower, upper) = path_bounds(prefix_target);
-    for (path, line, message) in crate::store::lattice::LintLattice::lint_syntax_errors(
-        conn,
-        prefix_target,
-        &lower,
-        &upper,
-        &profiles_json,
-    )? {
+    for (path, line, _end_line, language, message) in
+        crate::store::lattice::LintLattice::lint_syntax_errors(
+            conn,
+            prefix_target,
+            &lower,
+            &upper,
+            &profiles_json,
+        )?
+    {
         if !scope.in_scope(&path) {
             continue;
         }
+        let (rule_id, severity) =
+            if crate::languages::profile::language_profile::GrammarFidelity::for_language(&language)
+                .is_best_effort()
+            {
+                (BuiltinRuleId::SyntaxParseGap, LintSeverity::Warn)
+            } else {
+                (BuiltinRuleId::SyntaxParse, LintSeverity::Error)
+            };
         violations.push(LintViolation {
             category: LintCategory::Syntax,
-            rule_id: LintViolation::static_rule_id(BuiltinRuleId::SyntaxParse.as_str()),
-            severity: LintSeverity::Error,
+            rule_id: LintViolation::static_rule_id(rule_id.as_str()),
+            severity,
             path,
             line: Some(crate::models::sql_usize(line, 1)),
             column: None,

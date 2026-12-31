@@ -4,13 +4,14 @@ use super::types::{
 };
 use crate::store::lattice::LatticeView;
 use anyhow::Result;
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 pub(crate) struct DanglingCall {
     pub(crate) path: String,
     pub(crate) symbol: String,
     pub(crate) kind: String,
     pub(crate) resolution: String,
+    pub(crate) lines: Vec<usize>,
 }
 
 fn build_siblings_by_qualname(liveness: &Liveness) -> HashMap<(&str, &str), Vec<i64>> {
@@ -297,19 +298,25 @@ pub(crate) fn collect_dangling_calls(
 ) -> Result<Vec<DanglingCall>> {
     let rooted_globs = crate::languages::types::token_relative_globs();
     let rooted_refs: Vec<&str> = rooted_globs.iter().map(String::as_str).collect();
-    let mut seen = BTreeSet::new();
-    for (path, symbol, kind, resolution) in lattice.unresolved_relative_deps(scope, &rooted_refs)? {
+    let mut by_key: BTreeMap<(String, String, String, String), BTreeSet<usize>> = BTreeMap::new();
+    for (path, symbol, kind, resolution, line) in
+        lattice.unresolved_relative_deps(scope, &rooted_refs)?
+    {
         if is_dangling_internal_symbol(&symbol, &liveness.node_names, &liveness.module_names) {
-            seen.insert((path, symbol, kind, resolution));
+            by_key
+                .entry((path, symbol, kind, resolution))
+                .or_default()
+                .insert(crate::models::sql_usize(line, 1));
         }
     }
-    Ok(seen
+    Ok(by_key
         .into_iter()
-        .map(|(path, symbol, kind, resolution)| DanglingCall {
+        .map(|((path, symbol, kind, resolution), lines)| DanglingCall {
             path,
             symbol,
             kind,
             resolution,
+            lines: lines.into_iter().collect(),
         })
         .collect())
 }

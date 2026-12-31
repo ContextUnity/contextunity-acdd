@@ -110,15 +110,17 @@ pub fn overview_with_options(conn: &Connection, request: &OverviewOptions<'_>) -
             CoverageStatus::Unresolved.as_str(),
             CoverageStatus::External.as_str(),
         );
+        let best_effort_json =
+            crate::languages::profile::language_profile::GrammarFidelity::best_effort_json()?;
         let lang_sql = format!(
-            "SELECT l.language,coalesce(fc.files,0) files,coalesce(r.resolved,0) resolved,coalesce(r.ambiguous,0) ambiguous,coalesce(r.unresolved,0) unresolved,coalesce(r.external_imports,0) external_imports,coalesce(e.parse_errors,0) parse_errors FROM (SELECT language FROM files WHERE status='indexed' UNION SELECT language FROM nodes WHERE kind='{island}' UNION SELECT language FROM coverage_owner_language) l LEFT JOIN (SELECT language,count(*) files FROM files WHERE status='indexed' GROUP BY language) fc ON fc.language=l.language LEFT JOIN (SELECT language,sum(CASE WHEN status='{resolved}' THEN records ELSE 0 END) resolved,sum(CASE WHEN status='{ambiguous}' THEN records ELSE 0 END) ambiguous,sum(CASE WHEN status='{unresolved}' THEN records ELSE 0 END) unresolved,sum(CASE WHEN status='{external}' THEN records ELSE 0 END) external_imports FROM coverage_language_counts c WHERE {NON_GENERATED_COVERAGE_OWNER_SQL} GROUP BY language) r ON r.language=l.language LEFT JOIN (SELECT f.language,count(*) parse_errors FROM errors er JOIN files f ON f.path=er.path AND f.status='indexed' GROUP BY f.language) e ON e.language=l.language ORDER BY l.language"
+            "SELECT l.language,coalesce(fc.files,0) files,coalesce(r.resolved,0) resolved,coalesce(r.ambiguous,0) ambiguous,coalesce(r.unresolved,0) unresolved,coalesce(r.external_imports,0) external_imports,coalesce(e.parse_errors,0) parse_errors,coalesce(e.parse_gaps,0) parse_gaps FROM (SELECT language FROM files WHERE status='indexed' UNION SELECT language FROM nodes WHERE kind='{island}' UNION SELECT language FROM coverage_owner_language) l LEFT JOIN (SELECT language,count(*) files FROM files WHERE status='indexed' GROUP BY language) fc ON fc.language=l.language LEFT JOIN (SELECT language,sum(CASE WHEN status='{resolved}' THEN records ELSE 0 END) resolved,sum(CASE WHEN status='{ambiguous}' THEN records ELSE 0 END) ambiguous,sum(CASE WHEN status='{unresolved}' THEN records ELSE 0 END) unresolved,sum(CASE WHEN status='{external}' THEN records ELSE 0 END) external_imports FROM coverage_language_counts c WHERE {NON_GENERATED_COVERAGE_OWNER_SQL} GROUP BY language) r ON r.language=l.language LEFT JOIN (SELECT f.language,sum(CASE WHEN COALESCE(f.language,'') IN (SELECT value FROM json_each(?1)) THEN 0 ELSE 1 END) parse_errors,sum(CASE WHEN COALESCE(f.language,'') IN (SELECT value FROM json_each(?1)) THEN 1 ELSE 0 END) parse_gaps FROM errors er JOIN files f ON f.path=er.path AND f.status='indexed' GROUP BY f.language) e ON e.language=l.language ORDER BY l.language"
         );
         let language_total = paging::count(conn, &format!("SELECT count(*) FROM (SELECT language FROM files WHERE status='indexed' UNION SELECT language FROM nodes WHERE kind='{island}' UNION SELECT language FROM coverage_owner_language)"), &[])?;
         let (limit, offset) = (options.limit, options.offset);
         let languages = rows(
             conn,
-            &format!("{lang_sql} LIMIT ?1 OFFSET ?2"),
-            &[&limit, &offset],
+            &format!("{lang_sql} LIMIT ?2 OFFSET ?3"),
+            &[&best_effort_json, &limit, &offset],
             options.limit,
         )?;
         Some(paging::value(
@@ -197,14 +199,17 @@ pub fn overview_for_path(
     let generation = paging::generation(conn, options)?;
     let (start, end) = crate::store::reader::selectors::path_bounds(&norm);
     let cond = "p.path=?1 OR (p.path>=?2 AND p.path<?3)";
+    let best_effort_json =
+        crate::languages::profile::language_profile::GrammarFidelity::best_effort_json()?;
     let fcond = "path=?1 OR (path>=?2 AND path<?3)";
+    let efcond = "e.path=?1 OR (e.path>=?2 AND e.path<?3)";
     let counts = rows(
         conn,
         &format!(
-            "SELECT (SELECT count(*) FROM files WHERE status='indexed' AND ({fcond})) files,(SELECT count(*) FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE {cond}) nodes,(SELECT count(*) FROM edges e JOIN path_dictionary p ON p.path_id=e.path_id WHERE {cond}) edges,(SELECT count(*) FROM doc_sections WHERE {fcond}) doc_sections,(SELECT count(*) FROM errors WHERE {fcond}) parse_errors,(SELECT count(*) FROM resolution_coverage rc JOIN path_dictionary p ON p.path_id=rc.path_id WHERE ({cond}) AND rc.status IN('{}','{}')) unresolved,(SELECT coalesce(sum(c.records),0) FROM coverage_language_counts c JOIN path_dictionary p ON p.path_id=c.path_id WHERE ({cond}) AND c.status='{}') external_imports",
+            "SELECT (SELECT count(*) FROM files WHERE status='indexed' AND ({fcond})) files,(SELECT count(*) FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE {cond}) nodes,(SELECT count(*) FROM edges e JOIN path_dictionary p ON p.path_id=e.path_id WHERE {cond}) edges,(SELECT count(*) FROM doc_sections WHERE {fcond}) doc_sections,(SELECT count(*) FROM errors e LEFT JOIN files f ON f.path=e.path WHERE ({efcond}) AND COALESCE(f.language,'') NOT IN (SELECT value FROM json_each(?4))) parse_errors,(SELECT count(*) FROM errors e JOIN files f ON f.path=e.path WHERE ({efcond}) AND f.language IN (SELECT value FROM json_each(?4))) parse_gaps,(SELECT count(*) FROM resolution_coverage rc JOIN path_dictionary p ON p.path_id=rc.path_id WHERE ({cond}) AND rc.status IN('{}','{}')) unresolved,(SELECT coalesce(sum(c.records),0) FROM coverage_language_counts c JOIN path_dictionary p ON p.path_id=c.path_id WHERE ({cond}) AND c.status='{}') external_imports",
             CoverageStatus::Unresolved.as_str(), CoverageStatus::Ambiguous.as_str(), CoverageStatus::External.as_str(),
         ),
-        &[&norm, &start, &end],
+        &[&norm, &start, &end, &best_effort_json],
         1,
     )?.remove(0);
     let languages = paging::query(conn, "SELECT language,count(*) files FROM files WHERE status='indexed' AND (path=?1 OR (path>=?2 AND path<?3)) GROUP BY language ORDER BY files DESC,language", &[&norm, &start, &end], options)?;
@@ -357,13 +362,17 @@ fn workspace_indexed_counts(conn: &Connection) -> Result<Value> {
 
 /// Indexed counts restricted to paths matching `scope` (predicate, linked JSON), or all paths.
 fn indexed_counts(conn: &Connection, scope: Option<(&str, &str)>) -> Result<Value> {
-    let (file_where, by_path, by_id, and_id) = scope.map_or_else(
+    let best_effort_json =
+        crate::languages::profile::language_profile::GrammarFidelity::best_effort_json()?;
+    let (file_where, by_path, err_and, by_id, and_id, gap_param) = scope.map_or_else(
         || {
             (
                 " WHERE p.status='indexed'".to_owned(),
                 String::new(),
                 String::new(),
                 String::new(),
+                String::new(),
+                "?1",
             )
         },
         |(predicate, _)| {
@@ -372,19 +381,22 @@ fn indexed_counts(conn: &Connection, scope: Option<(&str, &str)>) -> Result<Valu
             (
                 format!(" WHERE p.status='indexed' AND ({predicate})"),
                 format!(" WHERE {predicate}"),
+                format!(" AND ({predicate})"),
                 format!(" WHERE {ids}"),
                 format!(" AND {ids}"),
+                "?2",
             )
         },
     );
     let sql = format!(
-        "SELECT (SELECT count(*) FROM files p{file_where}) files,(SELECT count(*) FROM nodes{by_id}) nodes,(SELECT count(*) FROM edges{by_id}) edges,(SELECT count(*) FROM doc_sections p{by_path}) doc_sections,(SELECT count(*) FROM errors p{by_path}) parse_errors,(SELECT count(*) FROM resolution_coverage WHERE status IN('{unresolved}','{ambiguous}'){and_id}) unresolved,(SELECT coalesce(sum(records),0) FROM coverage_language_counts WHERE status='{external}'{and_id}) external_imports",
+        "SELECT (SELECT count(*) FROM files p{file_where}) files,(SELECT count(*) FROM nodes{by_id}) nodes,(SELECT count(*) FROM edges{by_id}) edges,(SELECT count(*) FROM doc_sections p{by_path}) doc_sections,(SELECT count(*) FROM errors p LEFT JOIN files ef ON ef.path=p.path WHERE COALESCE(ef.language,'') NOT IN (SELECT value FROM json_each({gap_param})){err_and}) parse_errors,(SELECT count(*) FROM errors p JOIN files ef ON ef.path=p.path WHERE ef.language IN (SELECT value FROM json_each({gap_param})){err_and}) parse_gaps,(SELECT count(*) FROM resolution_coverage WHERE status IN('{unresolved}','{ambiguous}'){and_id}) unresolved,(SELECT coalesce(sum(records),0) FROM coverage_language_counts WHERE status='{external}'{and_id}) external_imports",
         unresolved = CoverageStatus::Unresolved.as_str(), ambiguous = CoverageStatus::Ambiguous.as_str(), external = CoverageStatus::External.as_str(),
     );
-    let params: Vec<&dyn rusqlite::ToSql> = scope
+    let mut params: Vec<&dyn rusqlite::ToSql> = scope
         .iter()
         .map(|(_, linked)| linked as &dyn rusqlite::ToSql)
         .collect();
+    params.push(&best_effort_json);
     Ok(rows(conn, &sql, &params, 1)?.remove(0))
 }
 

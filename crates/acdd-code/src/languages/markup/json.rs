@@ -98,7 +98,7 @@ impl LanguageProfile for Json {
     }
 
     fn grammar(&self, _path: &str) -> tree_sitter::Language {
-        tree_sitter_json::language()
+        tree_sitter_json::LANGUAGE.into()
     }
 
     fn symbol_kind(&self, kind: &str) -> Option<&'static str> {

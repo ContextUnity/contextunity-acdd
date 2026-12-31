@@ -31,6 +31,46 @@ pub use scope::LintDiffContext;
 pub(crate) use scope::{manifest_package_scope, LintScope};
 pub(crate) use violation::LintViolation;
 
+/// Per-file sorted local/1-hop gap spans (`syntax.parse_gap` + opaque unexpanded macros, never transitive).
+#[derive(Default)]
+pub(crate) struct AnalysisGapIndex {
+    spans_by_path: HashMap<String, Vec<(usize, usize)>>,
+}
+
+impl AnalysisGapIndex {
+    fn from_raw(rows: Vec<crate::store::lattice::RawAnalysisGapSpan>) -> Self {
+        let mut spans_by_path: HashMap<String, Vec<(usize, usize)>> = HashMap::new();
+        for (path, start, end, _) in rows {
+            spans_by_path
+                .entry(path)
+                .or_default()
+                .push((start, end.max(start)));
+        }
+        for spans in spans_by_path.values_mut() {
+            spans.sort_unstable();
+            let mut merged: Vec<(usize, usize)> = Vec::with_capacity(spans.len());
+            for (s, e) in spans.drain(..) {
+                if let Some(last) = merged.last_mut().filter(|last| s <= last.1) {
+                    last.1 = last.1.max(e);
+                } else {
+                    merged.push((s, e));
+                }
+            }
+            *spans = merged;
+        }
+        Self { spans_by_path }
+    }
+
+    pub(crate) fn is_poisoned(&self, path: &str, start_line: usize, end_line: usize) -> bool {
+        let Some(spans) = self.spans_by_path.get(path) else {
+            return false;
+        };
+        let end = end_line.max(start_line);
+        let idx = spans.partition_point(|&(s, _)| s <= end);
+        idx > 0 && spans[idx - 1].1 >= start_line
+    }
+}
+
 /// Source provider for architecture rule evaluation (`Disk` for live lint, `InMemory` for evals).
 #[derive(Clone, Copy)]
 pub(crate) enum ArchSourceProvider<'a> {
@@ -136,6 +176,8 @@ pub(crate) struct LintIndexData {
     liveness: std::sync::Arc<
         std::sync::OnceLock<std::sync::Arc<crate::spectrum::traversal::liveness::Liveness>>,
     >,
+    /// Shared local/1-hop parse-gap and opaque-macro span index for closed-world fail-open checks.
+    analysis_gaps: std::sync::Arc<std::sync::OnceLock<AnalysisGapIndex>>,
 }
 
 impl LintIndexData {
@@ -185,6 +227,7 @@ impl LintIndexData {
             dependency_registry: std::sync::Arc::default(),
             local_facts: std::sync::Arc::default(),
             liveness: std::sync::Arc::default(),
+            analysis_gaps: std::sync::Arc::default(),
         })
     }
 
@@ -221,7 +264,24 @@ impl LintIndexData {
             dependency_registry: std::sync::Arc::clone(&self.dependency_registry),
             local_facts: std::sync::Arc::clone(&self.local_facts),
             liveness: std::sync::Arc::clone(&self.liveness),
+            analysis_gaps: std::sync::Arc::clone(&self.analysis_gaps),
         }
+    }
+
+    /// Cached local/1-hop gap spans (`syntax.parse_gap` + opaque unexpanded macros), loaded at most once per run.
+    pub(crate) fn analysis_gaps(&self, conn: &dyn LintLattice) -> Result<&AnalysisGapIndex> {
+        if let Some(loaded) = self.analysis_gaps.get() {
+            return Ok(loaded);
+        }
+        let best_effort_json =
+            crate::languages::profile::language_profile::GrammarFidelity::best_effort_json()?;
+        let loaded = AnalysisGapIndex::from_raw(conn.lint_analysis_gap_spans(&best_effort_json)?);
+        Ok(self.analysis_gaps.get_or_init(|| loaded))
+    }
+
+    /// Returns the already-loaded [`AnalysisGapIndex`], if initialized in this lint run.
+    pub(crate) fn cached_analysis_gaps(&self) -> Option<&AnalysisGapIndex> {
+        self.analysis_gaps.get()
     }
 
     /// Shared unified liveness graph, loaded at most once per lint run across forked lanes.

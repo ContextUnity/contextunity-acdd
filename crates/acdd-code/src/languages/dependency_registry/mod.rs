@@ -20,4 +20,5 @@ pub(crate) use framework_packs::{
 pub use parsers::is_dependency_manifest_filename;
 pub use registry::DependencyRegistry;
 pub(crate) use registry::{named_binding_project, StoredExportName};
+#[cfg(any(test, feature = "test-support"))]
 pub use registry::{ManifestSource, WorkspaceManifestSources};

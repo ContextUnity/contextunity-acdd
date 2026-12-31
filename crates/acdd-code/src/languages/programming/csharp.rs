@@ -223,7 +223,7 @@ impl LanguageProfile for CSharp {
         &["cs"]
     }
     fn grammar(&self, _path: &str) -> tree_sitter::Language {
-        tree_sitter_c_sharp::language()
+        tree_sitter_c_sharp::LANGUAGE.into()
     }
     fn symbol_kind(&self, kind: &str) -> Option<&'static str> {
         match kind {

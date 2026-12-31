@@ -45,7 +45,9 @@ fn standalone_db_matches(worktree_root: &Path, db_path: &Path) -> Result<bool> {
     if canonicalize_macos_var(Path::new(&stored_root)) != wt_canon {
         return Ok(false);
     }
-    if meta(MetadataKey::SchemaVersion)?.as_deref() != Some(ENGINE_SCHEMA_VERSION)
+    if !meta(MetadataKey::SchemaVersion)?
+        .as_deref()
+        .is_some_and(|raw| crate::store::schema::schema_version_matches(raw, ENGINE_SCHEMA_VERSION))
         || meta(MetadataKey::IndexerEngine)?.as_deref() != Some("contextunity-acdd-rust")
         || meta(MetadataKey::IndexSemanticsVersion)?.as_deref()
             != Some(crate::models::INDEX_SEMANTICS_VERSION)

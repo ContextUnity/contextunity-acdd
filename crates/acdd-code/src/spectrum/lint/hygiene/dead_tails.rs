@@ -15,6 +15,7 @@ pub(crate) fn collect_dead_tails_violations(
     let scope = &index.scope;
     let sql_scope = scope.exact_prefix().unwrap_or("");
     let liveness = index.liveness(conn)?;
+    let gaps = index.analysis_gaps(conn)?;
     let report = collect_dead_tails_lists(conn, sql_scope, liveness)?;
 
     for (rule_id, label, items) in [
@@ -31,7 +32,9 @@ pub(crate) fn collect_dead_tails_violations(
     ] {
         for (nh, lines) in items {
             let node = &liveness.nodes()[nh];
-            if !scope.in_scope(&node.path) {
+            let start = crate::models::sql_usize(node.line, 1);
+            let end = crate::models::sql_usize(node.end_line, 1).max(start);
+            if !scope.in_scope(&node.path) || gaps.is_poisoned(&node.path, start, end) {
                 continue;
             }
             violations.push(LintViolation {
@@ -51,7 +54,9 @@ pub(crate) fn collect_dead_tails_violations(
     }
 
     for d in report.dangling {
-        if !scope.in_scope(&d.path) {
+        if !scope.in_scope(&d.path)
+            || (!d.lines.is_empty() && d.lines.iter().all(|&l| gaps.is_poisoned(&d.path, l, l)))
+        {
             continue;
         }
         violations.push(LintViolation {
@@ -75,6 +80,7 @@ pub(crate) fn collect_dead_tails_violations(
             scope,
             index.dependency_registry(conn),
             liveness,
+            gaps,
             (rules, deferred_public_seams),
             violations,
         )?;

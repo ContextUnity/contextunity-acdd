@@ -461,4 +461,8 @@ pub struct SymbolImpactView {
     pub governing_invariants: Option<GoverningInvariantsView>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub affected_docs: Option<CodePageView<AffectedDocView>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parse_errors: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parse_gaps: Option<u64>,
 }

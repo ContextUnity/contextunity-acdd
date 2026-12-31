@@ -6,7 +6,7 @@ use super::super::codec::{
 use super::helpers::{format_salt, reader_generation};
 use acdd_code::pipeline::effective_file_role_classifier;
 use acdd_code::reader::codemap::SymbolDefiningPathMap;
-use acdd_code::store::LiveSourceOverlay;
+use acdd_code::store::{source::LiveSource, LiveSourceOverlay};
 use acdd_core::config::Adapter;
 use acdd_core::errors::AcddError;
 use acdd_core::ports::code_client::{SymbolClaimEntryWire, SymbolClaimWire};
@@ -154,7 +154,10 @@ fn record_file_freshness(
     for &rel in paths {
         file_fresh.entry(rel.to_owned()).or_insert_with(|| {
             let indexed = digests.get(rel);
-            let live_digest = overlay.read(rel).ok().map(|file| file.digest);
+            let live_digest = overlay
+                .read(rel)
+                .ok() // allow-discard: unreadable or unindexed live file reports stale
+                .map(|file: LiveSource| file.digest);
             indexed.is_some() && indexed == live_digest.as_ref()
         });
     }

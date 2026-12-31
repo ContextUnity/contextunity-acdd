@@ -140,6 +140,7 @@ impl TypedFacts {
         for error in &self.facts.errors {
             table.intern(&error.path, &mut body);
             error.line.encode(&mut body);
+            error.end_line.max(error.line).encode(&mut body);
             error.message.encode(&mut body);
         }
 
@@ -291,9 +292,13 @@ impl TypedFacts {
         let error_count = collection_count(bytes, cursor)?;
         let mut errors = Vec::with_capacity(error_count);
         for _ in 0..error_count {
+            let path = decode_str_from_table(&table, bytes, cursor)?.to_owned();
+            let line = usize::decode(bytes, cursor)?;
+            let end_line = usize::decode(bytes, cursor)?.max(line);
             errors.push(Diagnostic {
-                path: decode_str_from_table(&table, bytes, cursor)?.to_owned(),
-                line: usize::decode(bytes, cursor)?,
+                path,
+                line,
+                end_line,
                 message: String::decode(bytes, cursor)?,
             });
         }

@@ -889,11 +889,12 @@ fn fresh_process_delta_and_stdio_serve_core_rpcs() {
     let conn = rusqlite::Connection::open(&fake_ov).unwrap();
     conn.execute_batch("CREATE TABLE overlay_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         .unwrap();
+    let schema_str = acdd_core::config::ENGINE_SCHEMA_VERSION.to_string();
     for (k, v) in [
         ("base_tree_oid", "0000000000000000"),
         ("overlay_generation", "g1"),
         ("worktree_path", "wt"),
-        ("schema_version", acdd_core::config::ENGINE_SCHEMA_VERSION),
+        ("schema_version", schema_str.as_str()),
         ("manifest_digest", "m1"),
     ] {
         conn.execute("INSERT INTO overlay_meta VALUES (?1, ?2)", [k, v])

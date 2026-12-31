@@ -56,7 +56,7 @@ use macros::tokens::extract_macro_invocation_paths;
 use visibility::DeclaredVisibility;
 
 fn language() -> tree_sitter::Language {
-    tree_sitter_rust::language()
+    tree_sitter_rust::LANGUAGE.into()
 }
 
 fn rust_kind(kind: &str) -> Option<&'static str> {

@@ -7,13 +7,13 @@ use crate::models::{Facts, Reference};
 use tree_sitter::{Language, Node as Syntax};
 
 extern "C" {
-    fn tree_sitter_proto() -> Language;
+    fn tree_sitter_proto() -> *const tree_sitter::ffi::TSLanguage;
 }
 
 fn language() -> Language {
     // SAFETY: `tree_sitter_proto` is a statically linked C grammar entrypoint compiled by
     // `build.rs` that takes no pointers and returns a valid immutable `TSLanguage*`.
-    unsafe { tree_sitter_proto() }
+    unsafe { Language::from_raw(tree_sitter_proto()) }
 }
 
 fn proto_kind(kind: &str) -> Option<&'static str> {

@@ -687,7 +687,7 @@ mod tests {
         let source = "from typing import TYPE_CHECKING\n\nclass PersistenceMixin:\n    if TYPE_CHECKING:\n        from contextunity.router.service.payloads import GraphEntry\n";
         let mut parser = tree_sitter::Parser::new();
         parser
-            .set_language(&tree_sitter_python::language())
+            .set_language(&tree_sitter_python::LANGUAGE.into())
             .unwrap();
         for ordinary in ["", "value = 1\n", "def plain():\n    pass\n"] {
             let tree = parser.parse(ordinary, None).unwrap();

@@ -382,6 +382,10 @@ pub struct GitChangesImpactView {
     pub tests: CodePageView<DiffReachingTestView>,
     pub unmapped_changes: CodePageView<UnmappedChangeView>,
     pub complete: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parse_errors: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parse_gaps: Option<u64>,
 }
 
 /// Closed `CodeRequest::Impact` payload distinguishing symbol seeds from Git changes.
@@ -416,6 +420,8 @@ pub struct OverviewCountsView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parse_errors: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parse_gaps: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unresolved: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_imports: Option<u64>,
@@ -436,6 +442,7 @@ pub struct OverviewLanguageView {
     pub unresolved: u64,
     pub external_imports: u64,
     pub parse_errors: u64,
+    pub parse_gaps: u64,
 }
 
 /// Component entry inside `WorkspaceOverviewView`.

@@ -51,6 +51,10 @@ impl SearchBudget {
         }
         if let Some(deadline) = self.deadline {
             let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            #[expect(
+                deprecated,
+                reason = "tree-sitter 0.25 retains set_timeout_micros until ast search migrates to parse_with_options"
+            )]
             parser.set_timeout_micros(
                 u64::try_from(remaining.as_micros()).map_or(u64::MAX, |m| m.max(1)),
             );

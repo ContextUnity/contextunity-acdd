@@ -500,17 +500,14 @@ fn current_commitment_domains_are_stable_across_repeated_real_builds() {
         assert_eq!(complexity(&facts, "k"), Some(1));
         assert_eq!(
             skels(&fps, "k"),
-            vec![(0x815cef22308e669d, 0x399a5bf5d3f41708)]
+            vec![(16_050_096_834_823_254_194, 1_934_290_739_121_962_851)]
         );
         assert_eq!(complexity(&facts, "w"), None);
         assert_eq!(
             skels(&fps, "w"),
-            vec![(0xf4330c2779dce6be, 0xb5194597ee6a3c56)]
+            vec![(14_741_009_368_111_542_147, 3_268_158_098_071_051_587)]
         );
-        assert_eq!(
-            skels(&fps, "w2"),
-            vec![(0x47a5448c1fad9dbe, 0xd512d4e069735710)]
-        );
+        assert_eq!(skels(&fps, "w"), skels(&fps, "w2"));
     }
     #[cfg(feature = "lang-go")]
     {

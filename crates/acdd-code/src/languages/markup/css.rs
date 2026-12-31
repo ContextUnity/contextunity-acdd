@@ -81,7 +81,11 @@ impl LanguageProfile for Css {
     }
 
     fn grammar(&self, _path: &str) -> tree_sitter::Language {
-        tree_sitter_css::language()
+        tree_sitter_css::LANGUAGE.into()
+    }
+
+    fn grammar_fidelity(&self) -> crate::languages::profile::language_profile::GrammarFidelity {
+        crate::languages::profile::language_profile::GrammarFidelity::BestEffort
     }
 
     fn symbol_kind(&self, kind: &str) -> Option<&'static str> {

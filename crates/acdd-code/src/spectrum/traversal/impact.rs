@@ -114,6 +114,10 @@ struct TraversalResponseDto<'a> {
     governing_invariants: Option<acdd_core::ports::code_client::common::GoverningInvariantsView>,
     #[serde(skip_serializing_if = "Option::is_none")]
     affected_docs: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parse_errors: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parse_gaps: Option<u64>,
 }
 
 fn build_traversal_response(
@@ -133,7 +137,29 @@ fn build_traversal_response(
         nodes,
         governing_invariants: None,
         affected_docs: None,
+        parse_errors: None,
+        parse_gaps: None,
     }
+}
+
+fn path_diagnostic_counts(lattice: &dyn LatticeView, paths: &[&str]) -> Result<(u64, u64)> {
+    let unique: std::collections::BTreeSet<&str> =
+        paths.iter().copied().filter(|p| !p.is_empty()).collect();
+    if unique.is_empty() {
+        return Ok((0, 0));
+    }
+    let paths_json = serde_json::to_string(&unique)?;
+    let best_effort_json =
+        crate::languages::profile::language_profile::GrammarFidelity::best_effort_json()?;
+    let errors = lattice.query_count_str(
+        "SELECT count(*) FROM errors e LEFT JOIN files f ON f.path=e.path WHERE e.path IN (SELECT value FROM json_each(?1)) AND COALESCE(f.language,'') NOT IN (SELECT value FROM json_each(?2))",
+        &[&paths_json, &best_effort_json],
+    )?;
+    let gaps = lattice.query_count_str(
+        "SELECT count(*) FROM errors e JOIN files f ON f.path=e.path WHERE e.path IN (SELECT value FROM json_each(?1)) AND f.language IN (SELECT value FROM json_each(?2))",
+        &[&paths_json, &best_effort_json],
+    )?;
+    Ok((u64::try_from(errors)?, u64::try_from(gaps)?))
 }
 
 /// Traverse direct indexed relationships with path scoping and bounded paging.
@@ -394,13 +420,37 @@ pub fn impact_with_path_options(
                     request.page,
                 )?
             });
+            let mut diag_paths: Vec<&str> = vec![selected_path.as_str()];
+            if let Some(items) = result.nodes.get("items").and_then(Value::as_array) {
+                diag_paths.extend(
+                    items
+                        .iter()
+                        .filter_map(|i| i.get("path").and_then(Value::as_str)),
+                );
+            }
+            let (errs, gaps) = path_diagnostic_counts(lattice, &diag_paths)?;
+            result.parse_errors = Some(errs);
+            result.parse_gaps = Some(gaps);
             Ok(acdd_core::ports::code_client::ImpactResultView::Symbol(
                 serde_json::from_value(serde_json::to_value(result)?)?,
             ))
         }
-        (None, Some(mode)) => Ok(acdd_core::ports::code_client::ImpactResultView::GitChanges(
-            changed_impact_with_path_options(lattice, root, mode, path, request)?,
-        )),
+        (None, Some(mode)) => {
+            let mut view = changed_impact_with_path_options(lattice, root, mode, path, request)?;
+            let diag_paths: Vec<&str> = view
+                .changes
+                .files
+                .iter()
+                .map(|f| f.path.as_str())
+                .chain(view.nodes.items.iter().map(|n| n.path.as_str()))
+                .collect();
+            let (errs, gaps) = path_diagnostic_counts(lattice, &diag_paths)?;
+            view.parse_errors = Some(errs);
+            view.parse_gaps = Some(gaps);
+            Ok(acdd_core::ports::code_client::ImpactResultView::GitChanges(
+                view,
+            ))
+        }
         (Some(_), Some(_)) => bail!("provide exactly one of selector or changes"),
         (None, None) if empty_selector => {
             let raw = traverse_with_path_options(
@@ -445,8 +495,10 @@ fn removal_assessment(
 fn removal_diagnostics(
     lattice: &dyn LatticeView,
     selected_ids: &[String],
-) -> Result<(usize, usize)> {
+) -> Result<(usize, usize, usize)> {
     let ids = serde_json::to_string(selected_ids)?;
+    let best_effort_json =
+        crate::languages::profile::language_profile::GrammarFidelity::best_effort_json()?;
     let target_unresolved = lattice.query_count_str(
         &format!(
             "SELECT count(*) FROM resolution_coverage c JOIN coverage_expressions x ON x.expression_id=c.expression_id JOIN path_dictionary p ON p.path_id=c.path_id WHERE c.status IN('{unresolved}','{ambiguous}') AND (x.expression IN (SELECT n.name FROM nodes n WHERE n.id IN (SELECT value FROM json_each(?1))) OR x.expression IN (SELECT n.qualname FROM nodes n WHERE n.id IN (SELECT value FROM json_each(?1))) OR p.path IN (SELECT np.path FROM nodes n JOIN path_dictionary np ON np.path_id=n.path_id WHERE n.kind='{module}' AND n.id IN (SELECT value FROM json_each(?1))) OR (EXISTS(SELECT 1 FROM nodes n WHERE n.kind='{module}' AND n.id IN (SELECT value FROM json_each(?1))) AND p.path IN (SELECT ep.path FROM edges e JOIN path_dictionary ep ON ep.path_id=e.path_id JOIN nodes m ON m.node_hash=e.dst_hash JOIN path_dictionary mp ON mp.path_id=m.path_id WHERE e.kind='{imports}' AND mp.path IN (SELECT np.path FROM nodes n JOIN path_dictionary np ON np.path_id=n.path_id WHERE n.kind='{module}' AND n.id IN (SELECT value FROM json_each(?1))))))",
@@ -458,10 +510,14 @@ fn removal_diagnostics(
         &[&ids],
     )?;
     let target_errors = lattice.query_count_str(
-        "SELECT count(*) FROM errors WHERE path IN (SELECT p.path FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE n.id IN (SELECT value FROM json_each(?1)))",
-        &[&ids],
+        "SELECT count(*) FROM errors e LEFT JOIN files f ON f.path=e.path WHERE e.path IN (SELECT p.path FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE n.id IN (SELECT value FROM json_each(?1))) AND COALESCE(f.language,'') NOT IN (SELECT value FROM json_each(?2))",
+        &[&ids, &best_effort_json],
     )?;
-    Ok((target_unresolved, target_errors))
+    let target_parse_gaps = lattice.query_count_str(
+        "SELECT count(*) FROM errors e JOIN files f ON f.path=e.path WHERE e.path IN (SELECT p.path FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE n.id IN (SELECT value FROM json_each(?1))) AND f.language IN (SELECT value FROM json_each(?2))",
+        &[&ids, &best_effort_json],
+    )?;
+    Ok((target_unresolved, target_errors, target_parse_gaps))
 }
 
 /// Returns removal proof or blocked dependents for a symbol selector.
@@ -516,7 +572,8 @@ pub fn removal_paged_with_path(
         .iter()
         .filter_map(|node| node["id"].as_str().map(str::to_owned))
         .collect();
-    let (target_unresolved, target_errors) = removal_diagnostics(lattice, &selected_ids)?;
+    let (target_unresolved, target_errors, target_parse_gaps) =
+        removal_diagnostics(lattice, &selected_ids)?;
     let selected_total = selected_ids.len();
     let selected_items = selected_ids
         .iter()
@@ -548,6 +605,7 @@ pub fn removal_paged_with_path(
         "safe_to_remove": safe_to_remove,
         "unresolved_references": target_unresolved,
         "parse_errors": target_errors,
+        "parse_gaps": target_parse_gaps,
         "proof_scope": "indexed static references only; dynamic entrypoints and external callers require separate authority",
         "generation": generation
     }))

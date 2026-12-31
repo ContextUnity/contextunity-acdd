@@ -1,6 +1,6 @@
 use crate::lint_contract::{BuiltinRuleId, LintCategory, LintSeverity};
 use crate::models::tags::NodeKind;
-use crate::spectrum::lint::types::{LintScope, LintViolation};
+use crate::spectrum::lint::types::{AnalysisGapIndex, LintScope, LintViolation};
 use crate::spectrum::traversal::dead_tails::DeadTailsNode;
 use std::collections::{HashMap, HashSet};
 
@@ -45,12 +45,16 @@ fn push_violation(
 
 pub(crate) fn emit_export_violations(
     scope: &LintScope,
+    gaps: &AnalysisGapIndex,
     exports: &[ModuleExport],
     live_exports: &[bool],
     violations: &mut Vec<LintViolation>,
 ) {
     for (idx, exp) in exports.iter().enumerate() {
-        if live_exports[idx] || !scope.in_scope(&exp.mod_path) {
+        if live_exports[idx]
+            || !scope.in_scope(&exp.mod_path)
+            || gaps.is_poisoned(&exp.mod_path, exp.line, exp.line)
+        {
             continue;
         }
         let msg = if exp.star {

@@ -96,7 +96,14 @@ fn render_impact(out: &mut String, value: &Value) {
         out,
         "Traversal",
         value,
-        &["direction", "depth", "mode", "complete"],
+        &[
+            "direction",
+            "depth",
+            "mode",
+            "complete",
+            "parse_errors",
+            "parse_gaps",
+        ],
     );
     if value.get("complete") == Some(&Value::Bool(false)) {
         out.push_str("\nTraversal is incomplete within the reported bounds; review unmapped changes and continuation details below.\n");
@@ -113,6 +120,8 @@ fn render_impact(out: &mut String, value: &Value) {
         "depth",
         "mode",
         "complete",
+        "parse_errors",
+        "parse_gaps",
         "selector",
         "governing_invariants",
     ];

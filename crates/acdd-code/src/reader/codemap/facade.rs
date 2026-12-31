@@ -266,7 +266,10 @@ impl CodeMapReader {
                 })
         };
         let schema_version = required("schema_version")?;
-        if schema_version != acdd_core::config::ENGINE_SCHEMA_VERSION {
+        if !crate::store::schema::schema_version_matches(
+            &schema_version,
+            acdd_core::config::ENGINE_SCHEMA_VERSION,
+        ) {
             return Ok(None);
         }
         let base_tree_oid = required("base_tree_oid")?;

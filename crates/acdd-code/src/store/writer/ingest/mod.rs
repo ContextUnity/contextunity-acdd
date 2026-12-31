@@ -350,7 +350,7 @@ fn persist_file_docs_and_errors(
         }
     }
     for e in &f.errors {
-        stmt_errors.execute(params![e.path, e.line, e.message])?;
+        stmt_errors.execute(params![e.path, e.line, e.end_line.max(e.line), e.message])?;
     }
     Ok(())
 }
@@ -521,7 +521,7 @@ pub(super) fn persist_file_rows(
             )
         })
         .transpose()?;
-    let mut stmt_errors = tx.prepare("INSERT INTO errors VALUES(?1,?2,?3)")?;
+    let mut stmt_errors = tx.prepare("INSERT INTO errors VALUES(?1,?2,?3,?4)")?;
 
     let mut source_inventory_batch = (!inventory_ready)
         .then(|| {

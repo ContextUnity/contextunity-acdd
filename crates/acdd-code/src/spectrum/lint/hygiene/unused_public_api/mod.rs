@@ -598,11 +598,64 @@ pub(crate) struct SurfaceRules {
     pub(crate) over_wide_visibility: bool,
 }
 
+fn emit_surface_violations(
+    (rules, scope, gaps): (
+        SurfaceRules,
+        &LintScope,
+        &crate::spectrum::lint::types::AnalysisGapIndex,
+    ),
+    ctx: &ExportResolutionCtx<'_>,
+    (sigs, state, local_facts_data): (
+        &HashMap<i64, String>,
+        &LiveExportState,
+        &facts::LocalFactsData,
+    ),
+    (enum_qualnames, build_script_files): (&HashSet<&str>, &HashSet<String>),
+    (ev, violations): (&mut EdgeEvidence, &mut Vec<LintViolation>),
+) {
+    if rules.over_wide_visibility {
+        let inputs = OverWideInputs {
+            scope,
+            gaps,
+            nodes: ctx.nodes,
+            exported: ctx
+                .exports
+                .iter()
+                .flat_map(|e| e.target_hashes.iter().copied())
+                .collect(),
+            name_refs: &local_facts_data.name_refs,
+            name_uses: &local_facts_data.name_uses,
+            enum_qualnames,
+            build_script_files,
+            dep_registry: ctx.dep_registry,
+        };
+        emit_over_wide_violations(sigs, &inputs, ev, violations);
+    }
+    if rules.unused_public_api {
+        mark_signature_reachable_types(sigs, ctx.nodes, &ev.same_file_refs, &mut ev.live_nodes);
+        emit_export_violations(scope, gaps, ctx.exports, &state.live_exports, violations);
+        emit_item_violations(
+            scope,
+            ctx.nodes,
+            enum_qualnames,
+            &ev.live_nodes,
+            |node| {
+                let start = crate::models::sql_usize(node.line, 1);
+                let end = crate::models::sql_usize(node.end_line, 1).max(start);
+                should_track_public_item(node, enum_qualnames, build_script_files)
+                    && !gaps.is_poisoned(&node.path, start, end)
+            },
+            violations,
+        );
+    }
+}
+
 pub(crate) fn collect_public_surface_violations(
     conn: &dyn LintLattice,
     scope: &LintScope,
     dep_registry: Option<&DependencyRegistry>,
     liveness: &Liveness,
+    gaps: &crate::spectrum::lint::types::AnalysisGapIndex,
     (rules, deferred_public_seams): (SurfaceRules, &[String]),
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
@@ -712,33 +765,12 @@ pub(crate) fn collect_public_surface_violations(
     );
     propagate_live_reexports(&ctx, &ev.reexport_edges, &mut state, &mut ev.live_nodes);
     let sigs = load_node_signatures(conn)?;
-    if rules.over_wide_visibility {
-        let inputs = OverWideInputs {
-            scope,
-            nodes,
-            exported: exports
-                .iter()
-                .flat_map(|e| e.target_hashes.iter().copied())
-                .collect(),
-            name_refs: &local_facts_data.name_refs,
-            name_uses: &local_facts_data.name_uses,
-            enum_qualnames: &enum_qualnames,
-            build_script_files: &build_script_files,
-            dep_registry,
-        };
-        emit_over_wide_violations(&sigs, &inputs, &ev, violations);
-    }
-    if rules.unused_public_api {
-        mark_signature_reachable_types(&sigs, nodes, &ev.same_file_refs, &mut ev.live_nodes);
-        emit_export_violations(scope, &exports, &state.live_exports, violations);
-        emit_item_violations(
-            scope,
-            nodes,
-            &enum_qualnames,
-            &ev.live_nodes,
-            |node| should_track_public_item(node, &enum_qualnames, &build_script_files),
-            violations,
-        );
-    }
+    emit_surface_violations(
+        (rules, scope, gaps),
+        &ctx,
+        (&sigs, &state, &local_facts_data),
+        (&enum_qualnames, &build_script_files),
+        (&mut ev, violations),
+    );
     Ok(())
 }

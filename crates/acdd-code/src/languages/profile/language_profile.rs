@@ -53,6 +53,34 @@ impl std::ops::BitOr for ProfileFlags {
     }
 }
 
+/// Fidelity tier of a Tree-sitter grammar profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GrammarFidelity {
+    /// Strict syntax: parser diagnostics are genuine `syntax.parse` errors.
+    Authoritative,
+    /// Heuristic/dialect-tolerant syntax: parser gaps emit `syntax.parse_gap` warnings.
+    BestEffort,
+}
+
+impl GrammarFidelity {
+    pub(crate) fn for_language(id: &str) -> Self {
+        crate::languages::by_id(id).map_or(Self::Authoritative, LanguageProfile::grammar_fidelity)
+    }
+
+    pub(crate) fn best_effort_json() -> Result<String> {
+        let ids: Vec<&'static str> = crate::languages::profiles()
+            .filter(|p| p.grammar_fidelity() == Self::BestEffort)
+            .map(LanguageProfile::id)
+            .collect();
+        Ok(serde_json::to_string(&ids)?)
+    }
+
+    pub(crate) const fn is_best_effort(self) -> bool {
+        matches!(self, Self::BestEffort)
+    }
+}
+
 /// Supplies syntax extraction and normalization rules for one language.
 ///
 /// Profiles are shared as `Send + Sync` statics. Default hooks keep extraction
@@ -139,6 +167,10 @@ pub trait LanguageProfile: Send + Sync {
     /// Human-readable scope description for stored syntax diagnostics.
     fn diagnostic_scope(&self) -> &'static str {
         "stored Tree-sitter syntax diagnostics"
+    }
+    /// Fidelity tier determining whether syntax diagnostics are `syntax.parse` errors or `syntax.parse_gap` warnings.
+    fn grammar_fidelity(&self) -> GrammarFidelity {
+        GrammarFidelity::Authoritative
     }
     /// Macro projection ruleset id owned by this profile.
     fn macro_projection_id(&self) -> Option<&'static str> {

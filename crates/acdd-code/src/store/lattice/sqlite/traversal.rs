@@ -666,30 +666,36 @@ fn unresolved_relative_deps(
     conn: &Connection,
     scope: &str,
     rooted_globs: &[&str],
-) -> Result<Vec<(String, String, String, String)>> {
+) -> Result<Vec<super::super::view::RawUnresolvedDep>> {
     if rooted_globs.is_empty() {
         return Ok(Vec::new());
     }
     let (lower, upper) = path_bounds(scope);
     let rooted = rooted_globs
         .iter()
-        .map(|glob| format!("d.symbol GLOB '{glob}'"))
+        .map(|glob| format!("ce.expression GLOB '{glob}'"))
         .collect::<Vec<_>>()
         .join(" OR ");
     let mut stmt = conn.prepare(&format!(
-        "SELECT p.path, d.symbol, d.kind, d.resolution
-         FROM {unresolved_deps} d
-         JOIN path_dictionary p ON p.path_id = d.owner_id
-         WHERE d.resolution = '{unresolved}'
+        "SELECT DISTINCT p.path, ce.expression, 'unresolved', rc.status, rc.line
+         FROM resolution_coverage rc
+         JOIN coverage_expressions ce ON ce.expression_id = rc.expression_id
+         JOIN path_dictionary p ON p.path_id = rc.path_id
+         WHERE rc.status = '{unresolved}'
            AND (?1 = '' OR p.path = ?1 OR (p.path >= ?2 AND p.path < ?3))
            AND ({rooted})
-           AND d.symbol NOT GLOB '*(*'
-           AND d.symbol NOT GLOB '*.*'",
-        unresolved_deps = crate::store::reader::sql::UNRESOLVED_DEPENDENCIES_SQL,
+           AND ce.expression NOT GLOB '*(*'
+           AND ce.expression NOT GLOB '*.*'",
         unresolved = CoverageStatus::Unresolved.as_str(),
     ))?;
     let rows = stmt.query_map(rusqlite::params![scope, lower, upper], |row| {
-        Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        Ok((
+            row.get(0)?,
+            row.get(1)?,
+            row.get(2)?,
+            row.get(3)?,
+            row.get(4)?,
+        ))
     })?;
     rows.collect::<rusqlite::Result<_>>().map_err(Into::into)
 }
@@ -859,7 +865,7 @@ impl LatticeView for super::types::SqliteLattice<'_> {
         &self,
         scope: &str,
         rooted_globs: &[&str],
-    ) -> Result<Vec<(String, String, String, String)>> {
+    ) -> Result<Vec<super::super::view::RawUnresolvedDep>> {
         unresolved_relative_deps(self.0, scope, rooted_globs)
     }
     fn file_domain_paths(&self, scope: &str) -> Result<Vec<String>> {
@@ -881,7 +887,29 @@ impl LatticeView for super::types::SqliteLattice<'_> {
         crate::store::test_scope::FileRoles::load(self.0)
     }
     fn test_line_spans(&self) -> Result<acdd_core::file_roles::TestLineSpans> {
-        crate::store::test_scope::load_test_line_spans(self.0)
+        let mut spans = acdd_core::file_roles::TestLineSpans::new();
+        let mut stmt = self.0.prepare(
+            "SELECT p.path, n.line, n.end_line, n.is_test, n.details
+             FROM nodes n
+             JOIN path_dictionary p ON p.path_id = n.path_id
+             WHERE n.is_test != 0 OR n.details LIKE '%cfg(%test%'",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let path: String = row.get(0)?;
+            let flags =
+                crate::models::details::NodeDetailFlags::from_json(&row.get::<_, String>(4)?);
+            let (line, end_line) = (row.get::<_, i64>(1)?, row.get::<_, i64>(2)?);
+            if let Some(span) = crate::store::test_scope::test_span(
+                row.get::<_, i64>(3)? != 0,
+                &flags,
+                crate::models::sql_usize(line, 0),
+                crate::models::sql_usize(end_line, 0),
+            ) {
+                spans.entry(path).or_default().push(span);
+            }
+        }
+        Ok(spans)
     }
     fn select_detail_with_path(
         &self,

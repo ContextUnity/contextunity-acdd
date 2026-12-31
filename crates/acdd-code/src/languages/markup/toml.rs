@@ -44,7 +44,7 @@ impl LanguageProfile for Toml {
         &["toml"]
     }
     fn grammar(&self, _path: &str) -> tree_sitter::Language {
-        tree_sitter_toml_ng::language()
+        tree_sitter_toml_ng::LANGUAGE.into()
     }
     fn symbol_kind(&self, kind: &str) -> Option<&'static str> {
         match kind {

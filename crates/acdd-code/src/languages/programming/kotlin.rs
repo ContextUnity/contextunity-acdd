@@ -16,12 +16,12 @@ static KOTLIN: Kotlin = Kotlin;
 static SIG: SignatureSpec = SignatureSpec {
     parameter_list: &[Pick::Kind(&["function_value_parameters"])],
     parameter_kinds: &["parameter"],
-    param_name: &[Pick::Kind(&["simple_identifier"])],
+    param_name: &[Pick::Kind(&["identifier"])],
     param_type: &[Pick::Kind(&[
         "user_type",
         "nullable_type",
         "function_type",
-        "not_nullable_type",
+        "non_nullable_type",
         "parenthesized_type",
     ])],
     return_type: &[Pick::After(":")],
@@ -60,8 +60,8 @@ static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
         "object_declaration",
         "function_declaration",
     ],
-    imports: &["import_header"],
-    comments: &["line_comment", "multiline_comment"],
+    imports: &["import"],
+    comments: &["line_comment", "block_comment"],
     typed_bindings: &[
         "parameter",
         "class_parameter",
@@ -70,7 +70,7 @@ static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     ],
     assignments: &["assignment"],
     member_calls: &["call_expression"],
-    heritage: &["delegation_specifier"],
+    heritage: &["delegation_specifiers", "delegation_specifier"],
     conditionals: &[
         "if_expression",
         "when_expression",
@@ -91,7 +91,7 @@ static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
 };
 
 static KOTLIN_VALUE_POSITION: ValuePositionSyntax = ValuePositionSyntax {
-    identifiers: &["simple_identifier"],
+    identifiers: &["identifier"],
     callable_refs: &[
         CallableRefSyntax::new("callable_reference", ".", 1),
         CallableRefSyntax::new("navigation_expression", ".", 2),
@@ -101,24 +101,38 @@ static KOTLIN_VALUE_POSITION: ValuePositionSyntax = ValuePositionSyntax {
     value_slots: &[
         ValueSlotSyntax::new("property_declaration", ""),
         ValueSlotSyntax::last("assignment", 2),
-        ValueSlotSyntax::new("jump_expression", ""),
+        ValueSlotSyntax::new("return_expression", ""),
+        ValueSlotSyntax::new("throw_expression", ""),
     ],
     wrappers: &[
         ValueWrapperSyntax::all("parenthesized_expression"),
-        ValueWrapperSyntax::all("control_structure_body"),
-        ValueWrapperSyntax::child_kinds("if_expression", &["control_structure_body"]),
+        ValueWrapperSyntax::all("block"),
+        ValueWrapperSyntax::child_kinds(
+            "if_expression",
+            &[
+                "block",
+                "callable_reference",
+                "navigation_expression",
+                "identifier",
+            ],
+        ),
         ValueWrapperSyntax::child_kinds("when_expression", &["when_entry"]),
-        ValueWrapperSyntax::child_kinds("when_entry", &["control_structure_body"]),
-        ValueWrapperSyntax::all("elvis_expression"),
+        ValueWrapperSyntax::child_kinds(
+            "when_entry",
+            &[
+                "block",
+                "callable_reference",
+                "navigation_expression",
+                "identifier",
+            ],
+        ),
+        ValueWrapperSyntax::all("binary_expression"),
     ],
     calls: &[ValueSlotSyntax::self_node("value_arguments")],
     call_pairs: &[ValuePairSyntax::last("value_argument", 1)],
-    arg_wrappers: &[
-        ValueSlotSyntax::new("parenthesized_expression", ""),
-        ValueSlotSyntax::new("navigation_suffix", ""),
-    ],
+    arg_wrappers: &[ValueSlotSyntax::new("parenthesized_expression", "")],
     ignored_identifiers: &["this", "super", "true", "false", "null", "it", "_"],
-    tail_blocks: &["statements"],
+    tail_blocks: &["block"],
     ..ValuePositionSyntax::DEFAULT
 };
 
@@ -131,13 +145,13 @@ static KOTLIN_METRICS: MetricsGrammarSpec = MetricsGrammarSpec {
     call_excludes: &["call_expression"],
     ident_normalize: Some("identifier"),
     string_skeletons: &["string_literal"],
-    number_skeletons: &["integer_literal"],
+    number_skeletons: &["number_literal"],
     ..MetricsGrammarSpec::DEFAULT
 };
 
 static KOTLIN_BINDINGS: BindingGrammarSpec = BindingGrammarSpec {
     rules: &[
-        ("simple_identifier", BindingRule::Ident),
+        ("identifier", BindingRule::Ident),
         ("parameter", BindingRule::Parameter),
         ("class_parameter", BindingRule::Parameter),
         ("function_value_parameters", BindingRule::Container),
@@ -195,7 +209,7 @@ impl LanguageProfile for Kotlin {
         &["kt", "kts"]
     }
     fn grammar(&self, _path: &str) -> tree_sitter::Language {
-        tree_sitter_kotlin::language()
+        tree_sitter_kotlin_ng::LANGUAGE.into()
     }
     fn symbol_kind(&self, kind: &str) -> Option<&'static str> {
         match kind {
@@ -234,7 +248,7 @@ impl LanguageProfile for Kotlin {
         Some(&SPEC)
     }
     fn symbol_name<'a>(&self, node: Syntax<'_>, source: &'a str) -> Option<&'a str> {
-        syntax::named(node, source, &["simple_identifier", "type_identifier"])
+        syntax::named(node, source, &["identifier"])
     }
     fn node_prefix(&self, _kind: &str) -> &'static str {
         "kt"
@@ -263,19 +277,24 @@ impl LanguageProfile for Kotlin {
         )
     }
     fn extract_imports(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
-        if ctx.node.kind() == "import_header" {
-            if let Some(module) = syntax::named(ctx.node, ctx.source, &["identifier"]) {
-                if syntax::child(ctx.node, &["wildcard_import"]).is_some() {
-                    let target = format!("{module}.*");
-                    ctx.import_module(facts, &target, Some("*".to_owned()));
-                } else {
-                    let alias = syntax::child(ctx.node, &["import_alias"])
-                        .and_then(|n| syntax::named(n, ctx.source, &["type_identifier"]))
-                        .or_else(|| module.rsplit('.').next());
-                    ctx.import_module(facts, module, alias.map(str::to_owned));
-                }
-            }
+        if ctx.node.kind() != "import" {
+            return;
         }
+        let Some(module) =
+            syntax::named(ctx.node, ctx.source, &["qualified_identifier", "identifier"])
+        else {
+            return;
+        };
+        let mut cursor = ctx.node.walk();
+        let (target, alias) = if ctx.node.children(&mut cursor).any(|c| c.kind() == "*") {
+            (std::borrow::Cow::Owned(format!("{module}.*")), Some("*"))
+        } else {
+            let alias = syntax::named(ctx.node, ctx.source, &["identifier"])
+                .filter(|&id| id != module)
+                .or_else(|| module.rsplit('.').next());
+            (std::borrow::Cow::Borrowed(module), alias)
+        };
+        ctx.import_module(facts, &target, alias.map(str::to_owned));
     }
     fn extract_calls(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
         if ctx.node.kind() == "constructor_invocation" {
@@ -291,37 +310,37 @@ impl LanguageProfile for Kotlin {
                 ctx.call_reference(
                     facts,
                     text(callee, ctx.source),
-                    !matches!(callee.kind(), "simple_identifier" | "navigation_expression"),
+                    !matches!(callee.kind(), "identifier" | "navigation_expression"),
                 );
             }
         }
     }
     fn extract_relations(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
+        let Some(specifiers) = syntax::child(ctx.node, &["delegation_specifiers"]) else {
+            return;
+        };
+        let mut c = specifiers.walk();
+        for base in specifiers
+            .named_children(&mut c)
+            .filter(|n| n.kind() == "delegation_specifier")
         {
-            let mut c = ctx.node.walk();
-            for base in ctx
-                .node
-                .named_children(&mut c)
-                .filter(|n| n.kind() == "delegation_specifier")
-            {
-                let mut node = base;
-                while matches!(
-                    node.kind(),
-                    "delegation_specifier" | "constructor_invocation" | "explicit_delegation"
-                ) {
-                    let Some(child) = node.named_child(0) else {
-                        break;
-                    };
-                    node = child;
-                }
-                relations::reference(
-                    facts,
-                    ctx.owner,
-                    text(node, ctx.source),
-                    "bases",
-                    ctx.line(),
-                );
+            let mut node = base;
+            while matches!(
+                node.kind(),
+                "delegation_specifier" | "constructor_invocation" | "explicit_delegation"
+            ) {
+                let Some(child) = node.named_child(0) else {
+                    break;
+                };
+                node = child;
             }
+            relations::reference(
+                facts,
+                ctx.owner,
+                text(node, ctx.source),
+                "bases",
+                ctx.line(),
+            );
         }
     }
 }

@@ -114,7 +114,7 @@ pub(crate) fn table_hasher(table: &str) -> Sha256 {
 }
 
 /// Aggregates leaf hashes into a domain-level digest using SHA-256.
-pub fn aggregate_domain_digest(table: &str, entries: &BTreeMap<String, String>) -> String {
+pub(crate) fn aggregate_domain_digest(table: &str, entries: &BTreeMap<String, String>) -> String {
     let mut h = table_hasher(table);
     for (k, v) in entries {
         h.update((k.len() as u64).to_le_bytes());
@@ -138,7 +138,7 @@ fn update_sorted_pairs(h: &mut Sha256, pairs: &[(String, String)], prefix_value_
 }
 
 /// Computes the Merkle root digest over domain commitments and metadata in canonical order.
-pub fn compute_merkle_root(
+pub(crate) fn compute_merkle_root(
     domain_commitments: &[(String, String)],
     metadata_entries: &[(String, String)],
 ) -> String {

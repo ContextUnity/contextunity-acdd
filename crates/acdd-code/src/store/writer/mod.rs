@@ -400,7 +400,7 @@ fn write_build_metadata(
     for (k, v) in [
         (
             MetadataKey::SchemaVersion,
-            config::ENGINE_SCHEMA_VERSION.to_owned(),
+            config::ENGINE_SCHEMA_VERSION.to_string(),
         ),
         (
             MetadataKey::IndexSemanticsVersion,

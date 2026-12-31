@@ -244,7 +244,7 @@ impl LanguageProfile for Ruby {
         &["rb"]
     }
     fn grammar(&self, _path: &str) -> tree_sitter::Language {
-        tree_sitter_ruby::language()
+        tree_sitter_ruby::LANGUAGE.into()
     }
     fn symbol_kind(&self, kind: &str) -> Option<&'static str> {
         match kind {

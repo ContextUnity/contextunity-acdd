@@ -32,14 +32,15 @@ use types::{
     MAX_PULSE_LINES, PRIORITY_CLONE, PRIORITY_REUSE_HINT, PRIORITY_WARN_RULE,
 };
 
-/// Live `syntax.parse` finding at the resolved severity priority (`None` priority = rule disabled).
+/// Live `syntax.parse` / `syntax.parse_gap` finding at the resolved severity priority (`None` priority = rule disabled).
 fn parse_finding(
     priority: Option<u8>,
+    kind: &'static str,
     rel: &str,
     line: usize,
     message: String,
 ) -> Option<EditPulseFinding> {
-    priority.map(|p| EditPulseFinding::new(p, "syntax", rel.to_owned(), line, message))
+    priority.map(|p| EditPulseFinding::new(p, kind, rel.to_owned(), line, message))
 }
 
 /// Clone and reuse-hint advisories for the live files, honoring the resolved `duplicates.*` enablement and severity.
@@ -188,7 +189,7 @@ fn extract_live_files(
     baselines: &HashMap<String, Option<String>>,
     roles: &FileRoleClassifier,
     known_zones: &std::collections::BTreeSet<String>,
-    parse_priority: Option<u8>,
+    parse_priorities: (Option<u8>, Option<u8>),
     findings: &mut Vec<EditPulseFinding>,
 ) -> Result<ExtractedLiveFiles> {
     let mut live_code: Vec<LiveCodeFile> = Vec::new();
@@ -222,20 +223,32 @@ fn extract_live_files(
             });
             continue;
         }
-        let Some(lang) = crate::languages::for_path(Path::new(&rel)).map(|p| p.id()) else {
+        let Some(profile) = crate::languages::for_path(Path::new(&rel)) else {
             continue;
+        };
+        let lang = profile.id();
+        let (eff_priority, finding_kind) = if profile.grammar_fidelity().is_best_effort() {
+            (parse_priorities.1, "parse_gap")
+        } else {
+            (parse_priorities.0, "syntax")
         };
         let typed =
             match crate::ast::extract_typed_with_role(&rel, lang, &source, roles.classify(&rel)) {
                 Ok(typed) => {
                     findings.extend(typed.facts.errors.iter().filter_map(|err| {
-                        parse_finding(parse_priority, &rel, err.line, err.message.clone())
+                        parse_finding(
+                            eff_priority,
+                            finding_kind,
+                            &rel,
+                            err.line,
+                            err.message.clone(),
+                        )
                     }));
                     typed
                 }
                 Err(err) => {
                     let message = format!("parse error while extracting live AST: {err}");
-                    findings.extend(parse_finding(parse_priority, &rel, 1, message));
+                    findings.extend(parse_finding(eff_priority, finding_kind, &rel, 1, message));
                     continue;
                 }
             };
@@ -426,12 +439,16 @@ pub(crate) fn evaluate(
     let parse_priority = parse
         .enabled()
         .then(|| severity_priority(parse.severity(), PRIORITY_WARN_RULE));
+    let parse_gap = arch_cfg.settings.rule(BuiltinRuleId::SyntaxParseGap);
+    let parse_gap_priority = parse_gap
+        .enabled()
+        .then(|| severity_priority(parse_gap.severity(), PRIORITY_WARN_RULE));
     let (live_code, base_typed_by_idx, live_docs) = extract_live_files(
         admitted_files,
         baselines.as_ref().unwrap_or(&HashMap::new()),
         &roles,
         &known_zones,
-        parse_priority,
+        (parse_priority, parse_gap_priority),
         &mut report.findings,
     )?;
 

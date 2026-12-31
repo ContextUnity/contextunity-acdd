@@ -237,6 +237,7 @@ fn annotate_resolution_page(
 
 struct ExactFileDiagnostics {
     errors: CodePageView<SummaryErrorRowView>,
+    parse_gaps: CodePageView<SummaryErrorRowView>,
     resolution: CodePageView<SummaryResolutionRowView>,
     external_imports: CodePageView<SummaryResolutionRowView>,
 }
@@ -244,29 +245,40 @@ struct ExactFileDiagnostics {
 fn load_exact_file_diagnostics(
     conn: &Connection,
     path: &str,
+    best_effort_json: &str,
     options: &QueryOptions,
 ) -> Result<ExactFileDiagnostics> {
     let unresolved = CoverageStatus::Unresolved.as_str();
     let ambiguous = CoverageStatus::Ambiguous.as_str();
     let external = CoverageStatus::External.as_str();
     let error_columns = if options.detail == Detail::Full {
-        "path,line,message,0 AS message_truncated"
+        "e.path,e.line,e.end_line,e.message,0 AS message_truncated"
     } else {
-        "path,line,substr(message,1,512) message,length(message)>512 message_truncated"
+        "e.path,e.line,e.end_line,substr(e.message,1,512) message,length(e.message)>512 message_truncated"
     };
-    let errors = paging::query_typed_page(
-        conn,
-        &format!("SELECT {error_columns} FROM errors WHERE path=?1 ORDER BY line,message,rowid"),
-        &[&path],
-        options,
-        |row, start| {
+    let decode_err =
+        |row: &rusqlite::Row<'_>, start: usize| -> rusqlite::Result<SummaryErrorRowView> {
             Ok(SummaryErrorRowView {
                 path: row.get(start)?,
                 line: row.get(start + 1)?,
-                message: row.get(start + 2)?,
-                message_truncated: row.get(start + 3)?,
+                end_line: row.get(start + 2)?,
+                message: row.get(start + 3)?,
+                message_truncated: row.get(start + 4)?,
             })
-        },
+        };
+    let errors = paging::query_typed_page(
+        conn,
+        &format!("SELECT {error_columns} FROM errors e LEFT JOIN files f ON f.path=e.path WHERE e.path=?1 AND COALESCE(f.language,'') NOT IN (SELECT value FROM json_each(?2)) ORDER BY e.line,e.end_line,e.message,e.rowid"),
+        &[&path, &best_effort_json],
+        options,
+        decode_err,
+    )?;
+    let parse_gaps = paging::query_typed_page(
+        conn,
+        &format!("SELECT {error_columns} FROM errors e JOIN files f ON f.path=e.path WHERE e.path=?1 AND f.language IN (SELECT value FROM json_each(?2)) ORDER BY e.line,e.end_line,e.message,e.rowid"),
+        &[&path, &best_effort_json],
+        options,
+        decode_err,
     )?;
     let resolution_sql = if options.detail == Detail::Full {
         format!("SELECT {},{} cause,cov.reason_id AS __reason FROM resolution_coverage cov WHERE cov.status IN('{unresolved}','{ambiguous}') AND cov.path_id=(SELECT path_id FROM path_dictionary WHERE path=?1) ORDER BY cov.line,cov.span,cov.expression_id,cov.status,cov.evidence_id", projection::coverage("cov", Detail::Full), resolution_cause_sql())
@@ -286,6 +298,7 @@ fn load_exact_file_diagnostics(
     let source = source::verified_source(conn, Path::new(&workspace_root), path)?;
     Ok(ExactFileDiagnostics {
         errors,
+        parse_gaps,
         resolution: annotate_resolution_page(resolution_raw, &source),
         external_imports: annotate_resolution_page(external_raw, &source),
     })
@@ -296,6 +309,7 @@ struct WorkspaceSummaryTables {
     resolution_statuses: Vec<ResolutionStatusCountView>,
     resolution_causes: Vec<ResolutionCauseCountView>,
     parse_error_languages: Vec<ParseErrorLanguageView>,
+    parse_gap_languages: Vec<ParseErrorLanguageView>,
 }
 
 fn load_workspace_summary_tables(
@@ -303,19 +317,24 @@ fn load_workspace_summary_tables(
     scope: &str,
     coverage_scope: &str,
     params: &[&dyn ToSql],
+    best_effort_json: &str,
 ) -> Result<WorkspaceSummaryTables> {
     let unresolved = CoverageStatus::Unresolved.as_str();
     let ambiguous = CoverageStatus::Ambiguous.as_str();
+    let mut err_params: Vec<&dyn ToSql> = params.to_vec();
+    err_params.push(&best_effort_json);
+    let err_scope = scope.replace("path", "e.path");
     let top_files = paging::query_typed_rows(
         conn,
-        &format!("SELECT path,sum(parse_errors) parse_errors,sum(unresolved) unresolved FROM (SELECT path,count(*) parse_errors,0 unresolved FROM errors WHERE {scope} GROUP BY path UNION ALL SELECT p.path,0 parse_errors,count(*) unresolved FROM resolution_coverage c JOIN path_dictionary p ON p.path_id=c.path_id WHERE c.status IN('{unresolved}','{ambiguous}') AND {coverage_scope} GROUP BY p.path) GROUP BY path ORDER BY sum(parse_errors)+sum(unresolved) DESC,path LIMIT 5"),
-        params,
+        &format!("SELECT path,sum(parse_errors) parse_errors,sum(parse_gaps) parse_gaps,sum(unresolved) unresolved FROM (SELECT e.path,sum(CASE WHEN COALESCE(f.language,'') IN (SELECT value FROM json_each(?4)) THEN 0 ELSE 1 END) parse_errors,sum(CASE WHEN COALESCE(f.language,'') IN (SELECT value FROM json_each(?4)) THEN 1 ELSE 0 END) parse_gaps,0 unresolved FROM errors e LEFT JOIN files f ON f.path=e.path WHERE {err_scope} GROUP BY e.path UNION ALL SELECT p.path,0 parse_errors,0 parse_gaps,count(*) unresolved FROM resolution_coverage c JOIN path_dictionary p ON p.path_id=c.path_id WHERE c.status IN('{unresolved}','{ambiguous}') AND {coverage_scope} GROUP BY p.path) GROUP BY path ORDER BY sum(parse_errors)+sum(unresolved) DESC,sum(parse_gaps) DESC,path LIMIT 5"),
+        &err_params,
         5,
         |row| {
             Ok(SummaryTopFileView {
                 path: row.get(0)?,
                 parse_errors: u64::try_from(row.get::<_, i64>(1)?).unwrap_or(0),
-                unresolved: u64::try_from(row.get::<_, i64>(2)?).unwrap_or(0),
+                parse_gaps: u64::try_from(row.get::<_, i64>(2)?).unwrap_or(0),
+                unresolved: u64::try_from(row.get::<_, i64>(3)?).unwrap_or(0),
             })
         },
     )?;
@@ -345,24 +364,36 @@ fn load_workspace_summary_tables(
             })
         },
     )?;
+    let parse_lang_sql = |predicate: &str| {
+        format!("SELECT f.language,count(*) errors,count(DISTINCT e.path) affected_files FROM errors e JOIN files f ON f.path=e.path WHERE (?1='' OR e.path=?1 OR (e.path>=?2 AND e.path<?3)) AND {predicate} GROUP BY f.language ORDER BY errors DESC,f.language")
+    };
+    let decode_lang = |row: &rusqlite::Row<'_>| -> rusqlite::Result<ParseErrorLanguageView> {
+        Ok(ParseErrorLanguageView {
+            language: row.get::<_, Option<String>>(0)?.unwrap_or_default(),
+            errors: u64::try_from(row.get::<_, i64>(1)?).unwrap_or(0),
+            affected_files: u64::try_from(row.get::<_, i64>(2)?).unwrap_or(0),
+        })
+    };
     let parse_error_languages = paging::query_typed_rows(
         conn,
-        "SELECT f.language,count(*) errors,count(DISTINCT e.path) affected_files FROM errors e JOIN files f ON f.path=e.path WHERE (?1='' OR e.path=?1 OR (e.path>=?2 AND e.path<?3)) GROUP BY f.language ORDER BY errors DESC,f.language",
-        params,
+        &parse_lang_sql("COALESCE(f.language,'') NOT IN (SELECT value FROM json_each(?4))"),
+        &err_params,
         100,
-        |row| {
-            Ok(ParseErrorLanguageView {
-                language: row.get::<_, Option<String>>(0)?.unwrap_or_default(),
-                errors: u64::try_from(row.get::<_, i64>(1)?).unwrap_or(0),
-                affected_files: u64::try_from(row.get::<_, i64>(2)?).unwrap_or(0),
-            })
-        },
+        decode_lang,
+    )?;
+    let parse_gap_languages = paging::query_typed_rows(
+        conn,
+        &parse_lang_sql("f.language IN (SELECT value FROM json_each(?4))"),
+        &err_params,
+        100,
+        decode_lang,
     )?;
     Ok(WorkspaceSummaryTables {
         top_files,
         resolution_statuses,
         resolution_causes,
         parse_error_languages,
+        parse_gap_languages,
     })
 }
 
@@ -398,10 +429,19 @@ pub(crate) fn analyze_summary_paged(
     let unresolved = CoverageStatus::Unresolved.as_str();
     let ambiguous = CoverageStatus::Ambiguous.as_str();
     let external = CoverageStatus::External.as_str();
+    let best_effort_json =
+        crate::languages::profile::language_profile::GrammarFidelity::best_effort_json()?;
+    let err_scope = "(?1='' OR e.path=?1 OR (e.path>=?2 AND e.path<?3))";
+    let err_params: &[&dyn ToSql] = &[&path, &prefix, &end, &best_effort_json];
     let total_errors = paging::count(
         conn,
-        &format!("SELECT count(*) FROM errors WHERE {scope}"),
-        params,
+        &format!("SELECT count(*) FROM errors e LEFT JOIN files f ON f.path=e.path WHERE {err_scope} AND COALESCE(f.language,'') NOT IN (SELECT value FROM json_each(?4))"),
+        err_params,
+    )?;
+    let total_parse_gaps = paging::count(
+        conn,
+        &format!("SELECT count(*) FROM errors e JOIN files f ON f.path=e.path WHERE {err_scope} AND f.language IN (SELECT value FROM json_each(?4))"),
+        err_params,
     )?;
     let total_unresolved = paging::count(
         conn,
@@ -431,7 +471,12 @@ pub(crate) fn analyze_summary_paged(
     let resolution_languages = load_resolution_languages(conn, path, params)?;
     let (exact, summary_tables) = if exact_file {
         (
-            Some(load_exact_file_diagnostics(conn, path, options)?),
+            Some(load_exact_file_diagnostics(
+                conn,
+                path,
+                &best_effort_json,
+                options,
+            )?),
             None,
         )
     } else {
@@ -442,6 +487,7 @@ pub(crate) fn analyze_summary_paged(
                 scope,
                 coverage_scope,
                 params,
+                &best_effort_json,
             )?),
         )
     };
@@ -469,6 +515,7 @@ pub(crate) fn analyze_summary_paged(
         resolution_statuses,
         resolution_causes,
         parse_error_languages,
+        parse_gap_languages,
         cause_note,
         continuation_hint,
     ) = match summary_tables {
@@ -477,19 +524,26 @@ pub(crate) fn analyze_summary_paged(
             Some(t.resolution_statuses),
             Some(t.resolution_causes),
             Some(t.parse_error_languages),
+            (!t.parse_gap_languages.is_empty()).then_some(t.parse_gap_languages),
             Some("Causes classify recorded resolver evidence; inspect an exact file with detail='full' for evidence and parse error messages.".to_owned()),
             Some("Call code_map_analyze with an exact path from top_files to page its diagnostics.".to_owned()),
         ),
-        None => (None, None, None, None, None, None),
+        None => (None, None, None, None, None, None, None),
     };
-    let (errors, resolution, external_imports) = match exact {
-        Some(e) => (Some(e.errors), Some(e.resolution), Some(e.external_imports)),
-        None => (None, None, None),
+    let (errors, parse_gaps, resolution, external_imports) = match exact {
+        Some(e) => (
+            Some(e.errors),
+            (e.parse_gaps.total > 0).then_some(e.parse_gaps),
+            Some(e.resolution),
+            Some(e.external_imports),
+        ),
+        None => (None, None, None, None),
     };
     Ok(SummaryAnalyzeView {
         target: target.to_owned(),
         scope: if exact_file { "file" } else { "summary" }.to_owned(),
         total_errors: total_errors as u64,
+        total_parse_gaps: total_parse_gaps as u64,
         total_unresolved: total_unresolved as u64,
         total_external_imports: total_external_imports as u64,
         untested_public_surface,
@@ -500,9 +554,11 @@ pub(crate) fn analyze_summary_paged(
         resolution_statuses,
         resolution_causes,
         parse_error_languages,
+        parse_gap_languages,
         cause_note,
         continuation_hint,
         errors,
+        parse_gaps,
         resolution,
         external_imports,
         doc_diagnostics,

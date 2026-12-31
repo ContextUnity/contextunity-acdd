@@ -1057,7 +1057,7 @@ mod tests {
             conditionals: &["if_statement"],
             ..SyntaxGrammarSpec::DEFAULT
         };
-        let grammar = tree_sitter_typescript::language_typescript();
+        let grammar = tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into();
         let compiled = Arc::new(spec.compile(&grammar).expect("spec compiles"));
         let source = "\
 function build(svc: Service, other: Service, flag: boolean): Service {

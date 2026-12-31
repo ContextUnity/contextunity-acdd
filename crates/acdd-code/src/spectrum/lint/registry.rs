@@ -77,7 +77,7 @@ pub(crate) fn evaluator(id: BuiltinRuleId) -> Evaluator {
     use BuiltinRuleId as R;
     use Evaluator as E;
     match id {
-        R::SyntaxParse => E::Parse,
+        R::SyntaxParse | R::SyntaxParseGap => E::Parse,
         R::SyntaxFactBudgetExceeded => E::FactBudget,
         R::SyntaxIntraCrateTypeHomonym => E::TypeHomonym,
         R::SyntaxFileProdLinesExceeded => E::FileProdLines,

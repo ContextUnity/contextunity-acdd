@@ -318,8 +318,11 @@ fn collect_stored_doc_errors(
     scope: Option<&LintScope>,
     findings: &mut Vec<DocIntegrityFinding>,
 ) -> Result<()> {
-    for (path, line, message) in lattice.lint_stored_doc_errors()? {
-        if scope.is_some_and(|s| !s.in_scope(&path)) {
+    for (path, line, language, message) in lattice.lint_stored_doc_errors()? {
+        if scope.is_some_and(|s| !s.in_scope(&path))
+            || crate::languages::profile::language_profile::GrammarFidelity::for_language(&language)
+                .is_best_effort()
+        {
             continue;
         }
         findings.push(DocIntegrityFinding::new(

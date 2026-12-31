@@ -270,7 +270,7 @@ impl RouteContext {
     ) -> Self {
         #[cfg(feature = "lang-python")]
         if root.kind() == "module"
-            && *root.language() == tree_sitter_python::language()
+            && *root.language() == tree_sitter_python::LANGUAGE.into()
             && root.parent().is_none()
             && !root.has_error()
         {
@@ -641,9 +641,9 @@ impl<'source, 'tree> RouteContextBuilder<'source, 'tree> {
             && root.parent().is_none()
             && !root.has_error()
             && [
-                tree_sitter_javascript::language(),
-                tree_sitter_typescript::language_typescript(),
-                tree_sitter_typescript::language_tsx(),
+                tree_sitter_javascript::LANGUAGE.into(),
+                tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
+                tree_sitter_typescript::LANGUAGE_TSX.into(),
             ]
             .iter()
             .any(|language| *root.language() == *language)
@@ -668,7 +668,7 @@ impl<'source, 'tree> RouteContextBuilder<'source, 'tree> {
         #[cfg(feature = "lang-python")]
         if python_admission.is_none()
             && root.kind() == "module"
-            && *root.language() == tree_sitter_python::language()
+            && *root.language() == tree_sitter_python::LANGUAGE.into()
             && root.parent().is_none()
             && !root.has_error()
             && !python_summary_candidates(source, rules)

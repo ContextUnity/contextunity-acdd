@@ -905,6 +905,8 @@ pub(super) fn changed_impact_with_path_options(
         tests,
         unmapped_changes: core.unmapped_changes,
         complete: core.complete,
+        parse_errors: None,
+        parse_gaps: None,
     })
 }
 

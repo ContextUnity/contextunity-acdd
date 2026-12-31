@@ -328,7 +328,7 @@ impl LanguageProfile for Cpp {
         &["cpp", "cc", "cxx", "hpp", "hh", "hxx"]
     }
     fn grammar(&self, _path: &str) -> tree_sitter::Language {
-        tree_sitter_cpp::language()
+        tree_sitter_cpp::LANGUAGE.into()
     }
     fn symbol_kind(&self, kind: &str) -> Option<&'static str> {
         match kind {

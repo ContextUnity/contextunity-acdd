@@ -98,7 +98,7 @@ fn generation_lock(path: &Path, exclusive: bool) -> Result<FileLockGuard> {
 }
 
 /// Acquires a shared lock on the SQLite generation lock file.
-pub fn shared_lock(path: &Path) -> Result<FileLockGuard> {
+pub(crate) fn shared_lock(path: &Path) -> Result<FileLockGuard> {
     generation_lock(path, false)
 }
 

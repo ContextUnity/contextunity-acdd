@@ -272,7 +272,10 @@ pub fn open_strict_readonly_snapshot(
     let version = read_metadata(&conn, MetadataKey::SchemaVersion)?;
     let engine = read_metadata(&conn, MetadataKey::IndexerEngine)?;
     ensure!(
-        version == acdd_core::config::ENGINE_SCHEMA_VERSION && engine == "contextunity-acdd-rust",
+        crate::store::schema::schema_version_matches(
+            &version,
+            acdd_core::config::ENGINE_SCHEMA_VERSION
+        ) && engine == "contextunity-acdd-rust",
         "incompatible database schema or engine"
     );
     let semantics = read_metadata_optional(&conn, MetadataKey::IndexSemanticsVersion)?;
@@ -337,7 +340,11 @@ pub fn open_with_diagnostics(
     }
     let version = read_metadata(&conn, MetadataKey::SchemaVersion)?;
     let engine = read_metadata(&conn, MetadataKey::IndexerEngine)?;
-    if version != acdd_core::config::ENGINE_SCHEMA_VERSION || engine != "contextunity-acdd-rust" {
+    if !crate::store::schema::schema_version_matches(
+        &version,
+        acdd_core::config::ENGINE_SCHEMA_VERSION,
+    ) || engine != "contextunity-acdd-rust"
+    {
         validate_database_integrity(&conn)?;
         return Err(IndexRebuildRequired("incompatible database schema or engine").into());
     }
@@ -511,9 +518,11 @@ pub fn check_rebuild_needed(
         read_metadata(&conn, MetadataKey::IndexerEngine)? == "contextunity-acdd-rust",
         "incompatible database engine"
     );
-    if read_metadata(&conn, MetadataKey::SchemaVersion)? != acdd_core::config::ENGINE_SCHEMA_VERSION
-        || read_metadata_optional(&conn, MetadataKey::IndexSemanticsVersion)?.as_deref()
-            != Some(crate::models::INDEX_SEMANTICS_VERSION)
+    if !crate::store::schema::schema_version_matches(
+        &read_metadata(&conn, MetadataKey::SchemaVersion)?,
+        acdd_core::config::ENGINE_SCHEMA_VERSION,
+    ) || read_metadata_optional(&conn, MetadataKey::IndexSemanticsVersion)?.as_deref()
+        != Some(crate::models::INDEX_SEMANTICS_VERSION)
         || read_metadata_optional(&conn, MetadataKey::CompiledCapability)?
             != Some(compiled_capability())
     {

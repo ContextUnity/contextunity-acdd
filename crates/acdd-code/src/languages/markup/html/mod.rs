@@ -103,7 +103,7 @@ impl LanguageProfile for Html {
         path.replace('/', ".")
     }
     fn grammar(&self, _path: &str) -> tree_sitter::Language {
-        tree_sitter_html::language()
+        tree_sitter_html::LANGUAGE.into()
     }
     fn symbol_kind(&self, _kind: &str) -> Option<&'static str> {
         None
@@ -636,7 +636,7 @@ fn extract_file_impl(
     if try_extract_script_fragment(path, parse_input, facts) {
         return Ok(());
     }
-    let tree = with_warm_parser("html", tree_sitter_html::language(), |parser| {
+    let tree = with_warm_parser("html", tree_sitter_html::LANGUAGE.into(), |parser| {
         parser.parse(parse_input, None)
     })?
     .context("HTML parse cancelled")?;
@@ -672,7 +672,7 @@ fn extract_file_impl(
     let javascript_profile = javascript_profile();
     let mut global_scope = None;
     if let Some(profile) = javascript_profile {
-        with_warm_parser("javascript", tree_sitter_javascript::language(), |parser| {
+        with_warm_parser("javascript", tree_sitter_javascript::LANGUAGE.into(), |parser| {
             let mut context = javascript::ScriptExtraction {
                 profile,
                 parser,

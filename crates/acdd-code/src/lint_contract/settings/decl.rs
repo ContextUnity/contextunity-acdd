@@ -25,6 +25,7 @@ closed_lint_enum! {
     /// Closed handle of every built-in rule, in [`BUILTIN_RULES`] order: the id every emitter and settings lookup uses.
     pub enum BuiltinRuleId {
         SyntaxParse => "syntax.parse",
+        SyntaxParseGap => "syntax.parse_gap",
         SyntaxFactBudgetExceeded => "syntax.fact_budget_exceeded",
         SyntaxIntraCrateTypeHomonym => "syntax.intra_crate_type_homonym",
         SyntaxFileProdLinesExceeded => "syntax.file_prod_lines_exceeded",
@@ -238,6 +239,7 @@ const NO_SHIMS: &str = "INV-NO-DEAD-CODE-SHIMS";
 #[rustfmt::skip]
 pub(super) const BUILTIN_RULES: &[RuleDecl] = &[
     rule("syntax.parse", Syntax, BuiltinRuleKind::BuiltinSyntax, Error, None, "Tree-sitter parse error in admitted source file.", "Fix the syntax error at the reported line and column; never hide it behind comments or deletions."),
+    rule("syntax.parse_gap", Syntax, BuiltinRuleKind::BuiltinSyntax, Warn, None, "Best-effort Tree-sitter grammar parse gap in admitted source file.", "Inspect the reported span; closed-world rules fail open inside parse-gap spans."),
     rule("syntax.fact_budget_exceeded", Syntax, BuiltinRuleKind::BuiltinSyntax, Warn, None, "Callable exceeds ValueFlow extraction fact budget.", "Simplify control flow and extract cohesive domain phases (do not slice along line counts or pass state bundles into single-caller helpers)."),
     rule("syntax.intra_crate_type_homonym", Syntax, BuiltinRuleKind::BuiltinSyntax, Warn, None, "Duplicate nominal type name within the same crate/module scope.", "Consolidate onto one canonical type or rename to reflect distinct domain concepts; do not add re-export shims."),
     RuleDecl {

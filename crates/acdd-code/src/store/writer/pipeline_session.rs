@@ -897,7 +897,7 @@ pub(crate) fn is_task_database(output_abs: &Path) -> Result<bool> {
 pub(crate) fn probe_schema_and_adapter(
     db: &Path,
     root: &Path,
-    expected_schema_version: &str,
+    expected_schema_version: u32,
 ) -> Result<(bool, Option<std::path::PathBuf>)> {
     let probe = db_reader::open_raw_confined_readonly(db)?;
     let schema_compatible = probe
@@ -908,7 +908,9 @@ pub(crate) fn probe_schema_and_adapter(
         )
         .optional()?
         .as_deref()
-        == Some(expected_schema_version);
+        .is_some_and(|raw| {
+            crate::store::schema::schema_version_matches(raw, expected_schema_version)
+        });
     let raw_policy: Option<String> = probe
         .query_row(
             "SELECT value FROM metadata WHERE key='adapter'",

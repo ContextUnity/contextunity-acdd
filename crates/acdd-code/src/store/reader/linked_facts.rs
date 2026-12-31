@@ -268,8 +268,9 @@ fn verify_identity(conn: &Connection, identity: ExpectedIdentity<'_>) -> Result<
     )?;
     ensure!(has_metadata, "database missing metadata table");
     let capability = compiled_capability();
+    let schema_version = ENGINE_SCHEMA_VERSION.to_string();
     let checks = [
-        (MetadataKey::SchemaVersion, ENGINE_SCHEMA_VERSION),
+        (MetadataKey::SchemaVersion, schema_version.as_str()),
         (MetadataKey::IndexerEngine, "contextunity-acdd-rust"),
         (MetadataKey::IndexSemanticsVersion, INDEX_SEMANTICS_VERSION),
         (MetadataKey::CompiledCapability, capability.as_str()),

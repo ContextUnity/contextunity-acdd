@@ -115,7 +115,7 @@ pub(crate) struct InMemoryLattice {
     pub(super) coverage: Vec<MemCoverage>,
     pub(super) deps: Vec<MemDep>,
     pub(super) doc_sections: Vec<MemDocSection>,
-    pub(super) errors: Vec<(String, i64, String)>,
+    pub(super) errors: Vec<(String, i64, i64, String)>,
 }
 
 pub(super) fn line_i64(n: usize) -> i64 {
@@ -188,8 +188,13 @@ impl InMemoryLattice {
                 facts_blob,
             });
             for err in &typed.facts.errors {
-                mem.errors
-                    .push((err.path.clone(), line_i64(err.line), err.message.clone()));
+                let end = err.end_line.max(err.line);
+                mem.errors.push((
+                    err.path.clone(),
+                    line_i64(err.line),
+                    line_i64(end),
+                    err.message.clone(),
+                ));
             }
         }
         mem.files.sort_by(|a, b| a.path.cmp(&b.path));

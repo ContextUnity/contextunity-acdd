@@ -1,9 +1,9 @@
 //! Typed SQLite implementations of [`LintLattice`] queries for `spectrum/lint/`.
 
 use super::super::view::{
-    LintLattice, RawCallOccurrence, RawDocClaimTarget, RawErrorHandling, RawExternalCoverage,
-    RawHomonym, RawLintEdge, RawLintFile, RawLintNode, RawScopedLintNode, RawStubExclusion,
-    RawStubParam, ScopedLintNodeFilter,
+    LintLattice, RawAnalysisGapSpan, RawCallOccurrence, RawDocClaimTarget, RawErrorHandling,
+    RawExternalCoverage, RawHomonym, RawLintEdge, RawLintFile, RawLintNode, RawScopedLintNode,
+    RawStubExclusion, RawStubParam, RawSyntaxError, ScopedLintNodeFilter,
 };
 use super::types::{OwnedSqliteLattice, SqliteLattice};
 use crate::models::details::NodeDetailKey;
@@ -396,18 +396,59 @@ impl LintLattice for SqliteLattice<'_> {
         lower: &str,
         upper: &str,
         profiles_json: &str,
-    ) -> Result<Vec<(String, i64, String)>> {
+    ) -> Result<Vec<RawSyntaxError>> {
         let mut stmt = self.0.prepare(
-            "SELECT e.path, e.line, e.message FROM errors e JOIN files f ON f.path = e.path \
+            "SELECT e.path, e.line, e.end_line, COALESCE(f.language, ''), e.message FROM errors e JOIN files f ON f.path = e.path \
              WHERE (?1 = '' OR e.path = ?1 OR (e.path >= ?2 AND e.path < ?3)) \
                AND f.language IN (SELECT value FROM json_each(?4)) \
-             ORDER BY e.path, e.line, e.message, e.rowid",
+             ORDER BY e.path, e.line, e.end_line, e.message, e.rowid",
         )?;
         let rows = stmt.query_map(
             rusqlite::params![prefix, lower, upper, profiles_json],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )?;
         rows.collect::<rusqlite::Result<_>>().map_err(Into::into)
+    }
+
+    fn lint_analysis_gap_spans(&self, best_effort_json: &str) -> Result<Vec<RawAnalysisGapSpan>> {
+        let mut out = Vec::new();
+        {
+            let mut stmt = self.0.prepare(
+                "SELECT e.path, e.line, e.end_line FROM errors e JOIN files f ON f.path = e.path \
+                 WHERE f.language IN (SELECT value FROM json_each(?1))",
+            )?;
+            for row in stmt.query_map([best_effort_json], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    crate::models::sql_usize(r.get::<_, i64>(1)?, 1),
+                    crate::models::sql_usize(r.get::<_, i64>(2)?, 1),
+                ))
+            })? {
+                let (path, line, end_line) = row?;
+                out.push((path, line, end_line.max(line), true));
+            }
+        }
+        {
+            let mut stmt = self.0.prepare(
+                "SELECT p.path, c.line FROM resolution_coverage c \
+                 JOIN coverage_expressions x ON x.expression_id = c.expression_id \
+                 JOIN path_dictionary p ON p.path_id = c.path_id \
+                 WHERE x.expression = ?1",
+            )?;
+            for row in stmt.query_map(
+                [acdd_core::contracts::facts::MACRO_EXPANSION_NOT_ANALYZED_MARKER],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        crate::models::sql_usize(r.get::<_, i64>(1)?, 1),
+                    ))
+                },
+            )? {
+                let (path, line) = row?;
+                out.push((path, line, line, false));
+            }
+        }
+        Ok(out)
     }
 
     fn lint_type_homonym_rows(&self) -> Result<Vec<RawHomonym>> {
@@ -531,13 +572,13 @@ impl LintLattice for SqliteLattice<'_> {
         rows.collect::<rusqlite::Result<_>>().map_err(Into::into)
     }
 
-    fn lint_stored_doc_errors(&self) -> Result<Vec<(String, i64, String)>> {
+    fn lint_stored_doc_errors(&self) -> Result<Vec<(String, i64, String, String)>> {
         let mut stmt = self.0.prepare(&format!(
-            "SELECT e.path, e.line, e.message FROM errors e JOIN files f ON f.path = e.path \
+            "SELECT e.path, e.line, f.language, e.message FROM errors e JOIN files f ON f.path = e.path \
              WHERE f.file_role = '{}' ORDER BY e.path, e.line, e.message",
             FileRole::Documentation,
         ))?;
-        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
         rows.collect::<rusqlite::Result<_>>().map_err(Into::into)
     }
 
@@ -632,23 +673,26 @@ impl LintLattice for SqliteLattice<'_> {
         profiles_json: &str,
         options: &acdd_core::response::QueryOptions,
     ) -> Result<serde_json::Value> {
-        let full = options.detail == acdd_core::response::Detail::Full;
-        let (msg_expr, trunc_expr) = if full {
+        let (msg_expr, trunc_expr) = if options.detail == acdd_core::response::Detail::Full {
             ("e.message", "0")
         } else {
             ("substr(e.message,1,512)", "length(e.message)>512")
         };
+        let best_effort_json =
+            crate::languages::profile::language_profile::GrammarFidelity::best_effort_json()?;
         let sql = format!(
-            "SELECT 'syntax.parse' rule_id,'error' severity,f.language,e.path,e.line,{msg_expr} message,{trunc_expr} message_truncated \
+            "SELECT CASE WHEN f.language IN (SELECT value FROM json_each(?5)) THEN 'syntax.parse_gap' ELSE 'syntax.parse' END rule_id,\
+                    CASE WHEN f.language IN (SELECT value FROM json_each(?5)) THEN 'warn' ELSE 'error' END severity,\
+                    f.language,e.path,e.line,e.end_line,{msg_expr} message,{trunc_expr} message_truncated \
              FROM errors e JOIN files f ON f.path=e.path \
              WHERE (?1='' OR f.path=?1 OR (f.path>=?2 AND f.path<?3)) \
                AND f.language IN (SELECT value FROM json_each(?4)) \
-             ORDER BY e.path,e.line,e.message,e.rowid"
+             ORDER BY e.path,e.line,e.end_line,e.message,e.rowid"
         );
         crate::store::paging::query(
             self.0,
             &sql,
-            &[&prefix, &lower, &upper, &profiles_json],
+            &[&prefix, &lower, &upper, &profiles_json, &best_effort_json],
             options,
         )
     }
@@ -794,12 +838,13 @@ fwd_lint_lattice! {
     fn lint_edge_evidence_rows(&self) -> Result<Vec<(i64, String, i64, String)>>;
     fn lint_prod_node_details(&self) -> Result<Vec<(i64, String)>>;
     fn lint_namesake_rows(&self, names_json: &str) -> Result<Vec<(String, String, bool, String)>>;
-    fn lint_syntax_errors(&self, prefix: &str, lower: &str, upper: &str, profiles_json: &str) -> Result<Vec<(String, i64, String)>>;
+    fn lint_syntax_errors(&self, prefix: &str, lower: &str, upper: &str, profiles_json: &str) -> Result<Vec<RawSyntaxError>>;
+    fn lint_analysis_gap_spans(&self, best_effort_json: &str) -> Result<Vec<RawAnalysisGapSpan>>;
     fn lint_type_homonym_rows(&self) -> Result<Vec<RawHomonym>>;
     fn lint_scoped_nodes(&self, prefix: &str, lower: &str, upper: &str, filter: ScopedLintNodeFilter<'_>) -> Result<Vec<RawScopedLintNode>>;
     fn lint_broken_doc_links(&self, doc_path: &str) -> Result<Vec<(String, i64, Option<String>)>>;
     fn lint_doc_metadata_nodes(&self, doc_path: &str) -> Result<Vec<(String, i64, String)>>;
-    fn lint_stored_doc_errors(&self) -> Result<Vec<(String, i64, String)>>;
+    fn lint_stored_doc_errors(&self) -> Result<Vec<(String, i64, String, String)>>;
     fn lint_indexed_code_paths(&self, paths_json: &str) -> Result<HashSet<String>>;
     fn lint_doc_claim_targets(&self, paths_json: &str) -> Result<Vec<RawDocClaimTarget>>;
     fn lint_governed_invariant_edges(&self) -> Result<Vec<(i64, i64)>>;

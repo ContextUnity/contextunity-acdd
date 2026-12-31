@@ -39,7 +39,11 @@ fn findings(
         .iter()
         .map(|item| {
             let rule = item.rule_id.as_str();
-            let symbol = item.symbol.as_deref().unwrap_or_default();
+            let symbol = item
+                .symbol
+                .as_deref()
+                .or(item.target.as_deref())
+                .unwrap_or_default();
             (rule.to_owned(), symbol.to_owned())
         })
         .collect();

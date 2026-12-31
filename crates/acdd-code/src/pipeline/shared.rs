@@ -230,6 +230,7 @@ fn extract_document_facts(
     let diagnostic = |line: usize, message: String| crate::models::Diagnostic {
         path: file.path.clone(),
         line,
+        end_line: line,
         message,
     };
     let mut nodes = Vec::new();

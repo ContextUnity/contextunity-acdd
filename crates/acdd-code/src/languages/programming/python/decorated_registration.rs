@@ -607,7 +607,7 @@ mod tests {
     fn decorator_prefilter_matrix_alias_whitespace_and_unrelated_bare() {
         let mut parser = tree_sitter::Parser::new();
         parser
-            .set_language(&tree_sitter_python::language())
+            .set_language(&tree_sitter_python::LANGUAGE.into())
             .expect("python grammar");
         let rule = SyntaxRule {
             id: acdd_core::contracts::ids::RuleId::new("command").expect("rule id"),

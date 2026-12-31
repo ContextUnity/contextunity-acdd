@@ -268,7 +268,7 @@ fn read_overlay_meta(overlay_path: &Path) -> Result<Option<OverlayMeta>> {
         })
     };
     let schema_version = required("schema_version")?;
-    if schema_version != ENGINE_SCHEMA_VERSION {
+    if !crate::store::schema::schema_version_matches(&schema_version, ENGINE_SCHEMA_VERSION) {
         return Ok(None);
     }
     Ok(Some(OverlayMeta {
@@ -326,7 +326,7 @@ pub fn overlay_inventory_if_anchored_locked(
     let base_conn = open_raw_confined_readonly(primary_db)?;
     let base_output_root = read_meta_key(&base_conn, "metadata", "output_root")?;
     let primary_skipped = if base_output_root.as_deref() == Some(meta.base_tree_oid.as_str())
-        && meta.schema_version == ENGINE_SCHEMA_VERSION
+        && crate::store::schema::schema_version_matches(&meta.schema_version, ENGINE_SCHEMA_VERSION)
     {
         crate::store::reader::skipped_files(&base_conn)?
     } else {
@@ -572,12 +572,13 @@ fn write_overlay_temp(tmp_path: &Path, inputs: &OverlayWriteInputs<'_>) -> Resul
     ))?;
     let wt_canon = canonicalize_macos_var(inputs.worktree_root);
     let primary_canon = canonicalize_macos_var(inputs.primary_root);
+    let schema_version = ENGINE_SCHEMA_VERSION.to_string();
     for (key, value) in [
         ("base_tree_oid", inputs.base_tree_oid.as_str()),
         ("overlay_generation", overlay_generation.as_str()),
         ("worktree_path", &*wt_canon.to_string_lossy()),
         ("primary_root", &*primary_canon.to_string_lossy()),
-        ("schema_version", ENGINE_SCHEMA_VERSION),
+        ("schema_version", schema_version.as_str()),
         ("manifest_digest", inputs.manifest_digest),
     ] {
         tx.execute(
@@ -595,11 +596,7 @@ fn write_overlay_temp(tmp_path: &Path, inputs: &OverlayWriteInputs<'_>) -> Resul
         MetadataKey::ManifestDigest,
         inputs.manifest_digest,
     )?;
-    crate::store::commitments::write_metadata(
-        &tx,
-        MetadataKey::SchemaVersion,
-        ENGINE_SCHEMA_VERSION,
-    )?;
+    crate::store::commitments::write_metadata(&tx, MetadataKey::SchemaVersion, &schema_version)?;
     crate::store::commitments::write_metadata(&tx, MetadataKey::CorpusHash, &corpus_hash)?;
     crate::store::commitments::write_metadata(
         &tx,

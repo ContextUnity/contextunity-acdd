@@ -133,8 +133,10 @@ pub(crate) fn collect_pass_through_violations(
             mutating_callables.insert(edge.src_hash);
         }
     }
+    let gaps = index.analysis_gaps(conn)?;
     for node in sorted_prod_callables(index, nodes) {
-        if callable_roles.get(node.hash).is_pass_through_exempt()
+        if gaps.is_poisoned(&node.path, node.line, node.end_line)
+            || callable_roles.get(node.hash).is_pass_through_exempt()
             || mutating_callables.contains(&node.hash)
             || boundary_facades.contains(&node.hash)
             || node.entrypoint.is_some()
@@ -435,8 +437,12 @@ pub(crate) fn collect_test_only_param_violations(
                 .insert(edge.src_hash);
         }
     }
+    let gaps = index.analysis_gaps(conn)?;
     let registry = index.dependency_registry(conn);
     for node in sorted_prod_callables(index, nodes) {
+        if gaps.is_poisoned(&node.path, node.line, node.end_line) {
+            continue;
+        }
         let Some(info) = sig_info.get(&node.hash).filter(|i| !i.params.is_empty()) else {
             continue;
         };

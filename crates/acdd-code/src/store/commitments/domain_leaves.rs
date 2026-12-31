@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 fn shape(table: &str) -> (&'static str, &'static str, &'static str) {
     match table {
-        "errors" => ("t.path", "", "t.line,t.message"),
+        "errors" => ("t.path", "", "t.line,t.end_line,t.message"),
         "doc_sections" => ("t.path", "", "t.doc_id"),
         _ => ("t.path", "", "t.path"),
     }

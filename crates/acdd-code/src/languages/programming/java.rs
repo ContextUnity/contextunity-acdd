@@ -233,7 +233,7 @@ impl LanguageProfile for Java {
         &["java"]
     }
     fn grammar(&self, _path: &str) -> tree_sitter::Language {
-        tree_sitter_java::language()
+        tree_sitter_java::LANGUAGE.into()
     }
     fn symbol_kind(&self, kind: &str) -> Option<&'static str> {
         match kind {

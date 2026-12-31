@@ -66,6 +66,7 @@ impl BuiltinRuleId {
             | R::DocsDuplicateRuleId
             | R::DocsUnusedArchZone => (A::BoundaryDocAlignment, None),
             R::SyntaxParse
+            | R::SyntaxParseGap
             | R::SyntaxFactBudgetExceeded
             | R::SyntaxSuppressionGrowth
             | R::SyntaxSpecialCase

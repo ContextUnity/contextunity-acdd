@@ -267,6 +267,7 @@ pub struct CochangeAnalyzeView {
 pub struct SummaryTopFileView {
     pub path: String,
     pub parse_errors: u64,
+    pub parse_gaps: u64,
     pub unresolved: u64,
 }
 
@@ -313,6 +314,7 @@ pub struct ResolutionLanguageView {
 pub struct SummaryErrorRowView {
     pub path: String,
     pub line: i64,
+    pub end_line: i64,
     pub message: String,
     pub message_truncated: i64,
 }
@@ -414,6 +416,7 @@ pub struct SummaryAnalyzeView {
     pub target: String,
     pub scope: String,
     pub total_errors: u64,
+    pub total_parse_gaps: u64,
     pub total_unresolved: u64,
     pub total_external_imports: u64,
     pub untested_public_surface: CodePageView<CodeNodeRefView>,
@@ -429,11 +432,15 @@ pub struct SummaryAnalyzeView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parse_error_languages: Option<Vec<ParseErrorLanguageView>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parse_gap_languages: Option<Vec<ParseErrorLanguageView>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cause_note: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continuation_hint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub errors: Option<CodePageView<SummaryErrorRowView>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parse_gaps: Option<CodePageView<SummaryErrorRowView>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolution: Option<CodePageView<SummaryResolutionRowView>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

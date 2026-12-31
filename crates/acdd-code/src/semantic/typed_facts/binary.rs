@@ -352,7 +352,7 @@ struct_codecs! {
     Edge { src, dst, kind, path, line, evidence, confidence, in_loop };
     Reference { source, expression, kind, line, column, alias, module, dynamic, receiver_hint, in_loop };
     DocSection { doc_id, path, section_title, doc_type, content, invariants, referenced_symbols, mtime, size, is_invariant };
-    Diagnostic { path, line, message };
+    Diagnostic { path, line, end_line, message };
 }
 macro_rules! enum_codec {
     ($ty:ty { $($tag:literal => $variant:ident $( { $($field:ident),+ } )?),+ $(,)? } => $validate:expr) => {
