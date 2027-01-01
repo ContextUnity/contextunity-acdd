@@ -143,7 +143,7 @@ pub fn link_compact_catalog_with_registry(
     dependencies: &languages::dependency_registry::DependencyRegistry,
 ) -> Graph {
     let memory_budget = acdd_core::platform::sys::memory_budget_bytes();
-    link_compact_catalog_within_budget(catalog, root, dependencies, memory_budget)
+    link_compact_catalog_within_budget_with_timings(catalog, root, dependencies, memory_budget).0
 }
 
 /// Links compact catalog symbols under a configured budget, returning sub-stage timings (test seam).
@@ -188,16 +188,6 @@ pub(crate) fn link_compact_catalog_within_budget_with_timings(
         },
         Some(&catalog.occurrences),
     )
-}
-
-/// Links compact catalog symbols under a configured transient memory budget.
-pub(crate) fn link_compact_catalog_within_budget(
-    catalog: &crate::semantic::typed_facts::SymbolCatalog,
-    root: Option<&Path>,
-    dependencies: &languages::dependency_registry::DependencyRegistry,
-    memory_budget: u64,
-) -> Graph {
-    link_compact_catalog_within_budget_with_timings(catalog, root, dependencies, memory_budget).0
 }
 
 /// Links cross-file symbol, import, and framework relations across `all` using `dependency_registry`.

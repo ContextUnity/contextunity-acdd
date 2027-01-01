@@ -18,6 +18,8 @@ mod public_output;
 mod typed_receivers;
 #[path = "linker/value_flow.rs"]
 mod value_flow;
+#[path = "linker/value_flow_parallel.rs"]
+mod value_flow_parallel;
 
 #[cfg(feature = "lang-python")]
 mod local_field_reference_contract {

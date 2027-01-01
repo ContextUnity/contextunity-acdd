@@ -49,14 +49,19 @@ pub(super) fn handle_request(
         CodeRequest::Build {
             output,
             adapter_path,
-            full: _,
+            full,
         } => {
             let target = output
                 .as_deref()
                 .map(Path::new)
                 .map_or_else(|| db.to_path_buf(), |p| resolve_code_db_path(root, Some(p)));
-            let mut report = pipeline::build(root, &target, adapter_path.as_deref().map(Path::new))
-                .map_err(storage_err)?;
+            let adapter = adapter_path.as_deref().map(Path::new);
+            let mut report = if *full {
+                pipeline::build(root, &target, adapter)
+            } else {
+                pipeline::build_with_options(root, &target, adapter, false)
+            }
+            .map_err(storage_err)?;
             report.output = target.display().to_string();
             Ok(CodeResponse::Build(Box::new(report)))
         }

@@ -44,6 +44,13 @@ fn blob_bytes(facts_blob: &[u8], skeleton_blob: Option<&[u8]>) -> u64 {
     (facts_blob.len() + skeleton_blob.map_or(0, <[u8]>::len)) as u64
 }
 
+/// Hydrated facts plus optional raw same-workspace `(facts_blob, skeleton_blob)` for zero-recode reuse.
+pub(crate) struct HydratedLocalFacts {
+    pub(crate) facts: TypedFacts,
+    pub(crate) linked_hit: bool,
+    pub(crate) reusable_blobs: Option<(Vec<u8>, Option<Vec<u8>>)>,
+}
+
 /// Batch-loaded `local_facts`: linked-workspace rows keyed by host-prefixed path (`[name]/rel`),
 /// same-workspace rows by plain relative path.
 #[derive(Default)]
@@ -129,11 +136,12 @@ impl LinkedLocalFactsIndex {
         self.reused.load(Ordering::Acquire)
     }
 
-    /// Hydrates pre-indexed `TypedFacts` for `file` (rebasing linked rows; the flag marks those), or
-    /// returns `None` to fall back
-    /// to standard cold extraction on any miss, hash/role mismatch, decode error, or path anomaly.
-    pub(crate) fn hydrate_for_file(&self, file: &FileEntry) -> Option<(TypedFacts, bool)> {
-        if file.is_doc {
+    /// Hydrates pre-indexed `TypedFacts` for `file` (rebasing linked rows; `linked_hit` marks those),
+    /// exposing raw persisted blobs for same-workspace hits and allowing fail-closed `mtime`-checked
+    /// same-workspace Markdown doc hydration while keeping linked-workspace docs strictly fail-closed.
+    pub(crate) fn hydrate_for_file(&self, file: &FileEntry) -> Option<HydratedLocalFacts> {
+        let linked = split_linked_path(&file.path);
+        if file.is_doc && linked.is_some() {
             return None;
         }
         let row = self.rows.get(&file.path)?;
@@ -145,6 +153,16 @@ impl LinkedLocalFactsIndex {
             return None;
         }
         let mut facts = decode_facts(&row.facts_blob).ok()?; // allow-discard: corrupt blob fails closed to cold extraction
+        if file.is_doc {
+            let expected_mtime = (file.mtime_ns as f64 / 1e9).to_bits();
+            if !facts
+                .docs
+                .iter()
+                .all(|s| s.mtime.to_bits() == expected_mtime)
+            {
+                return None;
+            }
+        }
         let skeletons = match &row.skeleton_blob {
             Some(blob) => decode_statement_skeletons(blob)?,
             None => Vec::new(),
@@ -152,16 +170,41 @@ impl LinkedLocalFactsIndex {
         if !facts.facts.restore_skeleton_hashes(skeletons) {
             return None;
         }
-        match split_linked_path(&file.path) {
-            Some((_, rel_path)) => {
-                rebase_linked_facts(facts, rel_path, &file.path).map(|facts| (facts, true))
-            }
+        let (facts, linked_hit, reusable_blobs) = match linked {
+            Some((_, rel)) => (rebase_linked_facts(facts, rel, &file.path)?, true, None),
             None => {
                 self.reused.fetch_add(1, Ordering::AcqRel);
-                Some((facts, false))
+                let callable = facts
+                    .nodes
+                    .iter()
+                    .any(|n| matches!(n.kind, NodeKind::Function | NodeKind::Method));
+                let blobs = (!facts.flows.has_invalid_named_uncertainty_carriers()
+                    && (row.skeleton_blob.is_some() || !callable))
+                    .then(|| (row.facts_blob.clone(), row.skeleton_blob.clone()));
+                (facts, false, blobs)
             }
-        }
+        };
+        Some(HydratedLocalFacts {
+            facts,
+            linked_hit,
+            reusable_blobs,
+        })
     }
+}
+
+/// Verifies an open read-only DB matches workspace, policy, manifests, schema, and executable fingerprint.
+pub(crate) fn verify_same_workspace_identity(
+    conn: &Connection,
+    identity: ExpectedIdentity<'_>,
+) -> Result<()> {
+    let fingerprint = build_fingerprint().context("unidentified executable")?;
+    verify_identity(conn, identity)?;
+    ensure!(
+        read_metadata_optional(conn, MetadataKey::BuildFingerprint)?.as_deref()
+            == Some(fingerprint),
+        "database written by another executable"
+    );
+    Ok(())
 }
 
 /// What a reusable database must have been sealed with.
@@ -178,14 +221,8 @@ fn load_own_rows(
     wanted: &HashSet<&str>,
     max_bytes: u64,
 ) -> Result<Vec<(String, LinkedLocalFactsRow)>> {
-    let fingerprint = build_fingerprint().context("unidentified executable")?;
     let conn = open_readonly(database)?;
-    verify_identity(&conn, identity)?;
-    ensure!(
-        read_metadata_optional(&conn, MetadataKey::BuildFingerprint)?.as_deref()
-            == Some(fingerprint),
-        "database written by another executable"
-    );
+    verify_same_workspace_identity(&conn, identity)?;
     query_rows(&conn, wanted, "", max_bytes)
 }
 

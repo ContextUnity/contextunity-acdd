@@ -342,7 +342,10 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
             detail,
         )?,
         Command::Build {
-            output, adapter, ..
+            output,
+            adapter,
+            full,
+            ..
         } => {
             let adapter_path = resolve_cli_adapter_path(
                 ctx.root,
@@ -356,7 +359,7 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
                 adapter_path: adapter_path
                     .or_else(|| ctx.explicit_config.map(Path::to_path_buf))
                     .map(|p| p.to_string_lossy().into_owned()),
-                full: false,
+                full,
             };
             call_json(ctx, &req, "build")?
         }

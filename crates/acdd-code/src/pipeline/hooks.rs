@@ -26,6 +26,7 @@ pub struct PipelineTestHooks {
     pub(super) during_delta_verification: Option<StageCleanupHook>,
     pub(super) before_delta_receipt_publish: Option<StageCleanupHook>,
     pub(super) before_generation_lock: Option<StageCleanupHook>,
+    pub(super) after_delta_lock_release: Option<StageCleanupHook>,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -44,6 +45,7 @@ impl PipelineTestHooks {
             during_delta_verification: None,
             before_delta_receipt_publish: None,
             before_generation_lock: None,
+            after_delta_lock_release: None,
         }
     }
 
@@ -107,6 +109,13 @@ impl PipelineTestHooks {
         hooks.before_delta_persist = Some(Box::new(|_| {}));
         hooks.after_delta_failure = Some(Box::new(after));
         hooks.during_delta_verification = Some(Box::new(during));
+        Arc::new(hooks)
+    }
+
+    /// Runs a filesystem action immediately after delta releases the generation lock.
+    pub fn after_delta_lock_release(action: impl Fn(&Path) + Send + Sync + 'static) -> Arc<Self> {
+        let mut hooks = Self::new_base(false, false);
+        hooks.after_delta_lock_release = Some(Box::new(action));
         Arc::new(hooks)
     }
 }

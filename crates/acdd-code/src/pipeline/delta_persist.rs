@@ -68,13 +68,22 @@ fn recover_delta_receipt_on_failure(
     );
 }
 
+/// Committed delta report paired with generation-bound counts and receipt publication status.
+pub(super) struct DeltaExecution {
+    pub(super) report: acdd_core::ports::code_client::DeltaReport,
+    pub(super) output_root: String,
+    pub(super) files: u64,
+    pub(super) counts: (u64, u64, u64),
+    pub(super) verification_cache: bool,
+}
+
 pub(super) fn persist_and_report_delta(
     admission: DeltaAdmission,
     hydration: DeltaHydrationAndLink,
     db: &Path,
     started: Instant,
     test_hooks: Option<&PipelineTestHooks>,
-) -> Result<acdd_core::ports::code_client::DeltaReport> {
+) -> Result<DeltaExecution> {
     let DeltaAdmission {
         root,
         adapter,
@@ -214,16 +223,29 @@ pub(super) fn persist_and_report_delta(
     }
     drop(_idle_readers_guard);
     drop(generation_lock);
-    let _ = (dependencies, db);
-    Ok(
-        acdd_core::ports::code_client::DeltaReport::IncrementalDelta {
-            output_root: persist_result.output_root,
-            files: Some(scan.files as u64),
+    if let Some(hook) = test_hooks.and_then(|hooks| hooks.after_delta_lock_release.as_ref()) {
+        hook(db);
+    }
+    let _ = dependencies;
+    let output_root = persist_result.output_root;
+    let files = scan.files as u64;
+    Ok(DeltaExecution {
+        report: acdd_core::ports::code_client::DeltaReport::IncrementalDelta {
+            output_root: output_root.clone(),
+            files: Some(files),
             changed_files: modified.len() as u64,
             affected_owners: affected.len() as u64,
             reparsed_files: Some(reparsed_files),
             loaded_fact_files: Some(loaded_fact_files as u64),
             rewritten_files: Some(persist_result.rewritten_files as u64),
         },
-    )
+        output_root,
+        files,
+        counts: (
+            persist_result.nodes,
+            persist_result.edges,
+            persist_result.doc_sections,
+        ),
+        verification_cache: persist_result.verification_cache,
+    })
 }

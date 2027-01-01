@@ -11,6 +11,9 @@ use std::path::{Path, PathBuf};
 
 /// Relative workspace path of the published codemap metrics snapshot.
 pub(crate) const CODEMAP_METRICS_REL_PATH: &str = ".acdd/codemap-metrics.json";
+/// Advisory durability policy for regenerable `.acdd/codemap-metrics.json` sidecars.
+const METRICS_DURABILITY: acdd_core::fs::atomic::WriteDurability =
+    acdd_core::fs::atomic::WriteDurability::AtomicRename;
 
 /// Typed snapshot persisted atomically after cold build or delta publication.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -25,26 +28,38 @@ pub(crate) struct CodemapMetrics {
 }
 
 impl CodemapMetrics {
-    /// Builds a snapshot from a completed build/delta report and current workspace config epoch.
-    pub(crate) fn from_report(root: &Path, build_mode: &str, report: &Value) -> Result<Self> {
-        let output_root = report["output_root"]
-            .as_str()
-            .context("missing output_root in build report")?
-            .to_owned();
-        let files = report["files"].as_u64().unwrap_or(0);
-        let elapsed_ms = report["elapsed_ms"].as_f64().unwrap_or(0.0);
-        let config_epoch = ConfigEpoch::compute(root)
-            .with_context(|| format!("compute config epoch for {}", root.display()))?
-            .as_str()
-            .to_owned();
+    /// Builds a typed snapshot from completed build telemetry and current workspace config epoch.
+    pub(crate) fn new(
+        root: &Path,
+        build_mode: &str,
+        output_root: String,
+        files: u64,
+        elapsed_ms: f64,
+    ) -> Result<Self> {
+        let epoch = ConfigEpoch::compute(root)
+            .with_context(|| format!("compute config epoch for {}", root.display()))?;
         Ok(Self {
             schema_version: SchemaVersionRegistry::CODEMAP_METRICS_SCHEMA_VERSION,
             output_root,
-            config_epoch,
+            config_epoch: epoch.as_str().to_owned(),
             build_mode: build_mode.to_owned(),
             files,
             elapsed_ms,
         })
+    }
+
+    /// Builds a snapshot from a completed build/delta report and current workspace config epoch.
+    pub(crate) fn from_report(root: &Path, build_mode: &str, report: &Value) -> Result<Self> {
+        let output_root = report["output_root"]
+            .as_str()
+            .context("missing output_root in build report")?;
+        Self::new(
+            root,
+            build_mode,
+            output_root.to_owned(),
+            report["files"].as_u64().unwrap_or(0),
+            report["elapsed_ms"].as_f64().unwrap_or(0.0),
+        )
     }
 }
 
@@ -67,7 +82,12 @@ pub(crate) fn publish_codemap_metrics(root: &Path, metrics: &CodemapMetrics) -> 
     let dir = ConfinedDir::open(root)?;
     dir.ensure_dir(".acdd")?;
     let bytes = serde_json::to_vec_pretty(metrics)?;
-    Ok(dir.atomic_write(CODEMAP_METRICS_REL_PATH, &bytes, 0o600)?)
+    Ok(dir.atomic_write_with_durability(
+        CODEMAP_METRICS_REL_PATH,
+        &bytes,
+        0o600,
+        METRICS_DURABILITY,
+    )?)
 }
 
 /// Extracts and atomically publishes `.acdd/codemap-metrics.json` from a build/delta report.
@@ -104,5 +124,9 @@ mod tests {
         let err = publish_codemap_metrics(Path::new("/nonexistent-acdd-metrics-test"), &skewed)
             .expect_err("skewed version must fail before opening dir");
         assert!(format!("{err:#}").contains("SCHEMA_VERSION_SKEW"));
+        assert_eq!(
+            METRICS_DURABILITY,
+            acdd_core::fs::atomic::WriteDurability::AtomicRename
+        );
     }
 }

@@ -165,6 +165,9 @@ pub enum Command {
         #[arg(long)]
         /// Emit per-phase build diagnostics.
         verbose: bool,
+        #[arg(long)]
+        /// Force a full cold rebuild, bypassing up-to-date and small-delta fast paths.
+        full: bool,
     },
     /// Scan workspace files without writing the code-map database.
     Scan {

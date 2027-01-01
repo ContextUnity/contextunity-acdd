@@ -73,6 +73,8 @@ pub(super) enum BuildMode {
     Cold,
     /// Update an existing index from changed paths.
     IncrementalDelta,
+    /// Existing verified index already matches the current workspace snapshot.
+    UpToDate,
 }
 
 impl BuildMode {
@@ -81,6 +83,17 @@ impl BuildMode {
         match self {
             BuildMode::Cold => "Cold",
             BuildMode::IncrementalDelta => "IncrementalDelta",
+            BuildMode::UpToDate => "UpToDate",
+        }
+    }
+}
+
+impl From<BuildMode> for acdd_core::ports::code_client::BuildModeView {
+    fn from(mode: BuildMode) -> Self {
+        match mode {
+            BuildMode::Cold => Self::Cold,
+            BuildMode::IncrementalDelta => Self::IncrementalDelta,
+            BuildMode::UpToDate => Self::UpToDate,
         }
     }
 }

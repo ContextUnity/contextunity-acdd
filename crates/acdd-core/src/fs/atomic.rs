@@ -32,6 +32,28 @@ impl WriteDurability {
     }
 }
 
+/// Durably flushes `source`, renames it onto `target` with `O_NOFOLLOW` confinement, and syncs
+/// the destination parent directory.
+pub fn durable_rename(source: &Path, target: &Path) -> Result<()> {
+    ensure_target_not_symlink(target)?;
+    let parent_file = open_parent_dir_for_sync(target)?;
+    let mut source_opts = OpenOptions::new();
+    source_opts.read(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        source_opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    source_opts.open(source)?.sync_all()?;
+    #[cfg(test)]
+    record_file_sync();
+    fs::rename(source, target)?;
+    parent_file.sync_all()?;
+    #[cfg(test)]
+    record_dir_sync();
+    Ok(())
+}
+
 /// Atomically stage and publish a new file confined within `root` without overwriting
 /// any existing target (`AlreadyExists` if the target already exists).
 pub fn write_new_confined(root: &Path, relative: &Path, bytes: &[u8]) -> std::io::Result<()> {

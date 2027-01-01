@@ -198,6 +198,23 @@ pub struct DeltaPersistResult {
     pub verification_cache: bool,
     /// Count of rewritten files.
     pub rewritten_files: usize,
+    /// Total node rows in the committed generation.
+    pub nodes: u64,
+    /// Total edge occurrence rows in the committed generation.
+    pub edges: u64,
+    /// Total documentation section rows in the committed generation.
+    pub doc_sections: u64,
+}
+
+/// Counts `(nodes, edge_occurrences, doc_sections)` within an open transaction or read-only snapshot.
+pub(crate) fn query_index_counts(conn: &Connection) -> Result<(u64, u64, u64)> {
+    let (n, e, d): (i64, i64, i64) = conn.query_row(
+        "SELECT (SELECT COUNT(*) FROM nodes), (SELECT COUNT(*) FROM edge_occurrences), (SELECT COUNT(*) FROM doc_sections)",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    let u = |v: i64| v.max(0).cast_unsigned();
+    Ok((u(n), u(e), u(d)))
 }
 
 pub(crate) fn purge_affected_delta_rows(
@@ -577,6 +594,7 @@ pub fn persist_delta(
     let seal_ms = sealing.elapsed().as_secs_f64() * 1000.;
     let verifying = Instant::now();
     crate::store::commitments::verify_delta_seal(&tx, &seal)?;
+    let (nodes, edges, doc_sections) = query_index_counts(&tx)?;
 
     let verify_ms = verifying.elapsed().as_secs_f64() * 1000.;
     check_snapshot(persist_ms, seal_ms, verify_ms, verify_ms)?;
@@ -627,5 +645,8 @@ pub fn persist_delta(
         output_root: seal,
         verification_cache,
         rewritten_files: changed_entries.len(),
+        nodes,
+        edges,
+        doc_sections,
     })
 }

@@ -31,6 +31,9 @@ enum Command {
     Build {
         #[arg(short, long)]
         output: Option<String>,
+        /// Force a full cold rebuild, bypassing up-to-date and small-delta fast paths.
+        #[arg(long)]
+        full: bool,
     },
     /// Return a workspace overview payload.
     Overview {
@@ -180,10 +183,10 @@ pub fn run_from_env() -> ExitCode {
 
 fn command_to_request(cmd: Command) -> Result<CodeRequest, String> {
     match cmd {
-        Command::Build { output } => Ok(CodeRequest::Build {
+        Command::Build { output, full } => Ok(CodeRequest::Build {
             output,
             adapter_path: None,
-            full: false,
+            full,
         }),
         Command::Overview { path } => Ok(CodeRequest::Overview { path }),
         Command::Analyze { mode, target, to } => {

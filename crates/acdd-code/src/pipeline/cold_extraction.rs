@@ -13,8 +13,8 @@ use crate::models::SourceSnapshotMismatch;
 use crate::{
     models::FileEntry,
     scanner::BuildCandidate,
-    semantic::typed_facts::{SymbolCatalog, TypedFacts},
-    store::writer as db_writer,
+    semantic::typed_facts::SymbolCatalog,
+    store::{reader::linked_facts::HydratedLocalFacts, writer as db_writer},
 };
 use acdd_core::file_roles::FileRoleClassifier;
 use anyhow::{bail, Context, Result};
@@ -26,7 +26,7 @@ use std::{
 };
 
 enum CandidateExtraction {
-    Indexed(Box<(FileEntry, TypedFacts, bool)>),
+    Indexed(Box<(FileEntry, HydratedLocalFacts)>),
     Skipped(crate::scanner::SkippedFile),
 }
 
@@ -82,10 +82,8 @@ fn extract_candidate(
     let source_digest = acdd_core::format::hash::sha256_hex(source.as_bytes());
     let role = classifier.classify(&candidate.path);
     let file = candidate.into_entry(source_digest, role);
-    if let Some((facts, linked_hit)) = worker.linked_facts.hydrate_for_file(&file) {
-        return Ok(CandidateExtraction::Indexed(Box::new((
-            file, facts, linked_hit,
-        ))));
+    if let Some(hydrated) = worker.linked_facts.hydrate_for_file(&file) {
+        return Ok(CandidateExtraction::Indexed(Box::new((file, hydrated))));
     }
     let spec_paths = adapter.spec_paths();
     let zones = adapter.index_zones.keys().cloned().collect();
@@ -98,7 +96,14 @@ fn extract_candidate(
         Some(&zones),
     )?;
     mark_generated(&mut facts, classifier, &file, source);
-    Ok(CandidateExtraction::Indexed(Box::new((file, facts, false))))
+    Ok(CandidateExtraction::Indexed(Box::new((
+        file,
+        HydratedLocalFacts {
+            facts,
+            linked_hit: false,
+            reusable_blobs: None,
+        },
+    ))))
 }
 
 fn produce_cold_candidates(
@@ -304,6 +309,43 @@ pub(super) fn run_cold_pipeline(
     Ok((output, metrics))
 }
 
+fn build_pipeline_item(
+    outcome: CandidateExtraction,
+    permit: super::budget::MemoryPermit,
+) -> Result<(ColdPipelineItem, bool)> {
+    let (file, mut h) = match outcome {
+        CandidateExtraction::Skipped(skip) => return Ok((ColdPipelineItem::Skipped(skip), false)),
+        CandidateExtraction::Indexed(boxed) => *boxed,
+    };
+    let component_changed = assign_file_component(&file.path, &mut h.facts, None);
+    let passthrough = h.reusable_blobs.filter(|_| !component_changed);
+    let storage_rows = db_writer::prepare::prepare_catalog_storage_with_facts(&file, &h.facts)?;
+    let (encoded_facts, skeleton_blob) = match passthrough {
+        Some(blobs) => blobs,
+        None => (
+            crate::semantic::typed_facts::encode_facts(&h.facts)?,
+            crate::semantic::typed_facts::encode_statement_skeletons(&h.facts.facts),
+        ),
+    };
+    let generated = db_writer::ingest::persisted_role(&file, &h.facts).is_generated();
+    let local_facts_leaf = db_writer::local_facts_leaf(&file, generated, &encoded_facts);
+    let mut catalog = SymbolCatalog::default();
+    catalog.insert_typed(file.path.clone(), h.facts);
+    Ok((
+        ColdPipelineItem::Indexed(Box::new(PipelineItem {
+            file,
+            catalog,
+            encoded_facts,
+            skeleton_blob,
+            local_facts_leaf,
+            storage_rows,
+            generated,
+            permit,
+        })),
+        h.linked_hit,
+    ))
+}
+
 fn extraction_worker(context: ExtractionWorkerContext) {
     let ExtractionWorkerContext {
         work_rx,
@@ -341,39 +383,8 @@ fn extraction_worker(context: ExtractionWorkerContext) {
             hooks.overlap_barrier.wait();
         }
         let extraction_started = Instant::now();
-        let extracted =
-            extract_candidate(&context, &classifier, candidate, &mut source).and_then(|outcome| {
-                let (file, mut facts, linked_hit) = match outcome {
-                    CandidateExtraction::Skipped(skip) => {
-                        return Ok((ColdPipelineItem::Skipped(skip), false));
-                    }
-                    CandidateExtraction::Indexed(boxed) => *boxed,
-                };
-                assign_file_component(&file.path, &mut facts, None);
-                let storage_rows =
-                    db_writer::prepare::prepare_catalog_storage_with_facts(&file, &facts)?;
-                let encoded_facts = crate::semantic::typed_facts::encode_facts(&facts)?;
-                let skeleton_blob =
-                    crate::semantic::typed_facts::encode_statement_skeletons(&facts.facts);
-                let generated = db_writer::ingest::persisted_role(&file, &facts).is_generated();
-                let local_facts_leaf =
-                    db_writer::local_facts_leaf(&file, generated, &encoded_facts);
-                let mut catalog = SymbolCatalog::default();
-                catalog.insert_typed(file.path.clone(), facts);
-                Ok((
-                    ColdPipelineItem::Indexed(Box::new(PipelineItem {
-                        file,
-                        catalog,
-                        encoded_facts,
-                        skeleton_blob,
-                        local_facts_leaf,
-                        storage_rows,
-                        generated,
-                        permit,
-                    })),
-                    linked_hit,
-                ))
-            });
+        let extracted = extract_candidate(&context, &classifier, candidate, &mut source)
+            .and_then(|outcome| build_pipeline_item(outcome, permit));
         counters.extraction_nanos.fetch_add(
             u64::try_from(extraction_started.elapsed().as_nanos()).unwrap_or(u64::MAX),
             Ordering::AcqRel,

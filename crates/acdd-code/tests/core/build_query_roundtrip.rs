@@ -3,6 +3,29 @@ use acdd_code::pipeline as writer;
 use acdd_code::store::reader;
 use acdd_core::response::{QueryOptions, ResponsePolicy};
 
+fn assert_readme_mtime_matches_disk(
+    ws: &Workspace,
+    db: &std::path::Path,
+) -> (rusqlite::Connection, f64) {
+    let connection = reader::open(db, ws.root()).unwrap();
+    let mtime: f64 = connection
+        .query_row(
+            "SELECT mtime FROM doc_sections WHERE path='README.md' LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let expected = std::fs::metadata(ws.path("README.md"))
+        .unwrap()
+        .modified()
+        .unwrap()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64();
+    assert!((mtime - expected).abs() < 0.001);
+    (connection, expected)
+}
+
 #[test]
 fn cold_build_roundtrip_query_suite() {
     let ws = Workspace::new();
@@ -188,22 +211,7 @@ See `ServiceClient`.
         !ws.path(".acdd/cache").exists(),
         "retired ExtractionCache directory must not be created"
     );
-    let connection = reader::open(&refreshed_path, ws.root()).unwrap();
-    let mtime: f64 = connection
-        .query_row(
-            "SELECT mtime FROM doc_sections WHERE path='README.md' LIMIT 1",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    let expected = std::fs::metadata(ws.path("README.md"))
-        .unwrap()
-        .modified()
-        .unwrap()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs_f64();
-    assert!((mtime - expected).abs() < 0.001);
+    let (connection, expected) = assert_readme_mtime_matches_disk(&ws, &refreshed_path);
     let blob: Vec<u8> = connection
         .query_row(
             "SELECT facts_blob FROM local_facts WHERE path='README.md'",
@@ -271,4 +279,464 @@ See `ServiceClient`.
     );
     assert!(!rejected.exists());
     assert!(!ws.path(".acdd/rejected.sqlite.verified.json").exists());
+}
+
+fn recompress_local_facts_with_checksum(blob: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    const MAGIC_LEN: usize = 18;
+    assert!(blob.len() > MAGIC_LEN + 4);
+    assert_eq!(&blob[MAGIC_LEN..MAGIC_LEN + 4], &[0x28, 0xB5, 0x2F, 0xFD]);
+    let raw = zstd::stream::decode_all(&blob[MAGIC_LEN..]).expect("decode facts zstd");
+    let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), 1).expect("zstd encoder");
+    encoder.include_checksum(true).expect("enable checksum");
+    encoder.write_all(&raw).expect("compress facts");
+    let mut out = Vec::with_capacity(MAGIC_LEN + raw.len());
+    out.extend_from_slice(&blob[..MAGIC_LEN]);
+    out.extend_from_slice(&encoder.finish().expect("finish zstd"));
+    assert_ne!(
+        out, blob,
+        "checksummed frame must differ from level-1 frame"
+    );
+    out
+}
+
+#[test]
+fn build_fastpath_telemetry_uptodate_zero_recode_doc_hydration_and_small_delta() {
+    use acdd_core::ports::code_client::{BuildModeView, CodeResponse};
+    use std::time::{Duration, SystemTime};
+
+    let ws = Workspace::new();
+    for i in 0..6 {
+        ws.write(
+            format!("src/mod_{i}.py"),
+            &format!(
+                "class Store_{i}:\n    def save(self, v):\n        return v\n\ndef make_store_{i}():\n    return Store_{i}()\n\ndef fn_{i}():\n    s = make_store_{i}()\n    return s.save({i})\n"
+            ),
+        );
+    }
+    ws.write(
+        "README.md",
+        "# Docs\n\n## Overview\nSee `fn_0` for entry behavior.\n",
+    );
+    let db = ws.path(".acdd/code-map.sqlite");
+
+    // 1. Cold build: post-publish publish_ms/elapsed_ms + typed persistence/linker breakdowns
+    let cold = writer::build_with_options(ws.root(), &db, None, false).expect("initial cold build");
+    assert_eq!(cold.build_mode, Some(BuildModeView::Cold));
+    assert_eq!(cold.files, 7);
+    assert!(cold.nodes.unwrap_or(0) > 0);
+    assert!(cold.edges.unwrap_or(0) > 0);
+    assert_eq!(cold.doc_sections, Some(2));
+    let publish_ms = cold.publish_ms.expect("publish_ms");
+    let elapsed_ms = cold.elapsed_ms.expect("elapsed_ms");
+    assert!(publish_ms.is_finite() && publish_ms >= 0.0);
+    assert!(elapsed_ms.is_finite() && elapsed_ms >= publish_ms);
+    let persist = cold
+        .persistence
+        .as_ref()
+        .expect("typed persistence breakdown");
+    assert!(persist.seal_ms.is_finite() && persist.seal_ms >= 0.0);
+    assert!(persist.indexes_ms.is_finite() && persist.indexes_ms >= 0.0);
+    let linker = cold.linker.as_ref().expect("typed linker breakdown");
+    for (phase, value) in [
+        ("index_ms", linker.index_ms),
+        ("value_flow_ms", linker.value_flow_ms),
+        ("resolve_ms", linker.resolve_ms),
+        ("merge_ms", linker.merge_ms),
+    ] {
+        assert!(
+            value.is_finite() && value > 0.0,
+            "nontrivial corpus must report positive linker.{phase}, got {value}"
+        );
+    }
+    assert_eq!(Some(linker.total_ms), cold.link_ms);
+    let vf_conn = reader::open(&db, ws.root()).expect("open for value-flow edge check");
+    let vf_edges: i64 = vf_conn
+        .query_row(
+            "SELECT COUNT(*) FROM edges e JOIN nodes s ON s.node_hash=e.src_hash JOIN nodes d ON d.node_hash=e.dst_hash WHERE s.qualname LIKE '%fn_0' AND d.qualname LIKE '%Store_0.save' AND e.kind='calls'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        vf_edges > 0,
+        "value-flow stage must resolve fn_0 -> Store_0.save call edge"
+    );
+    drop(vf_conn);
+    let metrics_path = ws.path(".acdd/codemap-metrics.json");
+    let metrics_before = std::fs::read(&metrics_path).expect("codemap-metrics.json");
+    let metrics_json: serde_json::Value = serde_json::from_slice(&metrics_before).unwrap();
+    assert_eq!(metrics_json["build_mode"], "Cold");
+    assert_eq!(metrics_json["output_root"], cold.output_root);
+    assert!(metrics_json["elapsed_ms"]
+        .as_f64()
+        .is_some_and(|v| v > 0.0 && v <= elapsed_ms));
+
+    // 1b. Authoritative cold publish succeeds durably even when advisory receipt write fails
+    let blocked_db = ws.path(".acdd/no-receipt.sqlite");
+    let blocked_receipt = ws.path(".acdd/no-receipt.sqlite.verified.json");
+    std::fs::create_dir_all(&blocked_receipt).unwrap();
+    let blocked_cold = writer::build_with_options(ws.root(), &blocked_db, None, false)
+        .expect("cold without receipt");
+    assert_eq!(blocked_cold.build_mode, Some(BuildModeView::Cold));
+    assert_eq!(blocked_cold.verification_cache, Some(false));
+    assert_eq!(blocked_cold.output_root, cold.output_root);
+    assert!(reader::open(&blocked_db, ws.root()).is_ok());
+    std::fs::remove_dir(&blocked_receipt).unwrap();
+
+    // 2. Unchanged repeat build -> BuildModeView::UpToDate preserving DB inode and sidecars
+    let metrics_before = std::fs::read(&metrics_path).expect("codemap-metrics.json before noop");
+    #[cfg(unix)]
+    let inode_before = {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::symlink_metadata(&db).unwrap().ino()
+    };
+    let noop = writer::build_with_options(ws.root(), &db, None, false).expect("repeat noop build");
+    assert_eq!(
+        (
+            noop.build_mode,
+            noop.output_root.as_str(),
+            noop.files,
+            noop.nodes,
+            noop.edges,
+            noop.doc_sections,
+            noop.verification_cache,
+        ),
+        (
+            Some(BuildModeView::UpToDate),
+            cold.output_root.as_str(),
+            cold.files,
+            cold.nodes,
+            cold.edges,
+            cold.doc_sections,
+            Some(true),
+        )
+    );
+    assert_eq!(std::fs::read(&metrics_path).unwrap(), metrics_before);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(std::fs::symlink_metadata(&db).unwrap().ino(), inode_before);
+    }
+
+    // 3. Full override forces Cold with zero-recode same-workspace code + Markdown doc hydration
+    let full = writer::build_with_options(ws.root(), &db, None, true).expect("full rebuild");
+    assert_eq!(full.build_mode, Some(BuildModeView::Cold));
+    assert_eq!(full.output_root, cold.output_root);
+    assert_eq!(
+        full.pipeline.as_ref().map(|p| p.local_facts_hits),
+        Some(full.files),
+        "unchanged same-workspace code and Markdown docs must all hydrate"
+    );
+
+    // 3b. Prove genuine encoded-byte passthrough (not hydration followed by re-encoding)
+    let passthrough_db = ws.path(".acdd/passthrough.sqlite");
+    std::fs::copy(&db, &passthrough_db).unwrap();
+    let (marked_mod1, marked_mod0) = {
+        let conn = rusqlite::Connection::open(&passthrough_db).unwrap();
+        let read_blob = |path: &str| -> Vec<u8> {
+            conn.query_row(
+                "SELECT facts_blob FROM local_facts WHERE path=?1",
+                [path],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        let m1 = recompress_local_facts_with_checksum(&read_blob("src/mod_1.py"));
+        let m0 = recompress_local_facts_with_checksum(&read_blob("src/mod_0.py"));
+        conn.execute(
+            "UPDATE local_facts SET facts_blob=?1 WHERE path='src/mod_1.py'",
+            [&m1],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE local_facts SET facts_blob=?1 WHERE path='src/mod_0.py'",
+            [&m0],
+        )
+        .unwrap();
+        (m1, m0)
+    };
+    let passthrough_report =
+        writer::build_with_options(ws.root(), &passthrough_db, None, true).expect("passthrough");
+    assert_eq!(
+        passthrough_report
+            .pipeline
+            .as_ref()
+            .map(|p| p.local_facts_hits),
+        Some(passthrough_report.files)
+    );
+    {
+        let conn = reader::open(&passthrough_db, ws.root()).unwrap();
+        let after_mod1: Vec<u8> = conn
+            .query_row(
+                "SELECT facts_blob FROM local_facts WHERE path='src/mod_1.py'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let after_mod0: Vec<u8> = conn
+            .query_row(
+                "SELECT facts_blob FROM local_facts WHERE path='src/mod_0.py'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            after_mod1, marked_mod1,
+            "non-owner unchanged blob must pass through verbatim without re-encoding"
+        );
+        assert_ne!(
+            after_mod0, marked_mod0,
+            "component owner mutated during normalization must re-encode"
+        );
+    }
+
+    // 4. Touched Markdown mtime fails closed to cold doc extraction and updates doc_sections.mtime
+    let touched = SystemTime::now() + Duration::from_secs(15);
+    std::fs::File::options()
+        .write(true)
+        .open(ws.path("README.md"))
+        .unwrap()
+        .set_modified(touched)
+        .unwrap();
+    let full_touched = writer::build_with_options(ws.root(), &db, None, true).unwrap();
+    assert_eq!(full_touched.build_mode, Some(BuildModeView::Cold));
+    assert_eq!(
+        full_touched.pipeline.as_ref().map(|p| p.local_facts_hits),
+        Some(full_touched.files - 1),
+        "touched Markdown doc must fail closed to cold extraction"
+    );
+    let (conn, _) = assert_readme_mtime_matches_disk(&ws, &db);
+    drop(conn);
+
+    // 5. Fail-closed UpToDate matrix: missing/corrupt receipt or active WAL forces Cold
+    let receipt = ws.path(".acdd/code-map.sqlite.verified.json");
+    for case in ["missing_receipt", "corrupt_receipt", "active_wal"] {
+        match case {
+            "missing_receipt" => std::fs::remove_file(&receipt).unwrap(),
+            "corrupt_receipt" => std::fs::write(&receipt, b"{corrupt").unwrap(),
+            "active_wal" => std::fs::write(ws.path(".acdd/code-map.sqlite-wal"), b"wal").unwrap(),
+            _ => unreachable!(),
+        }
+        let rebuilt = writer::build_with_options(ws.root(), &db, None, false).expect(case);
+        assert_eq!(rebuilt.build_mode, Some(BuildModeView::Cold), "case {case}");
+        assert_eq!(rebuilt.output_root, full_touched.output_root, "case {case}");
+    }
+
+    // 6. Conservative 1..=5-file delta delegation vs 6-file/manifest Cold fallback
+    for (label, edits, expected_mode) in [
+        (
+            "1_file",
+            vec!["src/mod_0.py"],
+            BuildModeView::IncrementalDelta,
+        ),
+        (
+            "5_files",
+            vec![
+                "src/mod_0.py",
+                "src/mod_1.py",
+                "src/mod_2.py",
+                "src/mod_3.py",
+                "src/mod_4.py",
+            ],
+            BuildModeView::IncrementalDelta,
+        ),
+        (
+            "6_files",
+            vec![
+                "src/mod_0.py",
+                "src/mod_1.py",
+                "src/mod_2.py",
+                "src/mod_3.py",
+                "src/mod_4.py",
+                "src/mod_5.py",
+            ],
+            BuildModeView::Cold,
+        ),
+    ] {
+        for (idx, path) in edits.iter().enumerate() {
+            ws.write(
+                path,
+                &format!("def fn_{idx}_{label}():\n    return {idx}\n"),
+            );
+        }
+        let report = writer::build_with_options(ws.root(), &db, None, false).expect(label);
+        assert_eq!(report.build_mode, Some(expected_mode), "case {label}");
+        let reference_db = ws.path(format!(".acdd/ref-{label}.sqlite"));
+        let reference = writer::build(ws.root(), &reference_db, None).expect("reference cold");
+        assert_eq!(
+            report.output_root, reference.output_root,
+            "17-domain Merkle parity for {label}"
+        );
+    }
+    ws.write("package.json", r#"{"name":"app","dependencies":{}}"#);
+    let manifest_report =
+        writer::build_with_options(ws.root(), &db, None, false).expect("manifest edit");
+    assert_eq!(manifest_report.build_mode, Some(BuildModeView::Cold));
+
+    // 6b. F2: Concurrent file addition at delta lock acquisition must report SourceSnapshotMismatch
+    //     and never cold-publish from the invalidated PreparedColdScan.
+    ws.write("src/mod_0.py", "def fn_0_race():\n    return 100\n");
+    let root_for_race = ws.root().to_path_buf();
+    let race_hooks = writer::hooks::PipelineTestHooks::before_generation_lock(move |_| {
+        std::fs::write(
+            root_for_race.join("src/concurrent_added.py"),
+            "def added_during_lock():\n    return 99\n",
+        )
+        .unwrap();
+    });
+    let race_err = writer::build_with_options_and_hooks(ws.root(), &db, None, false, &race_hooks)
+        .expect_err("concurrent file addition at delta lock must not fall back to stale scan");
+    assert!(
+        race_err
+            .downcast_ref::<writer::SourceSnapshotMismatch>()
+            .is_some(),
+        "expected SourceSnapshotMismatch, got: {race_err:#}"
+    );
+    {
+        let conn = reader::open(&db, ws.root()).unwrap();
+        let db_root: String = conn
+            .query_row(
+                "SELECT value FROM metadata WHERE key='output_root'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            db_root, manifest_report.output_root,
+            "failed concurrent fastpath must leave prior generation intact"
+        );
+    }
+    let after_race =
+        writer::build_with_options(ws.root(), &db, None, false).expect("clean rebuild after race");
+    assert_eq!(after_race.build_mode, Some(BuildModeView::IncrementalDelta));
+    let ref_after_race = writer::build(ws.root(), &ws.path(".acdd/ref-race.sqlite"), None).unwrap();
+    assert_eq!(after_race.output_root, ref_after_race.output_root);
+    assert_eq!(after_race.files, ref_after_race.files);
+
+    // 6c. F3: Delegated delta report stays bound to committed generation A even if publisher B
+    //     overwrites the DB right after lock release, and propagates failed advisory receipt bool.
+    ws.write("src/mod_1.py", "def fn_1_gen_a():\n    return 101\n");
+    let ref_gen_a = writer::build(ws.root(), &ws.path(".acdd/ref-gen-a.sqlite"), None).unwrap();
+    let root_for_pub_b = ws.root().to_path_buf();
+    let pub_b_hooks = writer::hooks::PipelineTestHooks::after_delta_lock_release(move |db_path| {
+        std::fs::write(
+            root_for_pub_b.join("src/subsequent_pub_b.py"),
+            "class PubB:\n    def run(self):\n        return 202\n",
+        )
+        .unwrap();
+        writer::build(&root_for_pub_b, db_path, None).expect("subsequent publisher B");
+    });
+    let gen_a_report =
+        writer::build_with_options_and_hooks(ws.root(), &db, None, false, &pub_b_hooks)
+            .expect("delegated delta generation A");
+    assert_eq!(
+        (
+            gen_a_report.build_mode,
+            gen_a_report.output_root.as_str(),
+            gen_a_report.files,
+            gen_a_report.nodes,
+            gen_a_report.edges,
+            gen_a_report.doc_sections,
+            gen_a_report.verification_cache,
+        ),
+        (
+            Some(BuildModeView::IncrementalDelta),
+            ref_gen_a.output_root.as_str(),
+            ref_gen_a.files,
+            ref_gen_a.nodes,
+            ref_gen_a.edges,
+            ref_gen_a.doc_sections,
+            Some(true),
+        )
+    );
+    {
+        let conn = reader::open(&db, ws.root()).unwrap();
+        let db_root: String = conn
+            .query_row(
+                "SELECT value FROM metadata WHERE key='output_root'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let db_nodes: u64 = conn
+            .query_row("SELECT COUNT(*) FROM nodes", [], |r| r.get::<_, i64>(0))
+            .unwrap()
+            .cast_unsigned();
+        assert_ne!(
+            db_root, ref_gen_a.output_root,
+            "publisher B wrote generation B"
+        );
+        assert!(db_nodes > ref_gen_a.nodes.unwrap());
+    }
+    ws.write("src/mod_2.py", "def fn_2_no_receipt():\n    return 203\n");
+    let receipt_for_hook = receipt.clone();
+    let failed_receipt_hooks = writer::hooks::PipelineTestHooks::delta_failure(
+        move |_| {
+            std::fs::remove_file(&receipt_for_hook).unwrap();
+            std::fs::create_dir_all(&receipt_for_hook).unwrap();
+        },
+        |_| {},
+    );
+    let failed_receipt_report =
+        writer::build_with_options_and_hooks(ws.root(), &db, None, false, &failed_receipt_hooks)
+            .expect("delta with failed advisory receipt");
+    assert_eq!(
+        failed_receipt_report.build_mode,
+        Some(BuildModeView::IncrementalDelta)
+    );
+    assert_eq!(failed_receipt_report.verification_cache, Some(false));
+    std::fs::remove_dir(&receipt).unwrap();
+
+    // 7. Standalone acdd-code CLI --full override vs default UpToDate
+    let run_cli = |args: &[&str]| -> BuildModeView {
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_acdd-code"));
+        crate::common::isolate_acdd_env(&mut cmd)
+            .args(["-C", ws.root().to_str().unwrap()])
+            .args(args);
+        let out = cmd.output().expect("spawn acdd-code");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        match serde_json::from_slice::<CodeResponse>(&out.stdout).expect("CodeResponse") {
+            CodeResponse::Build(report) => report.build_mode.expect("build_mode"),
+            other => panic!("unexpected response: {other:?}"),
+        }
+    };
+    assert_eq!(
+        run_cli(&["build"]),
+        BuildModeView::Cold,
+        "different executable BuildFingerprint must fail closed to Cold"
+    );
+    assert_eq!(run_cli(&["build"]), BuildModeView::UpToDate);
+    assert_eq!(run_cli(&["build", "--full"]), BuildModeView::Cold);
+
+    // 8. Linked-workspace Markdown doc stays strictly fail-closed while linked code hydrates
+    let linked_ws = Workspace::new();
+    linked_ws.write("lib.py", "def linked_fn():\n    return 7\n");
+    linked_ws.write("README.md", "# Linked Doc\nDetails about `linked_fn`.\n");
+    writer::build(
+        linked_ws.root(),
+        &linked_ws.path(".acdd/code-map.sqlite"),
+        None,
+    )
+    .unwrap();
+    let host_ws = Workspace::new();
+    host_ws.write("main.py", "def main_fn():\n    return 1\n");
+    host_ws.write(
+        "acdd.yaml",
+        &format!(
+            "linked_workspaces:\n  - name: ext\n    path: \"{}\"\n",
+            linked_ws.root().display()
+        ),
+    );
+    let linked_report =
+        writer::build(host_ws.root(), &host_ws.path(".acdd/code-map.sqlite"), None).unwrap();
+    assert_eq!(
+        linked_report.pipeline.as_ref().map(|p| p.linked_facts_hits),
+        Some(1),
+        "only linked code file hydrates; linked Markdown doc must stay fail-closed"
+    );
 }

@@ -185,6 +185,7 @@ fn admit_delta_generation(
     db: &Path,
     modified: &[PathBuf],
     selected_adapter: Option<&Path>,
+    test_hooks: Option<&PipelineTestHooks>,
 ) -> Result<AdmissionResult> {
     if modified.is_empty() {
         bail!("delta requires at least one modified path");
@@ -196,6 +197,9 @@ fn admit_delta_generation(
         .transpose()?;
     if let Some(adapter) = selected_adapter.as_ref() {
         ensure_any_module_enabled(adapter)?;
+    }
+    if let Some(hook) = test_hooks.and_then(|hooks| hooks.before_generation_lock.as_ref()) {
+        hook(db);
     }
     let generation_lock = cache::exclusive_lock(db)?;
     let _idle_readers_guard = crate::store::reader::idle::release_idle_readers(db)?;
@@ -311,6 +315,68 @@ fn admit_delta_generation(
     })))
 }
 
+/// Outcome of delegating a conservative `1..=5`-file build fast-path to incremental delta.
+pub(super) enum FastpathDelta {
+    Declined,
+    Cold(Box<acdd_core::ports::code_client::BuildReportView>),
+    Incremental(super::delta_persist::DeltaExecution),
+}
+
+fn delta_primary(
+    root: &Path,
+    db: &Path,
+    modified: &[PathBuf],
+    selected_adapter: Option<&Path>,
+    test_hooks: Option<&PipelineTestHooks>,
+    before_publish: Option<&(dyn Fn() -> Result<()> + Sync)>,
+) -> Result<FastpathDelta> {
+    validate_code_map_target(root, db, selected_adapter)?;
+    let started = Instant::now();
+    let admission = match admit_delta_generation(root, db, modified, selected_adapter, test_hooks)?
+    {
+        AdmissionResult::RebuildCold(adapter_path) => {
+            if let Some(guard) = before_publish {
+                guard()?;
+            }
+            let report = super::cold::build_with_selection_and_guard(
+                root,
+                db,
+                adapter_path.as_deref(),
+                None,
+                before_publish,
+            )?;
+            return Ok(FastpathDelta::Cold(Box::new(report)));
+        }
+        AdmissionResult::Admitted(admission) => *admission,
+    };
+    let hydration = if is_pure_skip_only_delta(&admission) {
+        empty_skip_only_hydration(&admission.modified)
+    } else {
+        let frontiers = compute_delta_frontiers(&admission)?;
+        hydrate_and_link_delta(&admission, frontiers)?
+    };
+    if let Some(guard) = before_publish {
+        guard()?;
+    }
+    Ok(FastpathDelta::Incremental(persist_and_report_delta(
+        admission, hydration, db, started, test_hooks,
+    )?))
+}
+
+pub(super) fn delta_for_build_fastpath(
+    root: &Path,
+    db: &Path,
+    modified: &[PathBuf],
+    selected_adapter: Option<&Path>,
+    test_hooks: Option<&PipelineTestHooks>,
+) -> Result<FastpathDelta> {
+    crate::linker::ensure_profile_linker_dispatch();
+    if crate::store::facade::overlay::boundary_entry(root, Some(db))?.is_some() {
+        return Ok(FastpathDelta::Declined);
+    }
+    delta_primary(root, db, modified, selected_adapter, test_hooks, None)
+}
+
 pub(super) fn delta_inner(
     root: &Path,
     db: &Path,
@@ -329,39 +395,21 @@ pub(super) fn delta_inner(
             before_publish,
         );
     }
-    validate_code_map_target(root, db, selected_adapter)?;
-    let started = Instant::now();
-
-    let admission = match admit_delta_generation(root, db, modified, selected_adapter)? {
-        AdmissionResult::RebuildCold(adapter_path) => {
-            if let Some(guard) = before_publish {
-                guard()?;
-            }
-            let report = super::cold::build_with_selection_and_guard(
-                root,
-                db,
-                adapter_path.as_deref(),
-                None,
-                before_publish,
-            )?;
-            return Ok(DeltaReport::Cold {
-                output_root: report.output_root,
-                files: report.files,
-            });
-        }
-        AdmissionResult::Admitted(admission) => *admission,
-    };
-
-    let hydration = if is_pure_skip_only_delta(&admission) {
-        empty_skip_only_hydration(&admission.modified)
-    } else {
-        let frontiers = compute_delta_frontiers(&admission)?;
-        hydrate_and_link_delta(&admission, frontiers)?
-    };
-    if let Some(guard) = before_publish {
-        guard()?;
+    match delta_primary(
+        root,
+        db,
+        modified,
+        selected_adapter,
+        test_hooks,
+        before_publish,
+    )? {
+        FastpathDelta::Cold(report) => Ok(DeltaReport::Cold {
+            output_root: report.output_root,
+            files: report.files,
+        }),
+        FastpathDelta::Incremental(exec) => Ok(exec.report),
+        FastpathDelta::Declined => unreachable!("boundary checked above"),
     }
-    persist_and_report_delta(admission, hydration, db, started, test_hooks)
 }
 
 fn delta_linked_worktree_overlay(

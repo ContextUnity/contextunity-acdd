@@ -202,6 +202,27 @@ mod tests {
         let after = crate::fs::atomic::test_sync_counts();
         assert_eq!((after.0 - before.0, after.1 - before.1), (0, 0));
         assert_eq!(fs::read(&direct).expect("read direct"), b"direct");
+        let staged = tmp.path().join("nested/staged-gen.sqlite");
+        let published = tmp.path().join("nested/published-gen.sqlite");
+        fs::write(&staged, b"authoritative-generation").expect("stage");
+        let before = crate::fs::atomic::test_sync_counts();
+        crate::fs::atomic::durable_rename(&staged, &published).expect("durable_rename");
+        let after = crate::fs::atomic::test_sync_counts();
+        assert_eq!((after.0 - before.0, after.1 - before.1), (1, 1));
+        assert_eq!(
+            fs::read(&published).expect("read published"),
+            b"authoritative-generation"
+        );
+        assert!(!staged.exists());
+        #[cfg(unix)]
+        {
+            let staged_sym = tmp.path().join("nested/staged-sym.sqlite");
+            fs::write(&staged_sym, b"blocked").expect("stage sym");
+            assert!(
+                crate::fs::atomic::durable_rename(&staged_sym, &tmp.path().join("link")).is_err()
+            );
+            assert!(staged_sym.exists());
+        }
         assert!(dir
             .atomic_write_with_durability(
                 "nested/sub",

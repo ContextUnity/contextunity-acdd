@@ -220,7 +220,16 @@ pub fn matches_with_reason(
     Ok(())
 }
 
+/// Advisory durability policy for regenerable `.verified.json` receipts.
+const RECEIPT_DURABILITY: acdd_core::fs::atomic::WriteDurability =
+    acdd_core::fs::atomic::WriteDurability::AtomicRename;
+
 impl Identity {
+    /// Returns whether a non-empty `-wal` sidecar was present when this identity was sampled.
+    pub(crate) const fn has_wal(&self) -> bool {
+        self.wal.is_some()
+    }
+
     /// Describes the exact attribute differences between two database generation identities.
     pub fn describe_diff(&self, after: &Identity) -> String {
         let mut diffs = Vec::new();
@@ -262,7 +271,7 @@ impl Identity {
             output_root: seal.into(),
             identity: self.clone(),
         };
-        acdd_core::fs::atomic::atomic_write(
+        RECEIPT_DURABILITY.atomic_write(
             &suffix(path, ".verified.json"),
             &serde_json::to_vec(&receipt)?,
             false,
@@ -321,5 +330,9 @@ mod tests {
             let mapped = busy_on_timeout(error).to_string();
             assert_eq!(mapped.contains("generation lock is busy"), busy, "{mapped}");
         }
+        assert_eq!(
+            super::RECEIPT_DURABILITY,
+            acdd_core::fs::atomic::WriteDurability::AtomicRename
+        );
     }
 }
