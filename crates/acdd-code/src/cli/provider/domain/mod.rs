@@ -16,9 +16,10 @@ use self::budget_and_validation::{handle_context_lens, handle_validate_lint_conf
 use self::code_checks_claims::{observe_claims_freshness, run_claims_check};
 use self::code_checks_seam::run_seam_check;
 use self::code_checks_sig::{observe_signature_scope_freshness, run_signature_scope_check};
-use self::helpers::reconstruct_adapter;
+use self::helpers::{load_arch_for, reconstruct_adapter};
 use self::lint_checks::{observe_lint_freshness, run_lint_check};
 use self::seam_state::observe_seam_freshness;
+use acdd_core::config::Adapter;
 use acdd_core::errors::AcddError;
 use acdd_core::ports::code_client::{
     CodeResponse, ConfigValidationWire, ContextLensReqWire, DomainCheckSpecWire,
@@ -27,6 +28,14 @@ use acdd_core::ports::code_client::{
 use acdd_core::ports::DomainCheckReq;
 use std::path::Path;
 
+fn reconstruct_adapter_with_zones(root: &Path, adapter_wire: &EffectiveAdapterWire) -> Adapter {
+    let adapter = reconstruct_adapter(adapter_wire);
+    match load_arch_for(root, &adapter) {
+        Ok(lint) => adapter.with_index_zones(lint.zones),
+        Err(_) => adapter,
+    }
+}
+
 pub(super) fn handle_run_domain_check(
     root: &Path,
     db: &Path,
@@ -34,7 +43,7 @@ pub(super) fn handle_run_domain_check(
     adapter_wire: &EffectiveAdapterWire,
     req: &DomainCheckReq,
 ) -> Result<CodeResponse, AcddError> {
-    let adapter = reconstruct_adapter(adapter_wire);
+    let adapter = reconstruct_adapter_with_zones(root, adapter_wire);
     let outcome = match spec {
         DomainCheckSpecWire::CodeSeam { target_symbol } => {
             run_seam_check(root, db, &adapter, target_symbol.as_deref(), req)?
@@ -57,7 +66,7 @@ pub(super) fn handle_observe_freshness(
     adapter_wire: &EffectiveAdapterWire,
     req: &DomainCheckReq,
 ) -> Result<CodeResponse, AcddError> {
-    let adapter = reconstruct_adapter(adapter_wire);
+    let adapter = reconstruct_adapter_with_zones(root, adapter_wire);
     let obs = match spec {
         DomainCheckSpecWire::CodeSeam { .. } => observe_seam_freshness(root, db, &adapter, req)?,
         DomainCheckSpecWire::CodeSignatureScope {} => {

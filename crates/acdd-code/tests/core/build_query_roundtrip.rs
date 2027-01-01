@@ -760,4 +760,75 @@ fn build_fastpath_telemetry_uptodate_zero_recode_doc_hydration_and_small_delta()
         Some(1),
         "only linked code file hydrates; linked Markdown doc must stay fail-closed"
     );
+
+    // 9-10. Skipped-file UpToDate/fail-closed matrix (oversized + extraction-time binary).
+    assert_skipped_file_fastpath_matrix();
+}
+
+fn assert_skipped_file_fastpath_matrix() {
+    use acdd_core::ports::code_client::BuildModeView;
+
+    // 9. Unchanged oversized skipped file stays UpToDate; changing size or admitting it fails closed to Cold
+    let skip_ws = Workspace::new();
+    skip_ws.write("acdd.yaml", "limits:\n  max_file_bytes: 128\n");
+    skip_ws.write("main.py", "def ok():\n    return 1\n");
+    skip_ws.write(
+        "huge.json",
+        &format!("{{\"data\":\"{}\"}}", "x".repeat(256)),
+    );
+    let skip_db = skip_ws.path(".acdd/code-map.sqlite");
+    let skip_cold = writer::build_with_options(skip_ws.root(), &skip_db, None, false).unwrap();
+    assert_eq!(skip_cold.build_mode, Some(BuildModeView::Cold));
+    let skip_noop = writer::build_with_options(skip_ws.root(), &skip_db, None, false).unwrap();
+    assert_eq!(skip_noop.build_mode, Some(BuildModeView::UpToDate));
+    assert_eq!(skip_noop.output_root, skip_cold.output_root);
+    skip_ws.write(
+        "huge.json",
+        &format!("{{\"data\":\"{}\"}}", "y".repeat(300)),
+    );
+    let skip_grown = writer::build_with_options(skip_ws.root(), &skip_db, None, false).unwrap();
+    assert_eq!(skip_grown.build_mode, Some(BuildModeView::Cold));
+    assert_ne!(skip_grown.output_root, skip_cold.output_root);
+    skip_ws.write("huge.json", "{\"small\":1}\n");
+    let skip_admitted = writer::build_with_options(skip_ws.root(), &skip_db, None, false).unwrap();
+    assert_eq!(skip_admitted.build_mode, Some(BuildModeView::Cold));
+    assert_eq!(skip_admitted.files, skip_cold.files + 1);
+
+    // 10. Extraction-time Binary skip stays UpToDate when unchanged and fails closed to Cold on
+    //     same-byte-length binary-to-text transitions.
+    let bin_bytes: &[u8] =
+        b"\x00\x01\x02\xff\xfe\xfd\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00";
+    let text_same_len = "export const x = 1;\n";
+    assert_eq!(bin_bytes.len(), text_same_len.len());
+    std::fs::write(skip_ws.path("blob.ts"), bin_bytes).unwrap();
+    let bin_cold = writer::build_with_options(skip_ws.root(), &skip_db, None, true).unwrap();
+    assert_eq!(bin_cold.build_mode, Some(BuildModeView::Cold));
+    assert_eq!(bin_cold.files, skip_admitted.files);
+    {
+        let conn = reader::open(&skip_db, skip_ws.root()).unwrap();
+        let status: String = conn
+            .query_row("SELECT status FROM files WHERE path='blob.ts'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(status, "skipped_binary");
+    }
+    let bin_noop = writer::build_with_options(skip_ws.root(), &skip_db, None, false).unwrap();
+    assert_eq!(
+        bin_noop.build_mode,
+        Some(BuildModeView::UpToDate),
+        "unchanged extraction-time Binary skip must short-circuit to UpToDate"
+    );
+    assert_eq!(bin_noop.output_root, bin_cold.output_root);
+    // Overwrite binary `.ts` with valid UTF-8 TypeScript of identical byte length.
+    skip_ws.write("blob.ts", text_same_len);
+    let bin_to_text = writer::build_with_options(skip_ws.root(), &skip_db, None, false).unwrap();
+    assert_eq!(
+        bin_to_text.build_mode,
+        Some(BuildModeView::Cold),
+        "same-length binary-to-text transition must fail closed to Cold"
+    );
+    assert_eq!(bin_to_text.files, bin_cold.files + 1);
+    let bin_text_noop = writer::build_with_options(skip_ws.root(), &skip_db, None, false).unwrap();
+    assert_eq!(bin_text_noop.build_mode, Some(BuildModeView::UpToDate));
 }

@@ -11,6 +11,31 @@ use acdd_code::{
 #[cfg(feature = "lang-python")]
 use std::collections::BTreeMap;
 
+#[cfg(feature = "lang-python")]
+fn assert_finite_timings(timings: acdd_code::models::compact_graph::LinkerTimings) {
+    for (name, ms) in [
+        ("interner_ms", timings.interner_ms),
+        ("namespace_ms", timings.namespace_ms),
+        ("inheritance_ms", timings.inheritance_ms),
+        ("semantic_context_ms", timings.semantic_context_ms),
+        ("value_flow_ms", timings.value_flow_ms),
+        ("resolve_ms", timings.resolve_ms),
+        ("framework_ms", timings.framework_ms),
+        ("merge_ms", timings.merge_ms),
+    ] {
+        assert!(ms.is_finite() && ms >= 0.0, "{name} was {ms}");
+    }
+}
+
+#[cfg(feature = "lang-python")]
+fn assert_populated_timings(timings: acdd_code::models::compact_graph::LinkerTimings) {
+    assert_finite_timings(timings);
+    assert!(
+        timings.value_flow_ms > 0.0 && timings.resolve_ms > 0.0,
+        "expected populated non-zero value_flow_ms and resolve_ms, got {timings:?}"
+    );
+}
+
 #[test]
 #[cfg(feature = "lang-python")]
 fn parallel_value_flow_wavefront_parity_and_linker_timings() {
@@ -18,29 +43,6 @@ fn parallel_value_flow_wavefront_parity_and_linker_timings() {
     use acdd_code::linker::link_compact_catalog_with_timings;
     use acdd_code::models::compact_graph::{CompactGraph, LinkerTimings};
     use acdd_code::semantic::typed_facts::{SymbolCatalog, TypedFacts};
-
-    let assert_finite_timings = |timings: LinkerTimings| {
-        for (name, ms) in [
-            ("interner_ms", timings.interner_ms),
-            ("namespace_ms", timings.namespace_ms),
-            ("inheritance_ms", timings.inheritance_ms),
-            ("semantic_context_ms", timings.semantic_context_ms),
-            ("value_flow_ms", timings.value_flow_ms),
-            ("resolve_ms", timings.resolve_ms),
-            ("framework_ms", timings.framework_ms),
-            ("merge_ms", timings.merge_ms),
-        ] {
-            assert!(ms.is_finite() && ms >= 0.0, "{name} was {ms}");
-        }
-    };
-
-    let assert_populated_timings = |timings: LinkerTimings| {
-        assert_finite_timings(timings);
-        assert!(
-            timings.value_flow_ms > 0.0 && timings.resolve_ms > 0.0,
-            "expected populated non-zero value_flow_ms and resolve_ms, got {timings:?}"
-        );
-    };
 
     let dependencies = DependencyRegistry::default();
     let budget = 256 * 1024 * 1024;
@@ -171,7 +173,7 @@ fn parallel_value_flow_wavefront_parity_and_linker_timings() {
         insert_py(
             &mut catalog,
             &store_mod,
-            "class Store:\n    def save(self):\n        pass\n\nclass Alt:\n    def save(self):\n        pass\n",
+            "class Store:\n    def save(self):\n        pass\n\nclass Alt:\n    def save(self):\n        pass\n\nclass Query:\n    def step(self) -> \"Query\":\n        return self\n    def done16(self):\n        pass\n",
         );
         // 3-hop cross-file inferred return chain (requires > 1 Jacobi fixed-point iteration).
         insert_py(
@@ -209,12 +211,16 @@ fn parallel_value_flow_wavefront_parity_and_linker_timings() {
                 "from {holder_mod} import Holder\nfrom {hop2_mod} import make_hop2\n\ndef seed(h: Holder):\n    h.store = make_hop2()\n"
             ),
         );
-        // Consumer exercising multi-hop return, field read, local alias chain, rebinds, and branch join.
+        // Consumer exercising multi-hop return, field read, >10-hop local rebind & alias chains, rebinds, and branch join.
+        let rebind_chain: String = (0..16).map(|_| "    q = q.step()\n").collect();
+        let alias_chain: String = (1..=15)
+            .map(|i| format!("    a{i} = a{}\n", i - 1))
+            .collect();
         insert_py(
             &mut catalog,
             &consumer_mod,
             &format!(
-                "from {holder_mod} import Holder, get_holder_store\nfrom {hop2_mod} import make_hop2\nfrom {hop3_mod} import make_hop3\nfrom {store_mod} import Alt\n\ndef run(flag):\n    h = Holder()\n    v0 = get_holder_store(h)\n    v1 = v0\n    v2 = v1\n    v2.save()\n    r = make_hop3()\n    r.save()\n    rebound = Alt()\n    rebound = make_hop3()\n    rebound.save()\n    consistent = make_hop3()\n    if flag:\n        consistent = make_hop2()\n    consistent.save()\n    if flag:\n        joined = make_hop3()\n    else:\n        joined = Alt()\n    joined.save()\n"
+                "from {holder_mod} import Holder, get_holder_store\nfrom {hop2_mod} import make_hop2\nfrom {hop3_mod} import make_hop3\nfrom {store_mod} import Alt, Query\n\ndef run(flag):\n    h = Holder()\n    v0 = get_holder_store(h)\n    v1 = v0\n    v2 = v1\n    v2.save()\n    r = make_hop3()\n    r.save()\n    q = Query()\n{rebind_chain}    q.done16()\n    a0 = make_hop3()\n{alias_chain}    a15.save()\n    rebound = Alt()\n    rebound = make_hop3()\n    rebound.save()\n    consistent = make_hop3()\n    if flag:\n        consistent = make_hop2()\n    consistent.save()\n    if flag:\n        joined = make_hop3()\n    else:\n        joined = Alt()\n    joined.save()\n"
             ),
         );
         // Pad past the >= 1024 owner parallel wavefront threshold across independent files.
@@ -346,6 +352,18 @@ fn parallel_value_flow_wavefront_parity_and_linker_timings() {
             .iter()
             .any(|(k, ev, dst, _)| k == "calls" && ev == "r.save" && dst == "Store.save"),
         "expected 3-hop inferred return r.save -> Store.save: {calls_canonical:#?}"
+    );
+    assert!(
+        calls_canonical
+            .iter()
+            .any(|(k, ev, dst, _)| k == "calls" && ev == "q.done16" && dst == "Query.done16"),
+        "expected >10-hop intra-owner rebind chain q.done16 -> Query.done16: {calls_canonical:#?}"
+    );
+    assert!(
+        calls_canonical
+            .iter()
+            .any(|(k, ev, dst, _)| k == "calls" && ev == "a15.save" && dst == "Store.save"),
+        "expected 15-hop intra-owner alias chain after 3-hop inferred return a15.save -> Store.save: {calls_canonical:#?}"
     );
     assert!(
         calls_canonical

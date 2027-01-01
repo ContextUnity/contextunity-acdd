@@ -4,7 +4,7 @@ mod objects;
 use joins::join_branch_targets;
 use objects::evaluate_object;
 
-use super::lookup::{resolve_type, ValueFlowIndex};
+use super::lookup::{resolve_type, IndexAccess, ValueFlowIndex};
 use super::types::{
     node_position, symbol_type, Definitions, ReadTrace, SemanticResolver, Symbol, SymbolRole,
     TypeTarget,
@@ -43,8 +43,16 @@ impl<'a> ValueFlowIndex<'a> {
         resolver: &impl SemanticResolver<'a>,
         definitions: Option<&Definitions<'a>>,
     ) -> TypeTarget<'a> {
-        self.evaluate_tracked(owner, value, at, resolver, definitions, None)
+        (self as &dyn IndexAccess<'a>).evaluate_tracked(
+            owner,
+            value,
+            at,
+            resolver,
+            definitions,
+            None,
+        )
     }
+
     pub(super) fn evaluate_tracked(
         &self,
         owner: &'a Node,
@@ -54,10 +62,32 @@ impl<'a> ValueFlowIndex<'a> {
         definitions: Option<&Definitions<'a>>,
         trace: Option<&ReadTrace<'a, '_>>,
     ) -> TypeTarget<'a> {
+        (self as &dyn IndexAccess<'a>).evaluate_tracked(
+            owner,
+            value,
+            at,
+            resolver,
+            definitions,
+            trace,
+        )
+    }
+}
+
+impl<'a> dyn IndexAccess<'a> + 'a {
+    pub(super) fn evaluate_tracked(
+        &self,
+        owner: &'a Node,
+        value: &ValueExpr,
+        at: SourcePosition,
+        resolver: &impl SemanticResolver<'a>,
+        definitions: Option<&Definitions<'a>>,
+        trace: Option<&ReadTrace<'a, '_>>,
+    ) -> TypeTarget<'a> {
+        let base = self.base();
         let linker =
             crate::languages::by_id(owner.language.as_str()).map(|profile| profile.linker());
         let eval = crate::linker::profile::value_flow::CallEvalContext {
-            index: self,
+            index: self.as_lookup(),
             owner,
             at,
             resolver,
@@ -67,7 +97,7 @@ impl<'a> ValueFlowIndex<'a> {
             linker.evaluate_language_value(
                 &eval,
                 value,
-                self.limits,
+                base.limits,
                 &|value| self.evaluate_tracked(owner, value, at, resolver, definitions, trace),
                 &|value| self.explicit_payload(owner, value, at, resolver, trace, 0),
                 &|targets| join_branch_targets(targets, true, Some(linker)),
@@ -82,7 +112,7 @@ impl<'a> ValueFlowIndex<'a> {
         };
         match value {
             ValueExpr::Annotated { type_expr } => {
-                resolve_type(owner, type_expr, at, resolver, self.limits)
+                resolve_type(owner, type_expr, at, resolver, base.limits)
             }
             ValueExpr::Construct { callee } => {
                 if let Some(target) = crate::languages::by_id(owner.language.as_str())
@@ -100,7 +130,7 @@ impl<'a> ValueFlowIndex<'a> {
                         Symbol::Callable(node)
                             if node.kind == crate::models::tags::NodeKind::Constant =>
                         {
-                            self.returns
+                            base.returns
                                 .get(node.id.as_str())
                                 .cloned()
                                 .unwrap_or(TypeTarget::Unknown)
@@ -175,7 +205,8 @@ impl<'a> ValueFlowIndex<'a> {
         };
         let callable = self.callable_expression_tracked(owner, callee, at, resolver, trace);
         callable.map_or(TypeTarget::Unknown, |callable| {
-            self.async_returns
+            self.base()
+                .async_returns
                 .get(callable.id.as_str())
                 .cloned()
                 .unwrap_or(TypeTarget::Unknown)
@@ -230,7 +261,9 @@ impl<'a> ValueFlowIndex<'a> {
         if linker.is_some_and(|linker| linker.payload_uses_async_return()) {
             if self
                 .callable_expression_tracked(owner, callee, at, resolver, trace)
-                .is_some_and(|callable| self.async_returns.contains_key(callable.id.as_str()))
+                .is_some_and(|callable| {
+                    self.base().async_returns.contains_key(callable.id.as_str())
+                })
             {
                 // Retain the wrapper so aliases can await it without exposing the payload ordinarily.
                 return TypeTarget::Builtin("Promise".to_owned());
@@ -249,7 +282,7 @@ impl<'a> ValueFlowIndex<'a> {
             }
         }
         let eval = crate::linker::profile::value_flow::CallEvalContext {
-            index: self,
+            index: self.as_lookup(),
             owner,
             at,
             resolver,
@@ -291,7 +324,7 @@ impl<'a> ValueFlowIndex<'a> {
         let linker =
             crate::languages::by_id(owner.language.as_str()).map(|profile| profile.linker());
         let eval = crate::linker::profile::value_flow::CallEvalContext {
-            index: self,
+            index: self.as_lookup(),
             owner,
             at,
             resolver,
@@ -611,7 +644,7 @@ impl<'a> ValueFlowIndex<'a> {
         trace: Option<&ReadTrace<'a, '_>>,
         depth: usize,
     ) -> TypeTarget<'a> {
-        if depth >= self.limits.alias_depth.min(8) {
+        if depth >= self.base().limits.alias_depth.min(8) {
             return TypeTarget::Unknown;
         }
         match value {
@@ -638,6 +671,7 @@ impl<'a> ValueFlowIndex<'a> {
                     .is_some_and(|profile| profile.linker().payload_uses_async_return())
                 {
                     return self
+                        .base()
                         .async_returns
                         .get(callable.id.as_str())
                         .cloned()
@@ -686,8 +720,7 @@ impl<'a> ValueFlowIndex<'a> {
         'a: 'b,
     {
         if self
-            .scopes
-            .get(node.id.as_str())
+            .scope(node.id.as_str())
             .is_none_or(|scope| scope.invalid)
         {
             return None;
@@ -726,9 +759,9 @@ impl<'a> ValueFlowIndex<'a> {
         if !reaching_wrapper {
             return None;
         }
-        let scope = self.scopes.get(owner.id.as_str())?;
+        let scope = self.scope(owner.id.as_str())?;
         for id in std::iter::once(owner.id.as_str()).chain(scope.parents.iter().copied()) {
-            let Some(TypeTarget::Local(declaration)) = self.local_types.get(id) else {
+            let Some(TypeTarget::Local(declaration)) = self.base().local_types.get(id) else {
                 continue;
             };
             let facts = self.valid_node_flow(declaration, resolver)?;
@@ -741,7 +774,10 @@ impl<'a> ValueFlowIndex<'a> {
                 return (!binding.conditional)
                     .then(|| (*declaration, binding.value.clone(), binding.position));
             }
-            if self.scopes[id].bindings.contains_key(name) {
+            if self
+                .scope(id)
+                .is_some_and(|s| s.bindings.contains_key(name))
+            {
                 return None;
             }
         }

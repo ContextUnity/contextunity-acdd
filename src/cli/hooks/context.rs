@@ -5,10 +5,10 @@
 //! detects linked worktree prefixes and re-roots the target inside that worktree so detectors and `acdd.yaml` rules
 //! stay accurate even when the worktree overlay index is missing or degraded.
 
+use super::decision::HookFacts;
 use acdd_core::config::Adapter;
 use acdd_core::fs::confined_io::{checked_child, open_confined_regular_readonly};
 use acdd_core::path_policy::{normalize_rel_path_or_root, resolve_relative_path};
-use super::decision::HookFacts;
 use acdd_core::ports::code_client::HookPathSummary;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};

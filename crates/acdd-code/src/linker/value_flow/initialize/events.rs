@@ -1,9 +1,11 @@
 //! Scope owner ordering and the binding, return and replay events read from their facts.
 
+use super::super::lookup::resolve_type;
 use super::super::types::{
     flow_dependent, node_position, same_target, BindingEvent, Definitions, NamedNodes, Scope,
-    ScopeFacts, SemanticResolver, TypeTarget,
+    ScopeFacts, SemanticLimits, SemanticResolver, TypeTarget,
 };
+use crate::linker::profile::ProfileLinker;
 use crate::models::Node;
 use crate::semantic::types::primitives::TypeMarker;
 use crate::semantic::types::{
@@ -11,6 +13,93 @@ use crate::semantic::types::{
     primitives::SourcePosition,
 };
 use hashbrown::HashMap;
+
+pub(super) struct WaveCtx<'a, 'd, R> {
+    pub(super) resolver: &'d R,
+    pub(super) definitions: &'d Definitions<'a>,
+    pub(super) parallel: bool,
+}
+
+impl<R> Copy for WaveCtx<'_, '_, R> {}
+
+impl<R> Clone for WaveCtx<'_, '_, R> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+pub(super) fn project_fields<'a>(
+    fields: &mut HashMap<&'a str, HashMap<String, TypeTarget<'a>>>,
+    owners: &[&'a Node],
+    resolver: &impl SemanticResolver<'a>,
+) {
+    let mut seen = hashbrown::HashSet::new();
+    for owner in owners {
+        if seen.insert(owner.language) {
+            if let Some(profile) = crate::languages::by_id(owner.language.as_str()) {
+                profile.linker().project_fields(fields, owners, resolver);
+            }
+        }
+    }
+}
+
+/// One scope's declared async and collection result types. Depends only on the resolver, never
+/// on index state, so scopes are computed in any order and recorded in owner order.
+#[derive(Default)]
+pub(super) struct ScopeMetadata<'a, 'f> {
+    pub(super) async_return: Option<TypeTarget<'a>>,
+    pub(super) async_element: Option<TypeTarget<'a>>,
+    pub(super) elements: Vec<(&'f str, SourcePosition, TypeTarget<'a>)>,
+    pub(super) return_element: Option<TypeTarget<'a>>,
+}
+
+pub(super) fn scope_metadata<'a, 'f>(
+    node: &'a Node,
+    facts: &'f ValueFlowFacts,
+    scope: &Scope<'a>,
+    resolver: &impl SemanticResolver<'a>,
+    limits: SemanticLimits,
+) -> ScopeMetadata<'a, 'f> {
+    let mut metadata = ScopeMetadata::default();
+    let Some(linker) = crate::languages::by_id(node.language.as_str())
+        .filter(|_| !scope.invalid)
+        .map(|profile| profile.linker())
+    else {
+        return metadata;
+    };
+    if let Some(async_type) = facts
+        .async_return_type
+        .as_ref()
+        .filter(|_| linker.supports_async_return(node))
+    {
+        let returned = resolve_type(node, async_type, node_position(node), resolver, limits);
+        if !matches!(returned, TypeTarget::Unknown | TypeTarget::Ambiguous) {
+            metadata.async_return = Some(returned);
+        }
+        metadata.async_element =
+            linker.collection_return_element(node, async_type, resolver, limits);
+    }
+    if !linker.supports_collection_facts() {
+        return metadata;
+    }
+    for fact in facts.collection_elements() {
+        let element = resolve_type(node, &fact.element_type, fact.position, resolver, limits);
+        if !matches!(element, TypeTarget::Unknown | TypeTarget::Ambiguous) {
+            metadata
+                .elements
+                .push((fact.name.as_str(), fact.position, element));
+        }
+    }
+    if matches!(
+        node.kind,
+        crate::models::tags::NodeKind::Function | crate::models::tags::NodeKind::Method
+    ) {
+        metadata.return_element = facts.return_type.as_ref().and_then(|return_type| {
+            linker.collection_return_element(node, return_type, resolver, limits)
+        });
+    }
+    metadata
+}
 
 pub(super) fn index_nodes_by_name<'a>(nodes: &[&'a Node]) -> NamedNodes<'a> {
     let mut by_name: NamedNodes<'a> = HashMap::with_capacity(nodes.len());
@@ -118,30 +207,38 @@ pub(super) fn collect_inferred_returns<'a, 'raw>(
         .collect()
 }
 
-pub(super) fn collect_replay_events<'a, 'raw>(
+pub(super) type ReplayGroup<'raw, 'a> = Vec<(&'a Node, BindingEvent<'raw, 'a>, usize)>;
+
+pub(super) fn collect_replay_groups<'a, 'raw>(
     owners: &[&'a Node],
     ordered: &HashMap<&'a str, Vec<(BindingEvent<'raw, 'a>, usize)>>,
     scopes: &HashMap<&'a str, Scope<'a>>,
-) -> Vec<(&'a Node, BindingEvent<'raw, 'a>, usize)> {
+) -> Vec<ReplayGroup<'raw, 'a>> {
     owners
-        .iter()
-        .filter(|owner| !scopes[owner.id.as_str()].invalid)
-        .flat_map(|owner| {
-            let scope_bindings = &scopes[owner.id.as_str()].bindings;
-            ordered[owner.id.as_str()]
+        .chunk_by(|left, right| left.path == right.path)
+        .filter_map(|group| {
+            let events: ReplayGroup<'raw, 'a> = group
                 .iter()
-                .filter(move |(binding, _)| {
-                    flow_dependent(binding.value)
-                        || (binding.conditional
-                            && !matches!(
-                                binding.value,
-                                ValueExpr::LoopElement { .. } | ValueExpr::Scoped { .. }
-                            )
-                            && scope_bindings
-                                .get(binding.name)
-                                .is_some_and(|writes| writes.len() > 1))
+                .filter(|owner| !scopes[owner.id.as_str()].invalid)
+                .flat_map(|owner| {
+                    let scope_bindings = &scopes[owner.id.as_str()].bindings;
+                    ordered[owner.id.as_str()]
+                        .iter()
+                        .filter(move |(binding, _)| {
+                            flow_dependent(binding.value)
+                                || (binding.conditional
+                                    && !matches!(
+                                        binding.value,
+                                        ValueExpr::LoopElement { .. } | ValueExpr::Scoped { .. }
+                                    )
+                                    && scope_bindings
+                                        .get(binding.name)
+                                        .is_some_and(|writes| writes.len() > 1))
+                        })
+                        .map(move |(binding, event_index)| (*owner, *binding, *event_index))
                 })
-                .map(move |(binding, event_index)| (*owner, *binding, *event_index))
+                .collect();
+            (!events.is_empty()).then_some(events)
         })
         .collect()
 }

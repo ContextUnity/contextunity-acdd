@@ -1,6 +1,6 @@
 # ContextUnity ACDD Benchmarks (`v0.6.2`)
 
-Self-contained benchmark suite for measuring ContextUnity ACDD cold builds, incremental delta updates, and stdio MCP tool latency/memory against `target/release/acdd`.
+Self-contained benchmark suite for measuring ContextUnity ACDD cold builds (`target/release/acdd-code`), incremental delta updates, and stdio MCP tool latency/memory against `target/release/acdd`.
 
 ## Prerequisites
 
@@ -9,20 +9,21 @@ Self-contained benchmark suite for measuring ContextUnity ACDD cold builds, incr
    powerprofilesctl get
    ```
    Set `powerprofilesctl set performance` before collecting timing baselines.
-2. Build the release binary:
+2. Build the release binaries (`acdd` and `acdd-code`):
    ```sh
-   cargo build --release
+   cargo build --release --workspace
    ```
 
 ## Full Suite Execution
 
-Run all suites (`cold`, `delta`, `mcp`) against the primary control profile (`commerce-release-update.json`):
+Run all suites (`cold`, `delta`, `mcp`) against the primary control profile (`commerce-release-update.json`). `run_benchmarks.py` resolves sibling `acdd-code` automatically for the `cold` suite (override with `--code-binary`) while keeping host `acdd` for `delta` and `mcp`:
 
 ```sh
 python3 benchmarks/run_benchmarks.py \
   --profile benchmarks/profiles/commerce-release-update.json \
   --workspace /home/oleksii/ContextUnity/contextunity/.worktrees/commerce-release-update \
   --binary target/release/acdd \
+  --code-binary target/release/acdd-code \
   --suite all \
   --repeats 5 \
   --output benchmarks/results/v062-commerce-release-update.json
@@ -33,11 +34,12 @@ This writes both `benchmarks/results/v062-commerce-release-update.json` and a co
 ## Individual Runners
 
 - **Cold Build** (`cold_build_benchmark.py`):
-  Measures isolated `acdd --format json build` wall time (median/p95/mean ms), CPU seconds, peak RSS MiB, DB size MiB, graph counts, resolution coverage, and deterministic `output_root` across repetitions. Pass `--baseline-binary <path>` for paired A/B comparisons.
+  Measures isolated standalone `acdd-code build [--full]` wall time (median/p95/mean ms), CPU seconds, peak RSS MiB, DB size MiB, graph counts, resolution coverage, and deterministic `output_root` across repetitions while preserving tracked `.acdd/` policy (such as `.acdd/lint/` zones) and clearing only runtime artifacts between runs. Pass `--full` to force full cold builds, `--baseline-binary <path>` for paired A/B comparisons, and `--max-peak-rss-mb <mb>` for an RSS budget check.
   ```sh
   python3 benchmarks/cold_build_benchmark.py \
     --repo . \
-    --binary target/release/acdd \
+    --binary target/release/acdd-code \
+    --full \
     --repeats 5
   ```
 

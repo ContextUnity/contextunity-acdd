@@ -322,7 +322,7 @@ rules:
       symbols: ["validate_code_map_target", "load_adapter_with_lint"]
       external_symbols: ["acdd_core::config::load_adapter_with_lint"]
     message: "publish_staged_generation holds generation_lock and must not reload YAML adapters or re-run validate_code_map_target (including via ordinary or grouped aliased imports)"
-    fix: "Validate targets and load adapters before acquiring generation_lock (in prepare_stage_dir or build_inner_with_options)."
+    fix: "Validate targets and load adapters before acquiring generation_lock (in prepare_stage_dir or prepare_cold_scan)."
     examples:
       fail:
         - name: validate_under_lock

@@ -53,7 +53,7 @@ Permitted targeted exceptions:
 - **Budget overrides**: Always pass `--node` (for example, `task:<task_ref>`) when you post `approved_max_net_loc` decisions on `acdd_blackboard`. Without it, `submit` silently ignores the override.
 - **Lint counts**: Use `acdd lint --severity error` for rapid edit iteration. Use `--rule <id>` with full `--generation` pagination to report workspace totals.
 - **Batch read-only CLI queries**: Combine independent `acdd query ...` / `acdd read ...` / `acdd docs get ...` lookups into one shell command. Do not issue 10–30 sequential calls.
-- **Worktree commands (`acdd exec`)**: Run `git`/`cargo` inside an active worktree via `acdd exec [--run <id|name>] [--worker <worker_id>] -- <program> [args...]`. OMIT `-C` on `acdd exec`.
+- **Worktree commands (`acdd exec`)**: Run `git`/`cargo` inside an active worktree via `acdd exec [--run <id|name>] [--worker <worker_id>] -- <program> [args...]`. OMIT `-C` on `acdd exec`. Pass inline shell snippets via `bash -c '...'` rather than `bash -s` (non-interactive stdin can hang).
 - **Pre-built binary & code/schema skew**:
   - Use `acdd` on `$PATH` by default.
   - Exception: use pre-built `./target/release/acdd` / `./target/debug/acdd` (with sibling `acdd-code` in the same directory) when the worktree modifies Rust code, `acdd.yaml`, `.acdd/lint/*.yaml`, or workflow schemas ahead of `~/.local/bin/acdd`.

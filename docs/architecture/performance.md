@@ -46,6 +46,9 @@ invariants:
   - INV-PERF-BORROWED-MAP-KEY-EXPORT-INDEXING
   - INV-PERF-ZERO-CLONE-PARALLEL-MODULE-NAME
   - INV-PERF-BORROWED-PATH-DICTIONARY-BULK-INSERT
+  - INV-SIDECAR-DURABILITY-AND-TYPED-BUILD-WIRE
+  - INV-BULK-INDEX-PK-ORDER-AND-COMMITMENT-FASTPATH
+  - INV-BUILD-UPTODATE-FASTPATH-AND-PERF-GUARDS
 ---
 
 # Performance Guidance, Search Architecture, and Storage Compaction
@@ -270,7 +273,10 @@ The rules live in [`.acdd/lint/rules.yaml`](../../.acdd/lint/rules.yaml) with fa
 | `PERF-NO-RSS-PROBE-IN-RESOLUTION` | Per-file resolution does not read `/proc/self/status` unsampled. |
 | `PERF-AST-NO-ANCESTOR-FACT-LOOKUP` | No `parent()` ancestor walks in `ast/` or `languages/` that look up scope facts by node ID. |
 | `PERF-AST-NO-MANUAL-CURSOR-DESCENT` | Manual `TreeCursor` descent stays confined to `ast/walk.rs` and existing bounded helpers. |
-| `PERF-RAYON-CONFINED` | `rayon` usage stays confined to top-level parallel owners in `crates/acdd-code/src` (never inside `ast/` or `languages/`). |
+| `PERF-RAYON-CONFINED` | `rayon` usage stays confined to top-level parallel owners in `crates/acdd-code/src` (including only live parallel linker owners; never inside `ast/` or `languages/`). |
+| `PERF-SIDECAR-NO-DURABLE-FSYNC` | Advisory sidecar writers (`store/cache.rs`, `store/metrics.rs`) use `WriteDurability::AtomicRename` and never call durable `atomic_write`/`atomic_write_if` or `WriteDurability::Durable`. |
+| `PERF-COMMITMENTS-NO-JSON-REPARSE` | Commitment snapshotting and hashing (`store/commitments/**`) never re-parse JSON via `serde_json::from_str` or `serde_json::from_slice`. |
+| `PERF-PUBLISH-NO-ADAPTER-RELOAD` | `publish_staged_generation` never reloads YAML adapters (`load_adapter_with_lint`) or re-runs `validate_code_map_target` under `generation_lock`. |
 
 Contract tests cover what rules cannot read from source: `WITHOUT ROWID` keys, absent inline `UNIQUE`, absent `idx_coverage_external`, and no `dependencies` rows without a target (`crates/acdd-code/tests/core/compact_schema.rs`), plus the single FTS5 segment (`crates/acdd-code/tests/commitment_integrity/parallel_sealing.rs`). The table rules resolve a table by its unique SQL name, so a second indexed `CREATE TABLE` with the same name disables them; keep fixture table names distinct.
 
@@ -517,6 +523,27 @@ Autonomous agents, builders, and language models modifying ACDD indexing or stor
 - INV-LINT-CACHE-SUPERSET-SLICING: Narrower `--rule`, `TARGET`, and category-subset lint queries filter an existing cached full workspace report in memory without overwriting the superset cache slot. [`LintReportCache`](../../crates/acdd-code/src/spectrum/lint/runner/mod.rs) [`sidecar_superset`](../../crates/acdd-code/src/store/writer/lint_reports.rs).
 
 PF-007 hot-path optimizations also cache the compiled JS/TS/TSX `SyntaxGrammarSpec` in static `OnceLock` slots (`typescript/grammar.rs::compiled_for_language`) to avoid per-declaration TLS cache lookups, avoid redundant string allocations in `value_flow_phase/dispatch.rs::normalize_reference_expression` and `value_flow/initialize.rs::record_collection_return`, and cache consecutive `path_id` lookups plus sort `hashbrown`-aggregated `coverage_language_counts` in `db/writer/graph_persistence/mod.rs` under deterministic Merkle sealing (`INV-PERF-DETERMINISTIC-MERKLE-SEALING`).
+
+> [!IMPORTANT]
+> Invariant: Advisory Sidecar Durability and Typed Build Wire (`CODE-007`)
+>
+> Authoritative writes keep `WriteDurability::Durable` as the default (and authoritative generation publication uses `durable_rename` to own its destination directory durability fence), while advisory sidecars (`codemap-metrics.json` and `.verified.json` in `store/metrics.rs` and `store/cache.rs`) must use `WriteDurability::AtomicRename` (`PERF-SIDECAR-NO-DURABLE-FSYNC`) while preserving the parent `O_NOFOLLOW` probe. Build reports travel over typed `CodeResponse::Build(Box<BuildReportView>)` with post-publish `publish_ms`/`elapsed_ms` and typed `persistence`/`linker` breakdowns.
+
+- INV-SIDECAR-DURABILITY-AND-TYPED-BUILD-WIRE: Confine `WriteDurability::AtomicRename` to advisory sidecar writers (`PERF-SIDECAR-NO-DURABLE-FSYNC`), keep authoritative publication durable via `durable_rename`, and emit typed build telemetry over `BuildReportView`. [`WriteDurability`](../../crates/acdd-core/src/fs/atomic.rs) [`BuildReportView`](../../crates/acdd-core/src/ports/code_client/wire.rs).
+
+> [!IMPORTANT]
+> Invariant: Bulk Index, PK-Ordered Coverage, and Commitment Fast-Path (`CODE-007`)
+>
+> Bulk SQLite ingestion defers secondary index creation via `SCHEMA_TABLES_DDL` + `SCHEMA_INDEXES_DDL`, scales bulk cache (`16..=256 MiB`, shrinking to `<= 32 MiB` post-seal), sorts coverage rows in PK order before batch insertion while preserving deterministic Merkle order, and installs 13-domain commitments with a single preloaded `PathDictionaryCache` and zero `serde_json::from_{str,slice}` re-parsing (`PERF-COMMITMENTS-NO-JSON-REPARSE`).
+
+- INV-BULK-INDEX-PK-ORDER-AND-COMMITMENT-FASTPATH: Defer secondary indexes during bulk ingestion, shrink post-seal SQLite cache, insert coverage in PK order, and install commitments with zero JSON re-parsing (`PERF-COMMITMENTS-NO-JSON-REPARSE`). [`PopulateReport`](../../crates/acdd-code/src/store/writer/mod.rs) [`install_snapshot`](../../crates/acdd-code/src/store/commitments/snapshot.rs).
+
+> [!IMPORTANT]
+> Invariant: Up-To-Date Fast-Path, Zero-Recode Reuse, and Publication Guards (`CODE-007`)
+>
+> Unchanged workspaces short-circuit via `BuildMode::UpToDate` (bypassed by `--full`), unchanged blobs pass through without re-encoding, `1..=5`-file edits delegate conservatively to delta with bit-identical Merkle parity, and `publish_staged_generation` never reloads YAML adapters or re-validates targets under `generation_lock` (`PERF-PUBLISH-NO-ADAPTER-RELOAD`).
+
+- INV-BUILD-UPTODATE-FASTPATH-AND-PERF-GUARDS: Short-circuit unchanged builds via `BuildMode::UpToDate`, pass unchanged blobs through without re-encoding, and forbid YAML adapter reload or target re-validation under `generation_lock` (`PERF-PUBLISH-NO-ADAPTER-RELOAD`). [`BuildMode`](../../crates/acdd-code/src/pipeline/shared.rs) [`validate_code_map_target`](../../crates/acdd-code/src/pipeline/cold.rs).
 
 ---
 

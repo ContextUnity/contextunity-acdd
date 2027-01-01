@@ -14,10 +14,24 @@ import subprocess
 import sys
 from typing import Any
 
-from benchmark_profile import load_profile, resolve_binary
+from benchmark_profile import ROOT, load_profile, resolve_binary
 from cold_build_benchmark import benchmark_cold
 from delta_benchmark import benchmark_delta
 from mcp_latency_benchmark import benchmark_mcp
+
+
+def _resolve_code_binary(host_binary: pathlib.Path, explicit: str | None) -> pathlib.Path:
+    if explicit:
+        return resolve_binary(explicit)
+    if host_binary.name == "acdd-code":
+        return host_binary
+    sibling = host_binary.with_name("acdd-code")
+    if sibling.is_file() and os.access(sibling, os.X_OK):
+        return sibling.resolve()
+    default_release = ROOT / "target" / "release" / "acdd-code"
+    if default_release.is_file() and os.access(default_release, os.X_OK):
+        return default_release.resolve()
+    return resolve_binary("acdd-code")
 
 
 def _check_power_profile(allow_power_saver: bool) -> str | None:
@@ -43,6 +57,11 @@ def _render_markdown(report: dict[str, Any]) -> str:
         f"- **Timestamp (UTC)**: `{report['created_at_utc']}`",
         f"- **Workspace**: `{report['workspace']}`",
         f"- **Binary**: `{report['binary']}`",
+        *(
+            [f"- **Code Binary**: `{report['code_binary']}`"]
+            if report.get("code_binary")
+            else []
+        ),
         f"- **Power Profile**: `{report.get('power_profile') or 'unknown'}`",
         f"- **CPU / Platform**: `{report.get('cpu_count')}` cores — `{report.get('platform')}`",
         f"- **Repeats**: `{report['repeats']}`",
@@ -135,8 +154,15 @@ def main() -> int:
         help="path to benchmark JSON profile",
     )
     parser.add_argument("--workspace", type=pathlib.Path, help="override workspace root")
-    parser.add_argument("--binary", help="ACDD binary path (defaults to profile setting)")
-    parser.add_argument("--baseline-binary", help="optional baseline binary for paired cold comparison")
+    parser.add_argument("--binary", help="ACDD host binary path for delta/MCP (defaults to profile setting)")
+    parser.add_argument(
+        "--code-binary",
+        help="standalone acdd-code binary path for cold suite (defaults to sibling acdd-code of --binary)",
+    )
+    parser.add_argument(
+        "--baseline-binary",
+        help="optional baseline acdd-code binary for paired cold comparison",
+    )
     parser.add_argument(
         "--suite",
         choices=("all", "cold", "delta", "mcp"),
@@ -159,13 +185,19 @@ def main() -> int:
         power_profile = _check_power_profile(args.allow_power_saver)
         profile = load_profile(args.profile, args.workspace)
         binary = resolve_binary(args.binary or profile.acdd_binary)
+        code_binary = (
+            _resolve_code_binary(binary, args.code_binary)
+            if args.suite in ("all", "cold")
+            else None
+        )
     except (RuntimeError, ValueError) as error:
         parser.error(str(error))
 
     suites: dict[str, Any] = {}
     if args.suite in ("all", "cold"):
+        assert code_binary is not None
         suites["cold"] = benchmark_cold(
-            binary=binary,
+            binary=code_binary,
             repo=profile.workspace_root,
             repeats=args.repeats,
             baseline_binary=args.baseline_binary,
@@ -190,6 +222,7 @@ def main() -> int:
         "profile_name": profile.name,
         "workspace": str(profile.workspace_root),
         "binary": str(binary),
+        "code_binary": str(code_binary) if code_binary is not None else None,
         "power_profile": power_profile,
         "platform": platform.platform(),
         "python": sys.version.split()[0],

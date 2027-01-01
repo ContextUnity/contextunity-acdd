@@ -38,6 +38,8 @@ owners:
   - scripts/verify-live-corpus.sh
   - scripts/live-corpus/manifest.json
   - benchmarks/cold_build_benchmark.py
+  - benchmarks/run_benchmarks.py
+  - benchmarks/README.md
 invariants:
   - 'INV-BUILD-ZERO-SCHEMA-BUMP-MERKLE-PARITY: Every optimization in `CODE-007` preserves `ENGINE_SCHEMA_VERSION = 23` (zero schema bump), makes zero `Cargo.toml` edits, and produces bit-identical 17-domain `acdd-owner-sha256-v2` `output_root` digests across cold, parallel value-flow, up-to-date no-op, and incremental delta builds.'
   - 'INV-SIDECAR-DURABILITY-AND-TYPED-BUILD-WIRE: `WriteDurability::Durable` remains the default for authoritative state and databases; `WriteDurability::AtomicRename` skips file and directory `sync_all` strictly for advisory sidecars (`codemap-metrics.json`, `.verified.json`); `CodeResponse::Build` deduplicates onto `Box<BuildReportView>` carrying typed `BuildModeView`, `BuildPersistenceBreakdownView`, `BuildLinkerBreakdownView`, `edges`, and `doc_sections`.'

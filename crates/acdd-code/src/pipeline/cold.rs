@@ -106,7 +106,7 @@ fn publish_staged_generation(
     }
     manage_publication_sidecars(output, SidecarDisposition::Reject)?;
     acdd_core::fs::atomic::durable_rename(temporary, output)?;
-    if let Err(err) = crate::store::facade::overlay::prune_stale_overlays_locked(root) {
+    if let Err(err) = crate::store::facade::overlay::prune_stale_overlays_locked(root, output) {
         eprintln!("stale overlay pruning skipped after primary build: {err:#}");
     }
     let receipt = cache::publish_verified(output, root, &report.output_root);

@@ -242,9 +242,10 @@ fn open_linked_readonly(canonical_root: &Path) -> Result<Connection> {
 }
 
 fn open_readonly(database: &Path) -> Result<Connection> {
-    validate_database_header(database)?;
+    let confined = confined_database_open_path(database)?;
+    validate_database_header(&confined)?;
     let wal_absent_or_empty =
-        match std::fs::symlink_metadata(super::super::cache::suffix(database, "-wal")) {
+        match std::fs::symlink_metadata(super::super::cache::suffix(&confined, "-wal")) {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => true,
             Ok(meta) => meta.is_file() && !meta.file_type().is_symlink() && meta.len() == 0,
             Err(_) => false,
@@ -258,7 +259,7 @@ fn open_readonly(database: &Path) -> Result<Connection> {
         conn.query_row("PRAGMA schema_version", [], |_| Ok(()))
     };
     let conn = match Connection::open_with_flags(
-        database,
+        &confined,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )
     .and_then(|c| configure(&c).map(|()| c))
@@ -270,7 +271,7 @@ fn open_readonly(database: &Path) -> Result<Connection> {
                 rusqlite::ErrorCode::CannotOpen | rusqlite::ErrorCode::ReadOnly
             ) =>
         {
-            let raw = database
+            let raw = confined
                 .to_str()
                 .ok_or_else(|| anyhow::anyhow!("non-UTF-8 database path"))?;
             let uri = format!(

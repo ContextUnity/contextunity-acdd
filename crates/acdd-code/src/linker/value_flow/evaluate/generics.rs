@@ -1,6 +1,6 @@
 //! Result types of generic callables, bound from the identity of their arguments.
 
-use super::super::lookup::ValueFlowIndex;
+use super::super::lookup::IndexAccess;
 use super::super::types::{
     same_target, symbol_type, ReadTrace, SemanticResolver, SymbolRole, TypeTarget,
 };
@@ -11,7 +11,7 @@ use crate::semantic::types::{
     primitives::SourcePosition,
 };
 
-impl<'a> ValueFlowIndex<'a> {
+impl<'a> dyn IndexAccess<'a> + 'a {
     /// `None` unless `callee` returns its own type variable; then the one type every argument
     /// that mentions it agrees on, and `Unknown` when any of them is unbound or differs.
     pub(super) fn evaluate_generic_call(

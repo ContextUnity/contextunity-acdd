@@ -448,7 +448,18 @@ fn assert_cold_rebuild_reader_coordination(active: bool) {
         std::thread::spawn(move || snapshot(&server))
     });
     ws.write("main.rs", "pub fn after() {}\n");
-    let report = crate::harness::build_workspace_json(&ws, &server.db).unwrap();
+    let report = crate::harness::with_build_permit(|| {
+        crate::harness::run_code_rpc(
+            ws.root(),
+            &server.db,
+            &acdd_core::ports::code_client::CodeRequest::Build {
+                output: None,
+                adapter_path: None,
+                full: true,
+            },
+        )
+    })
+    .unwrap();
     if let Some(reader) = reader {
         let snap = reader.join().unwrap().unwrap();
         let name = snap["nodes"][0]["name"].as_str().unwrap_or("");
@@ -457,7 +468,13 @@ fn assert_cold_rebuild_reader_coordination(active: bool) {
             "unexpected name: {name}"
         );
     }
-    assert!(report.is_object(), "{report}");
+    assert!(
+        matches!(
+            report,
+            acdd_core::ports::code_client::CodeResponse::Build(_)
+        ),
+        "{report:?}"
+    );
     assert_ne!(fs::metadata(&server.db).unwrap().ino(), inode);
     let after_snap = snapshot(&server).unwrap();
     let second_after = snapshot(&second).unwrap();

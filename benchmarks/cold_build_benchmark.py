@@ -188,15 +188,65 @@ def root_inputs_digest(db: pathlib.Path) -> str:
     return hashlib.sha256(json.dumps(metadata, sort_keys=True).encode()).hexdigest()
 
 
+_ACDD_RUNTIME_DIRS = ("overlays", "run", "tmp", "cache", "telemetry", "sessions")
+_ACDD_RUNTIME_SUFFIXES = (
+    ".sqlite",
+    ".sqlite-wal",
+    ".sqlite-shm",
+    ".sqlite-journal",
+    ".lock",
+    ".verified.json",
+)
+
+
+def _clear_acdd_runtime_artifacts(
+    repo: pathlib.Path,
+    preserved_acdd: set[pathlib.Path] | None = None,
+) -> None:
+    """Clear only untracked runtime artifacts under `.acdd/`, preserving tracked policy files."""
+    acdd_dir = repo / ".acdd"
+    if not acdd_dir.is_dir():
+        return
+    if preserved_acdd is not None:
+        for item in sorted(acdd_dir.rglob("*"), reverse=True):
+            resolved = item.resolve()
+            if item.is_symlink() or item.is_file():
+                if resolved not in preserved_acdd:
+                    item.unlink(missing_ok=True)
+            elif item.is_dir():
+                try:
+                    item.rmdir()
+                except OSError:
+                    pass
+        try:
+            acdd_dir.rmdir()
+        except OSError:
+            pass
+        return
+    for name in _ACDD_RUNTIME_DIRS:
+        shutil.rmtree(acdd_dir / name, ignore_errors=True)
+    for item in acdd_dir.iterdir():
+        if item.is_dir():
+            continue
+        if (
+            item.name == "codemap-metrics.json"
+            or item.name.endswith(_ACDD_RUNTIME_SUFFIXES)
+            or ".tmp-" in item.name
+            or ".lint-report-" in item.name
+        ):
+            item.unlink(missing_ok=True)
+
+
 def run_single_cold_build(
     binary: pathlib.Path,
     repo: pathlib.Path,
     repetition: int,
     full: bool = False,
+    preserved_acdd: set[pathlib.Path] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     with tempfile.TemporaryDirectory(prefix="acdd-cold-bench-") as directory:
         work = pathlib.Path(directory)
-        shutil.rmtree(repo / ".acdd", ignore_errors=True)
+        _clear_acdd_runtime_artifacts(repo, preserved_acdd)
         db = work / "index.sqlite"
         subcommand = ["build", "--full"] if full else ["build"]
         timing = _run_code_json(
@@ -338,11 +388,27 @@ def benchmark_cold(
 
     with tempfile.TemporaryDirectory(prefix="acdd-cold-ws-") as ws_dir:
         isolated_repo = (pathlib.Path(ws_dir) / "workspace").resolve()
-        clone_tracked_workspace(repo_path, isolated_repo)
+        clone_tracked_workspace(
+            repo_path,
+            isolated_repo,
+            excluded_prefixes=("benchmarks/results/",),
+        )
+        acdd_dir = isolated_repo / ".acdd"
+        preserved_acdd = (
+            {p.resolve() for p in acdd_dir.rglob("*") if p.is_file()}
+            if acdd_dir.is_dir()
+            else set()
+        )
         if baseline_bin is None:
             runs: list[dict[str, Any]] = []
             for idx in range(repeats):
-                run, _ = run_single_cold_build(candidate_bin, isolated_repo, idx + 1, full=full)
+                run, _ = run_single_cold_build(
+                    candidate_bin,
+                    isolated_repo,
+                    idx + 1,
+                    full=full,
+                    preserved_acdd=preserved_acdd,
+                )
                 runs.append(run)
                 print(
                     f"[cold] run {idx + 1}/{repeats}: {run['wall_ms']:.1f}ms "
@@ -356,7 +422,7 @@ def benchmark_cold(
                 "workspace": str(repo_path),
                 "binary": str(candidate_bin),
                 "binary_sha256": hashlib.sha256(candidate_bin.read_bytes()).hexdigest(),
-                "database_policy": "disposable workspace clone with fresh .acdd/ and temporary database per run; removed on completion; source workspace untouched",
+                "database_policy": "disposable workspace clone preserving tracked .acdd/ policy with runtime artifacts cleared and temporary database per run; removed on completion; source workspace untouched",
                 "os_page_cache_policy": "not flushed; no separate extraction cache directory",
                 "summary": summary,
                 "passed": summary["deterministic_output_root"],
@@ -369,7 +435,11 @@ def benchmark_cold(
                 order = ("baseline", "candidate") if idx % 2 == 0 else ("candidate", "baseline")
                 for label in order:
                     run, graph_ev = run_single_cold_build(
-                        binaries[label], isolated_repo, idx + 1, full=full
+                        binaries[label],
+                        isolated_repo,
+                        idx + 1,
+                        full=full,
+                        preserved_acdd=preserved_acdd,
                     )
                     results[label].append(run)
                     if label not in first_evidence:
@@ -417,7 +487,7 @@ def benchmark_cold(
                     "candidate": hashlib.sha256(candidate_bin.read_bytes()).hexdigest(),
                 },
                 "comparison_policy": comparison_policy,
-                "database_policy": "disposable workspace clone with fresh .acdd/ and temporary database per run; removed on completion; source workspace untouched",
+                "database_policy": "disposable workspace clone preserving tracked .acdd/ policy with runtime artifacts cleared and temporary database per run; removed on completion; source workspace untouched",
                 "os_page_cache_policy": "not flushed; no separate extraction cache directory",
                 "baseline": baseline_sum,
                 "candidate": candidate_sum,

@@ -523,9 +523,30 @@ fn prune_orphan_artifact(
     }
 }
 
-/// Removes stale overlays and orphaned overlay artifacts while holding the primary `generation_lock`.
-pub(crate) fn prune_stale_overlays_locked(primary_root: &Path) -> Result<usize> {
-    let dir = overlay_dir_confined(primary_root)?;
+fn normalize_db_lock_path(path: &Path) -> Result<PathBuf> {
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    let normalized = match (abs.parent(), abs.file_name()) {
+        (Some(parent), Some(name)) if parent.exists() => {
+            acdd_core::fs::canonicalize_path(parent)?.join(name)
+        }
+        _ => abs,
+    };
+    Ok(canonicalize_macos_var(&normalized))
+}
+
+/// Removes stale overlays and orphaned overlay artifacts only when `locked_db` is the canonical
+/// primary index database of `primary_root` (proving the caller holds the canonical primary `generation_lock`).
+pub(crate) fn prune_stale_overlays_locked(primary_root: &Path, locked_db: &Path) -> Result<usize> {
+    let primary_canon = canonical_root(primary_root)?;
+    let canonical_db = acdd_core::config::resolve_code_db_path(&primary_canon, None);
+    if normalize_db_lock_path(locked_db)? != normalize_db_lock_path(&canonical_db)? {
+        return Ok(0);
+    }
+    let dir = overlay_dir_confined(&primary_canon)?;
     if !dir.is_dir() {
         return Ok(0);
     }

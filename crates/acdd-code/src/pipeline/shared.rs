@@ -11,6 +11,7 @@ use acdd_core::config::{resolve_file_path, Adapter};
 use acdd_core::file_roles::{
     FileRoleClassifier, FileRoleConfig, FileRolePatterns, GeneratedEvidence,
 };
+use acdd_core::ports::code_client::BuildModeView;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -88,7 +89,7 @@ impl BuildMode {
     }
 }
 
-impl From<BuildMode> for acdd_core::ports::code_client::BuildModeView {
+impl From<BuildMode> for BuildModeView {
     fn from(mode: BuildMode) -> Self {
         match mode {
             BuildMode::Cold => Self::Cold,

@@ -67,6 +67,71 @@ fn query_ids(reader: &CodeMapReader, sql: &str) -> Vec<String> {
         .collect()
 }
 
+fn assert_custom_db_preserves_composed_staging(
+    primary_root: &Path,
+    primary_db: &Path,
+    overlay_path: &Path,
+    base_app_py: &str,
+) {
+    let overlays_dir = overlay_path.parent().unwrap();
+    let composed_path = PathBuf::from(format!("{}.composed.sqlite", overlay_path.display()));
+    let composed_staging = overlays_dir.join(format!(
+        ".{}.composed.sqlite.tmp-99999-0",
+        overlay_path.file_name().unwrap().to_str().unwrap()
+    ));
+    fs::write(&composed_staging, b"active-composed-staging").unwrap();
+    let primary_lock_path = PathBuf::from(format!("{}.lock", primary_db.display()));
+    let primary_shared = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&primary_lock_path)
+        .unwrap();
+    primary_shared.lock_shared().unwrap();
+    let composed_exclusive = acdd_code::store::cache::exclusive_lock(&composed_path).unwrap();
+    let custom_db = primary_root.join(".acdd/custom-isolated.sqlite");
+    CodeMapStore::new(primary_root, &custom_db)
+        .build(None)
+        .unwrap();
+    assert!(
+        composed_staging.is_file(),
+        "custom cold build must not prune active composed staging file under non-canonical lock"
+    );
+    fs::write(
+        primary_root.join("src/app.py"),
+        "def app_main():\n    return 3\n",
+    )
+    .unwrap();
+    CodeMapStore::new(primary_root, &custom_db)
+        .delta(&[PathBuf::from("src/app.py")], None)
+        .unwrap();
+    assert!(
+        composed_staging.is_file(),
+        "custom delta build must not prune active composed staging file under non-canonical lock"
+    );
+    fs::write(primary_root.join("src/app.py"), base_app_py).unwrap();
+    drop(composed_exclusive);
+    drop(primary_shared);
+    for sidecar in [
+        custom_db.clone(),
+        PathBuf::from(format!("{}.verified.json", custom_db.display())),
+        PathBuf::from(format!("{}.lock", custom_db.display())),
+    ] {
+        if sidecar.exists() {
+            fs::remove_file(sidecar).unwrap();
+        }
+    }
+    // Subsequent canonical primary build acquires canonical primary lock and prunes the now-stale staging file.
+    CodeMapStore::new(primary_root, primary_db)
+        .build(None)
+        .unwrap();
+    assert!(
+        !composed_staging.exists(),
+        "canonical primary build must prune stale composed staging file once locks are released"
+    );
+}
+
 #[test]
 fn linked_worktree_overlay_parity_and_policy_drift_matrix() {
     let container = acdd_core::fs::temp::ScopedTempDir::create("acdd-ov-parity").unwrap();
@@ -273,9 +338,18 @@ fn linked_worktree_overlay_parity_and_policy_drift_matrix() {
     ));
     assert!(!wt_db.exists(), "linked overlay RPC must not create wt_db");
 
+    // Custom DB cold/delta builds must NOT prune canonical `.acdd/overlays/` while canonical
+    // shared lock + composed exclusive lock are held (protects active composed staging files).
+    assert_custom_db_preserves_composed_staging(
+        &primary_root,
+        &primary_db,
+        &overlay_path,
+        base_app_py,
+    );
+    let overlays_dir = overlay_path.parent().unwrap();
+
     // Orphan overlay artifact pruning via primary cold build: preserve live overlay sidecars,
     // actively locked `.lock` files, and symlinks; unlink orphan tmp/journal/wal/shm/lint-report/unlocked-lock.
-    let overlays_dir = overlay_path.parent().unwrap();
     let live_wal = PathBuf::from(format!("{}-wal", overlay_path.display()));
     let live_lint = PathBuf::from(format!(
         "{}.composed.sqlite.lint-report-0.json",

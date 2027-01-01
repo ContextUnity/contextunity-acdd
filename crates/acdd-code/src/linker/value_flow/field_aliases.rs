@@ -1,12 +1,12 @@
 //! Field-receiver fallback and module/class alias resolution helpers for [`ValueFlowIndex`].
 
 use super::evaluate::third_party_origin;
-use super::lookup::ValueFlowIndex;
+use super::lookup::IndexAccess;
 use super::types::{symbol_type, ReadTrace, SemanticResolver, Symbol, SymbolRole, TypeTarget};
 use crate::models::Node;
 use crate::semantic::types::{model::ValueExpr, primitives::SourcePosition};
 
-impl<'a> ValueFlowIndex<'a> {
+impl<'a> dyn IndexAccess<'a> + 'a {
     /// The value bound to `name`, else the third-party namespace imported under it
     /// (`require('pkg')` and `import pkg` leave no local value entry).
     pub(super) fn named_receiver(

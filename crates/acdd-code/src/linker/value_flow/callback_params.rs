@@ -2,20 +2,20 @@
 //! registered on.
 
 use super::evaluate::third_party_origin;
-use super::lookup::{resolve_type, ValueFlowIndex};
+use super::lookup::{resolve_type, IndexAccess};
 use super::types::{node_position, SemanticResolver, TypeTarget};
 use crate::linker::profile::ProfileLinker;
 use crate::models::Node;
 use crate::semantic::types::primitives::SourcePosition;
 
-impl<'a> ValueFlowIndex<'a> {
+impl<'a> dyn IndexAccess<'a> + 'a {
     /// The scope that evaluates the call a callback is passed to. When `owner` is the callback
     /// itself, its enclosing scope reads the callee, before any later rebinding could be captured.
     pub(super) fn callback_call_scope(&self, owner: &'a Node, at: SourcePosition) -> &'a Node {
         let enclosing = (at == node_position(owner))
-            .then(|| self.scopes.get(owner.id.as_str())?.parents.first())
+            .then(|| self.scope(owner.id.as_str())?.parents.first())
             .flatten()
-            .and_then(|id| self.local_types.get(id));
+            .and_then(|id| self.base().local_types.get(id));
         match enclosing {
             Some(TypeTarget::Local(scope)) => scope,
             _ => owner,
@@ -37,7 +37,7 @@ impl<'a> ValueFlowIndex<'a> {
             callback_ty,
             node_position(callable),
             resolver,
-            self.limits,
+            self.base().limits,
         );
         (!matches!(resolved, TypeTarget::Unknown)).then_some(resolved)
     }

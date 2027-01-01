@@ -32,6 +32,7 @@ The crate follows an acyclic top-level DAG (`15/15` top-level `src/` entries, in
 - Confine `rusqlite` usage strictly inside `store/` and `reader/codemap/` (never `lint_contract/`, `models/`, `semantic/`, `ast/`, `linker/`, or `spectrum/`).
 - No Cargo `feature = "lint"` inside `acdd-code`; keep `lang-*`, `all-languages`, and `test-support` feature cells green.
 - Confine `rayon` to top-level parallel owners (`PERF-RAYON-CONFINED`); avoid manual `TreeCursor` descent outside `ast/walk.rs` (`PERF-AST-NO-MANUAL-CURSOR-DESCENT`).
+- Enforce build performance guards: use `WriteDurability::AtomicRename` for advisory sidecars (`PERF-SIDECAR-NO-DURABLE-FSYNC`) with `durable_rename` for authoritative DB publication, avoid `serde_json::from_{str,slice}` in `store/commitments/**` (`PERF-COMMITMENTS-NO-JSON-REPARSE`), and keep YAML adapter reloads / target re-validation outside `generation_lock` (`PERF-PUBLISH-NO-ADAPTER-RELOAD`).
 
 ## Verification
 

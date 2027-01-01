@@ -179,7 +179,7 @@ pub(super) fn persist_and_report_delta(
         }
     };
 
-    if let Err(err) = crate::store::facade::overlay::prune_stale_overlays_locked(&root) {
+    if let Err(err) = crate::store::facade::overlay::prune_stale_overlays_locked(&root, db) {
         eprintln!("stale overlay pruning skipped after primary delta: {err:#}");
     }
     let elapsed_ms = started.elapsed().as_secs_f64() * 1000.;

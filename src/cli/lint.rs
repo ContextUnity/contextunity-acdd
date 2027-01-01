@@ -402,14 +402,8 @@ pub(super) fn run_live_edit_fast(
     let text = match (args.harness, text) {
         (Some(kind), Some(advisory)) if !advisory.is_empty() => {
             let key = format!("{scope_key}:{}", live_paths.join(","));
-            super::hooks::guard_post_edit(
-                root,
-                adapter,
-                session_id.as_deref(),
-                &key,
-                advisory,
-            )
-            .map(|msg| super::hooks::encode_post(kind, &msg, tool_result.as_deref()))
+            super::hooks::guard_post_edit(root, adapter, session_id.as_deref(), &key, advisory)
+                .map(|msg| super::hooks::encode_post(kind, &msg, tool_result.as_deref()))
         }
         (_, text) => text,
     };

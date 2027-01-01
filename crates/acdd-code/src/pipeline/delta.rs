@@ -433,7 +433,7 @@ fn delta_linked_worktree_overlay(
     let overlay_path = overlay::overlay_path_for_worktree(primary_root, &wt_root)?;
     let generation_lock = cache::exclusive_lock(&primary_db)?;
     let _idle_readers_guard = crate::store::reader::idle::release_idle_readers(&primary_db)?;
-    if let Err(err) = overlay::prune_stale_overlays_locked(primary_root) {
+    if let Err(err) = overlay::prune_stale_overlays_locked(primary_root, &primary_db) {
         eprintln!("stale overlay pruning skipped: {err:#}");
     }
     let (schema_compatible, _) = pipeline_session::probe_schema_and_adapter(

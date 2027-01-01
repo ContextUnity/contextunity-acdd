@@ -423,6 +423,7 @@ impl Default for SemanticLimits {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct Binding<'a> {
     pub(super) position: SourcePosition,
     pub(in crate::linker) target: TypeTarget<'a>,
@@ -431,6 +432,7 @@ pub(crate) struct Binding<'a> {
     pub(in crate::linker) immutable_initializer: bool,
 }
 
+#[derive(Clone)]
 pub(super) enum BindingList<'a> {
     One(Binding<'a>),
     Many(Vec<Binding<'a>>),
@@ -480,6 +482,7 @@ pub(super) struct BindingEvent<'facts, 'arena> {
     pub(super) immutable_initializer: bool,
 }
 
+#[derive(Clone)]
 pub(super) struct Scope<'a> {
     pub(super) parents: Vec<&'a str>,
     pub(super) bindings: HashMap<&'a str, BindingList<'a>>,

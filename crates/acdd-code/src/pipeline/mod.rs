@@ -39,31 +39,62 @@ fn is_delta_ineligible_path(path: &str) -> bool {
             .is_some_and(crate::languages::dependency_registry::is_dependency_manifest_filename)
 }
 
-fn skip_key(s: &crate::scanner::SkippedFile) -> (u64, u128, [u64; 3], &str, bool) {
-    (s.bytes, s.mtime_ns, s.identity, &s.language, s.is_doc)
+fn reconcile_extraction_skip(
+    prepared: &cold::PreparedColdScan,
+    candidate: &crate::scanner::BuildCandidate,
+    prev_skip: &crate::scanner::SkippedFile,
+) -> bool {
+    use crate::scanner::admission::{read_classified_source, ClassifiedSource};
+    use acdd_core::contracts::facts::AdmissionSkipReason;
+    if prev_skip.reason == AdmissionSkipReason::Oversized
+        || prev_skip.bytes != candidate.bytes
+        || prev_skip.language != candidate.language
+        || prev_skip.is_doc != candidate.is_doc
+    {
+        return false;
+    }
+    let Ok(full_path) =
+        acdd_core::config::resolve_file_path(&prepared.root, &prepared.adapter, &candidate.path)
+    else {
+        return false;
+    };
+    match read_classified_source(&full_path, prepared.adapter.limits.max_file_bytes) {
+        Ok(Some(ClassifiedSource::Skip(reason))) if reason == prev_skip.reason => {
+            std::fs::symlink_metadata(&full_path)
+                .is_ok_and(|meta| candidate.matches_metadata(&meta))
+        }
+        _ => false,
+    }
 }
 
 fn classify_fastpath_changes(
-    scan: &crate::scanner::ColdScanResult,
+    prepared: &cold::PreparedColdScan,
     snapshot: &crate::store::facade::pipeline_facade::ExistingIndexSnapshot,
 ) -> Option<Vec<std::path::PathBuf>> {
     use std::collections::{BTreeSet, HashMap};
+    let scan = &prepared.scan;
     let prev: HashMap<_, _> = snapshot.previous.iter().map(|e| (&e.path, e)).collect();
     let skips: HashMap<_, _> = snapshot
         .previous_skipped
         .iter()
         .map(|s| (&s.path, s))
         .collect();
-    if !scan.skipped.iter().all(|s| {
-        skips
-            .get(&s.path)
-            .is_some_and(|p| p.reason == s.reason && skip_key(p) == skip_key(s))
-    }) {
-        return None;
+    let mut matched_skips = 0usize;
+    for s in &scan.skipped {
+        if !skips.get(&s.path).is_some_and(|p| p.same_observation(s)) {
+            return None;
+        }
+        matched_skips += 1;
     }
-    let (mut matched_skips, mut changed, mut seen) =
-        (scan.skipped.len(), BTreeSet::new(), BTreeSet::new());
+    let (mut changed, mut seen) = (BTreeSet::new(), BTreeSet::new());
     for c in &scan.candidates {
+        if let Some(prev_skip) = skips.get(&c.path) {
+            if !reconcile_extraction_skip(prepared, c, prev_skip) {
+                return None;
+            }
+            matched_skips += 1;
+            continue;
+        }
         seen.insert(&c.path);
         let ckey = (
             c.bytes,
@@ -84,13 +115,6 @@ fn classify_fastpath_changes(
             {
                 changed.insert(&c.path);
             }
-        } else if let Some(p) = skips.get(&c.path) {
-            if p.reason != acdd_core::contracts::facts::AdmissionSkipReason::Binary
-                || skip_key(p) != ckey
-            {
-                return None;
-            }
-            matched_skips += 1;
         } else {
             changed.insert(&c.path);
         }
@@ -125,7 +149,7 @@ fn try_fastpath_build(
     {
         return Ok(None);
     }
-    let Some(modified) = classify_fastpath_changes(&prepared.scan, &snap) else {
+    let Some(modified) = classify_fastpath_changes(prepared, &snap) else {
         return Ok(None);
     };
     let (mode, output_root, files, (nodes, edges, doc_sections), verification_cache) =
