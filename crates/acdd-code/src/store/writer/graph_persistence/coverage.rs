@@ -296,19 +296,13 @@ pub(super) fn persist_coverage(
     evidence_ids: &hashbrown::HashMap<&str, i64>,
     expression_ids: &hashbrown::HashMap<&str, i64>,
 ) -> Result<()> {
-    let mut coverage_batch = MultiValueBatch::<8, BorrowedSqlValue<'_>>::new(
-        tx,
-        "INSERT OR IGNORE INTO resolution_coverage(path_id,line,span,expression_id,status,evidence_id,reason_id,in_loop) VALUES",
-    )?;
-    let mut owner_language_batch = MultiValueBatch::<7, BorrowedSqlValue<'_>>::new(
-        tx,
-        "INSERT OR IGNORE INTO coverage_owner_language(path_id,line,span,expression_id,status,evidence_id,language) VALUES",
-    )?;
     let coverage_rows = &coverage.rows;
     let (path_ids, owned_languages) =
         preload_coverage_owner_languages(tx, path_cache, coverage, capacity)?;
     let mut language_counts: hashbrown::HashMap<(i64, &str, &str), i64> =
         hashbrown::HashMap::with_capacity(capacity.saturating_mul(2));
+    let mut coverage_tuples = Vec::with_capacity(coverage_rows.len());
+    let mut owner_language_tuples = Vec::new();
     let mut current_path = None;
     let mut current_owner_id = None;
     let mut owner_language_counts = Vec::new();
@@ -330,32 +324,34 @@ pub(super) fn persist_coverage(
             current_owner_id = Some(owner_id);
             owner_id
         };
+        let line = i64::try_from(c.line)?;
+        let span = i64::try_from(c.span)?;
         let expression_id = *expression_ids
             .get(c.expression.as_str())
             .context("missing coverage expression")?;
         let evidence_id = *evidence_ids
             .get(c.evidence.as_ref())
             .context("missing coverage evidence")?;
-        coverage_batch.push([
-            BorrowedSqlValue::Integer(owner_id),
-            BorrowedSqlValue::Integer(i64::try_from(c.line)?),
-            BorrowedSqlValue::Integer(i64::try_from(c.span)?),
-            BorrowedSqlValue::Integer(expression_id),
-            BorrowedSqlValue::Text(c.status.as_str()),
-            BorrowedSqlValue::Integer(evidence_id),
-            BorrowedSqlValue::Integer(c.reason.id()),
-            BorrowedSqlValue::Integer(i64::from(c.in_loop)),
-        ])?;
+        coverage_tuples.push((
+            owner_id,
+            line,
+            span,
+            expression_id,
+            c.status.as_str(),
+            evidence_id,
+            c.reason.id(),
+            i64::from(c.in_loop),
+        ));
         if let Some(language) = coverage.owner_language(c) {
-            owner_language_batch.push([
-                BorrowedSqlValue::Integer(owner_id),
-                BorrowedSqlValue::Integer(i64::try_from(c.line)?),
-                BorrowedSqlValue::Integer(i64::try_from(c.span)?),
-                BorrowedSqlValue::Integer(expression_id),
-                BorrowedSqlValue::Text(c.status.as_str()),
-                BorrowedSqlValue::Integer(evidence_id),
-                BorrowedSqlValue::Text(language),
-            ])?;
+            owner_language_tuples.push((
+                owner_id,
+                line,
+                span,
+                expression_id,
+                c.status.as_str(),
+                evidence_id,
+                language,
+            ));
         }
         if let Some(item_language) =
             coverage.language(c, owned_languages.get(&owner_id).map(String::as_str))
@@ -370,8 +366,43 @@ pub(super) fn persist_coverage(
     if let Some(owner_id) = current_owner_id {
         flush_owner_language_counts(owner_id, &mut owner_language_counts, &mut language_counts);
     }
+    coverage_tuples.sort_unstable();
+    let mut coverage_batch = MultiValueBatch::<8, BorrowedSqlValue<'_>>::new(
+        tx,
+        "INSERT OR IGNORE INTO resolution_coverage(path_id,line,span,expression_id,status,evidence_id,reason_id,in_loop) VALUES",
+    )?;
+    for row in coverage_tuples {
+        coverage_batch.push([
+            BorrowedSqlValue::Integer(row.0),
+            BorrowedSqlValue::Integer(row.1),
+            BorrowedSqlValue::Integer(row.2),
+            BorrowedSqlValue::Integer(row.3),
+            BorrowedSqlValue::Text(row.4),
+            BorrowedSqlValue::Integer(row.5),
+            BorrowedSqlValue::Integer(row.6),
+            BorrowedSqlValue::Integer(row.7),
+        ])?;
+    }
     coverage_batch.flush()?;
-    owner_language_batch.flush()?;
+    if !owner_language_tuples.is_empty() {
+        owner_language_tuples.sort_unstable();
+        let mut owner_language_batch = MultiValueBatch::<7, BorrowedSqlValue<'_>>::new(
+            tx,
+            "INSERT OR IGNORE INTO coverage_owner_language(path_id,line,span,expression_id,status,evidence_id,language) VALUES",
+        )?;
+        for row in owner_language_tuples {
+            owner_language_batch.push([
+                BorrowedSqlValue::Integer(row.0),
+                BorrowedSqlValue::Integer(row.1),
+                BorrowedSqlValue::Integer(row.2),
+                BorrowedSqlValue::Integer(row.3),
+                BorrowedSqlValue::Text(row.4),
+                BorrowedSqlValue::Integer(row.5),
+                BorrowedSqlValue::Text(row.6),
+            ])?;
+        }
+        owner_language_batch.flush()?;
+    }
     let mut language_count_batch = MultiValueBatch::<4, BorrowedSqlValue<'_>>::new(
         tx,
         "INSERT INTO coverage_language_counts(path_id,language,status,records) VALUES",

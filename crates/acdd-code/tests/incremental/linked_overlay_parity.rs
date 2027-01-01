@@ -273,6 +273,125 @@ fn linked_worktree_overlay_parity_and_policy_drift_matrix() {
     ));
     assert!(!wt_db.exists(), "linked overlay RPC must not create wt_db");
 
+    // Orphan overlay artifact pruning via primary cold build: preserve live overlay sidecars,
+    // actively locked `.lock` files, and symlinks; unlink orphan tmp/journal/wal/shm/lint-report/unlocked-lock.
+    let overlays_dir = overlay_path.parent().unwrap();
+    let live_wal = PathBuf::from(format!("{}-wal", overlay_path.display()));
+    let live_lint = PathBuf::from(format!(
+        "{}.composed.sqlite.lint-report-0.json",
+        overlay_path.display()
+    ));
+    let live_lock = PathBuf::from(format!("{}.composed.sqlite.lock", overlay_path.display()));
+    fs::write(&live_wal, b"live").unwrap();
+    fs::write(&live_lint, b"{}").unwrap();
+    fs::write(&live_lock, b"").unwrap();
+    let orphans = [
+        overlays_dir.join(".dead.sqlite.tmp-99999-0"),
+        overlays_dir.join("dead.sqlite-journal"),
+        overlays_dir.join("dead.sqlite-wal"),
+        overlays_dir.join("dead.sqlite-shm"),
+        overlays_dir.join("dead.sqlite.composed.sqlite-wal"),
+        overlays_dir.join("dead.sqlite.lint-report-0.json"),
+        overlays_dir.join("dead.sqlite.composed.sqlite.lint-report-superset.json"),
+        overlays_dir.join("dead.sqlite.composed.sqlite.lock"),
+    ];
+    for p in &orphans {
+        fs::write(p, b"orphan").unwrap();
+    }
+    let active_lock_path = overlays_dir.join("active.sqlite.composed.sqlite.lock");
+    let active_lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&active_lock_path)
+        .unwrap();
+    active_lock.lock().unwrap();
+    let stale_primary = overlays_dir.join("stale.sqlite");
+    fs::write(&stale_primary, b"not a valid overlay").unwrap();
+    let stale_lock_path = overlays_dir.join("stale.sqlite.composed.sqlite.lock");
+    let stale_lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&stale_lock_path)
+        .unwrap();
+    stale_lock.lock().unwrap();
+    #[cfg(unix)]
+    let (symlink_target, symlink_lock, stale_journal_symlink) = {
+        let target = container.path().join("outside-lock-target.txt");
+        fs::write(&target, b"keep").unwrap();
+        let link = overlays_dir.join("sym.sqlite.lock");
+        let stale_journal = overlays_dir.join("stale.sqlite-journal");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        std::os::unix::fs::symlink(&target, &stale_journal).unwrap();
+        (target, link, stale_journal)
+    };
+    CodeMapStore::new(&primary_root, &primary_db)
+        .build(None)
+        .unwrap();
+    assert!(
+        overlay_path.is_file() && live_wal.is_file() && live_lint.is_file() && live_lock.is_file(),
+        "live worktree overlay and sidecars must survive primary build pruning"
+    );
+    assert!(
+        active_lock_path.is_file() && stale_lock_path.is_file(),
+        "actively flock-held .lock files (orphan and stale-primary) must not be unlinked"
+    );
+    assert!(
+        !stale_primary.exists(),
+        "stale primary overlay must be pruned"
+    );
+    #[cfg(unix)]
+    {
+        assert!(
+            symlink_target.is_file(),
+            "symlink target must not be touched"
+        );
+        assert!(
+            fs::symlink_metadata(&symlink_lock).is_ok()
+                && fs::symlink_metadata(&stale_journal_symlink).is_ok(),
+            "symlink entries (standalone and stale-bundle sidecar) must not be followed or unlinked"
+        );
+        fs::remove_file(&symlink_lock).unwrap();
+        fs::remove_file(&stale_journal_symlink).unwrap();
+    }
+    for p in &orphans {
+        assert!(
+            !p.exists(),
+            "orphan artifact must be pruned: {}",
+            p.display()
+        );
+    }
+    drop(active_lock);
+    drop(stale_lock);
+    CodeMapStore::new(&primary_root, &primary_db)
+        .build(None)
+        .unwrap();
+    assert!(
+        !active_lock_path.exists() && !stale_lock_path.exists(),
+        "unlocked dead .lock files must be pruned once locks are released"
+    );
+    fs::remove_file(&live_wal).unwrap();
+    fs::remove_file(&live_lint).unwrap();
+
+    // Non-git workspace with empty or temp-only `.acdd/overlays/` skips `git worktree list`.
+    let non_git = container.path().join("non_git_workspace");
+    fs::create_dir_all(non_git.join(".acdd/overlays")).unwrap();
+    fs::write(non_git.join("acdd.yaml"), "roots:\n  - src\n").unwrap();
+    fs::create_dir_all(non_git.join("src")).unwrap();
+    fs::write(non_git.join("src/a.py"), "def f():\n    return 1\n").unwrap();
+    let non_git_tmp = non_git.join(".acdd/overlays/.orphan.sqlite.tmp-1-0");
+    fs::write(&non_git_tmp, b"tmp").unwrap();
+    CodeMapStore::new(&non_git, &non_git.join(".acdd/code-map.sqlite"))
+        .build(None)
+        .unwrap();
+    assert!(
+        !non_git_tmp.exists(),
+        "orphan tmp pruned without git worktree list"
+    );
+
     // Policy drift matrix: add, remove, and repoint auto-fall back to a local standalone index
     // and clear the stale overlay bundle instead of failing with OVERLAY_POLICY_DRIFT.
     let drift_cases = [

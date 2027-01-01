@@ -365,20 +365,27 @@ fn remove_overlay_bundle_impl(
     let base = sqlite_path.to_string_lossy();
     let composed = composed_cache_path(sqlite_path);
     let composed_base = composed.to_string_lossy();
+    let composed_lock = PathBuf::from(format!("{composed_base}.lock"));
     let mut removed_primary = false;
     for (idx, candidate) in [
         sqlite_path.to_path_buf(),
         PathBuf::from(format!("{base}-wal")),
         PathBuf::from(format!("{base}-shm")),
+        PathBuf::from(format!("{base}-journal")),
         PathBuf::from(format!("{base}.verified.json")),
         composed.clone(),
         PathBuf::from(format!("{composed_base}-wal")),
         PathBuf::from(format!("{composed_base}-shm")),
-        PathBuf::from(format!("{composed_base}.lock")),
+        PathBuf::from(format!("{composed_base}-journal")),
     ]
     .into_iter()
     .enumerate()
     {
+        if !fail_fast
+            && fs::symlink_metadata(&candidate).is_ok_and(|meta| meta.file_type().is_symlink())
+        {
+            continue;
+        }
         match fs::remove_file(&candidate) {
             Ok(()) if idx == 0 => removed_primary = true,
             Ok(()) => {}
@@ -395,6 +402,24 @@ fn remove_overlay_bundle_impl(
             Err(err) => eprintln!("overlay cleanup skipped '{}': {err}", candidate.display()),
         }
     }
+    if !fail_fast {
+        if let (Some(parent), Some(name)) = (
+            composed_lock.parent(),
+            composed_lock.file_name().and_then(|n| n.to_str()),
+        ) {
+            let _ = try_remove_unlocked_lockfile(parent, name);
+        }
+    } else if let Err(err) = fs::remove_file(&composed_lock) {
+        if err.kind() != std::io::ErrorKind::NotFound {
+            return (
+                removed_primary,
+                Some(anyhow::Error::new(err).context(format!(
+                    "failed to remove overlay artifact '{}'",
+                    composed_lock.display()
+                ))),
+            );
+        }
+    }
     (removed_primary, None)
 }
 
@@ -403,32 +428,133 @@ pub(crate) fn remove_overlay_bundle(sqlite_path: &Path) -> bool {
     remove_overlay_bundle_impl(sqlite_path, false).0
 }
 
-/// Removes stale overlays while holding the primary `generation_lock`.
+#[derive(Clone, Copy)]
+enum OrphanKind {
+    Temp,
+    Sidecar,
+    Lock,
+}
+
+fn classify_overlay_artifact(name: &str) -> Option<(OrphanKind, &str)> {
+    fn owner_of(t: &str) -> &str {
+        t.strip_suffix(".composed.sqlite").unwrap_or(t)
+    }
+    if name.starts_with('.') && name.contains(".tmp-") {
+        return Some((OrphanKind::Temp, ""));
+    }
+    if let Some(target) = name.strip_suffix(".lock") {
+        return Some((OrphanKind::Lock, owner_of(target)));
+    }
+    if let Some(owner) = name.strip_suffix(".composed.sqlite") {
+        return Some((OrphanKind::Sidecar, owner));
+    }
+    for suffix in ["-journal", "-wal", "-shm", ".verified.json"] {
+        if let Some(target) = name.strip_suffix(suffix) {
+            return Some((OrphanKind::Sidecar, owner_of(target)));
+        }
+    }
+    name.split_once(".lint-report-")
+        .filter(|_| name.ends_with(".json"))
+        .map(|(target, _)| (OrphanKind::Sidecar, owner_of(target)))
+}
+
+fn remove_orphan_file(path: &Path) -> bool {
+    match fs::remove_file(path) {
+        Ok(()) => true,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+        Err(err) => {
+            eprintln!("overlay cleanup skipped '{}': {err}", path.display());
+            false
+        }
+    }
+}
+
+fn try_remove_unlocked_lockfile(dir: &Path, name: &str) -> bool {
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true).write(true);
+    let Ok(file) = acdd_core::fs::confined_io::open_confined(dir, Path::new(name), &mut opts)
+    else {
+        return false;
+    };
+    if !file.metadata().is_ok_and(|meta| meta.is_file()) || file.try_lock().is_err() {
+        return false;
+    }
+    let removed = remove_orphan_file(&dir.join(name));
+    drop(file);
+    removed
+}
+
+type OverlayDirEntries = (Vec<(PathBuf, String)>, Vec<(PathBuf, String)>);
+
+fn collect_overlay_entries(dir: &Path) -> Result<OverlayDirEntries> {
+    let (mut primary_overlays, mut other_artifacts) = (Vec::new(), Vec::new());
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_file() {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if name.ends_with(".sqlite") && !name.ends_with(".composed.sqlite") {
+            primary_overlays.push((entry.path(), name));
+        } else if classify_overlay_artifact(&name).is_some() {
+            other_artifacts.push((entry.path(), name));
+        }
+    }
+    Ok((primary_overlays, other_artifacts))
+}
+
+fn prune_orphan_artifact(
+    dir: &Path,
+    path: &Path,
+    name: &str,
+    live_overlays: &BTreeSet<String>,
+) -> bool {
+    match classify_overlay_artifact(name) {
+        Some((OrphanKind::Temp, _)) => remove_orphan_file(path),
+        Some((OrphanKind::Sidecar, owner)) if !live_overlays.contains(owner) => {
+            remove_orphan_file(path)
+        }
+        Some((OrphanKind::Lock, owner)) if !live_overlays.contains(owner) => {
+            try_remove_unlocked_lockfile(dir, name)
+        }
+        _ => false,
+    }
+}
+
+/// Removes stale overlays and orphaned overlay artifacts while holding the primary `generation_lock`.
 pub(crate) fn prune_stale_overlays_locked(primary_root: &Path) -> Result<usize> {
     let dir = overlay_dir_confined(primary_root)?;
     if !dir.is_dir() {
         return Ok(0);
     }
-    let live_worktrees: BTreeSet<PathBuf> = list_owned_worktrees_info(primary_root)?
-        .into_iter()
-        .map(|info| canonicalize_macos_var(&info.path))
-        .collect();
-    let mut pruned = 0usize;
-    for entry in fs::read_dir(&dir)? {
-        let entry = entry?;
-        let path = entry.path();
-        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if !name.ends_with(".sqlite") || name.ends_with(".composed.sqlite") || !path.is_file() {
-            continue;
-        }
-        let is_live = match read_overlay_meta(&path) {
-            Ok(Some(meta)) => {
-                let wt = canonicalize_macos_var(Path::new(&meta.worktree_path));
-                live_worktrees.contains(&wt)
+    let (primary_overlays, other_artifacts) = collect_overlay_entries(&dir)?;
+    if primary_overlays.is_empty() && other_artifacts.is_empty() {
+        return Ok(0);
+    }
+    let (mut pruned, mut live_overlays) = (0usize, BTreeSet::new());
+    if !primary_overlays.is_empty() {
+        let live_worktrees: BTreeSet<PathBuf> = list_owned_worktrees_info(primary_root)?
+            .into_iter()
+            .map(|info| canonicalize_macos_var(&info.path))
+            .collect();
+        for (path, name) in primary_overlays {
+            let is_live = match read_overlay_meta(&path) {
+                Ok(Some(meta)) => {
+                    live_worktrees.contains(&canonicalize_macos_var(Path::new(&meta.worktree_path)))
+                }
+                Ok(None) | Err(_) => false,
+            };
+            if is_live {
+                live_overlays.insert(name);
+            } else if remove_overlay_bundle(&path) {
+                pruned += 1;
             }
-            Ok(None) | Err(_) => false,
-        };
-        if !is_live && remove_overlay_bundle(&path) {
+        }
+    }
+    for (path, name) in other_artifacts {
+        if prune_orphan_artifact(&dir, &path, &name, &live_overlays) {
             pruned += 1;
         }
     }

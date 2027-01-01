@@ -21,35 +21,15 @@ type NodeLookupMaps<'a> = (HashMap<i64, &'a str>, HashMap<&'a str, &'a str>);
 
 #[derive(Default)]
 pub(super) struct ProjectionTimings {
-    file_domains_ms: f64,
-    node_domain_ms: f64,
-    graph_edges_ms: f64,
-    graph_occurrences_ms: f64,
-    graph_unique_edges_ms: f64,
-    graph_shared_owners_ms: f64,
-    graph_coverage_ms: f64,
-    graph_dependencies_ms: f64,
-    graph_domains_ms: f64,
-}
-
-impl ProjectionTimings {
-    /// The `seal_*_ms` entries of the build report.
-    pub(super) fn report(&self) -> serde_json::Map<String, serde_json::Value> {
-        [
-            ("seal_file_domains_ms", self.file_domains_ms),
-            ("seal_node_domain_ms", self.node_domain_ms),
-            ("seal_graph_edges_ms", self.graph_edges_ms),
-            ("seal_graph_occurrences_ms", self.graph_occurrences_ms),
-            ("seal_graph_unique_edges_ms", self.graph_unique_edges_ms),
-            ("seal_graph_shared_owners_ms", self.graph_shared_owners_ms),
-            ("seal_graph_coverage_ms", self.graph_coverage_ms),
-            ("seal_graph_dependencies_ms", self.graph_dependencies_ms),
-            ("seal_graph_domains_ms", self.graph_domains_ms),
-        ]
-        .into_iter()
-        .map(|(key, ms)| (key.to_owned(), serde_json::Value::from(ms)))
-        .collect()
-    }
+    pub(super) file_domains_ms: f64,
+    pub(super) node_domain_ms: f64,
+    pub(super) graph_edges_ms: f64,
+    pub(super) graph_occurrences_ms: f64,
+    pub(super) graph_unique_edges_ms: f64,
+    pub(super) graph_shared_owners_ms: f64,
+    pub(super) graph_coverage_ms: f64,
+    pub(super) graph_dependencies_ms: f64,
+    pub(super) graph_domains_ms: f64,
 }
 
 struct ProjectedNode<'a> {
@@ -124,9 +104,8 @@ pub(super) fn logical_domain_leaves(
     graph: &CompactGraph,
     coverage: &PreparedCoverage<'_>,
     prepared: &PreparedGraph<'_>,
-    timings: &mut ProjectionTimings,
     include_restored_file_domains: bool,
-) -> Result<BTreeMap<&'static str, Leaves>> {
+) -> Result<(BTreeMap<&'static str, Leaves>, ProjectionTimings)> {
     let mut domains = BTreeMap::new();
     let started = Instant::now();
     let projected_nodes = project_file_domains(
@@ -136,12 +115,12 @@ pub(super) fn logical_domain_leaves(
         &mut domains,
         include_restored_file_domains,
     )?;
-    timings.file_domains_ms = started.elapsed().as_secs_f64() * 1000.;
+    let file_domains_ms = started.elapsed().as_secs_f64() * 1000.;
     let started = Instant::now();
     let (file_by_hash, entry_languages) = node_lookup_maps(entries, facts)?;
-    timings.node_domain_ms = started.elapsed().as_secs_f64() * 1000.;
+    let node_domain_ms = started.elapsed().as_secs_f64() * 1000.;
     let started = Instant::now();
-    project_graph_domains(
+    let graph_timings = project_graph_domains(
         GraphProjection {
             facts,
             graph,
@@ -152,10 +131,9 @@ pub(super) fn logical_domain_leaves(
             entry_languages: &entry_languages,
         },
         &mut domains,
-        timings,
         include_restored_file_domains,
     )?;
-    timings.graph_domains_ms = started.elapsed().as_secs_f64() * 1000.;
+    let graph_domains_ms = started.elapsed().as_secs_f64() * 1000.;
     for &domain in DOMAINS {
         if domain == "local_facts"
             || domain == "nodes"
@@ -169,7 +147,15 @@ pub(super) fn logical_domain_leaves(
             "in-memory projection did not produce domain {domain}"
         );
     }
-    Ok(domains)
+    Ok((
+        domains,
+        ProjectionTimings {
+            file_domains_ms,
+            node_domain_ms,
+            graph_domains_ms,
+            ..graph_timings
+        },
+    ))
 }
 
 fn project_file_domains<'a>(
@@ -327,9 +313,8 @@ fn encode_edge_core(
 fn project_graph_domains<'a>(
     projection: GraphProjection<'a>,
     domains: &mut BTreeMap<&'static str, Leaves>,
-    timings: &mut ProjectionTimings,
     include_shared_owners: bool,
-) -> Result<()> {
+) -> Result<ProjectionTimings> {
     let GraphProjection {
         facts,
         graph,
@@ -360,14 +345,14 @@ fn project_graph_domains<'a>(
             .context("edge occurrence ordinal overflow")?;
     }
     drop(ordinals);
-    timings.graph_edges_ms = edges_started.elapsed().as_secs_f64() * 1000.;
+    let graph_edges_ms = edges_started.elapsed().as_secs_f64() * 1000.;
 
     let occurrences_finished = Instant::now();
     domains.insert(
         "edge_occurrences",
         finish_hashers("edge_occurrences", occurrence_hashers),
     );
-    timings.graph_occurrences_ms = occurrences_finished.elapsed().as_secs_f64() * 1000.;
+    let graph_occurrences_ms = occurrences_finished.elapsed().as_secs_f64() * 1000.;
 
     let (edges_result, (shared_result, (coverage_result, dependency_result))) = rayon::join(
         || -> Result<_> {
@@ -425,23 +410,27 @@ fn project_graph_domains<'a>(
             )
         },
     );
-    let (edge_leaves, edge_ms) = edges_result?;
+    let (edge_leaves, graph_unique_edges_ms) = edges_result?;
     domains.insert("edges", edge_leaves);
-    timings.graph_unique_edges_ms = edge_ms;
-    let (shared, shared_ms) = shared_result?;
+    let (shared, graph_shared_owners_ms) = shared_result?;
     if let Some(shared) = shared {
         domains.insert("shared_owners", shared);
     }
-    timings.graph_shared_owners_ms = shared_ms;
-    let (coverage_domains, coverage_ms) = coverage_result?;
+    let (coverage_domains, graph_coverage_ms) = coverage_result?;
     domains.insert("resolution_coverage", coverage_domains.0);
     domains.insert("coverage_owner_language", coverage_domains.1);
     domains.insert("coverage_language_counts", coverage_domains.2);
-    timings.graph_coverage_ms = coverage_ms;
-    let (dependency_leaves, dependency_ms) = dependency_result?;
+    let (dependency_leaves, graph_dependencies_ms) = dependency_result?;
     domains.insert("dependencies", dependency_leaves);
-    timings.graph_dependencies_ms = dependency_ms;
-    Ok(())
+    Ok(ProjectionTimings {
+        graph_edges_ms,
+        graph_occurrences_ms,
+        graph_unique_edges_ms,
+        graph_shared_owners_ms,
+        graph_coverage_ms,
+        graph_dependencies_ms,
+        ..ProjectionTimings::default()
+    })
 }
 
 fn hash_doc_sections<'a>(

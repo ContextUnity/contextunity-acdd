@@ -1,8 +1,9 @@
 use super::fts5_fastpath::fts_digest;
 use super::fts5_fastpath::FTS;
-use super::leaf_store::{batch_insert_commitments, root};
+use super::leaf_store::{batch_insert_commitments_with_paths, root};
 use super::metadata::{write_metadata, MetadataKey};
 use crate::store::commitments::core::{aggregate_domain_digest, ALGORITHM, DOMAINS};
+use crate::store::writer::dictionary::PathDictionaryCache;
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection, TransactionBehavior};
 use std::collections::BTreeMap;
@@ -169,6 +170,8 @@ fn install_snapshot(conn: &Connection, snapshot: SnapshotCommitments) -> Result<
     let tx = conn.unchecked_transaction()?;
     write_metadata(&tx, MetadataKey::CommitmentAlgorithm, ALGORITHM)?;
     tx.execute("DELETE FROM domain_commitments", [])?;
+    let mut paths = PathDictionaryCache::new();
+    paths.load_from_db(&tx)?;
     for DomainCommitment {
         table,
         entries,
@@ -176,7 +179,7 @@ fn install_snapshot(conn: &Connection, snapshot: SnapshotCommitments) -> Result<
     } in snapshot.domains
     {
         if let Some(entries) = entries {
-            batch_insert_commitments(&tx, table, &entries)?;
+            batch_insert_commitments_with_paths(&tx, table, &entries, &mut paths)?;
         }
         tx.execute(
             "INSERT INTO domain_commitments VALUES(?1,0,unhex(?2))",

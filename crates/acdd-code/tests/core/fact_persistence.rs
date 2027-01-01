@@ -270,7 +270,7 @@ fn overlapped_cold_persistence_publishes_nothing_when_either_side_fails() {
                 },
                 build_inputs: BuildInputs {
                     manifest_digest: "test",
-                    memory_budget: 64 * 1024 * 1024,
+                    memory_budget: 2 * 1024 * 1024 * 1024,
                     schema_ready: false,
                 },
                 staged_payloads: &mut BTreeMap::new(),
@@ -286,7 +286,23 @@ fn overlapped_cold_persistence_publishes_nothing_when_either_side_fails() {
                 let error = format!("{:#}", result.unwrap_err());
                 assert!(error.contains(expected), "{case}: {error}");
             }
-            None => assert_eq!(result.unwrap()["files"], entries.len(), "{case}"),
+            None => {
+                let report = result.unwrap();
+                assert_eq!(report.files, entries.len(), "{case}");
+                assert_eq!(
+                    report.schema_version,
+                    acdd_core::config::ENGINE_SCHEMA_VERSION,
+                    "{case}"
+                );
+                assert!(report.sqlite_ingestion.secondary_indexes_deferred, "{case}");
+                let cache_size: i64 = conn
+                    .query_row("PRAGMA cache_size", [], |row| row.get(0))
+                    .unwrap();
+                assert!(
+                    cache_size < 0 && -cache_size <= 32_768,
+                    "{case}: expected post-seal cache <= 32768 KiB, got {cache_size}"
+                );
+            }
         }
         let rows: (i64, i64) = conn
             .query_row(

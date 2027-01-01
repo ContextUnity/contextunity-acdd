@@ -564,3 +564,113 @@ fn catalog_from_facts(
     }
     catalog
 }
+
+#[test]
+fn schema_tables_ddl_defers_bulk_unique_indexes_and_enforces_on_index_apply() -> anyhow::Result<()>
+{
+    use acdd_code::{
+        models::compact_graph::CompactGraph,
+        semantic::typed_facts::SymbolCatalog,
+        store::{
+            schema::{SCHEMA_DDL, SCHEMA_INDEXES_DDL, SCHEMA_TABLES_DDL},
+            writer::{populate_owned, BuildInputs, PopulateOwnedParams},
+        },
+    };
+
+    let mut populated = Connection::open_in_memory()?;
+    let report = populate_owned(
+        &mut populated,
+        PopulateOwnedParams {
+            root: std::path::Path::new("/__acdd_schema_test__"),
+            adapter: &acdd_core::config::Adapter::default(),
+            entries: &[],
+            skipped: &[],
+            catalog: SymbolCatalog::default(),
+            build_inputs: BuildInputs {
+                manifest_digest: "test",
+                memory_budget: 64 * 1024 * 1024,
+                schema_ready: false,
+            },
+            staged_payloads: &mut BTreeMap::new(),
+            payload_spool_path: None,
+        },
+        |_| CompactGraph::default(),
+    )?;
+    assert!(report.sqlite_ingestion.secondary_indexes_deferred);
+    for idx in ["idx_files_path_hash", "idx_nodes_id", "idx_nodes_node_hash"] {
+        let present: bool = populated.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name=?1)",
+            [idx],
+            |r| r.get(0),
+        )?;
+        assert!(
+            present,
+            "populate_owned must install deferred unique index {idx}"
+        );
+    }
+
+    let conn = Connection::open_in_memory()?;
+    conn.execute_batch(SCHEMA_TABLES_DDL)?;
+    let node_indexes: i64 =
+        conn.query_row("SELECT count(*) FROM pragma_index_list('nodes')", [], |r| {
+            r.get(0)
+        })?;
+    let file_indexes: i64 =
+        conn.query_row("SELECT count(*) FROM pragma_index_list('files')", [], |r| {
+            r.get(0)
+        })?;
+    assert_eq!(
+        node_indexes, 0,
+        "nodes bulk table must defer unique/secondary indexes"
+    );
+    assert_eq!(
+        file_indexes, 1,
+        "files bulk table must keep only PRIMARY KEY(path) before index apply"
+    );
+    conn.execute_batch(
+        "INSERT OR IGNORE INTO path_dictionary(path) VALUES('a.rs'),('a.rs');
+         INSERT OR IGNORE INTO coverage_reasons(name) VALUES('r'),('r');",
+    )?;
+    let dict_rows: (i64, i64) = conn.query_row(
+        "SELECT (SELECT count(*) FROM path_dictionary), (SELECT count(*) FROM coverage_reasons)",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    assert_eq!(
+        dict_rows,
+        (1, 1),
+        "lookup tables must keep inline UNIQUE during bulk ingest"
+    );
+
+    for (label, dup_sql) in [
+        (
+            "files.path_hash",
+            "INSERT INTO files VALUES('a.rs','ok','d1',1,'rust',0,0,42,'production'),('b.rs','ok','d2',1,'rust',0,0,42,'production');",
+        ),
+        (
+            "nodes.id",
+            "INSERT INTO path_dictionary(path_id,path) VALUES(1,'a.rs');
+             INSERT INTO nodes VALUES(1,'dup','function','f','f',1,1,1,0,'rust',0,'{}',10,1),(2,'dup','function','g','g',1,2,2,0,'rust',0,'{}',20,1);",
+        ),
+        (
+            "nodes.node_hash",
+            "INSERT INTO path_dictionary(path_id,path) VALUES(1,'a.rs');
+             INSERT INTO nodes VALUES(1,'n1','function','f','f',1,1,1,0,'rust',0,'{}',99,1),(2,'n2','function','g','g',1,2,2,0,'rust',0,'{}',99,1);",
+        ),
+    ] {
+        let deferred = Connection::open_in_memory()?;
+        deferred.execute_batch(SCHEMA_TABLES_DDL)?;
+        deferred.execute_batch(dup_sql)?;
+        assert!(
+            deferred.execute_batch(SCHEMA_INDEXES_DDL).is_err(),
+            "{label}: deferred unique index must fail closed on duplicate"
+        );
+        let eager = Connection::open_in_memory()?;
+        eager.execute_batch(SCHEMA_DDL)?;
+        assert!(
+            eager.execute_batch(dup_sql).is_err(),
+            "{label}: composed SCHEMA_DDL must reject duplicate immediately"
+        );
+    }
+    Ok(())
+}

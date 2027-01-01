@@ -30,5 +30,6 @@ pub(crate) fn populate_owned_session(
     params: PopulateOwnedParams<'_>,
     link: impl FnOnce(&SymbolCatalog) -> CompactGraph + Send,
 ) -> Result<Value> {
-    populate_owned(session.connection_mut(), params, link)
+    let report = populate_owned(session.connection_mut(), params, link)?;
+    Ok(serde_json::to_value(report)?)
 }

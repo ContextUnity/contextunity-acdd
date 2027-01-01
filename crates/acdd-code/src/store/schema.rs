@@ -1,7 +1,18 @@
 //! SQLite index database storage, schema management, and query helpers.
 
-/// Canonical SQLite schema for a ACDD index generation.
-pub const SCHEMA_DDL: &str = r#"
+macro_rules! define_schema_ddl {
+    ($tables:literal, $indexes:literal) => {
+        /// Table and virtual-table DDL applied before bulk ingestion (deferred unique/secondary indexes excluded).
+        pub const SCHEMA_TABLES_DDL: &str = $tables;
+        /// Deferred unique and secondary index DDL applied after bulk row insertion.
+        pub const SCHEMA_INDEXES_DDL: &str = $indexes;
+        /// Canonical SQLite schema for a ACDD index generation.
+        pub const SCHEMA_DDL: &str = concat!($tables, "\n", $indexes);
+    };
+}
+
+define_schema_ddl!(
+    r#"
 CREATE TABLE IF NOT EXISTS metadata (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -22,7 +33,7 @@ CREATE TABLE IF NOT EXISTS files (
     language TEXT,
     is_test INTEGER NOT NULL,
     generated INTEGER NOT NULL,
-    path_hash INTEGER NOT NULL UNIQUE,
+    path_hash INTEGER NOT NULL,
     file_role TEXT NOT NULL DEFAULT 'production'
 );
 
@@ -33,7 +44,7 @@ CREATE TABLE IF NOT EXISTS path_dictionary (
 
 CREATE TABLE IF NOT EXISTS nodes (
     node_id INTEGER PRIMARY KEY,
-    id TEXT UNIQUE NOT NULL,
+    id TEXT NOT NULL,
     kind TEXT NOT NULL,
     name TEXT NOT NULL,
     qualname TEXT NOT NULL,
@@ -44,7 +55,7 @@ CREATE TABLE IF NOT EXISTS nodes (
     language TEXT NOT NULL,
     generated INTEGER NOT NULL,
     details TEXT NOT NULL,
-    node_hash INTEGER NOT NULL UNIQUE,
+    node_hash INTEGER NOT NULL,
     owner_path_id INTEGER NOT NULL REFERENCES path_dictionary(path_id)
 );
 
@@ -200,7 +211,11 @@ CREATE VIRTUAL TABLE IF NOT EXISTS doc_search USING fts5(
     content_rowid='rowid',
     tokenize='unicode61'
 );
-
+"#,
+    r#"
+CREATE UNIQUE INDEX IF NOT EXISTS idx_files_path_hash ON files(path_hash);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_nodes_id ON nodes(id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_nodes_node_hash ON nodes(node_hash);
 CREATE INDEX IF NOT EXISTS idx_nodes_kind ON nodes(kind);
 CREATE INDEX IF NOT EXISTS idx_nodes_name ON nodes(name);
 CREATE INDEX IF NOT EXISTS idx_nodes_qualname ON nodes(qualname);
@@ -218,7 +233,8 @@ CREATE INDEX IF NOT EXISTS idx_shared_owners_key ON shared_owners(kind_id,key_ha
 CREATE INDEX IF NOT EXISTS idx_shared_keys_node ON shared_keys(key) WHERE typeof(key)='integer';
 CREATE UNIQUE INDEX IF NOT EXISTS idx_coverage_expressions_text ON coverage_expressions(expression);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_coverage_evidence_text ON coverage_evidence(evidence);
-"#;
+"#
+);
 
 /// Initializes SQLite schema tables for code map nodes, edges, and coverage.
 #[cfg(test)]

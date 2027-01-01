@@ -5,12 +5,11 @@ use crate::models::{FileEntry, NodeDetailKey};
 use crate::semantic::typed_facts::{
     encode_facts, CatalogStoragePayload, SymbolCatalog, TypedFacts,
 };
-use crate::store::schema::SCHEMA_DDL;
+use crate::store::schema::{SCHEMA_INDEXES_DDL, SCHEMA_TABLES_DDL};
 use acdd_core::config::{self, Adapter};
 use anyhow::{Context, Result};
 use rayon::prelude::*;
 use rusqlite::Connection;
-use serde_json::{json, Value};
 use std::{
     borrow::Borrow,
     collections::{BTreeMap, BTreeSet},
@@ -47,6 +46,67 @@ pub(crate) use node_domain::local_facts_leaf;
 use payload_store::StagedPreparedStorage;
 use prepare::prepare_catalog_storage_with_facts;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct SqliteIngestionReport {
+    pub mode: &'static str,
+    pub secondary_indexes_deferred: bool,
+    pub batch_rows: usize,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize)]
+pub struct GraphPhasesTimings {
+    pub prepare_coverage: f64,
+    pub prepare_graph: f64,
+    pub edge_occurrences: f64,
+    pub unique_edges: f64,
+    pub coverage_dictionaries: f64,
+    pub coverage_and_unresolved: f64,
+}
+
+/// Typed persistence and commitment-sealing report returned by [`populate_owned`].
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct PopulateReport {
+    pub files: usize,
+    pub nodes: i64,
+    pub node_row_count: usize,
+    pub node_row_insert_ms: f64,
+    pub edges: usize,
+    pub doc_sections: usize,
+    pub output_root: String,
+    pub schema_version: u32,
+    pub link_ms: f64,
+    pub link_wait_ms: f64,
+    pub persist_ms: f64,
+    pub rows_ms: f64,
+    pub bulk_paths_ms: f64,
+    pub persist_files_ms: f64,
+    pub fts_insert_ms: f64,
+    pub doc_fts_insert_ms: f64,
+    pub persist_graph_ms: f64,
+    pub indexes_ms: f64,
+    pub seal_ms: f64,
+    pub seal_projection_ms: f64,
+    pub seal_fts_ms: f64,
+    pub seal_snapshot_ms: f64,
+    pub seal_snapshot_logical_domains_ms: f64,
+    pub seal_snapshot_install_ms: f64,
+    pub seal_file_domains_ms: f64,
+    pub seal_node_domain_ms: f64,
+    pub seal_graph_edges_ms: f64,
+    pub seal_graph_occurrences_ms: f64,
+    pub seal_graph_unique_edges_ms: f64,
+    pub seal_graph_shared_owners_ms: f64,
+    pub seal_graph_coverage_ms: f64,
+    pub seal_graph_dependencies_ms: f64,
+    pub seal_graph_domains_ms: f64,
+    pub encode_facts_ms: f64,
+    pub index_and_seal_ms: f64,
+    pub restore_payload_ms: f64,
+    pub commitment_seal_mode: &'static str,
+    pub sqlite_ingestion: SqliteIngestionReport,
+    pub graph_phases_ms: GraphPhasesTimings,
+}
+
 /// Staged payloads for an indexed file entry.
 #[derive(Debug)]
 pub struct StagedFilePayload {
@@ -77,10 +137,7 @@ pub(crate) fn prepare_pipeline_schema(
     conn.execute_batch(&format!(
         "PRAGMA journal_mode=MEMORY; PRAGMA synchronous=OFF; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-{cache_kb}; PRAGMA cache_spill=ON;"
     ))?;
-    let (tables, _indexes) = SCHEMA_DDL
-        .split_once("CREATE INDEX")
-        .context("schema indexes missing")?;
-    conn.execute_batch(tables)?;
+    conn.execute_batch(SCHEMA_TABLES_DDL)?;
     if test_consumer_failure {
         conn.execute_batch(
             "CREATE TEMP TRIGGER pipeline_test_consumer_failure
@@ -93,8 +150,8 @@ pub(crate) fn prepare_pipeline_schema(
 }
 
 pub(crate) fn sqlite_cache_size_kib(memory_budget: u64) -> usize {
-    let raw = memory_budget / 8 / 1024;
-    raw.clamp(4_096, 32_768) as usize
+    let raw = memory_budget / 4 / 1024;
+    raw.clamp(16_384, 262_144) as usize
 }
 
 fn load_composed_sources(
@@ -148,57 +205,74 @@ fn load_staged_catalog_chunk(
         }
         staged.push((file, lean, payload));
     }
-    let spool = payload_spool.context("missing staged payload spool")?;
-    let prepared = staged
-        .into_par_iter()
-        .map(|(file, lean, staged)| {
-            let restoring = Instant::now();
-            let (storage, local_facts_leaf, updated_local_facts, elapsed_ms) =
-                if let Some(storage) = staged.storage_rows {
-                    let decoded = match storage {
-                        StagedPreparedStorage::InMemory(storage) => (*storage, 0.0),
-                        StagedPreparedStorage::Spilled(slice) => {
-                            let bytes = payload_store::read_spool(spool, slice)?;
-                            (
-                                payload_store::decode_prepared_catalog_storage_payload(&bytes)?,
-                                restoring.elapsed().as_secs_f64() * 1000.,
-                            )
-                        }
-                    };
-                    let leaf = staged
-                        .local_facts_leaf
-                        .context("missing staged local_facts leaf")?;
-                    (decoded.0, leaf, None, decoded.1)
-                } else {
-                    let encoded_facts = db_blobs
-                        .get(file.path.as_str())
-                        .context("missing composed local_facts blob")?;
-                    let full = restore_catalog_file(file, lean, encoded_facts, composed_sources)?;
-                    let encoded = encode_facts(&full)?;
-                    let generated = ingest::persisted_role(file, &full).is_generated();
-                    let leaf = local_facts_leaf(file, generated, &encoded);
-                    let storage = prepare_catalog_storage_with_facts(file, &full)?;
-                    (
-                        storage,
-                        leaf,
-                        Some(encoded),
-                        restoring.elapsed().as_secs_f64() * 1000.,
-                    )
+    let all_in_memory = staged.iter().all(|(_, _, payload)| {
+        matches!(
+            payload.storage_rows,
+            Some(StagedPreparedStorage::InMemory(_))
+        )
+    });
+    let restore_entry = |(file, lean, staged): (&FileEntry, &TypedFacts, StagedFilePayload),
+                         spool: Option<&File>|
+     -> Result<_> {
+        let restoring = Instant::now();
+        let (storage, local_facts_leaf, updated_local_facts, elapsed_ms) =
+            if let Some(storage) = staged.storage_rows {
+                let decoded = match storage {
+                    StagedPreparedStorage::InMemory(storage) => (*storage, 0.0),
+                    StagedPreparedStorage::Spilled(slice) => {
+                        let spool = spool.context("missing staged payload spool")?;
+                        let bytes = payload_store::read_spool(spool, slice)?;
+                        (
+                            payload_store::decode_prepared_catalog_storage_payload(&bytes)?,
+                            restoring.elapsed().as_secs_f64() * 1000.,
+                        )
+                    }
                 };
-            Ok((
-                LoadedCatalogFile {
-                    node_docs: storage.node_docs,
-                    doc_bodies: storage.doc_bodies,
-                    local_facts_leaf,
-                    updated_local_facts,
-                    search_texts: storage.search_texts,
-                    reference_keys: storage.reference_keys,
-                },
-                storage.leaves,
-                elapsed_ms,
-            ))
-        })
-        .collect::<Result<Vec<_>>>()?;
+                let leaf = staged
+                    .local_facts_leaf
+                    .context("missing staged local_facts leaf")?;
+                (decoded.0, leaf, None, decoded.1)
+            } else {
+                let encoded_facts = db_blobs
+                    .get(file.path.as_str())
+                    .context("missing composed local_facts blob")?;
+                let full = restore_catalog_file(file, lean, encoded_facts, composed_sources)?;
+                let encoded = encode_facts(&full)?;
+                let generated = ingest::persisted_role(file, &full).is_generated();
+                let leaf = local_facts_leaf(file, generated, &encoded);
+                let storage = prepare_catalog_storage_with_facts(file, &full)?;
+                (
+                    storage,
+                    leaf,
+                    Some(encoded),
+                    restoring.elapsed().as_secs_f64() * 1000.,
+                )
+            };
+        Ok((
+            LoadedCatalogFile {
+                node_docs: storage.node_docs,
+                doc_bodies: storage.doc_bodies,
+                local_facts_leaf,
+                updated_local_facts,
+                search_texts: storage.search_texts,
+                reference_keys: storage.reference_keys,
+            },
+            storage.leaves,
+            elapsed_ms,
+        ))
+    };
+    let prepared = if all_in_memory {
+        staged
+            .into_iter()
+            .map(|item| restore_entry(item, None))
+            .collect::<Result<Vec<_>>>()?
+    } else {
+        let spool = payload_spool.context("missing staged payload spool")?;
+        staged
+            .into_par_iter()
+            .map(|item| restore_entry(item, Some(spool)))
+            .collect::<Result<Vec<_>>>()?
+    };
     let mut loaded = Vec::with_capacity(prepared.len());
     for (file, mut leaves, elapsed_ms) in prepared {
         for domain in ["doc_sections", "shared_owners"] {
@@ -538,21 +612,19 @@ fn persist_linked_rows(
         },
     );
     let prepared = prepared?;
-    let mut projection_timings = seal::ProjectionTimings::default();
-    let (mut domains, graph_timings, persist_graph_ms, seal_projection_ms) =
+    let (mut domains, projection_timings, graph_timings, persist_graph_ms, seal_projection_ms) =
         std::thread::scope(|scope| -> Result<_> {
             let projection = scope.spawn(|| {
                 let started = Instant::now();
-                let domains = seal::logical_domain_leaves(
+                let result = seal::logical_domain_leaves(
                     (entries, skipped),
                     &facts,
                     graph,
                     &coverage,
                     &prepared,
-                    &mut projection_timings,
                     !streamed_payloads,
                 );
-                (domains, started.elapsed().as_secs_f64() * 1000.)
+                (result, started.elapsed().as_secs_f64() * 1000.)
             });
             let mut node_paths: hashbrown::HashMap<
                 std::borrow::Cow<'_, str>,
@@ -574,10 +646,17 @@ fn persist_linked_rows(
             );
             drop(node_paths);
             let persist_ms = started.elapsed().as_secs_f64() * 1000.;
-            let (domains, projection_ms) = projection
+            let (result, projection_ms) = projection
                 .join()
                 .map_err(|_| anyhow::anyhow!("graph commitment projection panicked"))?;
-            Ok((domains?, stored?, persist_ms, projection_ms))
+            let (domains, projection_timings) = result?;
+            Ok((
+                domains,
+                projection_timings,
+                stored?,
+                persist_ms,
+                projection_ms,
+            ))
         })?;
     drop(coverage);
     drop(prepared);
@@ -616,7 +695,7 @@ pub fn populate_owned<G: Borrow<CompactGraph> + Send>(
     conn: &mut Connection,
     params: PopulateOwnedParams<'_>,
     link: impl FnOnce(&SymbolCatalog) -> G + Send,
-) -> Result<Value> {
+) -> Result<PopulateReport> {
     let PopulateOwnedParams {
         root,
         adapter,
@@ -641,11 +720,8 @@ pub fn populate_owned<G: Borrow<CompactGraph> + Send>(
         "PRAGMA journal_mode=MEMORY; PRAGMA synchronous=OFF; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-{cache_kb}; PRAGMA cache_spill=ON;"
     ))?;
     conn.set_prepared_statement_cache_capacity(128);
-    let (tables, indexes) = SCHEMA_DDL
-        .split_once("CREATE INDEX")
-        .context("schema indexes missing")?;
     if !build_inputs.schema_ready {
-        conn.execute_batch(tables)?;
+        conn.execute_batch(SCHEMA_TABLES_DDL)?;
     }
     let writing = Instant::now();
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -687,14 +763,13 @@ pub fn populate_owned<G: Borrow<CompactGraph> + Send>(
         acdd_core::contracts::limits::sqlite::WRITER_BUSY_TIMEOUT_MS,
     ))?;
     let index_and_seal = Instant::now();
-    let index_sql = format!("CREATE INDEX{indexes}");
     conn.execute_batch(&format!(
         "PRAGMA cache_size=-{cache_kb}; PRAGMA temp_store=MEMORY;"
     ))?;
     let mut indexes_ms = 0.0;
     let fts_digests = crate::store::commitments::fts_commitment_digests(conn, |tx| {
         let started = Instant::now();
-        tx.execute_batch(&index_sql)?;
+        tx.execute_batch(SCHEMA_INDEXES_DDL)?;
         indexes_ms = started.elapsed().as_secs_f64() * 1000.;
         Ok(())
     })?;
@@ -719,16 +794,60 @@ pub fn populate_owned<G: Borrow<CompactGraph> + Send>(
     let index_and_seal_ms = index_and_seal.elapsed().as_secs_f64() * 1000.;
     let persist_ms = writing.elapsed().as_secs_f64() * 1000. - link_wait_ms;
     conn.execute_batch("PRAGMA synchronous=NORMAL;")?;
-    let mut report = json!({"files":entries.len(),"nodes":timings.node_id,"node_row_count":timings.node_row_count,"node_row_insert_ms":timings.node_row_insert_ms.context("cold file persistence must report node row insertion time")?,"edges":graph.edges.len(),"doc_sections":timings.docs_count,"output_root":seal,"schema_version":config::ENGINE_SCHEMA_VERSION,"link_ms":0.0,"link_wait_ms":link_wait_ms,"persist_ms":persist_ms,"rows_ms":rows_ms,"bulk_paths_ms":bulk_paths_ms,"persist_files_ms":persist_files_ms,"fts_insert_ms":timings.fts_insert_ms,"doc_fts_insert_ms":doc_fts_insert_ms,"persist_graph_ms":persist_graph_ms,"indexes_ms":indexes_ms,"seal_ms":seal_ms,"seal_projection_ms":seal_projection_ms,"seal_fts_ms":seal_fts_ms,"seal_snapshot_ms":seal_snapshot_ms,"seal_snapshot_logical_domains_ms":snapshot_timings.logical_domains_ms,"seal_snapshot_install_ms":snapshot_timings.install_ms,"encode_facts_ms":timings.encode_facts_ms,"sqlite_ingestion":{"mode":"deferred-index-batched","secondary_indexes_deferred":true,"batch_rows":timings.local_facts_batch_rows}});
-    report
-        .as_object_mut()
-        .expect("report is an object")
-        .extend(projection_timings.report());
-    report["graph_phases_ms"] = json!({"prepare_coverage":prepare_coverage_ms,"prepare_graph":prepare_graph_ms,"edge_occurrences":graph_timings.occurrences,"unique_edges":graph_timings.edges,"coverage_dictionaries":graph_timings.dictionaries,"coverage_and_unresolved":graph_timings.coverage});
-    report["index_and_seal_ms"] = json!(index_and_seal_ms);
-    report["restore_payload_ms"] = json!(restore_payload_ms);
-    report["commitment_seal_mode"] = json!("in-memory-projection");
-    Ok(report)
+    Ok(PopulateReport {
+        files: entries.len(),
+        nodes: timings.node_id,
+        node_row_count: timings.node_row_count,
+        node_row_insert_ms: timings
+            .node_row_insert_ms
+            .context("cold file persistence must report node row insertion time")?,
+        edges: graph.edges.len(),
+        doc_sections: timings.docs_count,
+        output_root: seal,
+        schema_version: config::ENGINE_SCHEMA_VERSION,
+        link_ms: 0.0,
+        link_wait_ms,
+        persist_ms,
+        rows_ms,
+        bulk_paths_ms,
+        persist_files_ms,
+        fts_insert_ms: timings.fts_insert_ms,
+        doc_fts_insert_ms,
+        persist_graph_ms,
+        indexes_ms,
+        seal_ms,
+        seal_projection_ms,
+        seal_fts_ms,
+        seal_snapshot_ms,
+        seal_snapshot_logical_domains_ms: snapshot_timings.logical_domains_ms,
+        seal_snapshot_install_ms: snapshot_timings.install_ms,
+        seal_file_domains_ms: projection_timings.file_domains_ms,
+        seal_node_domain_ms: projection_timings.node_domain_ms,
+        seal_graph_edges_ms: projection_timings.graph_edges_ms,
+        seal_graph_occurrences_ms: projection_timings.graph_occurrences_ms,
+        seal_graph_unique_edges_ms: projection_timings.graph_unique_edges_ms,
+        seal_graph_shared_owners_ms: projection_timings.graph_shared_owners_ms,
+        seal_graph_coverage_ms: projection_timings.graph_coverage_ms,
+        seal_graph_dependencies_ms: projection_timings.graph_dependencies_ms,
+        seal_graph_domains_ms: projection_timings.graph_domains_ms,
+        encode_facts_ms: timings.encode_facts_ms,
+        index_and_seal_ms,
+        restore_payload_ms,
+        commitment_seal_mode: "in-memory-projection",
+        sqlite_ingestion: SqliteIngestionReport {
+            mode: "deferred-index-batched",
+            secondary_indexes_deferred: true,
+            batch_rows: timings.local_facts_batch_rows,
+        },
+        graph_phases_ms: GraphPhasesTimings {
+            prepare_coverage: prepare_coverage_ms,
+            prepare_graph: prepare_graph_ms,
+            edge_occurrences: graph_timings.occurrences,
+            unique_edges: graph_timings.edges,
+            coverage_dictionaries: graph_timings.dictionaries,
+            coverage_and_unresolved: graph_timings.coverage,
+        },
+    })
 }
 fn restore_catalog_file(
     file: &FileEntry,
@@ -775,7 +894,13 @@ fn cached(conn: &Connection, sql: &str, params: impl rusqlite::Params) -> rusqli
 mod tests {
     #[test]
     fn sqlite_cache_size_is_clamped_in_kibibytes() {
-        for (budget, expected) in [(0, 4_096), (64 * 1024 * 1024, 8_192), (u64::MAX, 32_768)] {
+        for (budget, expected) in [
+            (0, 16_384),
+            (64 * 1024 * 1024, 16_384),
+            (256 * 1024 * 1024, 65_536),
+            (1024 * 1024 * 1024, 262_144),
+            (u64::MAX, 262_144),
+        ] {
             assert_eq!(super::sqlite_cache_size_kib(budget), expected);
         }
     }
