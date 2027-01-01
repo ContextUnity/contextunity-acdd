@@ -301,6 +301,19 @@ impl From<CompactCoverage> for PublicCoverage {
     }
 }
 
+/// Sub-stage execution timings (in milliseconds) captured during cross-file linking.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct LinkerTimings {
+    pub interner_ms: f64,
+    pub namespace_ms: f64,
+    pub inheritance_ms: f64,
+    pub semantic_context_ms: f64,
+    pub value_flow_ms: f64,
+    pub resolve_ms: f64,
+    pub framework_ms: f64,
+    pub merge_ms: f64,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct CompactGraph {
     pub edges: Vec<CompactEdge>,

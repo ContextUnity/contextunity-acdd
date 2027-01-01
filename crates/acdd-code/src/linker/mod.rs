@@ -4,7 +4,10 @@ use crate::languages::types::dotted_any;
 use crate::linker::profile::ProfileLinker;
 
 use crate::languages::{self};
-use crate::models::{compact_graph::CompactGraph as Graph, Graph as PublicGraph};
+use crate::models::{
+    compact_graph::{CompactGraph as Graph, LinkerTimings},
+    Graph as PublicGraph,
+};
 use crate::models::{tags, Facts, Node};
 use hashbrown::{HashMap, HashSet};
 use rayon::prelude::*;
@@ -143,13 +146,24 @@ pub fn link_compact_catalog_with_registry(
     link_compact_catalog_within_budget(catalog, root, dependencies, memory_budget)
 }
 
-/// Links compact catalog symbols under a configured transient memory budget.
-pub(crate) fn link_compact_catalog_within_budget(
+/// Links compact catalog symbols under a configured budget, returning sub-stage timings (test seam).
+#[cfg(any(test, feature = "test-support"))]
+pub fn link_compact_catalog_with_timings(
     catalog: &crate::semantic::typed_facts::SymbolCatalog,
     root: Option<&Path>,
     dependencies: &languages::dependency_registry::DependencyRegistry,
     memory_budget: u64,
-) -> Graph {
+) -> (Graph, LinkerTimings) {
+    link_compact_catalog_within_budget_with_timings(catalog, root, dependencies, memory_budget)
+}
+
+/// Links compact catalog symbols under a configured transient memory budget, returning sub-stage timings.
+pub(crate) fn link_compact_catalog_within_budget_with_timings(
+    catalog: &crate::semantic::typed_facts::SymbolCatalog,
+    root: Option<&Path>,
+    dependencies: &languages::dependency_registry::DependencyRegistry,
+    memory_budget: u64,
+) -> (Graph, LinkerTimings) {
     let started = std::time::Instant::now();
     let mut interner = crate::models::interner::LinkerInterner::from_catalog(&catalog.files);
     let (flows, uncertainties, faults) = intern_flow_inputs(
@@ -174,6 +188,16 @@ pub(crate) fn link_compact_catalog_within_budget(
         },
         Some(&catalog.occurrences),
     )
+}
+
+/// Links compact catalog symbols under a configured transient memory budget.
+pub(crate) fn link_compact_catalog_within_budget(
+    catalog: &crate::semantic::typed_facts::SymbolCatalog,
+    root: Option<&Path>,
+    dependencies: &languages::dependency_registry::DependencyRegistry,
+    memory_budget: u64,
+) -> Graph {
+    link_compact_catalog_within_budget_with_timings(catalog, root, dependencies, memory_budget).0
 }
 
 /// Links cross-file symbol, import, and framework relations across `all` using `dependency_registry`.
@@ -244,6 +268,7 @@ fn link_compact_with_registry(
         },
         None,
     )
+    .0
 }
 
 /// Links compact graph using typed facts and dependency registry.
@@ -274,6 +299,7 @@ pub fn link_compact_with_typed_registry(
         },
         None,
     )
+    .0
 }
 
 struct CompactLinkInputs<'maps, 'facts, 'uncertainties> {
@@ -448,7 +474,7 @@ fn link_compact_impl<'a, 'maps, 'uncertainties>(
     interner: &mut crate::models::interner::LinkerInterner<'a>,
     input: CompactLinkInputs<'maps, 'a, 'uncertainties>,
     occurrences: Option<&BTreeMap<String, Vec<u8>>>,
-) -> Graph {
+) -> (Graph, LinkerTimings) {
     ensure_profile_linker_dispatch();
     let CompactLinkInputs {
         flows,
@@ -468,16 +494,19 @@ fn link_compact_impl<'a, 'maps, 'uncertainties>(
     );
     let profiling = std::env::var_os("ACDD_PROFILE_LINKER").is_some();
     let mut checkpoint = started;
-    let mut mark = |phase: &str| {
+    let mut mark = |phase: &str| -> f64 {
+        let now = std::time::Instant::now();
+        let elapsed_ms = now.saturating_duration_since(checkpoint).as_secs_f64() * 1000.0;
         if profiling {
-            eprintln!(
-                "acdd linker {phase}: {:.3}ms",
-                checkpoint.elapsed().as_secs_f64() * 1000.
-            );
-            checkpoint = std::time::Instant::now();
+            eprintln!("acdd linker {phase}: {elapsed_ms:.3}ms");
         }
+        checkpoint = now;
+        elapsed_ms
     };
-    mark("interner");
+    let mut timings = LinkerTimings {
+        interner_ms: mark("interner"),
+        ..LinkerTimings::default()
+    };
     let (parts, sort_per_file) = {
         let nodes: Vec<&Node> = all.values_facts().flat_map(|f| f.nodes.iter()).collect();
         let sort_per_file = nodes.len() >= 8192 && all.len() >= 32;
@@ -541,7 +570,7 @@ fn link_compact_impl<'a, 'maps, 'uncertainties>(
             tags::LanguageId::Rust.as_str(),
             rust_forwarding.package_exports().clone(),
         );
-        mark("namespace indexes and exports");
+        timings.namespace_ms = mark("namespace indexes and exports");
         let index = LinkerIndex {
             by_qual: &by_qual,
             by_id: &by_id,
@@ -566,7 +595,7 @@ fn link_compact_impl<'a, 'maps, 'uncertainties>(
         let python_members = inheritance_indexes.python_members;
         #[cfg(feature = "lang-rust")]
         let rust_members = inheritance_indexes.rust_members;
-        mark("inheritance indexes");
+        timings.inheritance_ms = mark("inheritance indexes");
         let commonjs_bindings = javascript::commonjs_bindings::ResolvedCommonJsBindings::build(all);
         let mut import_states: HashMap<
             &'static str,
@@ -605,7 +634,7 @@ fn link_compact_impl<'a, 'maps, 'uncertainties>(
         #[cfg(feature = "lang-typescript")]
         let semantic_context = semantic_context.with_member_state(&typescript_members);
         let semantic_context = semantic_context.with_symbol_memo();
-        mark("semantic admission and members");
+        timings.semantic_context_ms = mark("semantic admission and members");
         // Preserve inventory order for path/suffix selection after value flow takes
         // the full inventory and sorts it by lexical ownership.
         let module_nodes: Vec<&Node> = nodes
@@ -621,7 +650,7 @@ fn link_compact_impl<'a, 'maps, 'uncertainties>(
             &semantic_context,
         );
         acdd_core::platform::sys::trim_allocator_over_budget(memory_budget);
-        mark("value flow");
+        timings.value_flow_ms = mark("value flow");
         let prepared_semantic_facts = facts::semantic::PreparedSemanticFacts::build(all, interner);
         let mut parts = resolution::resolve(
             resolution::ResolutionInput {
@@ -646,7 +675,7 @@ fn link_compact_impl<'a, 'maps, 'uncertainties>(
         drop(value_flow);
         model::compact::release_pack_scratch(occurrences.is_some());
         acdd_core::platform::sys::trim_allocator_over_budget(memory_budget);
-        mark("reference linking");
+        timings.resolve_ms = mark("reference linking");
         parts.extend(
             framework::framework_relations::compose(
                 all,
@@ -664,13 +693,13 @@ fn link_compact_impl<'a, 'maps, 'uncertainties>(
             .into_iter()
             .map(GraphPart::Resident),
         );
-        mark("framework relation composition");
+        timings.framework_ms = mark("framework relation composition");
         (parts, sort_per_file)
     };
     acdd_core::platform::sys::trim_allocator_over_budget(memory_budget);
     let result = merge_compact_graph_parts(all, owners, parts, occurrences, sort_per_file);
-    mark("graph merge and sort");
-    result
+    timings.merge_ms = mark("graph merge and sort");
+    (result, timings)
 }
 
 type NodeLookupIndexes<'a> = (

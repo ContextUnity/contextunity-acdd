@@ -8,9 +8,65 @@ use super::lookup::{finalize_binding_target, resolve_type, GuardProof, ValueFlow
 use super::scope_init::{field_owner, initialize_scope};
 use super::types::{
     duplicate_position, flow_dependent, node_position, same_fields, same_target, Binding,
-    BindingEvent, Definitions, Epochs, InitializedScope, NamedNodes, ReadEpochs, ReadTrace, Scope,
-    ScopeFacts, SemanticLimits, SemanticResolver, TypeTarget,
+    BindingEvent, Definitions, Epochs, NamedNodes, ReadEpochs, ReadTrace, Scope, ScopeFacts,
+    SemanticLimits, SemanticResolver, TypeTarget,
 };
+
+const PARALLEL_VALUE_FLOW_MIN_OWNERS: usize = 1024;
+
+fn map_wave<'b, T: Sync, R: Send>(
+    items: &'b [T],
+    parallel: bool,
+    eval: impl Fn(&'b T) -> R + Sync,
+) -> Vec<R> {
+    if parallel {
+        items.par_iter().map(&eval).collect()
+    } else {
+        items.iter().map(eval).collect()
+    }
+}
+
+fn map_tracked_wave<'b, T: Sync, S: Send, R: Send>(
+    items: &'b [T],
+    slots: &mut [S],
+    parallel: bool,
+    eval: impl Fn(&'b T, &mut S) -> R + Sync,
+) -> Vec<R> {
+    if parallel {
+        items
+            .par_iter()
+            .zip(slots.par_iter_mut())
+            .map(|(item, slot)| eval(item, slot))
+            .collect()
+    } else {
+        items
+            .iter()
+            .zip(slots.iter_mut())
+            .map(|(item, slot)| eval(item, slot))
+            .collect()
+    }
+}
+
+struct EvaluatedBinding<'raw, 'a> {
+    binding: BindingEvent<'raw, 'a>,
+    target: TypeTarget<'a>,
+    guard_until: Option<SourcePosition>,
+    collection_element: Option<TypeTarget<'a>>,
+}
+
+struct WaveCtx<'a, 'd, R> {
+    resolver: &'d R,
+    definitions: &'d Definitions<'a>,
+    parallel: bool,
+}
+
+impl<R> Copy for WaveCtx<'_, '_, R> {}
+
+impl<R> Clone for WaveCtx<'_, '_, R> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
 
 use crate::linker::profile::ProfileLinker;
 use crate::models::interner::{LinkerInterner, SymbolId};
@@ -105,6 +161,23 @@ impl<'a> ValueFlowIndex<'a> {
         resolver: &impl SemanticResolver<'a>,
         limits: SemanticLimits,
     ) -> Self {
+        Self::build_from_map(all, resolver, limits, false)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn build_parallel_from_map(
+        all: &'a BTreeMap<String, Facts>,
+        resolver: &impl SemanticResolver<'a>,
+    ) -> Self {
+        Self::build_from_map(all, resolver, SemanticLimits::default(), true)
+    }
+
+    fn build_from_map(
+        all: &'a BTreeMap<String, Facts>,
+        resolver: &impl SemanticResolver<'a>,
+        limits: SemanticLimits,
+        allow_parallel: bool,
+    ) -> Self {
         let nodes: Vec<&Node> = all.values().flat_map(|facts| &facts.nodes).collect();
         let interner = LinkerInterner::from_catalog(all);
         let by_id: HashMap<SymbolId, &Node> = nodes
@@ -125,12 +198,7 @@ impl<'a> ValueFlowIndex<'a> {
             &by_id,
             resolver,
             limits,
-            |nodes, names| {
-                nodes
-                    .iter()
-                    .map(|&node| initialize_scope(node, names, resolver, limits))
-                    .collect()
-            },
+            allow_parallel,
         )
     }
 
@@ -141,29 +209,17 @@ impl<'a> ValueFlowIndex<'a> {
         by_id: &HashMap<SymbolId, &'a Node>,
         resolver: &impl SemanticResolver<'a>,
     ) -> Self {
-        let limits = SemanticLimits::default();
         Self::build_initialized(
             all,
             nodes,
             interner,
             by_id,
             resolver,
-            limits,
-            |nodes, names| {
-                if nodes.len() >= 8192 {
-                    nodes
-                        .par_iter()
-                        .map(|&node| initialize_scope(node, names, resolver, limits))
-                        .collect()
-                } else {
-                    nodes
-                        .iter()
-                        .map(|&node| initialize_scope(node, names, resolver, limits))
-                        .collect()
-                }
-            },
+            SemanticLimits::default(),
+            true,
         )
     }
+
     pub(super) fn build_initialized(
         all: &'a dyn crate::FactsLookup,
         nodes: Vec<&'a Node>,
@@ -171,19 +227,22 @@ impl<'a> ValueFlowIndex<'a> {
         by_id: &HashMap<crate::models::interner::SymbolId, &'a Node>,
         resolver: &impl SemanticResolver<'a>,
         limits: SemanticLimits,
-        initialize: impl FnOnce(&[&'a Node], &NamedNodes<'a>) -> Vec<InitializedScope<'a>>,
+        allow_parallel: bool,
     ) -> Self {
-        let by_name = index_nodes_by_name(&nodes);
-        let mut index = Self::new_empty(nodes.len(), limits);
-        let mut raw = HashMap::with_capacity(nodes.len());
-        let initialized = initialize(&nodes, &by_name);
-        // Purity audit: `initialize`, scope metadata and call-result hints read only nodes, facts
-        // and the `Sync` resolver, so they shard per scope. Binding, field, replay and fixed-point
-        // passes read what earlier owners wrote (Gauss-Seidel) and must stay in owner order.
-        let metadata: Vec<_> = initialized
-            .par_iter()
-            .map(|(node, facts, scope, _)| scope_metadata(node, facts, scope, resolver, limits))
-            .collect();
+        let owners = sort_owners(nodes);
+        let parallel = allow_parallel && owners.len() >= PARALLEL_VALUE_FLOW_MIN_OWNERS;
+        let by_name = index_nodes_by_name(&owners);
+        let mut index = Self::new_empty(owners.len(), limits);
+        let mut raw = HashMap::with_capacity(owners.len());
+        let initialized = map_wave(&owners, parallel, |&node| {
+            initialize_scope(node, &by_name, resolver, limits)
+        });
+        // Every wave reads a frozen `&ValueFlowIndex` snapshot (with per-item thread-local
+        // `ReadTrace` in fixed-point rounds) and commits mutations in deterministic sorted-owner
+        // order so 1-thread, N-thread, and file-order permutations are bit-identical.
+        let metadata = map_wave(&initialized, parallel, |(node, facts, scope, _)| {
+            scope_metadata(node, facts, scope, resolver, limits)
+        });
         for ((node, _, _, _), metadata) in initialized.iter().zip(metadata) {
             index.record_scope_metadata(node, metadata);
         }
@@ -195,21 +254,27 @@ impl<'a> ValueFlowIndex<'a> {
             index.scopes.insert(node.id.as_str(), scope);
             raw.insert(node.id.as_str(), facts);
         }
-        let owners = sort_owners(nodes);
         let definitions = build_definitions(&owners);
+        let ctx = WaveCtx {
+            resolver,
+            definitions: &definitions,
+            parallel,
+        };
+        let file_groups: Vec<&[&Node]> = owners
+            .chunk_by(|left, right| left.path == right.path)
+            .collect();
         index.evaluate_slot_macros(&owners, &raw, resolver, &definitions);
-        let ordered = index.evaluate_scope_bindings(&owners, &raw, resolver, &definitions);
-        let mut field_events =
-            index.evaluate_field_facts(&owners, &raw, &by_name, resolver, &definitions);
+        let ordered = index.evaluate_scope_bindings(&file_groups, &raw, ctx);
+        let mut field_events = index.evaluate_field_facts(&file_groups, &raw, &by_name, ctx);
         project_fields(&mut index.fields, &owners, resolver);
-        index.replay_initial_bindings(&owners, &ordered, resolver, &definitions);
+        let replay_changed = index.replay_initial_bindings(&file_groups, &ordered, ctx);
         index.run_fixed_point_iteration(
             &owners,
             &raw,
             &ordered,
             &mut field_events,
-            resolver,
-            &definitions,
+            replay_changed,
+            ctx,
         );
         index.compute_call_result_hints(all, interner, by_id, resolver, limits);
         index
@@ -284,73 +349,120 @@ impl<'a> ValueFlowIndex<'a> {
         }
     }
 
-    fn evaluate_scope_bindings<'raw>(
+    fn evaluate_scope_bindings<'raw, R: SemanticResolver<'a>>(
         &mut self,
-        owners: &[&'a Node],
+        file_groups: &[&[&'a Node]],
         raw: &'raw HashMap<&'a str, ScopeFacts<'a>>,
-        resolver: &impl SemanticResolver<'a>,
-        definitions: &Definitions<'a>,
+        ctx: WaveCtx<'a, '_, R>,
     ) -> HashMap<&'a str, Vec<(BindingEvent<'raw, 'a>, usize)>> {
-        let mut ordered = HashMap::with_capacity(owners.len());
-        for owner in owners {
-            let facts = &raw[owner.id.as_str()];
-            let mut bindings = collect_binding_events(owner, facts, resolver.value_flow(owner));
-            bindings.sort_by_key(|binding| binding.position);
-            let mut events = Vec::with_capacity(bindings.len());
-            for binding in bindings {
-                if matches!(binding.value, ValueExpr::CallbackParam { .. })
-                    && self
-                        .scopes
-                        .get(owner.id.as_str())
-                        .and_then(|scope| scope.bindings.get(binding.name))
-                        .is_some_and(|list| {
-                            list.iter()
-                                .any(|existing| !matches!(existing.target, TypeTarget::Unknown))
+        let index = &*self;
+        let evaluated_groups = map_wave(file_groups, ctx.parallel, |group| {
+            group
+                .iter()
+                .map(|&owner| {
+                    let facts = &raw[owner.id.as_str()];
+                    let mut bindings =
+                        collect_binding_events(owner, facts, ctx.resolver.value_flow(owner));
+                    bindings.sort_by_key(|binding| binding.position);
+                    let evaluated = bindings
+                        .into_iter()
+                        .filter(|binding| !index.has_known_callback_param(owner, *binding))
+                        .map(|binding| {
+                            let target = index.evaluate_single_binding(
+                                owner,
+                                binding,
+                                ctx.resolver,
+                                ctx.definitions,
+                            );
+                            let guard_until = guard_range_end(binding.value);
+                            let collection_element = guard_until
+                                .is_none()
+                                .then(|| {
+                                    index.resolve_collection_return_element(
+                                        owner,
+                                        binding,
+                                        &target,
+                                        ctx.resolver,
+                                    )
+                                })
+                                .flatten();
+                            EvaluatedBinding {
+                                binding,
+                                target,
+                                guard_until,
+                                collection_element,
+                            }
                         })
-                {
+                        .collect::<Vec<_>>();
+                    (owner, evaluated)
+                })
+                .collect::<Vec<_>>()
+        });
+        let total_owners = file_groups.iter().map(|group| group.len()).sum();
+        let mut ordered = HashMap::with_capacity(total_owners);
+        for (owner, evaluated) in evaluated_groups.into_iter().flatten() {
+            let mut events = Vec::with_capacity(evaluated.len());
+            for item in evaluated {
+                if self.has_known_callback_param(owner, item.binding) {
                     continue;
                 }
-                let target = self.evaluate_single_binding(owner, binding, resolver, definitions);
-                if let Some(until) = guard_range_end(binding.value) {
+                if let Some(until) = item.guard_until {
                     // A call that proves no type leaves the argument's reaching type in force.
-                    if !matches!(target, TypeTarget::Unknown) {
+                    if !matches!(item.target, TypeTarget::Unknown) {
                         let proofs = self.proofs.entry(owner.id.as_str()).or_default();
-                        proofs.entry(binding.name).or_default().push(GuardProof {
-                            position: binding.position,
-                            until,
-                            target,
-                        });
+                        proofs
+                            .entry(item.binding.name)
+                            .or_default()
+                            .push(GuardProof {
+                                position: item.binding.position,
+                                until,
+                                target: item.target,
+                            });
                     }
                     continue;
                 }
-                self.record_collection_return(owner, binding, &target, resolver);
+                if let Some(element) = item.collection_element {
+                    self.record_collection_element(owner, item.binding, element);
+                }
                 let write = Binding {
-                    position: binding.position,
-                    target,
-                    valid_until: match binding.value {
+                    position: item.binding.position,
+                    target: item.target,
+                    valid_until: match item.binding.value {
                         ValueExpr::LoopElement { body_end, .. }
                         | ValueExpr::Scoped { body_end, .. } => Some(*body_end),
                         _ => None,
                     },
                     restores_previous: crate::languages::by_id(owner.language.as_str())
                         .is_none_or(|profile| profile.linker().scoped_binding_restores())
-                        && matches!(binding.value, ValueExpr::Scoped { .. }),
-                    immutable_initializer: binding.immutable_initializer,
+                        && matches!(item.binding.value, ValueExpr::Scoped { .. }),
+                    immutable_initializer: item.binding.immutable_initializer,
                 };
                 let event_index = self
                     .scopes
                     .get_mut(owner.id.as_str())
                     .expect("scope indexed")
                     .record_write(
-                        binding.name,
+                        item.binding.name,
                         write,
-                        matches!(binding.value, ValueExpr::CallbackParam { .. }),
+                        matches!(item.binding.value, ValueExpr::CallbackParam { .. }),
                     );
-                events.push((binding, event_index));
+                events.push((item.binding, event_index));
             }
             ordered.insert(owner.id.as_str(), events);
         }
         ordered
+    }
+
+    fn has_known_callback_param(&self, owner: &'a Node, binding: BindingEvent<'_, 'a>) -> bool {
+        matches!(binding.value, ValueExpr::CallbackParam { .. })
+            && self
+                .scopes
+                .get(owner.id.as_str())
+                .and_then(|scope| scope.bindings.get(binding.name))
+                .is_some_and(|list| {
+                    list.iter()
+                        .any(|existing| !matches!(existing.target, TypeTarget::Unknown))
+                })
     }
 
     fn prior_binding_target(
@@ -396,6 +508,7 @@ impl<'a> ValueFlowIndex<'a> {
         definitions: &Definitions<'a>,
         trace: Option<&ReadTrace<'a, '_>>,
     ) -> TypeTarget<'a> {
+        self.trace_loop_element_scopes(owner, binding.value, trace);
         let evaluate = |value: &ValueExpr| {
             let definitions = Some(definitions);
             self.evaluate_tracked(owner, value, binding.position, resolver, definitions, trace)
@@ -405,17 +518,39 @@ impl<'a> ValueFlowIndex<'a> {
             .unwrap_or_else(|| evaluate(binding.value))
     }
 
-    fn record_collection_return(
-        &mut self,
+    fn trace_loop_element_scopes(
+        &self,
+        owner: &'a Node,
+        mut value: &ValueExpr,
+        trace: Option<&ReadTrace<'a, '_>>,
+    ) {
+        let Some(trace) = trace else {
+            return;
+        };
+        while let ValueExpr::Scoped { value: inner, .. } = value {
+            value = inner;
+        }
+        if matches!(value, ValueExpr::LoopElement { .. }) {
+            if let Some((id, scope)) = self.scopes.get_key_value(owner.id.as_str()) {
+                trace.scope(id);
+                for parent in &scope.parents {
+                    trace.scope(parent);
+                }
+            }
+        }
+    }
+
+    fn resolve_collection_return_element(
+        &self,
         owner: &'a Node,
         binding: BindingEvent<'_, 'a>,
         target: &TypeTarget<'a>,
         resolver: &impl SemanticResolver<'a>,
-    ) {
+    ) -> Option<TypeTarget<'a>> {
         if !crate::languages::by_id(owner.language.as_str())
             .is_some_and(|profile| profile.linker().collection_return(target))
         {
-            return;
+            return None;
         }
         let call = match binding.value {
             ValueExpr::Call { callee, .. } => Some((callee.as_str(), false)),
@@ -425,16 +560,23 @@ impl<'a> ValueFlowIndex<'a> {
             },
             _ => None,
         };
-        let Some((callee, awaited)) = call else {
-            return;
-        };
+        let (callee, awaited) = call?;
         let callable =
-            self.callable_expression_tracked(owner, callee, binding.position, resolver, None);
+            self.callable_expression_tracked(owner, callee, binding.position, resolver, None)?;
         let return_elements = if awaited {
             &self.async_return_collection_elements
         } else {
             &self.return_collection_elements
         };
+        return_elements.get(callable.id.as_str()).cloned()
+    }
+
+    fn record_collection_element(
+        &mut self,
+        owner: &'a Node,
+        binding: BindingEvent<'_, 'a>,
+        element: TypeTarget<'a>,
+    ) {
         let already_recorded = self
             .collection_elements
             .get(owner.id.as_str())
@@ -447,103 +589,145 @@ impl<'a> ValueFlowIndex<'a> {
         if already_recorded {
             return;
         }
-        if let Some(element) = callable
-            .and_then(|callable| return_elements.get(callable.id.as_str()))
-            .cloned()
-        {
-            let names = self
-                .collection_elements
-                .entry(owner.id.as_str())
-                .or_default();
-            if let Some(elements) = names.get_mut(binding.name) {
-                elements.push((binding.position, element));
-            } else {
-                names.insert(binding.name.to_owned(), vec![(binding.position, element)]);
-            }
+        let names = self
+            .collection_elements
+            .entry(owner.id.as_str())
+            .or_default();
+        if let Some(elements) = names.get_mut(binding.name) {
+            elements.push((binding.position, element));
+        } else {
+            names.insert(binding.name.to_owned(), vec![(binding.position, element)]);
         }
     }
 
-    fn evaluate_field_facts<'raw>(
+    fn evaluate_field_facts<'raw, R: SemanticResolver<'a>>(
         &mut self,
-        owners: &[&'a Node],
+        file_groups: &[&[&'a Node]],
         raw: &'raw HashMap<&'a str, ScopeFacts<'a>>,
         by_name: &NamedNodes<'a>,
-        resolver: &impl SemanticResolver<'a>,
-        definitions: &Definitions<'a>,
+        ctx: WaveCtx<'a, '_, R>,
     ) -> Vec<(
         &'a Node,
         &'a Node,
         &'raw crate::semantic::types::model::FieldFact,
         TypeTarget<'a>,
     )> {
-        let mut field_events = Vec::new();
-        for owner in owners {
-            if raw[owner.id.as_str()].fields.is_empty() {
-                continue;
-            }
-            let Some(class) = field_owner(owner, by_name, resolver) else {
-                continue;
-            };
-            for field in &raw[owner.id.as_str()].fields {
-                let target = if field.conditional || self.scopes[owner.id.as_str()].invalid {
-                    TypeTarget::Unknown
-                } else {
-                    self.evaluate(
-                        owner,
-                        &field.value,
-                        field.position,
-                        resolver,
-                        Some(definitions),
-                    )
+        let index = &*self;
+        let evaluated_groups = map_wave(file_groups, ctx.parallel, |group| {
+            let mut group_events = Vec::new();
+            for &owner in *group {
+                let fields = &raw[owner.id.as_str()].fields;
+                if fields.is_empty() {
+                    continue;
+                }
+                let Some(class) = field_owner(owner, by_name, ctx.resolver) else {
+                    continue;
                 };
-                let entry = self
-                    .fields
-                    .entry(class.id.as_str())
-                    .or_default()
-                    .entry(field.name.clone())
-                    .or_insert_with(|| target.clone());
-                *entry = entry.merge(&target);
-                field_events.push((*owner, class, field, target));
+                for field in fields {
+                    let target = if field.conditional || index.scopes[owner.id.as_str()].invalid {
+                        TypeTarget::Unknown
+                    } else {
+                        index.evaluate(
+                            owner,
+                            &field.value,
+                            field.position,
+                            ctx.resolver,
+                            Some(ctx.definitions),
+                        )
+                    };
+                    group_events.push((owner, class, field, target));
+                }
             }
+            group_events
+        });
+        let mut field_events = Vec::new();
+        for (owner, class, field, target) in evaluated_groups.into_iter().flatten() {
+            let entry = self
+                .fields
+                .entry(class.id.as_str())
+                .or_default()
+                .entry(field.name.clone())
+                .or_insert_with(|| target.clone());
+            *entry = entry.merge(&target);
+            field_events.push((owner, class, field, target));
         }
         field_events
     }
 
-    fn replay_initial_bindings(
-        &mut self,
-        owners: &[&'a Node],
-        ordered: &HashMap<&'a str, Vec<(BindingEvent<'_, 'a>, usize)>>,
-        resolver: &impl SemanticResolver<'a>,
-        definitions: &Definitions<'a>,
-    ) {
-        for owner in owners {
-            if self.scopes[owner.id.as_str()].invalid {
-                continue;
-            }
-            for (binding, event_index) in &ordered[owner.id.as_str()] {
-                let writes = &self.scopes[owner.id.as_str()].bindings[binding.name];
-                let (missing_prior, prev_target) = self.prior_binding_target(owner, *binding, None);
-                let updated = if duplicate_position(writes, *event_index) || missing_prior {
-                    TypeTarget::Unknown
-                } else if flow_dependent(binding.value) {
-                    let evaluated =
-                        self.evaluate_binding(owner, *binding, resolver, definitions, None);
-                    finalize_binding_target(owner, prev_target, evaluated)
-                } else {
-                    continue;
-                };
-                self.scopes
-                    .get_mut(owner.id.as_str())
-                    .expect("scope indexed")
-                    .bindings
-                    .get_mut(binding.name)
-                    .expect("binding indexed")[*event_index]
-                    .target = updated;
-            }
+    fn replay_owner_bindings<'raw, R: SemanticResolver<'a>>(
+        &self,
+        owner: &'a Node,
+        events: &[(BindingEvent<'raw, 'a>, usize)],
+        ctx: WaveCtx<'a, '_, R>,
+    ) -> Vec<(
+        &'a Node,
+        BindingEvent<'raw, 'a>,
+        usize,
+        TypeTarget<'a>,
+        Option<TypeTarget<'a>>,
+    )> {
+        let mut updates = Vec::new();
+        if self.scopes[owner.id.as_str()].invalid {
+            return updates;
         }
+        for &(binding, event_index) in events {
+            let writes = &self.scopes[owner.id.as_str()].bindings[binding.name];
+            let (missing_prior, prev_target) = self.prior_binding_target(owner, binding, None);
+            let updated = if duplicate_position(writes, event_index) || missing_prior {
+                TypeTarget::Unknown
+            } else if flow_dependent(binding.value) || prev_target.is_some() {
+                let evaluated =
+                    self.evaluate_binding(owner, binding, ctx.resolver, ctx.definitions, None);
+                finalize_binding_target(owner, prev_target, evaluated)
+            } else {
+                continue;
+            };
+            let collection_element =
+                self.resolve_collection_return_element(owner, binding, &updated, ctx.resolver);
+            updates.push((owner, binding, event_index, updated, collection_element));
+        }
+        updates
     }
 
-    fn run_fixed_point_iteration(
+    fn replay_initial_bindings<R: SemanticResolver<'a>>(
+        &mut self,
+        file_groups: &[&[&'a Node]],
+        ordered: &HashMap<&'a str, Vec<(BindingEvent<'_, 'a>, usize)>>,
+        ctx: WaveCtx<'a, '_, R>,
+    ) -> bool {
+        let index = &*self;
+        let evaluated_groups = map_wave(file_groups, ctx.parallel, |group| {
+            group
+                .iter()
+                .flat_map(|&owner| {
+                    index.replay_owner_bindings(owner, &ordered[owner.id.as_str()], ctx)
+                })
+                .collect::<Vec<_>>()
+        });
+        let mut changed = false;
+        for (owner, binding, event_index, updated, collection_element) in
+            evaluated_groups.into_iter().flatten()
+        {
+            if let Some(element) = collection_element {
+                self.record_collection_element(owner, binding, element);
+            }
+            let slot = &mut self
+                .scopes
+                .get_mut(owner.id.as_str())
+                .expect("scope indexed")
+                .bindings
+                .get_mut(binding.name)
+                .expect("binding indexed")[event_index]
+                .target;
+            if !same_target(slot, &updated) {
+                *slot = updated;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    fn run_fixed_point_iteration<R: SemanticResolver<'a>>(
         &mut self,
         owners: &[&'a Node],
         raw: &HashMap<&'a str, ScopeFacts<'a>>,
@@ -554,8 +738,8 @@ impl<'a> ValueFlowIndex<'a> {
             &crate::semantic::types::model::FieldFact,
             TypeTarget<'a>,
         )],
-        resolver: &impl SemanticResolver<'a>,
-        definitions: &Definitions<'a>,
+        replay_changed: bool,
+        ctx: WaveCtx<'a, '_, R>,
     ) {
         let alias_depth = self.limits.alias_depth;
         let inferred = collect_inferred_returns(owners, raw, &self.scopes);
@@ -567,66 +751,78 @@ impl<'a> ValueFlowIndex<'a> {
             (0..replay_events.len()).map(|_| None).collect();
         let mut field_reads: Vec<Option<ReadEpochs<'a>>> =
             (0..field_events.len()).map(|_| None).collect();
+        let mut bindings_pending = replay_changed;
+        let mut fields_pending = false;
         for iteration in 0..alias_depth.min(8) {
-            if !self.step_inferred_returns(
+            let returns_changed = self.step_inferred_returns(
                 &inferred,
                 &mut inferred_reads,
                 &mut epochs,
                 iteration,
-                resolver,
-                definitions,
-            ) {
+                ctx,
+            );
+            let bindings_changed = if returns_changed || bindings_pending || iteration > 0 {
+                self.step_replay_bindings(&replay_events, &mut replay_reads, &mut epochs, ctx)
+            } else {
+                false
+            };
+            bindings_pending = false;
+            let fields_changed =
+                if returns_changed || bindings_changed || fields_pending || iteration == 0 {
+                    self.step_field_events(owners, field_events, &mut field_reads, &mut epochs, ctx)
+                } else {
+                    false
+                };
+            fields_pending = fields_changed;
+            if !returns_changed && !bindings_changed && !fields_changed {
                 break;
             }
-            self.step_replay_bindings(
-                &replay_events,
-                &mut replay_reads,
-                &mut epochs,
-                resolver,
-                definitions,
-            );
-            self.step_field_events(
-                owners,
-                field_events,
-                &mut field_reads,
-                &mut epochs,
-                resolver,
-                definitions,
-            );
         }
     }
 
-    fn step_inferred_returns(
+    fn step_inferred_returns<R: SemanticResolver<'a>>(
         &mut self,
         inferred: &[(&'a Node, &ValueExpr, SourcePosition)],
         inferred_reads: &mut [Option<ReadEpochs<'a>>],
         epochs: &mut Epochs<'a>,
         iteration: usize,
-        resolver: &impl SemanticResolver<'a>,
-        definitions: &Definitions<'a>,
+        ctx: WaveCtx<'a, '_, R>,
     ) -> bool {
+        let index = &*self;
+        let epoch_snapshot = &*epochs;
+        let updates = map_tracked_wave(
+            inferred,
+            inferred_reads,
+            ctx.parallel,
+            |&(owner, value, position), reads| {
+                if (iteration > 0 && !flow_dependent(value))
+                    || reads
+                        .as_ref()
+                        .is_some_and(|reads| !reads.dirty(epoch_snapshot))
+                {
+                    return None;
+                }
+                let target = if flow_dependent(value) {
+                    ReadTrace::trace_item(epoch_snapshot, reads, |trace| {
+                        index.evaluate_tracked(
+                            owner,
+                            value,
+                            position,
+                            ctx.resolver,
+                            Some(ctx.definitions),
+                            Some(trace),
+                        )
+                    })
+                } else {
+                    index.evaluate(owner, value, position, ctx.resolver, Some(ctx.definitions))
+                };
+                Some(target)
+            },
+        );
         let mut changed = false;
-        for ((owner, value, position), reads) in inferred.iter().zip(inferred_reads) {
-            if iteration > 0 && !flow_dependent(value) {
+        for ((owner, _, _), target) in inferred.iter().zip(updates) {
+            let Some(target) = target else {
                 continue;
-            }
-            if reads.as_ref().is_some_and(|reads| !reads.dirty(epochs)) {
-                continue;
-            }
-            let target = if flow_dependent(value) {
-                let trace = ReadTrace::new(epochs, reads.take().unwrap_or_default());
-                let target = self.evaluate_tracked(
-                    owner,
-                    value,
-                    *position,
-                    resolver,
-                    Some(definitions),
-                    Some(&trace),
-                );
-                *reads = Some(trace.reads.into_inner());
-                target
-            } else {
-                self.evaluate(owner, value, *position, resolver, Some(definitions))
             };
             let previous = self
                 .returns
@@ -641,35 +837,60 @@ impl<'a> ValueFlowIndex<'a> {
         changed
     }
 
-    fn step_replay_bindings(
+    fn step_replay_bindings<R: SemanticResolver<'a>>(
         &mut self,
         replay_events: &[(&'a Node, BindingEvent<'_, 'a>, usize)],
         replay_reads: &mut [Option<ReadEpochs<'a>>],
         epochs: &mut Epochs<'a>,
-        resolver: &impl SemanticResolver<'a>,
-        definitions: &Definitions<'a>,
-    ) {
-        for ((owner, binding, event_index), reads) in replay_events.iter().zip(replay_reads) {
-            if reads.as_ref().is_some_and(|reads| !reads.dirty(epochs)) {
-                continue;
-            }
-            let writes = &self.scopes[owner.id.as_str()].bindings[binding.name];
-            let trace = ReadTrace::new(epochs, reads.take().unwrap_or_default());
-            let target = if duplicate_position(writes, *event_index) {
-                TypeTarget::Unknown
-            } else {
-                let (missing_prior, prev_target) =
-                    self.prior_binding_target(owner, *binding, Some(&trace));
-                if missing_prior {
-                    TypeTarget::Unknown
-                } else {
-                    let trace_ref = Some(&trace);
-                    let evaluated =
-                        self.evaluate_binding(owner, *binding, resolver, definitions, trace_ref);
-                    finalize_binding_target(owner, prev_target, evaluated)
+        ctx: WaveCtx<'a, '_, R>,
+    ) -> bool {
+        let index = &*self;
+        let epoch_snapshot = &*epochs;
+        let updates = map_tracked_wave(
+            replay_events,
+            replay_reads,
+            ctx.parallel,
+            |&(owner, binding, event_index), reads| {
+                if reads
+                    .as_ref()
+                    .is_some_and(|reads| !reads.dirty(epoch_snapshot))
+                {
+                    return None;
                 }
+                let writes = &index.scopes[owner.id.as_str()].bindings[binding.name];
+                let target = ReadTrace::trace_item(epoch_snapshot, reads, |trace| {
+                    if duplicate_position(writes, event_index) {
+                        TypeTarget::Unknown
+                    } else {
+                        let (missing_prior, prev_target) =
+                            index.prior_binding_target(owner, binding, Some(trace));
+                        if missing_prior {
+                            TypeTarget::Unknown
+                        } else {
+                            let evaluated = index.evaluate_binding(
+                                owner,
+                                binding,
+                                ctx.resolver,
+                                ctx.definitions,
+                                Some(trace),
+                            );
+                            finalize_binding_target(owner, prev_target, evaluated)
+                        }
+                    }
+                });
+                let collection_element =
+                    index.resolve_collection_return_element(owner, binding, &target, ctx.resolver);
+                Some((target, collection_element))
+            },
+        );
+        let mut changed = false;
+        for ((owner, binding, event_index), update) in replay_events.iter().zip(updates) {
+            let Some((target, collection_element)) = update else {
+                continue;
             };
-            *reads = Some(trace.reads.into_inner());
+            if let Some(element) = collection_element {
+                self.record_collection_element(owner, *binding, element);
+            }
             let previous = &mut self
                 .scopes
                 .get_mut(owner.id.as_str())
@@ -681,11 +902,13 @@ impl<'a> ValueFlowIndex<'a> {
             if !same_target(previous, &target) {
                 *previous = target;
                 epochs.bump_scope(owner.id.as_str());
+                changed = true;
             }
         }
+        changed
     }
 
-    fn step_field_events(
+    fn step_field_events<R: SemanticResolver<'a>>(
         &mut self,
         owners: &[&'a Node],
         field_events: &mut [(
@@ -696,34 +919,46 @@ impl<'a> ValueFlowIndex<'a> {
         )],
         field_reads: &mut [Option<ReadEpochs<'a>>],
         epochs: &mut Epochs<'a>,
-        resolver: &impl SemanticResolver<'a>,
-        definitions: &Definitions<'a>,
-    ) {
-        let mut field_targets_changed = false;
-        for ((owner, _, field, target), reads) in field_events.iter_mut().zip(field_reads) {
-            if !field.conditional
-                && !self.scopes[owner.id.as_str()].invalid
-                && flow_dependent(&field.value)
-                && reads.as_ref().is_none_or(|reads| reads.dirty(epochs))
-            {
-                let trace = ReadTrace::new(epochs, reads.take().unwrap_or_default());
-                let updated = self.evaluate_tracked(
-                    owner,
-                    &field.value,
-                    field.position,
-                    resolver,
-                    Some(definitions),
-                    Some(&trace),
-                );
-                *reads = Some(trace.reads.into_inner());
-                if !same_target(target, &updated) {
-                    *target = updated;
-                    field_targets_changed = true;
+        ctx: WaveCtx<'a, '_, R>,
+    ) -> bool {
+        let index = &*self;
+        let epoch_snapshot = &*epochs;
+        let updates = map_tracked_wave(
+            field_events,
+            field_reads,
+            ctx.parallel,
+            |(owner, _, field, target), reads| {
+                if field.conditional
+                    || index.scopes[owner.id.as_str()].invalid
+                    || !flow_dependent(&field.value)
+                    || reads
+                        .as_ref()
+                        .is_some_and(|reads| !reads.dirty(epoch_snapshot))
+                {
+                    return None;
                 }
+                let updated = ReadTrace::trace_item(epoch_snapshot, reads, |trace| {
+                    index.evaluate_tracked(
+                        owner,
+                        &field.value,
+                        field.position,
+                        ctx.resolver,
+                        Some(ctx.definitions),
+                        Some(trace),
+                    )
+                });
+                (!same_target(target, &updated)).then_some(updated)
+            },
+        );
+        let mut field_targets_changed = false;
+        for ((_, _, _, target), updated) in field_events.iter_mut().zip(updates) {
+            if let Some(updated) = updated {
+                *target = updated;
+                field_targets_changed = true;
             }
         }
         if !field_targets_changed {
-            return;
+            return false;
         }
         let mut fields: HashMap<&str, HashMap<String, TypeTarget<'a>>> = HashMap::new();
         for (_, class, field, target) in field_events.iter() {
@@ -734,10 +969,12 @@ impl<'a> ValueFlowIndex<'a> {
                 .or_insert_with(|| target.clone());
             *entry = entry.merge(target);
         }
-        project_fields(&mut fields, owners, resolver);
-        if !same_fields(&self.fields, &fields) {
+        project_fields(&mut fields, owners, ctx.resolver);
+        let changed = !same_fields(&self.fields, &fields);
+        if changed {
             epochs.bump_fields();
         }
         self.fields = fields;
+        changed
     }
 }

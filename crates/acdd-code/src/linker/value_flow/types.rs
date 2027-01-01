@@ -604,6 +604,19 @@ impl<'a, 'b> ReadTrace<'a, 'b> {
         }
     }
 
+    /// Evaluates `eval` with a thread-local trace bound to an immutable wave `epochs` snapshot,
+    /// storing the captured `Send` `ReadEpochs` back into the caller's disjoint `slot`.
+    pub(super) fn trace_item<T>(
+        epochs: &'b Epochs<'a>,
+        slot: &mut Option<ReadEpochs<'a>>,
+        eval: impl FnOnce(&Self) -> T,
+    ) -> T {
+        let trace = Self::new(epochs, slot.take().unwrap_or_default());
+        let output = eval(&trace);
+        *slot = Some(trace.reads.into_inner());
+        output
+    }
+
     pub(in crate::linker) fn returned(&self, id: &'a str) {
         let mut reads = self.reads.borrow_mut();
         if !reads.returns.iter().any(|(read, _)| *read == id) {
