@@ -252,3 +252,102 @@ rules:
       pass:
         - path: "crates/acdd-code/src/docs/sample.rs"
           code: 'pub fn parse(s: &str) -> Option<&str> { acdd_core::spec::frontmatter::split_frontmatter(s).yaml }'
+
+  - id: PERF-SIDECAR-NO-DURABLE-FSYNC
+    invariant: INV-SIDECAR-DURABILITY-AND-TYPED-BUILD-WIRE
+    severity: error
+    kind: ast_pattern
+    from:
+      paths: ["crates/acdd-code/src/store/cache.rs", "crates/acdd-code/src/store/metrics.rs"]
+      languages: ["rust"]
+    include_tests: false
+    ast_pattern:
+      any_of:
+        - "atomic_write($$$ARGS)"
+        - "acdd_core::fs::atomic_write($$$ARGS)"
+        - "acdd_core::fs::atomic::atomic_write($$$ARGS)"
+        - "atomic::atomic_write($$$ARGS)"
+        - "atomic_write_if($$$ARGS)"
+        - "acdd_core::fs::atomic_write_if($$$ARGS)"
+        - "acdd_core::fs::atomic::atomic_write_if($$$ARGS)"
+        - "atomic::atomic_write_if($$$ARGS)"
+        - "ConfinedDir::atomic_write($$$ARGS)"
+        - "WriteDurability::Durable"
+        - pattern: "$DIR.atomic_write($P, $B, $M)"
+          not:
+            any_of: ["RECEIPT_DURABILITY.atomic_write($$$)", "WriteDurability::AtomicRename.atomic_write($$$)"]
+    message: "Advisory sidecar writers (store/cache.rs, store/metrics.rs) must use WriteDurability::AtomicRename and never call durable atomic_write/atomic_write_if or WriteDurability::Durable"
+    fix: "Use WriteDurability::AtomicRename.atomic_write(...) or dir.atomic_write_with_durability(..., WriteDurability::AtomicRename)."
+    examples:
+      fail:
+        - { name: free_atomic_write, path: "crates/acdd-code/src/store/cache.rs", code: 'pub fn bad(p: &std::path::Path) { let _ = acdd_core::fs::atomic_write(p, b"{}", false); }' }
+        - { name: durable_atomic_write_if, path: "crates/acdd-code/src/store/cache.rs", code: 'pub fn bad(p: &std::path::Path) { let _ = acdd_core::fs::atomic::atomic_write_if(p, b"{}", false, |_| Ok(true)); }' }
+        - { name: confined_dir_atomic_write, path: "crates/acdd-code/src/store/metrics.rs", code: 'pub fn bad(dir: &ConfinedDir) { let _ = dir.atomic_write(".acdd/codemap-metrics.json", b"{}", 0o600); }' }
+        - { name: explicit_durable_enum, path: "crates/acdd-code/src/store/metrics.rs", code: 'pub fn bad(dir: &ConfinedDir) { let _ = dir.atomic_write_with_durability("a", b"{}", 0o600, WriteDurability::Durable); }' }
+      pass:
+        - { name: atomic_rename_sidecar, path: "crates/acdd-code/src/store/metrics.rs", code: 'pub fn good(dir: &ConfinedDir) { let _ = dir.atomic_write_with_durability("a", b"{}", 0o600, WriteDurability::AtomicRename); }' }
+      skip:
+        - { path: "crates/acdd-code/src/pipeline/cold.rs", code: 'pub fn authoritative(p: &std::path::Path) { let _ = acdd_core::fs::atomic_write(p, b"ok", false); }' }
+
+  - id: PERF-COMMITMENTS-NO-JSON-REPARSE
+    invariant: INV-BULK-INDEX-PK-ORDER-AND-COMMITMENT-FASTPATH
+    severity: error
+    kind: forbid_dependency
+    from:
+      paths: ["crates/acdd-code/src/store/commitments/**"]
+      exclude_paths: ["**/tests.rs", "**/tests/**"]
+      languages: ["rust"]
+    to:
+      external_symbols: ["serde_json::from_str", "serde_json::from_slice"]
+    message: "Commitment snapshotting and hashing must not re-parse JSON payloads via serde_json::from_str or serde_json::from_slice"
+    fix: "Use preloaded typed path dictionaries or binary/typed inputs instead of re-parsing JSON inside store/commitments/**."
+    examples:
+      fail:
+        - { name: commitments_from_str, path: "crates/acdd-code/src/store/commitments/snapshot.rs", code: 'pub fn bad(s: &str) -> Option<u8> { serde_json::from_str::<u8>(s).ok() }' }
+        - { name: commitments_from_slice, path: "crates/acdd-code/src/store/commitments/leaf_store.rs", code: 'pub fn bad(b: &[u8]) -> Option<u8> { serde_json::from_slice(b).ok() }' }
+      pass:
+        - { path: "crates/acdd-code/src/store/commitments/snapshot.rs", code: 'pub fn good(s: &str) -> usize { s.len() }' }
+      skip:
+        - { path: "crates/acdd-code/src/store/cache.rs", code: 'pub fn receipt(b: &[u8]) -> Option<u8> { serde_json::from_slice(b).ok() }' }
+
+  - id: PERF-PUBLISH-NO-ADAPTER-RELOAD
+    invariant: INV-BUILD-UPTODATE-FASTPATH-AND-PERF-GUARDS
+    severity: error
+    kind: forbid_dependency
+    from:
+      paths: ["crates/acdd-code/src/pipeline/cold.rs"]
+      symbols: ["publish_staged_generation"]
+      languages: ["rust"]
+    to:
+      symbols: ["validate_code_map_target", "load_adapter_with_lint"]
+      external_symbols: ["acdd_core::config::load_adapter_with_lint"]
+    message: "publish_staged_generation holds generation_lock and must not reload YAML adapters or re-run validate_code_map_target (including via ordinary or grouped aliased imports)"
+    fix: "Validate targets and load adapters before acquiring generation_lock (in prepare_stage_dir or build_inner_with_options)."
+    examples:
+      fail:
+        - name: validate_under_lock
+          path: "crates/acdd-code/src/pipeline/cold.rs"
+          code: 'fn validate_code_map_target() {} fn publish_staged_generation() { validate_code_map_target(); }'
+        - name: load_adapter_under_lock
+          files:
+            - { path: "crates/acdd-code/src/adapter.rs", code: 'pub fn load_adapter_with_lint() {}' }
+            - { path: "crates/acdd-code/src/pipeline/cold.rs", code: 'fn publish_staged_generation() { crate::adapter::load_adapter_with_lint(); }' }
+        - name: aliased_validate_under_lock
+          files:
+            - { path: "crates/acdd-code/src/pipeline/staging.rs", code: 'pub fn validate_code_map_target() {}' }
+            - { path: "crates/acdd-code/src/pipeline/cold.rs", code: 'use crate::pipeline::staging::validate_code_map_target as validate; fn publish_staged_generation() { validate(); }' }
+        - name: grouped_aliased_adapter_under_lock
+          files:
+            - { path: "crates/acdd-code/src/adapter.rs", code: 'pub fn load_adapter_with_lint() {} pub struct Other;' }
+            - { path: "crates/acdd-code/src/pipeline/cold.rs", code: 'use crate::adapter::{load_adapter_with_lint as load, Other}; fn publish_staged_generation() { let _ = Other; load(); }' }
+      pass:
+        - name: pre_lock_validation
+          path: "crates/acdd-code/src/pipeline/cold.rs"
+          code: 'fn validate_code_map_target() {} fn prepare_stage_dir() { validate_code_map_target(); } fn publish_staged_generation() {}'
+        - name: pre_lock_aliased_validation
+          files:
+            - { path: "crates/acdd-code/src/pipeline/staging.rs", code: 'pub fn validate_code_map_target() {}' }
+            - { path: "crates/acdd-code/src/pipeline/cold.rs", code: 'use crate::pipeline::staging::validate_code_map_target as validate; fn prepare_stage_dir() { validate(); } fn publish_staged_generation() {}' }
+      skip:
+        - path: "crates/acdd-code/src/pipeline/staging.rs"
+          code: 'fn validate_code_map_target() {} fn publish_staged_generation() { validate_code_map_target(); }'

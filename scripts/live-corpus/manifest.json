@@ -15,6 +15,9 @@
         "max_errors": 0,
         "max_warnings": 2700,
         "min_score": 50,
+        "max_cold_build_ms": 15000,
+        "max_warm_noop_ms": 500,
+        "max_publish_ms": 1000,
         "docs_check_must_pass": true,
         "retained_defects": ["arch.design_depth.wide_directory:packages/cli/src/contextunity/cli", "dead_tails.unreachable:packages/cli/src/contextunity/cli/client.py"]
       }
@@ -33,6 +36,9 @@
         "max_errors": 0,
         "max_warnings": 330,
         "min_score": 70,
+        "max_cold_build_ms": 10000,
+        "max_warm_noop_ms": 400,
+        "max_publish_ms": 1000,
         "docs_check_must_pass": false,
         "retained_defects": ["arch.design_depth.pass_through:frontend/src/column-settings/host.ts", "syntax.cognitive_complexity_exceeded:frontend/src/grid-view/actions.ts"]
       }
@@ -50,6 +56,9 @@
         "max_errors": 0,
         "max_warnings": 2650,
         "min_score": 65,
+        "max_cold_build_ms": 20000,
+        "max_warm_noop_ms": 500,
+        "max_publish_ms": 1000,
         "docs_check_must_pass": false,
         "retained_defects": ["syntax.cognitive_complexity_exceeded:scripts/build_pim_tailwind_css.py", "dead_tails.unreachable:scripts/migrate_to_unified_db.sh"]
       }
@@ -67,6 +76,9 @@
         "max_errors": 0,
         "max_warnings": 125,
         "min_score": 85,
+        "max_cold_build_ms": 10000,
+        "max_warm_noop_ms": 400,
+        "max_publish_ms": 1000,
         "docs_check_must_pass": true,
         "retained_defects": ["docs.invariant_without_test_reach:docs/architecture/06-invariants.md", "syntax.intra_crate_type_homonym:src/contextunity/erp/catalog/migrations/0001_initial.py"]
       }
@@ -84,6 +96,9 @@
         "max_errors": 0,
         "max_warnings": 220,
         "min_score": 85,
+        "max_cold_build_ms": 10000,
+        "max_warm_noop_ms": 400,
+        "max_publish_ms": 1000,
         "docs_check_must_pass": false,
         "retained_defects": ["dead_tails.phantom_tested:horoshop-admin-api/src/horoshop_admin/admin.py"]
       }
@@ -101,6 +116,9 @@
         "max_errors": 0,
         "max_warnings": 3450,
         "min_score": 40,
+        "max_cold_build_ms": 15000,
+        "max_warm_noop_ms": 500,
+        "max_publish_ms": 1000,
         "docs_check_must_pass": false,
         "retained_defects": ["syntax.parse_gap:hooks/antigravity/mempal_wake_hook_antigravity.sh"]
       }
@@ -121,6 +139,9 @@
         "max_errors": 11,
         "max_warnings": 1600,
         "min_score": 70,
+        "max_cold_build_ms": 10000,
+        "max_warm_noop_ms": 400,
+        "max_publish_ms": 1000,
         "docs_check_must_pass": true,
         "notes": "11 hard Authoritative JS syntax.parse errors are Qt Quick QML-JS files under shell/ using non-ECMAScript .pragma library/.import directives; 0 hard CSS/Bash errors (tree-sitter-css 0.25.0 fixed whatsapp.css; 21 Bash files / 91 findings emit BestEffort syntax.parse_gap warnings including image-target.sh).",
         "retained_defects": ["syntax.parse_gap:install/helpers/image-target.sh"]
@@ -140,6 +161,9 @@
         "max_errors": 0,
         "max_warnings": 0,
         "min_score": 95,
+        "max_cold_build_ms": 20000,
+        "max_warm_noop_ms": 500,
+        "max_publish_ms": 1000,
         "docs_check_must_pass": true,
         "retained_defects": []
       }

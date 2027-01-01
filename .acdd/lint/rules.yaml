@@ -1726,18 +1726,46 @@ rules:
     to:
       external_symbols: ["rayon"]
     owner_paths:
-      - "crates/acdd-code/src/scanner/**"
-      - "crates/acdd-code/src/pipeline/**"
-      - "crates/acdd-code/src/linker/**"
+      - "crates/acdd-code/src/scanner/mod.rs"
+      - "crates/acdd-code/src/pipeline/cold_extraction.rs"
+      - "crates/acdd-code/src/pipeline/invalidation.rs"
+      - "crates/acdd-code/src/pipeline/delta_hydration.rs"
+      - "crates/acdd-code/src/pipeline/delta_frontiers/mod.rs"
+      - "crates/acdd-code/src/pipeline/delta_frontiers/admission.rs"
+      - "crates/acdd-code/src/linker/mod.rs"
+      - "crates/acdd-code/src/linker/indexing.rs"
+      - "crates/acdd-code/src/linker/model/compact.rs"
+      - "crates/acdd-code/src/linker/facts/semantic.rs"
+      - "crates/acdd-code/src/linker/semantic_context/file_imports.rs"
+      - "crates/acdd-code/src/linker/resolution/mod.rs"
+      - "crates/acdd-code/src/linker/framework/framework_relations.rs"
+      - "crates/acdd-code/src/linker/value_flow/initialize.rs"
+      - "crates/acdd-code/src/linker/value_flow/call_result_hints.rs"
+      - "crates/acdd-code/src/linker/python/receivers.rs"
+      - "crates/acdd-code/src/linker/rust/import_anchors.rs"
+      - "crates/acdd-code/src/linker/rust/forwarding/mod.rs"
+      - "crates/acdd-code/src/linker/rust/profile_linker/mod.rs"
+      - "crates/acdd-code/src/linker/rust/profile_linker/deref_targets.rs"
       - "crates/acdd-code/src/models/interner.rs"
-      - "crates/acdd-code/src/store/writer/**"
-      - "crates/acdd-code/src/store/commitments/**"
-      - "crates/acdd-code/src/spectrum/lint/**"
-      - "crates/acdd-code/src/spectrum/traversal/framework_conventions.rs"
       - "crates/acdd-code/src/models/compact_graph.rs"
       - "crates/acdd-code/src/semantic/typed_facts/bundle.rs"
-    message: "rayon usage is confined to top-level parallel owners in crates/acdd-code/src (never inside ast/ or languages/ extraction workers)"
-    fix: "Keep parallelism in top-level acdd-code owners; run sequential iteration in ast/, languages/, core, lint, state, and host layers."
+      - "crates/acdd-code/src/store/writer/mod.rs"
+      - "crates/acdd-code/src/store/writer/seal.rs"
+      - "crates/acdd-code/src/store/writer/dictionary.rs"
+      - "crates/acdd-code/src/store/writer/ingest/mod.rs"
+      - "crates/acdd-code/src/store/writer/ingest/node_rows.rs"
+      - "crates/acdd-code/src/store/writer/ingest/node_search.rs"
+      - "crates/acdd-code/src/store/writer/graph_persistence/mod.rs"
+      - "crates/acdd-code/src/store/writer/graph_persistence/coverage.rs"
+      - "crates/acdd-code/src/store/commitments/snapshot.rs"
+      - "crates/acdd-code/src/store/commitments/domain_leaves.rs"
+      - "crates/acdd-code/src/store/commitments/coverage_leaves.rs"
+      - "crates/acdd-code/src/store/commitments/tests.rs"
+      - "crates/acdd-code/src/spectrum/lint/arch/mod.rs"
+      - "crates/acdd-code/src/spectrum/lint/ast_pattern.rs"
+      - "crates/acdd-code/src/spectrum/traversal/framework_conventions.rs"
+    message: "rayon usage is confined to explicit top-level parallel owners in crates/acdd-code/src (never inside sequential writer/commitment/pipeline modules, ast/, or languages/)"
+    fix: "Keep parallelism in explicit top-level acdd-code parallel owners; run sequential iteration in payload_store, leaf_store, cold publish, ast/, languages/, core, state, and host layers."
     examples:
       fail:
         - name: host_cli
@@ -1750,12 +1778,16 @@ rules:
           code: |
             use rayon::prelude::*;
             pub fn bad(items: &[u8]) -> usize { items.par_iter().count() }
+        - { name: sequential_payload_store, path: "crates/acdd-code/src/store/writer/payload_store.rs", code: "use rayon::prelude::*;\npub fn bad(items: &[u8]) -> usize { items.par_iter().count() }" }
+        - { name: sequential_leaf_store, path: "crates/acdd-code/src/store/commitments/leaf_store.rs", code: "use rayon::prelude::*;\npub fn bad(items: &[u8]) -> usize { items.par_iter().count() }" }
+        - { name: sequential_cold_pipeline, path: "crates/acdd-code/src/pipeline/cold.rs", code: "use rayon::prelude::*;\npub fn bad(items: &[u8]) -> usize { items.par_iter().count() }" }
+        - { name: sequential_linker_alias_resolver, path: "crates/acdd-code/src/linker/rust/forwarding/alias_resolver.rs", code: "use rayon::prelude::*;\npub fn bad(items: &[u8]) -> usize { items.par_iter().count() }" }
       pass:
         - path: "src/cli/sample.rs"
           code: |
             pub fn good(items: &[u8]) -> usize { items.iter().count() }
       skip:
-        - path: "crates/acdd-code/src/scanner/sample.rs"
+        - path: "crates/acdd-code/src/scanner/mod.rs"
           code: |
             use rayon::prelude::*;
             pub fn owner(items: &[u8]) -> usize { items.par_iter().count() }

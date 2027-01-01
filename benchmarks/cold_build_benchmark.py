@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cold build benchmark for ACDD v0.6.2 (single-binary and optional paired mode)."""
+"""Cold build benchmark for standalone acdd-code (single-binary and optional paired mode)."""
 
 from __future__ import annotations
 
@@ -8,66 +8,116 @@ import hashlib
 import json
 import os
 import pathlib
+import shutil
 import sqlite3
 import statistics
 import subprocess
 import sys
 import tempfile
+import time
 from typing import Any
 
+sys.dont_write_bytecode = True
+
 from benchmark_profile import (
+    clone_tracked_workspace,
     database_bytes,
     resolve_binary,
-    run_cli_json,
     summarize_series,
 )
 from cold_coverage_metrics import compare_evidence, digest, evidence, metrics
 
 
+def _run_code_json(
+    binary: pathlib.Path,
+    repo: pathlib.Path,
+    db: pathlib.Path,
+    subcommand: list[str],
+    work: pathlib.Path,
+    extra_env: dict[str, str] | None = None,
+    label: str = "code",
+) -> dict[str, Any]:
+    """Execute standalone `<acdd-code> --root <repo> --db <db> <subcommand...>` with wait4 metrics."""
+    stdout_path = work / f"{label}.stdout"
+    stderr_path = work / f"{label}.stderr"
+    command = [str(binary), "--root", str(repo), "--db", str(db), *subcommand]
+    environment = os.environ.copy()
+    if extra_env:
+        environment.update(extra_env)
+    host_load_before = list(os.getloadavg()) if hasattr(os, "getloadavg") else None
+    started = time.perf_counter()
+    with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
+        process = subprocess.Popen(command, cwd=repo, env=environment, stdout=stdout, stderr=stderr)
+        usage = None
+        if hasattr(os, "wait4"):
+            while True:
+                try:
+                    _, status, usage = os.wait4(process.pid, 0)
+                    break
+                except InterruptedError:
+                    continue
+            process.returncode = os.waitstatus_to_exitcode(status)
+        else:
+            process.wait()
+    elapsed = time.perf_counter() - started
+    stdout_text = stdout_path.read_text(errors="replace")
+    stderr_text = stderr_path.read_text(errors="replace")
+    if process.returncode:
+        detail = stderr_text.strip() or stdout_text.strip()
+        raise RuntimeError(f"{subcommand[0]} failed ({process.returncode}) for {binary}: {detail}")
+    try:
+        payload = json.loads(stdout_text)
+    except json.JSONDecodeError as error:
+        raise RuntimeError(f"{subcommand[0]} returned invalid JSON for {binary}: {error}") from error
+    if not isinstance(payload, dict):
+        raise RuntimeError(f"{subcommand[0]} returned non-object JSON for {binary}")
+    if payload.get("kind") == "error":
+        raise RuntimeError(f"{subcommand[0]} returned error payload: {payload.get('message')}")
+    result: dict[str, Any] = {
+        "wall_seconds": elapsed,
+        "wall_ms": elapsed * 1000.0,
+        "host_load_before": host_load_before,
+        "host_load_after": list(os.getloadavg()) if hasattr(os, "getloadavg") else None,
+        "payload": payload,
+    }
+    if usage is not None:
+        result["user_seconds"] = usage.ru_utime
+        result["system_seconds"] = usage.ru_stime
+        result["cpu_seconds"] = usage.ru_utime + usage.ru_stime
+        peak_rss = usage.ru_maxrss
+        result["peak_rss_bytes"] = peak_rss if os.uname().sysname == "Darwin" else peak_rss * 1024
+        result["peak_rss_mib"] = result["peak_rss_bytes"] / (1024.0 * 1024.0)
+    return result
+
+
 def query_overview(binary: pathlib.Path, repo: pathlib.Path, db: pathlib.Path) -> dict[str, Any]:
-    command = [
-        str(binary),
-        "--root",
-        str(repo),
-        "--db",
-        str(db),
-        "--profile",
-        "code",
-        "--format",
-        "json",
-        "query",
-        "overview",
-    ]
+    command = [str(binary), "--root", str(repo), "--db", str(db), "overview"]
     result = subprocess.run(command, cwd=repo, check=False, capture_output=True, text=True)
     if result.returncode:
         raise RuntimeError(
-            f"query overview failed ({result.returncode}) for {binary}: {result.stderr.strip()}"
+            f"overview failed ({result.returncode}) for {binary}: {result.stderr.strip()}"
         )
     try:
         overview = json.loads(result.stdout)
     except json.JSONDecodeError as error:
-        raise RuntimeError(f"query overview returned invalid JSON for {binary}: {error}") from error
-
-    metadata = {row["key"]: row["value"] for row in overview.get("metadata", [])}
-    if pathlib.Path(metadata.get("workspace_root", "")).resolve() != repo:
-        raise RuntimeError(
-            f"index root mismatch: expected {repo}, got {metadata.get('workspace_root')!r}"
-        )
-    counts = overview.get("counts")
-    languages = overview.get("languages", {}).get("items", [])
-    if not isinstance(counts, dict) or not isinstance(languages, list):
-        raise RuntimeError("query overview is missing graph counts or language coverage")
+        raise RuntimeError(f"overview returned invalid JSON for {binary}: {error}") from error
+    if not isinstance(overview, dict) or overview.get("kind") != "overview":
+        raise RuntimeError(f"overview returned unexpected payload for {binary}: {overview!r}")
 
     with sqlite3.connect(f"file:{db}?mode=ro", uri=True) as connection:
         persisted_metadata = dict(
             connection.execute(
-                "SELECT key,value FROM metadata WHERE key IN ('index_semantics_version','indexer_engine')"
+                "SELECT key,value FROM metadata WHERE key IN "
+                "('workspace_root','index_semantics_version','indexer_engine')"
             )
         )
         statuses = dict(
             connection.execute(
                 "SELECT status,sum(records) FROM coverage_language_counts GROUP BY status"
             )
+        )
+        parse_errors = int(
+            connection.execute("SELECT COUNT(*) FROM errors").fetchone()[0]
         )
         components = [
             row[0]
@@ -77,17 +127,29 @@ def query_overview(binary: pathlib.Path, repo: pathlib.Path, db: pathlib.Path) -
             )
         ]
 
+    workspace_root = persisted_metadata.get("workspace_root", "")
+    if pathlib.Path(workspace_root).resolve() != repo:
+        raise RuntimeError(f"index root mismatch: expected {repo}, got {workspace_root!r}")
+
     resolved = int(statuses.get("resolved", 0))
     ambiguous = int(statuses.get("ambiguous", 0))
     unresolved = int(statuses.get("unresolved", 0))
     external = int(statuses.get("external", 0))
     resolvable = resolved + ambiguous + unresolved
+    counts = {
+        "files": int(overview["files"]),
+        "nodes": int(overview["nodes"]),
+        "edges": int(overview["edges"]),
+        "doc_sections": int(overview["doc_sections"]),
+        "parse_errors": parse_errors,
+        "unresolved": unresolved,
+        "external_imports": external,
+    }
 
     return {
-        "workspace_root": metadata["workspace_root"],
+        "workspace_root": workspace_root,
         "index_semantics_version": persisted_metadata.get("index_semantics_version"),
         "indexer_engine": persisted_metadata.get("indexer_engine"),
-        "compiled_profiles": overview.get("compiled_profiles"),
         "counts": counts,
         "resolution": {
             "resolved": resolved,
@@ -130,23 +192,27 @@ def run_single_cold_build(
     binary: pathlib.Path,
     repo: pathlib.Path,
     repetition: int,
+    full: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     with tempfile.TemporaryDirectory(prefix="acdd-cold-bench-") as directory:
         work = pathlib.Path(directory)
+        shutil.rmtree(repo / ".acdd", ignore_errors=True)
         db = work / "index.sqlite"
-        timing = run_cli_json(
+        subcommand = ["build", "--full"] if full else ["build"]
+        timing = _run_code_json(
             binary=binary,
             repo=repo,
             db=db,
-            subcommand=["build"],
+            subcommand=subcommand,
             work=work,
-            extra_env={"ACDD_EXTRACTION_CACHE_DIR": str(work / "extraction-cache")},
             label="build",
         )
         if not db.is_file():
             raise RuntimeError(f"build succeeded without creating its database: {db}")
 
         build = timing["payload"]
+        if build.get("kind") != "build":
+            raise RuntimeError(f"build returned unexpected payload kind: {build.get('kind')!r}")
         db_bytes = database_bytes(db)
         graph = query_overview(binary, repo, db)
         graph_evidence = evidence(db)
@@ -259,6 +325,7 @@ def benchmark_cold(
     baseline_binary: str | pathlib.Path | None = None,
     max_peak_rss_mb: float | None = None,
     comparison_policy: str = "strict",
+    full: bool = False,
 ) -> dict[str, Any]:
     repo_path = pathlib.Path(repo).expanduser().resolve()
     if not repo_path.is_dir() or not (repo_path / "acdd.yaml").is_file():
@@ -269,91 +336,96 @@ def benchmark_cold(
     candidate_bin = resolve_binary(binary)
     baseline_bin = resolve_binary(baseline_binary) if baseline_binary else None
 
-    if baseline_bin is None:
-        runs: list[dict[str, Any]] = []
-        for idx in range(repeats):
-            run, _ = run_single_cold_build(candidate_bin, repo_path, idx + 1)
-            runs.append(run)
-            print(
-                f"[cold] run {idx + 1}/{repeats}: {run['wall_ms']:.1f}ms "
-                f"rss={run['peak_rss_mib']}MiB db={run['db_size_mib']}MiB",
-                file=sys.stderr,
-                flush=True,
-            )
-        summary = summarize_cold_runs(runs)
-        report: dict[str, Any] = {
-            "mode": "single",
-            "workspace": str(repo_path),
-            "binary": str(candidate_bin),
-            "binary_sha256": hashlib.sha256(candidate_bin.read_bytes()).hexdigest(),
-            "database_policy": "fresh temporary database and extraction cache per run; removed on completion",
-            "os_page_cache_policy": "not flushed; only index and extraction caches are cold",
-            "summary": summary,
-            "passed": summary["deterministic_output_root"],
-        }
-    else:
-        results: dict[str, list[dict[str, Any]]] = {"baseline": [], "candidate": []}
-        binaries = {"baseline": baseline_bin, "candidate": candidate_bin}
-        first_evidence: dict[str, dict[str, Any]] = {}
-        for idx in range(repeats):
-            order = ("baseline", "candidate") if idx % 2 == 0 else ("candidate", "baseline")
-            for label in order:
-                run, graph_ev = run_single_cold_build(binaries[label], repo_path, idx + 1)
-                results[label].append(run)
-                if label not in first_evidence:
-                    first_evidence[label] = graph_ev
+    with tempfile.TemporaryDirectory(prefix="acdd-cold-ws-") as ws_dir:
+        isolated_repo = (pathlib.Path(ws_dir) / "workspace").resolve()
+        clone_tracked_workspace(repo_path, isolated_repo)
+        if baseline_bin is None:
+            runs: list[dict[str, Any]] = []
+            for idx in range(repeats):
+                run, _ = run_single_cold_build(candidate_bin, isolated_repo, idx + 1, full=full)
+                runs.append(run)
                 print(
-                    f"[cold:{label}] run {idx + 1}/{repeats}: {run['wall_ms']:.1f}ms",
+                    f"[cold] run {idx + 1}/{repeats}: {run['wall_ms']:.1f}ms "
+                    f"rss={run['peak_rss_mib']}MiB db={run['db_size_mib']}MiB",
                     file=sys.stderr,
                     flush=True,
                 )
-        baseline_sum = summarize_cold_runs(results["baseline"])
-        candidate_sum = summarize_cold_runs(results["candidate"])
-        ev_diff = compare_evidence(first_evidence["baseline"], first_evidence["candidate"])
-        code_coverage_preserved = not any(
-            ev_diff[key]
-            for key in (
-                "lost_code_files",
-                "lost_code_nodes",
-                "lost_exact_call_pairs",
-                "lost_exact_call_occurrences",
-                "lost_code_edges",
-                "lost_resolved_references",
+            summary = summarize_cold_runs(runs)
+            report: dict[str, Any] = {
+                "mode": "single",
+                "workspace": str(repo_path),
+                "binary": str(candidate_bin),
+                "binary_sha256": hashlib.sha256(candidate_bin.read_bytes()).hexdigest(),
+                "database_policy": "disposable workspace clone with fresh .acdd/ and temporary database per run; removed on completion; source workspace untouched",
+                "os_page_cache_policy": "not flushed; no separate extraction cache directory",
+                "summary": summary,
+                "passed": summary["deterministic_output_root"],
+            }
+        else:
+            results: dict[str, list[dict[str, Any]]] = {"baseline": [], "candidate": []}
+            binaries = {"baseline": baseline_bin, "candidate": candidate_bin}
+            first_evidence: dict[str, dict[str, Any]] = {}
+            for idx in range(repeats):
+                order = ("baseline", "candidate") if idx % 2 == 0 else ("candidate", "baseline")
+                for label in order:
+                    run, graph_ev = run_single_cold_build(
+                        binaries[label], isolated_repo, idx + 1, full=full
+                    )
+                    results[label].append(run)
+                    if label not in first_evidence:
+                        first_evidence[label] = graph_ev
+                    print(
+                        f"[cold:{label}] run {idx + 1}/{repeats}: {run['wall_ms']:.1f}ms",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+            baseline_sum = summarize_cold_runs(results["baseline"])
+            candidate_sum = summarize_cold_runs(results["candidate"])
+            ev_diff = compare_evidence(first_evidence["baseline"], first_evidence["candidate"])
+            code_coverage_preserved = not any(
+                ev_diff[key]
+                for key in (
+                    "lost_code_files",
+                    "lost_code_nodes",
+                    "lost_exact_call_pairs",
+                    "lost_exact_call_occurrences",
+                    "lost_code_edges",
+                    "lost_resolved_references",
+                )
+            ) and not ev_diff["aligned_test_reachability"]["lost_production_nodes"]
+            comp = compare_cold(baseline_sum, candidate_sum)
+            semantic_parity = (
+                all(delta == 0 for delta in comp["graph_count_deltas"].values())
+                and comp["output_roots_match"]
             )
-        ) and not ev_diff["aligned_test_reachability"]["lost_production_nodes"]
-        comp = compare_cold(baseline_sum, candidate_sum)
-        semantic_parity = (
-            all(delta == 0 for delta in comp["graph_count_deltas"].values())
-            and comp["output_roots_match"]
-        )
-        passed = (
-            semantic_parity
-            if comparison_policy == "strict"
-            else (
-                code_coverage_preserved
-                and baseline_sum["deterministic_output_root"]
-                and candidate_sum["deterministic_output_root"]
+            passed = (
+                semantic_parity
+                if comparison_policy == "strict"
+                else (
+                    code_coverage_preserved
+                    and baseline_sum["deterministic_output_root"]
+                    and candidate_sum["deterministic_output_root"]
+                )
             )
-        )
-        report = {
-            "mode": "paired",
-            "workspace": str(repo_path),
-            "baseline_binary": str(baseline_bin),
-            "candidate_binary": str(candidate_bin),
-            "binary_sha256": {
-                "baseline": hashlib.sha256(baseline_bin.read_bytes()).hexdigest(),
-                "candidate": hashlib.sha256(candidate_bin.read_bytes()).hexdigest(),
-            },
-            "comparison_policy": comparison_policy,
-            "database_policy": "fresh temporary database and extraction cache per run; removed on completion",
-            "os_page_cache_policy": "not flushed; only index and extraction caches are cold",
-            "baseline": baseline_sum,
-            "candidate": candidate_sum,
-            "comparison": comp,
-            "code_coverage_preserved": code_coverage_preserved,
-            "semantic_parity": semantic_parity,
-            "passed": passed,
-        }
+            report = {
+                "mode": "paired",
+                "workspace": str(repo_path),
+                "baseline_binary": str(baseline_bin),
+                "candidate_binary": str(candidate_bin),
+                "binary_sha256": {
+                    "baseline": hashlib.sha256(baseline_bin.read_bytes()).hexdigest(),
+                    "candidate": hashlib.sha256(candidate_bin.read_bytes()).hexdigest(),
+                },
+                "comparison_policy": comparison_policy,
+                "database_policy": "disposable workspace clone with fresh .acdd/ and temporary database per run; removed on completion; source workspace untouched",
+                "os_page_cache_policy": "not flushed; no separate extraction cache directory",
+                "baseline": baseline_sum,
+                "candidate": candidate_sum,
+                "comparison": comp,
+                "code_coverage_preserved": code_coverage_preserved,
+                "semantic_parity": semantic_parity,
+                "passed": passed,
+            }
 
     if max_peak_rss_mb is not None:
         target_runs = report["summary"]["runs"] if baseline_bin is None else report["candidate"]["runs"]
@@ -372,9 +444,10 @@ def benchmark_cold(
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", type=pathlib.Path, default=pathlib.Path("."), help="workspace containing acdd.yaml")
-    parser.add_argument("--binary", required=True, help="ACDD executable or PATH command")
-    parser.add_argument("--baseline-binary", help="optional baseline ACDD executable for paired comparison")
+    parser.add_argument("--binary", required=True, help="standalone acdd-code executable or PATH command")
+    parser.add_argument("--baseline-binary", help="optional baseline acdd-code executable for paired comparison")
     parser.add_argument("--repeats", type=int, default=5, help="cold builds per binary (default: 5)")
+    parser.add_argument("--full", action="store_true", help="pass --full to acdd-code build")
     parser.add_argument("--max-peak-rss-mb", type=float, help="optional RSS limit in decimal MB")
     parser.add_argument("--comparison-policy", choices=("strict", "coverage"), default="strict")
     parser.add_argument("--output", type=pathlib.Path, help="optional JSON report output path")
@@ -388,6 +461,7 @@ def main() -> int:
             baseline_binary=args.baseline_binary,
             max_peak_rss_mb=args.max_peak_rss_mb,
             comparison_policy=args.comparison_policy,
+            full=args.full,
         )
     except (OSError, RuntimeError, ValueError) as error:
         parser.error(str(error))

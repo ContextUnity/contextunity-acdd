@@ -688,8 +688,8 @@ fn build_fastpath_telemetry_uptodate_zero_recode_doc_hydration_and_small_delta()
     assert_eq!(failed_receipt_report.verification_cache, Some(false));
     std::fs::remove_dir(&receipt).unwrap();
 
-    // 7. Standalone acdd-code CLI --full override vs default UpToDate
-    let run_cli = |args: &[&str]| -> BuildModeView {
+    // 7. Standalone acdd-code CLI --full override vs default UpToDate with telemetry parity
+    let run_cli = |args: &[&str]| -> acdd_core::ports::code_client::BuildReportView {
         let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_acdd-code"));
         crate::common::isolate_acdd_env(&mut cmd)
             .args(["-C", ws.root().to_str().unwrap()])
@@ -701,17 +701,38 @@ fn build_fastpath_telemetry_uptodate_zero_recode_doc_hydration_and_small_delta()
             String::from_utf8_lossy(&out.stderr)
         );
         match serde_json::from_slice::<CodeResponse>(&out.stdout).expect("CodeResponse") {
-            CodeResponse::Build(report) => report.build_mode.expect("build_mode"),
+            CodeResponse::Build(report) => *report,
             other => panic!("unexpected response: {other:?}"),
         }
     };
+    let cli_cold = run_cli(&["build"]);
     assert_eq!(
-        run_cli(&["build"]),
-        BuildModeView::Cold,
+        cli_cold.build_mode,
+        Some(BuildModeView::Cold),
         "different executable BuildFingerprint must fail closed to Cold"
     );
-    assert_eq!(run_cli(&["build"]), BuildModeView::UpToDate);
-    assert_eq!(run_cli(&["build", "--full"]), BuildModeView::Cold);
+    let cli_noop = run_cli(&["build"]);
+    assert_eq!(
+        (
+            cli_noop.build_mode,
+            cli_noop.output_root.as_str(),
+            cli_noop.files,
+            cli_noop.nodes,
+            cli_noop.edges,
+            cli_noop.doc_sections,
+        ),
+        (
+            Some(BuildModeView::UpToDate),
+            cli_cold.output_root.as_str(),
+            cli_cold.files,
+            cli_cold.nodes,
+            cli_cold.edges,
+            cli_cold.doc_sections,
+        )
+    );
+    let cli_full = run_cli(&["build", "--full"]);
+    assert_eq!(cli_full.build_mode, Some(BuildModeView::Cold));
+    assert_eq!(cli_full.output_root, cli_cold.output_root);
 
     // 8. Linked-workspace Markdown doc stays strictly fail-closed while linked code hydrates
     let linked_ws = Workspace::new();

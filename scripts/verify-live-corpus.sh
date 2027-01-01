@@ -205,9 +205,13 @@ for ((i=0; i<repo_count; i++)); do
     max_errors="$(jq -r ".repos[$i].rules.max_errors // \"none\"" "$manifest_path")"
     max_warnings="$(jq -r ".repos[$i].rules.max_warnings // \"none\"" "$manifest_path")"
     min_score="$(jq -r ".repos[$i].rules.min_score // \"none\"" "$manifest_path")"
+    max_cold_ms="$(jq -r ".repos[$i].rules.max_cold_build_ms // empty" "$manifest_path")"
+    max_noop_ms="$(jq -r ".repos[$i].rules.max_warm_noop_ms // empty" "$manifest_path")"
+    max_pub_ms="$(jq -r ".repos[$i].rules.max_publish_ms // empty" "$manifest_path")"
     docs_must_pass="$(jq -r ".repos[$i].rules.docs_check_must_pass // false" "$manifest_path")"
 
     build_json="${run_tmp}/out/${name}.build.json"
+    noop_json="${run_tmp}/out/${name}.noop.json"
     score_json="${run_tmp}/out/${name}.score.json"
     lint_json="${run_tmp}/out/${name}.lint.json"
     overview_json="${run_tmp}/out/${name}.overview.json"
@@ -225,6 +229,8 @@ for ((i=0; i<repo_count; i++)); do
 
     build_rc=0
     "$acdd_bin" -C "$ws" "${cfg_args[@]}" --format json build >"$build_json" 2>"${build_json}.err" || build_rc=$?
+    noop_rc=0
+    "$acdd_bin" -C "$ws" "${cfg_args[@]}" --format json build >"$noop_json" 2>"${noop_json}.err" || noop_rc=$?
     score_rc=0
     "$acdd_bin" -C "$ws" "${cfg_args[@]}" --format json score >"$score_json" 2>"${score_json}.err" || score_rc=$?
     lint_rc=0
@@ -244,11 +250,22 @@ for ((i=0; i<repo_count; i++)); do
         [ -n "$copied_docs_cfg" ] && rm -f "$copied_docs_cfg"
     fi
 
-    files="$(jq -er '.stats.files // .files // empty' "$build_json" 2>/dev/null || echo "?")"
-    nodes="$(jq -er '.stats.nodes // .nodes // "n/a"' "$build_json" 2>/dev/null || echo "?")"
-    output_root="$(jq -er '.output_root // empty' "$build_json" 2>/dev/null || echo "")"
-    elapsed_ms="$(jq -er '.stats.elapsed_ms // .elapsed_ms // empty' "$build_json" 2>/dev/null || echo "?")"
-    link_wait_ms="$(jq -er '.stats.link_wait_ms // .link_wait_ms // 0' "$build_json" 2>/dev/null || echo "?")"
+    files="$(jq -er 'if (.files | type=="number" and .>=0 and floor==.) then .files else empty end' "$build_json" 2>/dev/null || echo "?")"
+    nodes="$(jq -er 'if (.nodes | type=="number" and .>=0 and floor==.) then .nodes else empty end' "$build_json" 2>/dev/null || echo "?")"
+    edges="$(jq -er 'if (.edges | type=="number" and .>=0 and floor==.) then .edges else empty end' "$build_json" 2>/dev/null || echo "?")"
+    doc_sections="$(jq -er 'if (.doc_sections | type=="number" and .>=0 and floor==.) then .doc_sections else empty end' "$build_json" 2>/dev/null || echo "?")"
+    build_mode="$(jq -er 'if (.build_mode | type=="string") then .build_mode else empty end' "$build_json" 2>/dev/null || echo "?")"
+    output_root="$(jq -er 'if (.output_root | type=="string" and length>0) then .output_root else empty end' "$build_json" 2>/dev/null || echo "")"
+    elapsed_ms="$(jq -er 'if (.elapsed_ms | type=="number" and .>=0) then .elapsed_ms else empty end' "$build_json" 2>/dev/null || echo "?")"
+    publish_ms="$(jq -er 'if (.publish_ms | type=="number" and .>=0) then .publish_ms else empty end' "$build_json" 2>/dev/null || echo "?")"
+    link_wait_ms="$(jq -er 'if (.link_wait_ms == null) then 0 elif (.link_wait_ms | type=="number" and .>=0) then .link_wait_ms else empty end' "$build_json" 2>/dev/null || echo "?")"
+    noop_mode="$(jq -er 'if (.build_mode | type=="string") then .build_mode else empty end' "$noop_json" 2>/dev/null || echo "?")"
+    noop_root="$(jq -er 'if (.output_root | type=="string" and length>0) then .output_root else empty end' "$noop_json" 2>/dev/null || echo "")"
+    noop_files="$(jq -er 'if (.files | type=="number" and .>=0 and floor==.) then .files else empty end' "$noop_json" 2>/dev/null || echo "?")"
+    noop_nodes="$(jq -er 'if (.nodes | type=="number" and .>=0 and floor==.) then .nodes else empty end' "$noop_json" 2>/dev/null || echo "?")"
+    noop_edges="$(jq -er 'if (.edges | type=="number" and .>=0 and floor==.) then .edges else empty end' "$noop_json" 2>/dev/null || echo "?")"
+    noop_docs="$(jq -er 'if (.doc_sections | type=="number" and .>=0 and floor==.) then .doc_sections else empty end' "$noop_json" 2>/dev/null || echo "?")"
+    noop_elapsed_ms="$(jq -er 'if (.elapsed_ms | type=="number" and .>=0) then .elapsed_ms else empty end' "$noop_json" 2>/dev/null || echo "?")"
     score_val="$(jq -er '.overall_score // .score // empty' "$score_json" 2>/dev/null || echo "?")"
     errors="$(jq -er '.counts.error // .summary.errors // empty' "$lint_json" 2>/dev/null || echo "?")"
     warnings="$(jq -er '.counts.warn // .summary.warnings // empty' "$lint_json" 2>/dev/null || echo "?")"
@@ -256,11 +273,39 @@ for ((i=0; i<repo_count; i++)); do
 
     reasons=()
     [ "$build_rc" -ne 0 ] && reasons+=("build_rc=${build_rc}")
+    [ "$noop_rc" -ne 0 ] && reasons+=("noop_rc=${noop_rc}")
     [ "$score_rc" -ne 0 ] && reasons+=("score_rc=${score_rc}")
     [ "$lint_rc" -gt 1 ] && reasons+=("lint_rc=${lint_rc}")
-    if ! is_uint "$files" || { [ "$nodes" != "n/a" ] && ! is_uint "$nodes"; } || { [ "$nodes" = "n/a" ] && [ -z "$output_root" ]; }; then
-        reasons+=("invalid_build_json(f=${files},n=${nodes})")
+    [ "$build_mode" != "cold" ] && reasons+=("cold_mode=${build_mode}")
+    if ! is_uint "$files" || ! is_uint "$nodes" || ! is_uint "$edges" || ! is_uint "$doc_sections" || [ -z "$output_root" ]; then
+        reasons+=("invalid_build_json(f=${files},n=${nodes},e=${edges},d=${doc_sections})")
     fi
+    if ! is_num "$elapsed_ms" || ! is_num "$publish_ms" || ! is_num "$link_wait_ms" \
+        || ! jq -e 'def nn: type=="number" and .>=0; (.persistence | type=="object" and ([.bulk_paths_ms,.persist_files_ms,.fts_insert_ms,.doc_fts_insert_ms,.persist_graph_ms,.indexes_ms,.seal_ms,.seal_projection_ms,.seal_fts_ms,.seal_snapshot_ms,.seal_snapshot_logical_domains_ms,.seal_snapshot_install_ms,.encode_facts_ms,.restore_payload_ms] | all(nn))) and (.linker | type=="object" and ([.index_ms,.value_flow_ms,.resolve_ms,.merge_ms,.total_ms] | all(nn)))' "$build_json" >/dev/null 2>&1; then
+        reasons+=("incomplete_build_telemetry(elapsed=${elapsed_ms},pub=${publish_ms},link_wait=${link_wait_ms})")
+    fi
+    if ! jq -e ".repos[$i].rules | ([.max_cold_build_ms,.max_warm_noop_ms,.max_publish_ms] | all(type==\"number\" and .>0))" "$manifest_path" >/dev/null 2>&1; then
+        reasons+=("missing_perf_budgets(cold=${max_cold_ms},noop=${max_noop_ms},pub=${max_pub_ms})")
+    else
+        is_num "$elapsed_ms" && awk -v v="$elapsed_ms" -v b="$max_cold_ms" 'BEGIN{exit !(v+0 > b+0)}' && reasons+=("cold_ms=${elapsed_ms}>${max_cold_ms}")
+        is_num "$publish_ms" && awk -v v="$publish_ms" -v b="$max_pub_ms" 'BEGIN{exit !(v+0 > b+0)}' && reasons+=("publish_ms=${publish_ms}>${max_pub_ms}")
+    fi
+    [ "$noop_mode" != "up_to_date" ] && reasons+=("noop_mode=${noop_mode}")
+    if [ -z "$noop_root" ] || [ "$noop_root" != "$output_root" ] \
+        || ! is_uint "$noop_files" || ! is_uint "$noop_nodes" || ! is_uint "$noop_edges" || ! is_uint "$noop_docs" \
+        || [ "$noop_files" != "$files" ] || [ "$noop_nodes" != "$nodes" ] || [ "$noop_edges" != "$edges" ] || [ "$noop_docs" != "$doc_sections" ]; then
+        reasons+=("noop_telemetry_mismatch(f=${noop_files},n=${noop_nodes},e=${noop_edges},d=${noop_docs})")
+    fi
+    if ! is_num "$noop_elapsed_ms"; then
+        reasons+=("invalid_noop_elapsed=${noop_elapsed_ms}")
+    elif is_num "$max_noop_ms" && awk -v v="$noop_elapsed_ms" -v b="$max_noop_ms" 'BEGIN{exit !(v+0 > b+0)}'; then
+        reasons+=("warm_noop_ms=${noop_elapsed_ms}>${max_noop_ms}")
+    fi
+    orphan_overlays=0
+    if [ -d "${ws}/.acdd/overlays" ]; then
+        orphan_overlays="$(find "${ws}/.acdd/overlays" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')"
+    fi
+    [ "$orphan_overlays" -ne 0 ] && reasons+=("orphan_overlays=${orphan_overlays}")
     if ! is_num "$score_val"; then
         reasons+=("invalid_score_json(s=${score_val})")
     elif [ "$min_score" != "none" ] && awk -v s="$score_val" -v m="$min_score" 'BEGIN{exit !(s+0 < m+0)}'; then
@@ -314,12 +359,12 @@ for ((i=0; i<repo_count; i++)); do
     [ -n "$copied_emb_cfg" ] && rm -f "$copied_emb_cfg"
 
     if [ "${#reasons[@]}" -gt 0 ]; then
-        echo "RESULT repo=${name} status=fail files=${files} nodes=${nodes} elapsed_ms=${elapsed_ms} link_wait_ms=${link_wait_ms} score=${score_val} errors=${errors} warnings=${warnings} partial=${partial_n} docs_rc=${docs_rc} reasons=$(IFS=,; echo "${reasons[*]}")"
+        echo "RESULT repo=${name} status=fail files=${files} nodes=${nodes} elapsed_ms=${elapsed_ms} publish_ms=${publish_ms} noop_ms=${noop_elapsed_ms} link_wait_ms=${link_wait_ms} score=${score_val} errors=${errors} warnings=${warnings} partial=${partial_n} docs_rc=${docs_rc} reasons=$(IFS=,; echo "${reasons[*]}")"
         [ "$partial_n" != "0" ] && [ "$partial_n" != "?" ] && echo "  partial_rules: $(jq -c '.partial_rules' "$lint_json" 2>/dev/null || true)"
         [ "$docs_must_pass" = "true" ] && [ "$docs_rc" != "0" ] && echo "  docs_check: $(head -n 5 "$docs_out" 2>/dev/null | tr '\n' ' ' || true)"
         failures=$((failures + 1))
     else
-        echo "RESULT repo=${name} status=pass files=${files} nodes=${nodes} elapsed_ms=${elapsed_ms} link_wait_ms=${link_wait_ms} score=${score_val} errors=${errors} warnings=${warnings} partial=${partial_n} docs_rc=${docs_rc}"
+        echo "RESULT repo=${name} status=pass files=${files} nodes=${nodes} elapsed_ms=${elapsed_ms} publish_ms=${publish_ms} noop_ms=${noop_elapsed_ms} link_wait_ms=${link_wait_ms} score=${score_val} errors=${errors} warnings=${warnings} partial=${partial_n} docs_rc=${docs_rc}"
         passed=$((passed + 1))
     fi
 done
