@@ -49,33 +49,16 @@ pub(super) fn handle_request(
         CodeRequest::Build {
             output,
             adapter_path,
+            full: _,
         } => {
             let target = output
                 .as_deref()
                 .map(Path::new)
                 .map_or_else(|| db.to_path_buf(), |p| resolve_code_db_path(root, Some(p)));
-            let report = pipeline::build(root, &target, adapter_path.as_deref().map(Path::new))
+            let mut report = pipeline::build(root, &target, adapter_path.as_deref().map(Path::new))
                 .map_err(storage_err)?;
-            Ok(CodeResponse::Build {
-                output_root: report.output_root,
-                files: report.files,
-                output: target.display().to_string(),
-                link_wait_ms: report.link_wait_ms,
-                scan_ms: report.scan_ms,
-                extract_wall_ms: report.extract_wall_ms,
-                components_ms: report.components_ms,
-                persist_ms: report.persist_ms,
-                verify_ms: report.verify_ms,
-                publish_ms: report.publish_ms,
-                elapsed_ms: report.elapsed_ms,
-                link_ms: report.link_ms,
-                extract_ms: report.extract_ms,
-                staged_disk_bytes: report.staged_disk_bytes,
-                verification_cache: report.verification_cache,
-                pipeline: report.pipeline,
-                framework_rule_diagnostics: report.framework_rule_diagnostics,
-                cleanup_error: report.cleanup_error,
-            })
+            report.output = target.display().to_string();
+            Ok(CodeResponse::Build(Box::new(report)))
         }
         CodeRequest::HookProbe { paths, searches } => {
             let reader = open_reader(db, root)?;

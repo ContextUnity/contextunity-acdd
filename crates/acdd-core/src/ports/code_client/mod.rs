@@ -33,7 +33,8 @@ pub use read_search::{
 };
 pub use score::{RuleSuggestionView, ScoreResultView, ScorecardView};
 pub use wire::{
-    AnalyzeSummary, AstGrepResultView, BuildPipelineMetricsView, BuildReportView, CodeDocDetail,
+    AnalyzeSummary, AstGrepResultView, BuildLinkerBreakdownView, BuildModeView,
+    BuildPersistenceBreakdownView, BuildPipelineMetricsView, BuildReportView, CodeDocDetail,
     CodeHandshake, CodeLintOp, CodeReadMode, CodeRequest, CodeResponse, CodeSearchScope,
     DeltaReport, DisabledRuleView, EditPulseFindingView, FrameworkRuleDiagnosticView,
     FrameworkRuleIdentityView, HookPathSummary, LintAllowEntryView, LintFindingView, LintPageView,
@@ -207,6 +208,7 @@ mod tests {
     #[test]
     fn handshake_frame_bounds_and_deny_unknown_fields_matrix() {
         let cur = CodeHandshake::current().expect("current handshake");
+        assert_eq!(cur.protocol_version, 2);
         assert!(cur.check_compatibility(&cur).is_ok());
         for bad in [
             CodeHandshake {
@@ -437,12 +439,9 @@ mod tests {
             );
             match expected {
                 Some(want) => match res.unwrap().unwrap() {
-                    CodeResponse::Build {
-                        framework_rule_diagnostics,
-                        ..
-                    } => {
+                    CodeResponse::Build(report) => {
                         assert_eq!(
-                            framework_rule_diagnostics[0].removed_eligible_rule_identities,
+                            report.framework_rule_diagnostics[0].removed_eligible_rule_identities,
                             vec![want]
                         );
                     }
@@ -451,6 +450,80 @@ mod tests {
                 None => assert!(res.is_err(), "must reject malformed identity: {id_json}"),
             }
         }
+        // Build request full default + BuildReportView typed telemetry round-trip & deny_unknown_fields
+        assert_eq!(
+            read_ndjson_frame::<_, CodeRequest>(
+                &mut Cursor::new(b"{\"op\":\"build\",\"output\":null}\n"),
+                MAX_CODE_RPC_FRAME_BYTES
+            )
+            .unwrap(),
+            Some(CodeRequest::Build {
+                output: None,
+                adapter_path: None,
+                full: false,
+            })
+        );
+        let build_resp = CodeResponse::Build(Box::new(BuildReportView {
+            output_root: "r1".into(),
+            files: 4,
+            output: "db".into(),
+            build_mode: Some(BuildModeView::UpToDate),
+            nodes: Some(12),
+            edges: Some(7),
+            doc_sections: Some(2),
+            node_row_count: None,
+            node_row_insert_ms: None,
+            rows_ms: None,
+            link_ms: None,
+            link_wait_ms: None,
+            scan_ms: None,
+            extract_ms: None,
+            extract_wall_ms: None,
+            extract_cpu_ms: None,
+            components_ms: None,
+            sqlite_ingest_ms: None,
+            persist_ms: None,
+            verify_ms: None,
+            publish_ms: None,
+            elapsed_ms: None,
+            staged_disk_bytes: None,
+            linking_facts_mode: None,
+            preencoded_facts_ms: None,
+            memory_budget_bytes: None,
+            scanned_files: None,
+            scanned_bytes: None,
+            verification_cache: Some(true),
+            pipeline: None,
+            persistence: Some(BuildPersistenceBreakdownView {
+                seal_ms: 1.5,
+                ..Default::default()
+            }),
+            linker: Some(BuildLinkerBreakdownView {
+                value_flow_ms: 2.5,
+                ..Default::default()
+            }),
+            framework_rule_diagnostics: vec![],
+            cleanup_error: None,
+        }));
+        let mut build_wire = Vec::new();
+        write_ndjson_frame(&mut build_wire, &build_resp, MAX_CODE_RPC_FRAME_BYTES)
+            .expect("encode build resp");
+        let build_json = std::str::from_utf8(&build_wire).unwrap();
+        assert!(build_json.contains("\"kind\":\"build\""));
+        assert!(build_json.contains("\"build_mode\":\"up_to_date\""));
+        assert_eq!(
+            read_ndjson_frame::<_, CodeResponse>(
+                &mut Cursor::new(&build_wire),
+                MAX_CODE_RPC_FRAME_BYTES
+            )
+            .unwrap(),
+            Some(build_resp)
+        );
+        assert!(read_ndjson_frame::<_, CodeResponse>(
+            &mut Cursor::new(b"{\"kind\":\"build\",\"output_root\":\"r\",\"files\":1,\"output\":\"db\",\"extra\":1}\n"),
+            MAX_CODE_RPC_FRAME_BYTES
+        )
+        .is_err());
         assert_eq!(
             read_ndjson_frame::<_, CodeRequest>(&mut Cursor::new(b""), MAX_CODE_RPC_FRAME_BYTES)
                 .unwrap(),

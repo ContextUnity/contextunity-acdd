@@ -181,6 +181,7 @@ fn acdd_read_validates_ranges_and_argument_names_at_the_mcp_seam() {
         &acdd_core::ports::code_client::CodeRequest::Build {
             output: None,
             adapter_path: None,
+            full: false,
         },
     )
     .expect("acdd-code RPC should respond");

@@ -112,10 +112,11 @@ pub fn build_workspace_json(workspace: &Workspace, db: &Path) -> anyhow::Result<
             &CodeRequest::Build {
                 output: None,
                 adapter_path: None,
+                full: false,
             },
         )
     })? {
-        resp @ CodeResponse::Build { .. } => Ok(serde_json::to_value(&resp)?),
+        resp @ CodeResponse::Build(_) => Ok(serde_json::to_value(&resp)?),
         CodeResponse::Error { code, message } => anyhow::bail!("{code}: {message}"),
         other => anyhow::bail!("unexpected Build response: {other:?}"),
     }

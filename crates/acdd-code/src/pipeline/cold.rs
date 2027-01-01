@@ -350,8 +350,10 @@ fn atomic_build(
                 .and_then(Value::as_u64)
                 .context("missing files count")?,
             output: output.display().to_string(),
-            build_mode: Some(BuildMode::Cold.as_str().to_owned()),
+            build_mode: Some(acdd_core::ports::code_client::BuildModeView::Cold),
             nodes: raw_report.get("nodes").and_then(Value::as_u64),
+            edges: raw_report.get("edges").and_then(Value::as_u64),
+            doc_sections: raw_report.get("doc_sections").and_then(Value::as_u64),
             node_row_count: raw_report.get("node_row_count").and_then(Value::as_u64),
             node_row_insert_ms: raw_report.get("node_row_insert_ms").and_then(Value::as_f64),
             rows_ms: raw_report.get("rows_ms").and_then(Value::as_f64),
@@ -383,6 +385,34 @@ fn atomic_build(
                 ingested_files: pipeline_metrics.ingested_files as u64,
                 linked_facts_hits: pipeline_metrics.linked_facts_hits as u64,
                 local_facts_hits: local_facts_hits as u64,
+            }),
+            persistence: Some({
+                let ms = |k| {
+                    raw_report
+                        .get(k)
+                        .and_then(Value::as_f64)
+                        .unwrap_or_default()
+                };
+                acdd_core::ports::code_client::BuildPersistenceBreakdownView {
+                    bulk_paths_ms: ms("bulk_paths_ms"),
+                    persist_files_ms: ms("persist_files_ms"),
+                    fts_insert_ms: ms("fts_insert_ms"),
+                    doc_fts_insert_ms: ms("doc_fts_insert_ms"),
+                    persist_graph_ms: ms("persist_graph_ms"),
+                    indexes_ms: ms("indexes_ms"),
+                    seal_ms: ms("seal_ms"),
+                    seal_projection_ms: ms("seal_projection_ms"),
+                    seal_fts_ms: ms("seal_fts_ms"),
+                    seal_snapshot_ms: ms("seal_snapshot_ms"),
+                    seal_snapshot_logical_domains_ms: ms("seal_snapshot_logical_domains_ms"),
+                    seal_snapshot_install_ms: ms("seal_snapshot_install_ms"),
+                    encode_facts_ms: ms("encode_facts_ms"),
+                    restore_payload_ms: ms("restore_payload_ms"),
+                }
+            }),
+            linker: Some(acdd_core::ports::code_client::BuildLinkerBreakdownView {
+                total_ms: link_ms,
+                ..Default::default()
             }),
             framework_rule_diagnostics,
             cleanup_error: None,

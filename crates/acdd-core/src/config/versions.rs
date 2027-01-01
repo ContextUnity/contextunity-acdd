@@ -50,7 +50,7 @@ impl SchemaVersionRegistry {
     /// Current allow-file schema version (`.acdd/lint/allow.yaml`).
     pub const LINT_ALLOW_SCHEMA_VERSION: u32 = 1;
     /// Current inter-binary `CodeProviderClient` wire protocol version.
-    pub(crate) const CODE_PROVIDER_PROTOCOL_VERSION: u32 = 1;
+    pub(crate) const CODE_PROVIDER_PROTOCOL_VERSION: u32 = 2;
     /// Current `.acdd/codemap-metrics.json` schema version.
     pub const CODEMAP_METRICS_SCHEMA_VERSION: u32 = 1;
 

@@ -182,8 +182,9 @@ pub(crate) fn run_score_with_baseline_typed(
     match base_provider.call(&CodeRequest::Build {
         output: None,
         adapter_path: None,
+        full: false,
     })? {
-        CodeResponse::Build { .. } => {}
+        CodeResponse::Build(_) => {}
         CodeResponse::Error { code, message } => {
             bail!("failed to index baseline ref '{base_trimmed}': {code}: {message}");
         }

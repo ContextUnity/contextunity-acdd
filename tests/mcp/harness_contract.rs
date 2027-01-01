@@ -641,6 +641,7 @@ fn mcp_relative_worktrees_custom_dbs_and_extra_providers_contract() {
             &acdd_core::ports::code_client::CodeRequest::Build {
                 output: None,
                 adapter_path: None,
+                full: false,
             },
         )
         .unwrap();

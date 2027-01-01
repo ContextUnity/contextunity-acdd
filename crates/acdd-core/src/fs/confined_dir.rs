@@ -1,5 +1,5 @@
 use super::{
-    atomic::atomic_write_mode_confined,
+    atomic::{atomic_write_mode_confined, atomic_write_with_durability, WriteDurability},
     confined_dirs::ensure_confined_dir_all_abs,
     confined_io::{checked_child, open_confined_regular_readonly},
     path_identity::CanonicalPath,
@@ -72,14 +72,31 @@ impl ConfinedDir {
 
     /// Atomically write `bytes` to `relative` inside this root with explicit Unix `mode`
     /// (e.g., `0o600` private, `0o644` standard, `0o755` executable) via the canonical
-    /// `commit_atomic_temp` publisher.
+    /// `commit_atomic_temp` publisher using [`WriteDurability::Durable`].
     pub fn atomic_write(
         &self,
         relative: impl AsRef<Path>,
         bytes: &[u8],
         mode: u32,
     ) -> io::Result<PathBuf> {
-        atomic_write_mode_confined(self.0.as_path(), relative.as_ref(), bytes, mode)
+        self.atomic_write_with_durability(relative, bytes, mode, WriteDurability::Durable)
+    }
+
+    /// Atomically write `bytes` to `relative` inside this root with explicit Unix `mode` and
+    /// [`WriteDurability`].
+    pub fn atomic_write_with_durability(
+        &self,
+        relative: impl AsRef<Path>,
+        bytes: &[u8],
+        mode: u32,
+        durability: WriteDurability,
+    ) -> io::Result<PathBuf> {
+        let target = checked_child(self.0.as_path(), relative.as_ref())?;
+        if mode == 0o600 || mode == 0o755 {
+            atomic_write_with_durability(&target, bytes, mode == 0o755, durability)?;
+            return Ok(target);
+        }
+        atomic_write_mode_confined(self.0.as_path(), relative.as_ref(), bytes, mode, durability)
     }
 
     /// Recursively remove directory `relative` inside this root without traversing or removing
@@ -153,6 +170,70 @@ mod tests {
         assert!(dir.remove_dir_all("rm_target/deep/file.txt").is_err());
         dir.remove_dir_all("rm_target").expect("remove_dir_all");
         assert!(!tmp.path().join("rm_target").exists());
+
+        assert_eq!(WriteDurability::default(), WriteDurability::Durable);
+        for (rel, durability, expected_syncs) in [
+            ("nested/durable.bin", WriteDurability::Durable, (1, 1)),
+            ("nested/sidecar.bin", WriteDurability::AtomicRename, (0, 0)),
+        ] {
+            let before = crate::fs::atomic::test_sync_counts();
+            let p = dir
+                .atomic_write_with_durability(rel, b"payload", 0o600, durability)
+                .expect("atomic_write_with_durability");
+            let after = crate::fs::atomic::test_sync_counts();
+            assert_eq!(
+                (after.0 - before.0, after.1 - before.1),
+                expected_syncs,
+                "durability={durability:?}"
+            );
+            assert_eq!(dir.read_bytes(rel).expect("read"), b"payload");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = fs::metadata(&p).expect("meta").permissions().mode() & 0o777;
+                assert_eq!(mode, 0o600);
+            }
+        }
+        let direct = tmp.path().join("nested/direct-sidecar.bin");
+        let before = crate::fs::atomic::test_sync_counts();
+        WriteDurability::AtomicRename
+            .atomic_write(&direct, b"direct", false)
+            .expect("direct AtomicRename");
+        let after = crate::fs::atomic::test_sync_counts();
+        assert_eq!((after.0 - before.0, after.1 - before.1), (0, 0));
+        assert_eq!(fs::read(&direct).expect("read direct"), b"direct");
+        assert!(dir
+            .atomic_write_with_durability(
+                "nested/sub",
+                b"dir",
+                0o600,
+                WriteDurability::AtomicRename
+            )
+            .is_err());
+        #[cfg(unix)]
+        assert!(dir
+            .atomic_write_with_durability("link", b"x", 0o600, WriteDurability::AtomicRename)
+            .is_err());
+        // Post-staging Err and Ok(false) must both clean up temp siblings and preserve target
+        assert!(
+            crate::fs::atomic::atomic_write_if(&direct, b"aborted", false, &|| {
+                Err(io::Error::other("injected post-stage failure"))
+            })
+            .is_err()
+        );
+        assert!(
+            !crate::fs::atomic::atomic_write_if(&direct, b"declined", false, &|| Ok(false))
+                .expect("declined atomic_write_if")
+        );
+        assert_eq!(fs::read(&direct).expect("target preserved"), b"direct");
+        let has_stray_temp = fs::read_dir(tmp.path().join("nested"))
+            .expect("read_dir")
+            .filter_map(Result::ok)
+            .any(|e| e.file_name().to_string_lossy().starts_with(".acdd-write-"));
+        assert!(
+            !has_stray_temp,
+            "failed post-staging publish must clean up temp sibling"
+        );
     }
 
     #[test]

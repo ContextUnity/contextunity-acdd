@@ -1,24 +1,26 @@
 //! Closed typed `CodeRequest`/`CodeResponse` wire enums and DTOs for `acdd-code`.
 
-use super::super::domain::{DomainCheckOutcome, DomainCheckReq, FreshnessObservation};
-use super::analyze::AnalyzeResultView;
-use super::common::CodeImpactDirection;
-use super::domain::{
-    BudgetFactsWireReq, BudgetFactsWireResp, ConfigValidationWire, ContextLensReqWire,
-    ContextLensRespWire, DomainCheckSpecWire, EffectiveAdapterWire, ValidateLintScopeWire,
+use super::{
+    super::domain::{DomainCheckOutcome, DomainCheckReq, FreshnessObservation},
+    analyze::AnalyzeResultView,
+    common::CodeImpactDirection,
+    domain::{
+        BudgetFactsWireReq, BudgetFactsWireResp, ConfigValidationWire, ContextLensReqWire,
+        ContextLensRespWire, DomainCheckSpecWire, EffectiveAdapterWire, ValidateLintScopeWire,
+    },
+    graph::{CodeGraphOp, GraphQueryPayload},
+    nav::{
+        CodeExplainDirection, CodeExportFormat, ExplainResultView, ExportMapResultView,
+        FullOverviewView, ImpactResultView, InspectResultView, SelectorFailureView,
+    },
+    read_search::{DocResultView, ReadContent, SearchResultView},
+    score::ScoreResultView,
 };
-use super::graph::{CodeGraphOp, GraphQueryPayload};
-use super::nav::{
-    CodeExplainDirection, CodeExportFormat, ExplainResultView, ExportMapResultView,
-    FullOverviewView, ImpactResultView, InspectResultView, SelectorFailureView,
+use crate::{
+    config::{versions::SchemaVersionRegistry, ENGINE_SCHEMA_VERSION},
+    contracts::{facts::AnalyzeMode, ids::RuleId},
+    errors::{AcddError, ErrorCode},
 };
-use super::read_search::{DocResultView, ReadContent, SearchResultView};
-use super::score::ScoreResultView;
-use crate::config::versions::SchemaVersionRegistry;
-use crate::config::ENGINE_SCHEMA_VERSION;
-use crate::contracts::facts::AnalyzeMode;
-use crate::contracts::ids::RuleId;
-use crate::errors::{AcddError, ErrorCode};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -43,15 +45,11 @@ impl CodeHandshake {
     /// Fails closed with [`ErrorCode::CodeProviderVersionSkew`] on version mismatch.
     pub fn check_compatibility(&self, expected: &Self) -> Result<(), AcddError> {
         if self != expected {
+            let (ep, es) = (expected.protocol_version, expected.engine_schema_version);
+            let (gp, gs) = (self.protocol_version, self.engine_schema_version);
             return Err(AcddError::new(
                 ErrorCode::CodeProviderVersionSkew,
-                format!(
-                    "code provider version skew: expected protocol={} engine_schema={}, got protocol={} engine_schema={}",
-                    expected.protocol_version,
-                    expected.engine_schema_version,
-                    self.protocol_version,
-                    self.engine_schema_version
-                ),
+                format!("code provider version skew: expected protocol={ep} engine_schema={es}, got protocol={gp} engine_schema={gs}"),
             ));
         }
         Ok(())
@@ -170,6 +168,46 @@ pub struct FrameworkRuleDiagnosticView {
     pub removed_eligible_rule_identities: Vec<FrameworkRuleIdentityView>,
 }
 
+/// Closed build execution mode carried by [`BuildReportView`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BuildModeView {
+    Cold,
+    IncrementalDelta,
+    UpToDate,
+}
+
+/// Typed SQLite persistence and commitment sealing timings carried by [`BuildReportView`].
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct BuildPersistenceBreakdownView {
+    pub bulk_paths_ms: f64,
+    pub persist_files_ms: f64,
+    pub fts_insert_ms: f64,
+    pub doc_fts_insert_ms: f64,
+    pub persist_graph_ms: f64,
+    pub indexes_ms: f64,
+    pub seal_ms: f64,
+    pub seal_projection_ms: f64,
+    pub seal_fts_ms: f64,
+    pub seal_snapshot_ms: f64,
+    pub seal_snapshot_logical_domains_ms: f64,
+    pub seal_snapshot_install_ms: f64,
+    pub encode_facts_ms: f64,
+    pub restore_payload_ms: f64,
+}
+
+/// Typed linker sub-stage timings carried by [`BuildReportView`].
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct BuildLinkerBreakdownView {
+    pub index_ms: f64,
+    pub value_flow_ms: f64,
+    pub resolve_ms: f64,
+    pub merge_ms: f64,
+    pub total_ms: f64,
+}
+
 /// Typed cold-build report produced directly by `pipeline::build` without `serde_json::Value`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -178,9 +216,13 @@ pub struct BuildReportView {
     pub files: u64,
     pub output: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub build_mode: Option<String>,
+    pub build_mode: Option<BuildModeView>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nodes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edges: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc_sections: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node_row_count: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -227,6 +269,10 @@ pub struct BuildReportView {
     pub verification_cache: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pipeline: Option<BuildPipelineMetricsView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persistence: Option<BuildPersistenceBreakdownView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linker: Option<BuildLinkerBreakdownView>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub framework_rule_diagnostics: Vec<FrameworkRuleDiagnosticView>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -564,6 +610,8 @@ pub enum CodeRequest {
         output: Option<String>,
         #[serde(default)]
         adapter_path: Option<String>,
+        #[serde(default)]
+        full: bool,
     },
     Overview {
         path: Option<String>,
@@ -852,41 +900,7 @@ pub enum CodeResponse {
         paths: BTreeMap<String, HookPathSummary>,
         symbols: Vec<(String, String)>,
     },
-    Build {
-        output_root: String,
-        files: u64,
-        output: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        link_wait_ms: Option<f64>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        scan_ms: Option<f64>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        extract_wall_ms: Option<f64>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        components_ms: Option<f64>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        persist_ms: Option<f64>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        verify_ms: Option<f64>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        publish_ms: Option<f64>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        elapsed_ms: Option<f64>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        link_ms: Option<f64>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        extract_ms: Option<f64>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        staged_disk_bytes: Option<u64>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        verification_cache: Option<bool>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        pipeline: Option<BuildPipelineMetricsView>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        framework_rule_diagnostics: Vec<FrameworkRuleDiagnosticView>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        cleanup_error: Option<String>,
-    },
+    Build(Box<BuildReportView>),
     Overview(OverviewSummary),
     Analyze(AnalyzeSummary),
     Lint(LintSummary),

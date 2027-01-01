@@ -183,6 +183,7 @@ fn command_to_request(cmd: Command) -> Result<CodeRequest, String> {
         Command::Build { output } => Ok(CodeRequest::Build {
             output,
             adapter_path: None,
+            full: false,
         }),
         Command::Overview { path } => Ok(CodeRequest::Overview { path }),
         Command::Analyze { mode, target, to } => {

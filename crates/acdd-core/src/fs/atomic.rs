@@ -13,6 +13,25 @@ use std::{
 
 static NONCE: AtomicU64 = AtomicU64::new(0);
 
+/// Persistence durability policy for atomic file writes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum WriteDurability {
+    /// Flush file data (`sync_all`) before rename and sync parent directory after rename.
+    #[default]
+    Durable,
+    /// Preserve `O_NOFOLLOW` confinement and atomic rename without `file.sync_all` or parent
+    /// directory `sync_all`. Strictly for regenerable advisory sidecars.
+    AtomicRename,
+}
+
+impl WriteDurability {
+    /// Atomically writes `bytes` to `path` via a confined temporary sibling file and rename using
+    /// this durability policy.
+    pub fn atomic_write(self, path: &Path, bytes: &[u8], executable: bool) -> Result<()> {
+        atomic_write_with_durability(path, bytes, executable, self)
+    }
+}
+
 /// Atomically stage and publish a new file confined within `root` without overwriting
 /// any existing target (`AlreadyExists` if the target already exists).
 pub fn write_new_confined(root: &Path, relative: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -26,7 +45,16 @@ pub fn write_new_confined(root: &Path, relative: &Path, bytes: &[u8]) -> std::io
         std::process::id(),
         NONCE.fetch_add(1, Ordering::Relaxed)
     ));
-    commit_atomic_temp(&target, &temporary, bytes, Some(0o600), false, &|| Ok(true)).map(drop)
+    commit_atomic_temp(
+        &target,
+        &temporary,
+        bytes,
+        Some(0o600),
+        false,
+        WriteDurability::Durable,
+        &|| Ok(true),
+    )
+    .map(drop)
 }
 
 fn ensure_target_not_symlink(absolute: &Path) -> Result<()> {
@@ -55,12 +83,13 @@ fn ensure_target_not_symlink(absolute: &Path) -> Result<()> {
 }
 
 /// Atomically writes `bytes` to `relative` inside `root` with an explicit Unix `mode`
-/// using the canonical [`commit_atomic_temp`] publisher.
+/// and [`WriteDurability`] using the canonical [`commit_atomic_temp`] publisher.
 pub(super) fn atomic_write_mode_confined(
     root: &Path,
     relative: &Path,
     bytes: &[u8],
     mode: u32,
+    durability: WriteDurability,
 ) -> Result<std::path::PathBuf> {
     let target = checked_child(root, relative)?;
     let parent = target
@@ -73,15 +102,43 @@ pub(super) fn atomic_write_mode_confined(
         std::process::id(),
         NONCE.fetch_add(1, Ordering::Relaxed)
     ));
-    commit_atomic_temp(&target, &temporary, bytes, Some(mode), true, &|| Ok(true))?;
+    commit_atomic_temp(
+        &target,
+        &temporary,
+        bytes,
+        Some(mode),
+        true,
+        durability,
+        &|| Ok(true),
+    )?;
     Ok(target)
 }
 
-/// Atomically writes `bytes` to `path` via a confined temporary sibling file and rename.
+/// Atomically writes `bytes` to `path` via a confined temporary sibling file and durable rename.
 pub fn atomic_write(path: &Path, bytes: &[u8], executable: bool) -> Result<()> {
+    WriteDurability::Durable.atomic_write(path, bytes, executable)
+}
+
+/// Atomically writes `bytes` to `path` via a confined temporary sibling file and rename with
+/// explicit [`WriteDurability`].
+pub(crate) fn atomic_write_with_durability(
+    path: &Path,
+    bytes: &[u8],
+    executable: bool,
+    durability: WriteDurability,
+) -> Result<()> {
     let (absolute, temporary) = staging_paths(path)?;
     let mode = if executable { 0o755 } else { 0o600 };
-    commit_atomic_temp(&absolute, &temporary, bytes, Some(mode), true, &|| Ok(true)).map(drop)
+    commit_atomic_temp(
+        &absolute,
+        &temporary,
+        bytes,
+        Some(mode),
+        true,
+        durability,
+        &|| Ok(true),
+    )
+    .map(drop)
 }
 
 /// [`atomic_write`] keeping existing permissions that fully stages `bytes`, then publishes only while
@@ -94,7 +151,15 @@ pub fn atomic_write_if(
     current: &dyn Fn() -> Result<bool>,
 ) -> Result<bool> {
     let (absolute, temporary) = staging_paths(path)?;
-    commit_atomic_temp(&absolute, &temporary, bytes, None, !create, current)
+    commit_atomic_temp(
+        &absolute,
+        &temporary,
+        bytes,
+        None,
+        !create,
+        WriteDurability::Durable,
+        current,
+    )
 }
 
 fn staging_paths(path: &Path) -> Result<(std::path::PathBuf, std::path::PathBuf)> {
@@ -123,9 +188,18 @@ fn commit_atomic_temp(
     bytes: &[u8],
     mode: Option<u32>,
     replace_existing: bool,
+    durability: WriteDurability,
     current: &dyn Fn() -> Result<bool>,
 ) -> Result<bool> {
-    let result = commit_atomic_temp_inner(path, temporary, bytes, mode, replace_existing, current);
+    let result = commit_atomic_temp_inner(
+        path,
+        temporary,
+        bytes,
+        mode,
+        replace_existing,
+        durability,
+        current,
+    );
     if !matches!(result, Ok(true)) {
         #[expect(clippy::let_underscore_must_use, reason = "best-effort temp cleanup")]
         let _ = fs::remove_file(temporary);
@@ -139,6 +213,7 @@ fn commit_atomic_temp_inner(
     bytes: &[u8],
     mode: Option<u32>,
     replace_existing: bool,
+    durability: WriteDurability,
     current: &dyn Fn() -> Result<bool>,
 ) -> Result<bool> {
     #[cfg(unix)]
@@ -160,13 +235,21 @@ fn commit_atomic_temp_inner(
     if let Some(permissions) = existing_permissions {
         file.set_permissions(permissions)?;
     }
-    file.sync_all()?;
+    let sync_durable = match durability {
+        WriteDurability::Durable => true,
+        WriteDurability::AtomicRename => false,
+    };
+    if sync_durable {
+        file.sync_all()?;
+        #[cfg(test)]
+        record_file_sync();
+    }
     ensure_target_not_symlink(path)?;
     let parent_file = open_parent_dir_for_sync(path)?;
     if !current()? {
         return Ok(false);
     }
-    publish_atomic_temp(path, temporary, parent_file, replace_existing)?;
+    publish_atomic_temp(path, temporary, parent_file, replace_existing, sync_durable)?;
     Ok(true)
 }
 
@@ -202,21 +285,56 @@ fn publish_atomic_temp(
     temporary: &Path,
     parent_file: fs::File,
     replace_existing: bool,
+    sync_durable: bool,
 ) -> Result<()> {
     if replace_existing {
         fs::rename(temporary, path)?;
-        parent_file.sync_all()?;
+        if sync_durable {
+            parent_file.sync_all()?;
+            #[cfg(test)]
+            record_dir_sync();
+        }
         return Ok(());
     }
     fs::hard_link(temporary, path)?;
-    if let Err(err) = parent_file.sync_all() {
-        if same_file_identity(path, temporary, false) {
-            #[expect(clippy::let_underscore_must_use, reason = "rollback; error returned")]
-            let _ = fs::remove_file(path);
+    if sync_durable {
+        if let Err(err) = parent_file.sync_all() {
+            if same_file_identity(path, temporary, false) {
+                #[expect(clippy::let_underscore_must_use, reason = "rollback; error returned")]
+                let _ = fs::remove_file(path);
+            }
+            return Err(err);
         }
-        return Err(err);
+        #[cfg(test)]
+        record_dir_sync();
     }
     #[expect(clippy::let_underscore_must_use, reason = "linked; temp is redundant")]
     let _ = fs::remove_file(temporary);
     Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_SYNC_COUNTS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+#[cfg(test)]
+fn record_file_sync() {
+    TEST_SYNC_COUNTS.with(|c| {
+        let (f, d) = c.get();
+        c.set((f + 1, d));
+    });
+}
+
+#[cfg(test)]
+fn record_dir_sync() {
+    TEST_SYNC_COUNTS.with(|c| {
+        let (f, d) = c.get();
+        c.set((f, d + 1));
+    });
+}
+
+#[cfg(test)]
+pub(super) fn test_sync_counts() -> (usize, usize) {
+    TEST_SYNC_COUNTS.with(std::cell::Cell::get)
 }

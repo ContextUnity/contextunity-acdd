@@ -125,61 +125,7 @@ fn call_json(ctx: &CliCodeCtx<'_>, req: &CodeRequest, label: &str) -> Result<Val
             let v = serde_json::to_value(v)?;
             v.get("data").cloned().unwrap_or(v)
         }
-        CodeResponse::Build {
-            output_root,
-            files,
-            output,
-            link_wait_ms,
-            scan_ms,
-            extract_wall_ms,
-            components_ms,
-            persist_ms,
-            verify_ms,
-            publish_ms,
-            elapsed_ms,
-            link_ms,
-            extract_ms,
-            staged_disk_bytes,
-            verification_cache,
-            pipeline,
-            framework_rule_diagnostics,
-            cleanup_error,
-        } => {
-            let mut out = json!({ "output_root": output_root, "files": files, "output": output });
-            for (k, v) in [
-                ("link_wait_ms", link_wait_ms),
-                ("scan_ms", scan_ms),
-                ("extract_wall_ms", extract_wall_ms),
-                ("components_ms", components_ms),
-                ("persist_ms", persist_ms),
-                ("verify_ms", verify_ms),
-                ("publish_ms", publish_ms),
-                ("elapsed_ms", elapsed_ms),
-                ("link_ms", link_ms),
-                ("extract_ms", extract_ms),
-            ] {
-                if let Some(ms) = v {
-                    out[k] = json!(ms);
-                }
-            }
-            if let Some(bytes) = staged_disk_bytes {
-                out["staged_disk_bytes"] = json!(bytes);
-            }
-            if let Some(vc) = verification_cache {
-                out["verification_cache"] = json!(vc);
-            }
-            if let Some(p) = pipeline {
-                out["pipeline"] = serde_json::to_value(p)?;
-            }
-            if !framework_rule_diagnostics.is_empty() {
-                out["framework_rule_diagnostics"] =
-                    serde_json::to_value(framework_rule_diagnostics)?;
-            }
-            if let Some(err) = cleanup_error {
-                out["cleanup_error"] = json!(err);
-            }
-            out
-        }
+        CodeResponse::Build(report) => serde_json::to_value(report)?,
         other => bail!("unexpected {label} response from acdd-code: {other:?}"),
     };
     Ok(val)
@@ -410,6 +356,7 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
                 adapter_path: adapter_path
                     .or_else(|| ctx.explicit_config.map(Path::to_path_buf))
                     .map(|p| p.to_string_lossy().into_owned()),
+                full: false,
             };
             call_json(ctx, &req, "build")?
         }

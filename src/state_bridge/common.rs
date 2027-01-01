@@ -1098,10 +1098,11 @@ mod tests {
             .call(&CodeRequest::Build {
                 output: None,
                 adapter_path: None,
+                full: false,
             })
             .expect("primary build")
         {
-            CodeResponse::Build { .. } => {}
+            CodeResponse::Build(_) => {}
             other => panic!("unexpected build resp: {other:?}"),
         }
 
