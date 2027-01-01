@@ -71,7 +71,7 @@ linked_to: []
 | `contextunity-acdd` `shared_owners` rows (`1,683` files) | `363,215` rows (`"str"`, `"new"`, `"0"`, `"unwrap"`) | **`<= 160,000` rows (`>= 55%` reduction)**; zero token-bag pollution |
 | Multi-file delta `affected_owners` fan-out | `89.2–89.7%` (`1,481 / 1,651` files), `24.4 s` compose | **`0` neighbor files** on body-only edits; **`< 10%`** on localized multi-file edits |
 | Idle `.composed.sqlite` & orphan `.acdd/overlays/` | `1.5 GiB` (`~995 MiB` composed + `~609 MiB` orphan sidecars) | **LRU cap `2` idle `.composed.sqlite`** on any FS + stale `.lock`/dead-worktree pruning |
-| `contextunity-acdd` cold build / `~/Projects/linux` (`75,287` files) | `8.97 s` self; OOM / `-EIO` on `~/Projects/linux` | **`< 6.5 s` self**; **`~/Projects/linux` `exit 0`** with verified seal |
+| `contextunity-acdd` cold build / `~/Projects/linux` (`75,287` files) | `8.03 s` cold / `5.56 s` warm `--full` (`persist_ms = 4.50–4.68 s`: `persist_files 1.11 s`, `persist_graph 1.09 s`, `fts+doc_fts 0.93–1.28 s`, `indexes 0.77 s`); OOM / `-EIO` on `~/Projects/linux` | **`<= 5.0 s` cold / `<= 2.5 s` warm `--full` self** (`persist_ms <= 2.0 s`); **`~/Projects/linux` `exit 0`** with verified seal |
 
 ## Governing Decisions
 
@@ -361,6 +361,38 @@ subtasks:
     title: "Prove 0-neighbor body/line-shift deltas, hidden-valence + Protocol structural-polymorphism parity, < 10% fan-out, and cold == delta == composed Merkle output_root parity in tests/incremental/delta/"
 ```
 
+### task: deferred-fts-bulk-ingest-and-file-persist-fastpath
+
+```yaml
+task_ref: deferred-fts-bulk-ingest-and-file-persist-fastpath
+target: "Eliminate the dominant post-CODE-007 SQLite persist bottleneck (persist_ms = 4.50–4.68 s, 56% of cold / 84% of warm --full): batch and defer FTS5/doc-FTS writes (fts_insert_ms 663–831 ms, doc_fts_insert_ms 271–447 ms) with optimal bulk merge/insert ordering and zero per-row overhead, streamline persist_files_ms (994–1114 ms) by removing redundant hashing/serialization/per-row SQL work in store/writer/ingest/, and verify bit-identical 17-domain Merkle output_root plus full BM25/FTS5 search parity"
+max_net_loc: 380
+contract_revision: 1
+depends_on:
+  - disk-safe-candidate-staging-and-chunked-graph-merge
+tags:
+  - default
+scope:
+  - crates/acdd-code/src/store/writer/ingest/
+  - crates/acdd-code/src/store/writer/mod.rs
+  - crates/acdd-code/src/store/writer/prepare.rs
+  - crates/acdd-code/src/store/writer/seal.rs
+  - crates/acdd-code/src/store/writer/graph_persistence/
+  - crates/acdd-code/src/store/schema.rs
+  - crates/acdd-code/tests/core/storage_batches/
+  - crates/acdd-code/tests/core/build_query_roundtrip.rs
+invariants:
+  - 'INV-OVERLAY-CACHE-BOUNDED-FS-AGNOSTIC: Deferred/batched FTS5 and file-ingest fast-paths run inside the unpublished candidate staging DB, leave zero orphaned temp tables/triggers, keep BM25 search rankings and all 17 Merkle commitment domains bit-identical to eager insert, and reduce persist_ms to <= 2.0 s on contextunity-acdd (--release).'
+acceptance_criteria:
+  - 'AC-3: Cold --full finishes <= 5.0 s and warm --full <= 2.5 s on contextunity-acdd (--release) with persist_ms <= 2.0 s (cutting fts_insert_ms + doc_fts_insert_ms and persist_files_ms); FTS5/BM25 code and doc search parity passes 100%; and output_root matches bit-for-bit.'
+status: planned
+subtasks:
+  - subtask_ref: batch-defer-fts-and-doc-fts-ingest
+    title: "Batch and defer FTS5 + doc-FTS population inside candidate staging, verify BM25/search parity and zero trigger/temp residue"
+  - subtask_ref: streamline-persist-files-and-graph-writes
+    title: "Eliminate redundant per-row work in persist_files and persist_graph ingest paths (store/writer/ingest/, graph_persistence/) and prove bit-identical Merkle output_root"
+```
+
 ### task: all-languages-drift-live-corpus-and-kernel-gate
 
 ```yaml
@@ -371,6 +403,7 @@ contract_revision: 1
 depends_on:
   - cow-single-pass-overlay-compose-and-lru-cap
   - disk-safe-candidate-staging-and-chunked-graph-merge
+  - deferred-fts-bulk-ingest-and-file-persist-fastpath
   - degraded-lint-report-cache-guard
   - delta-symbol-diff-and-shared-owners-retirement
 tags:
